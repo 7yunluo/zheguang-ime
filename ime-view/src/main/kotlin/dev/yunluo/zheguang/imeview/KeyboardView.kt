@@ -289,7 +289,8 @@ class KeyboardView @JvmOverloads constructor(
     private var repeatRunnable: Runnable? = null
     private var repeatPointerId: Int? = null
 
-    private val repeatDelayMs = 400L
+    private val repeatDelayMs: Long
+        get() = BackspaceSpeed.repeatDelayMs(ViewConfiguration.getLongPressTimeout().toLong())
 
     /** 这一次按住退格时组字气泡里有内容：关掉「连续删除」时，连删删到气泡空掉就停手。 */
     private var repeatStartedWithPreedit = false
@@ -345,6 +346,32 @@ class KeyboardView @JvmOverloads constructor(
         /** 按住连删已经删过至少一下。 */
         var repeatFired = false
         var longPressRunnable: Runnable? = null
+
+        /** 布局重排后把进行中的手势与状态迁到新键位上，不丢 `clearPreeditOnly` 等标记。 */
+        fun rebind(newKey: KeyRect, newKeyId: String, newMetrics: KeyboardMetrics): PointerState =
+            PointerState(
+                pointerId = pointerId,
+                key = newKey,
+                keyId = newKeyId,
+                downX = downX,
+                downY = downY,
+                flickEnabled = flickEnabled,
+                deferred = deferred,
+                metrics = newMetrics,
+                downAt = downAt,
+            ).also { copy ->
+                copy.moved = moved
+                copy.inside = inside
+                copy.cancelled = cancelled
+                copy.longPressed = longPressed
+                copy.flick = flick
+                copy.flickOnRelease = flickOnRelease
+                copy.flickLockY = flickLockY
+                copy.preeditCleared = preeditCleared
+                copy.clearPreeditOnly = clearPreeditOnly
+                copy.fastDeleteUnits = fastDeleteUnits
+                copy.repeatFired = repeatFired
+            }
     }
 
     /** 外部手势控制器托管的按下指针。 */
@@ -750,15 +777,8 @@ class KeyboardView @JvmOverloads constructor(
         invalidate()
     }
 
-    /** 重排前记下的连删指针：手指位置、长按已经走了多久、这一下是不是抬手才删。 */
-    private class RepeatHold(
-        val pointerId: Int,
-        val x: Float,
-        val y: Float,
-        val deferred: Boolean,
-        val fired: Boolean,
-        val downAt: Long,
-    )
+    /** 重排前记下的连删指针状态。 */
+    private class RepeatHold(val state: PointerState)
 
     /** 正在连删的那颗退格指针；没有连删、手指已经滑开或正在判外滑手势时返回 null。 */
     private fun captureRepeatHold(): RepeatHold? {
@@ -766,36 +786,26 @@ class KeyboardView @JvmOverloads constructor(
         val state = pointers[pointerId] ?: return null
         if (state.key.spec.action != KeyAction.BACKSPACE) return null
         if (state.moved || state.cancelled || state.flick != null || state.flickOnRelease) return null
-        return RepeatHold(pointerId, state.downX, state.downY, state.deferred, state.repeatFired, state.downAt)
+        return RepeatHold(state)
     }
 
     /** 把连删接着装回去：新布局下手指仍落在退格键上就继续删，落不到就收手。 */
     private fun restoreRepeatHold(hold: RepeatHold?, metrics: KeyboardMetrics) {
         if (hold == null) return
-        val key = metrics.hitTest(hold.x, hold.y) ?: return
+        val key = metrics.hitTest(hold.state.downX, hold.state.downY) ?: return
         if (key.spec.action != KeyAction.BACKSPACE) return
-        val state = PointerState(
-            hold.pointerId,
-            key,
-            keyIdOf(key),
-            hold.x,
-            hold.y,
-            flickEnabled = false,
-            deferred = hold.deferred,
-            metrics = metrics,
-            downAt = hold.downAt,
-        )
-        // 连删已经删过字，抬手不该再补一次点击；没删过的轻点照旧走抬手提交（deferred 时才有）
-        state.repeatFired = hold.fired
-        pointers[hold.pointerId] = state
-        runCatching { startPressVisual(hold.pointerId, key, hold.x, hold.y) }
+        val state = hold.state.rebind(key, keyIdOf(key), metrics)
+        pointers[state.pointerId] = state
+        runCatching { startPressVisual(state.pointerId, key, state.downX, state.downY) }
         // 已经连删过的按连删间隔接着删；还没到长按的轻点只补上剩下的长按时长，重排不会让它变成连删
-        val delayMs = if (hold.fired) {
-            backspaceRepeatIntervalMs.coerceIn(16L, 500L)
-        } else {
-            (hold.downAt + repeatDelayMs - SystemClock.uptimeMillis()).coerceAtLeast(0L)
-        }
-        startRepeat(hold.pointerId, key.spec, delayMs)
+        val delayMs = BackspaceSpeed.restoreRepeatDelayMs(
+            fired = state.repeatFired,
+            downAtMs = state.downAt,
+            nowMs = SystemClock.uptimeMillis(),
+            initialDelayMs = repeatDelayMs,
+            repeatIntervalMs = backspaceRepeatIntervalMs,
+        )
+        startRepeat(state.pointerId, key.spec, delayMs)
     }
 
     /** 两套布局的键矩形与整体尺寸是否完全一致。 */
@@ -2496,10 +2506,14 @@ class KeyboardView @JvmOverloads constructor(
                 }
                 // 关掉快速删除后，横向滑动不再连续删
                 if (backspaceFastDeleteEnabled) {
-                    val units = BackspaceSwipe.units(dx, clearPreeditSlop, BackspaceSwipe.STEP_DP * density)
-                    if (units > state.fastDeleteUnits) {
-                        val steps = units - state.fastDeleteUnits
-                        state.fastDeleteUnits = units
+                    val stepPx = BackspaceSwipe.STEP_DP * density
+                    val totalUnits = BackspaceSwipe.units(dx, clearPreeditSlop, stepPx)
+                    if (totalUnits > 0 && repeatPointerId == pointerId) stopRepeat()
+                    val baseline = if (state.deferred && !state.repeatFired) 0 else 1
+                    val extra = BackspaceSwipe.extraUnits(dx, clearPreeditSlop, stepPx, baseline)
+                    if (extra > state.fastDeleteUnits) {
+                        val steps = extra - state.fastDeleteUnits
+                        state.fastDeleteUnits = extra
                         state.moved = true
                         cancelLongPress(state)
                         stopRepeat()

@@ -70,10 +70,12 @@ import androidx.core.view.inputmethod.InputConnectionCompat
 import androidx.core.view.inputmethod.InputContentInfoCompat
 import androidx.window.layout.WindowLayoutInfo
 import dev.yunluo.zheguang.core.AppearanceScope
+import dev.yunluo.zheguang.core.BackspaceDeleteCheck
 import dev.yunluo.zheguang.core.BackspaceDemoteTracker
 import dev.yunluo.zheguang.core.BackspaceRecall
 import dev.yunluo.zheguang.core.CandidateBarBounds
 import dev.yunluo.zheguang.core.CorrectionStrength
+import dev.yunluo.zheguang.core.DeleteVerifyResult
 import dev.yunluo.zheguang.core.DevicePosture
 import dev.yunluo.zheguang.core.DeviceSnapshot
 import dev.yunluo.zheguang.core.EditRow
@@ -6261,23 +6263,29 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         if (selected.isNotEmpty()) {
             directEnglishTracker.reset()
             connection.commitText("", 1)
-            // 选中的富文本块提交空串清不掉，改发原生删除键
-            if (!runCatching { connection.getSelectedText(0) }.getOrNull().isNullOrEmpty()) {
+            // 选中的富文本块提交空串仍纹丝不动时才改发原生删除键；选区已收拢或缩小时不再补发
+            val afterSelected = runCatching { connection.getSelectedText(0) }.getOrNull()?.toString()
+            if (!afterSelected.isNullOrEmpty() && afterSelected == selected) {
                 sendBackspaceKey(connection)
             }
             noteEditorBackspaceDeleted(selected)
             return
         }
         directEnglishTracker.onBackspace()
-        val before = readBeforeCursor(connection)
-        val deleted = lastClusterOf(before)
+        val initial = readBeforeCursor(connection)
+        val deleted = lastClusterOf(initial)
         val count = deleted.length.coerceAtLeast(1)
+        val before = if (initial != null && initial.length >= BACKSPACE_LOOKBEHIND) {
+            readBeforeCursor(connection, BACKSPACE_LOOKBEHIND + count)
+        } else {
+            initial
+        }
         ZgTrace.on("backspace") { "删除光标前 $count 个字符" }
-        if (deleteBeforeCursor(connection, count, deleted)) rememberDeleted(deleted)
+        if (deleteBeforeCursor(connection, count, deleted, before)) rememberDeleted(deleted)
         when {
             deleted.indexOf(OBJECT_REPLACEMENT) >= 0 -> backspaceDemote.clearPending()
             deleted.isNotEmpty() -> noteEditorBackspaceDeleted(deleted)
-            before == null -> noteEditorBackspaceChars(1)
+            initial == null -> noteEditorBackspaceChars(1)
             else -> backspaceDemote.clearPending()
         }
     }
@@ -6290,18 +6298,22 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
     }
 
     /**
-     * 删掉光标前 [count] 个字符，[cluster] 是读到的这几个字符（读不到是空串）。
+     * 删掉光标前 [count] 个字符，[cluster] 是读到的这几个字符（读不到是空串），[before] 为删前窗口。
      *
-     * 返回 true 表示确认删掉了、删掉的内容能记进撤销；走原生删除键时删掉的是什么拿不到，返回 false。
+     * 返回 true 表示已执行或无法证明无效（记进撤销），走原生删除键时返回 false。
      */
-    private fun deleteBeforeCursor(connection: InputConnection, count: Int, cluster: String): Boolean {
+    private fun deleteBeforeCursor(
+        connection: InputConnection,
+        count: Int,
+        cluster: String,
+        before: String?,
+    ): Boolean {
         // 引用回复、图片这类块在编辑器里是对象替换符，删它得让应用自己的按键逻辑来处理
         if (cluster.indexOf(OBJECT_REPLACEMENT) >= 0) {
             ZgTrace.on("backspace") { "对象替换符，发原生删除键" }
             sendBackspaceKey(connection)
             return false
         }
-        val before = readBeforeCursor(connection)
         if (before == null) {
             // 编辑器不给周围文本，判不了删除有没有生效，按老办法删一个字符
             connection.deleteSurroundingText(count, 0)
@@ -6313,9 +6325,16 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             sendBackspaceKey(connection)
             return false
         }
+        val checkCaret = BackspaceDeleteCheck.needsCaretCheck(before, count, BACKSPACE_LOOKBEHIND)
+        val caretBefore = if (checkCaret) backspaceCaretOffset(connection) else null
         connection.deleteSurroundingText(count, 0)
-        val after = readBeforeCursor(connection)
-        if (after == null || after != before) return true
+        val after = readBeforeCursor(connection, BACKSPACE_LOOKBEHIND)
+        val caretAfter = if (caretBefore != null) backspaceCaretOffset(connection) else null
+        if (BackspaceDeleteCheck.verify(before, after, count, BACKSPACE_LOOKBEHIND, caretBefore, caretAfter) !=
+            DeleteVerifyResult.UNCHANGED
+        ) {
+            return true
+        }
         // 文字一点没动，这个输入框不认范围删除，只能发原生删除键
         ZgTrace.on("backspace") { "范围删除无效，改发原生删除键" }
         sendBackspaceKey(connection)
@@ -6323,8 +6342,20 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
     }
 
     /** 光标前那段文字，用来判断刚才的删除有没有生效；编辑器不给周围文本时返回 null。 */
-    private fun readBeforeCursor(connection: InputConnection): String? =
-        runCatching { connection.getTextBeforeCursor(BACKSPACE_LOOKBEHIND, 0) }.getOrNull()?.toString()
+    private fun readBeforeCursor(connection: InputConnection, length: Int = BACKSPACE_LOOKBEHIND): String? =
+        runCatching { connection.getTextBeforeCursor(length, 0) }.getOrNull()?.toString()
+
+    /** 光标在整段文本里的绝对位置；编辑器未给完整位置或处于选区态时返回 null。 */
+    private fun backspaceCaretOffset(connection: InputConnection): Int? {
+        val extracted = runCatching { connection.getExtractedText(ExtractedTextRequest(), 0) }.getOrNull()
+            ?: return null
+        if (extracted.startOffset < 0 || extracted.selectionStart < 0 ||
+            extracted.selectionStart != extracted.selectionEnd
+        ) {
+            return null
+        }
+        return extracted.startOffset + extracted.selectionStart
+    }
 
     /** 发一次退格键事件给编辑器。 */
     private fun sendBackspaceKey(connection: InputConnection) {
@@ -6354,18 +6385,35 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             recallSteps = emptyList()
             return false
         }
-        val before = readBeforeCursor(connection) ?: return false
+        val count = step.text.length
+        val before = readBeforeCursor(connection, BACKSPACE_LOOKBEHIND + count) ?: return false
         if (!BackspaceRecall.takesOver(before, step.text)) {
             // 光标前不是刚上屏的那个字（中间打过字、挪过光标），这一串字全作废
             recallSteps = emptyList()
             return false
         }
-        // 先把这个字真从输入框删掉，删不动就交回普通退格，别留下两遍文字
-        connection.deleteSurroundingText(step.text.length, 0)
-        val after = readBeforeCursor(connection)
-        if (after == null || after.length >= before.length) {
-            recallSteps = emptyList()
-            return false
+        // 先把这个字真从输入框删掉；一旦发过 deleteSurroundingText 就绝不落回普通删除再删一字
+        val checkCaret = BackspaceDeleteCheck.needsCaretCheck(before, count, BACKSPACE_LOOKBEHIND)
+        val caretBefore = if (checkCaret) backspaceCaretOffset(connection) else null
+        connection.deleteSurroundingText(count, 0)
+        val after = readBeforeCursor(connection, BACKSPACE_LOOKBEHIND)
+        val caretAfter = if (caretBefore != null) backspaceCaretOffset(connection) else null
+        when (BackspaceDeleteCheck.verify(before, after, count, BACKSPACE_LOOKBEHIND, caretBefore, caretAfter)) {
+            DeleteVerifyResult.DELETED -> Unit
+            DeleteVerifyResult.UNKNOWN -> {
+                recallSteps = emptyList()
+                if (recallPicking) cancelRecallPicking()
+                ZgTrace.on("backspace") { "退格重出候选回读无法确认，消费本次退格" }
+                return true
+            }
+            DeleteVerifyResult.UNCHANGED -> {
+                recallSteps = emptyList()
+                if (recallPicking) cancelRecallPicking()
+                ZgTrace.on("backspace") { "退格重出候选范围删除无效，改发原生删除键" }
+                sendBackspaceKey(connection)
+                noteEditorBackspaceChars(1)
+                return true
+            }
         }
         recallSteps = recallSteps.drop(1)
         val matchedTop = backspaceDemote.onBackspaceDeleted(step.text)
@@ -6469,23 +6517,36 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             feedback.step(keyboardView)
             return
         }
-        val window = (steps * Graphemes.MAX_WORD_CHARS + 8).coerceAtMost(FAST_DELETE_LOOKBEHIND)
-        val before = runCatching { connection.getTextBeforeCursor(window, 0) }
-            .getOrNull()?.toString().orEmpty()
+        val window = (steps * Graphemes.MAX_WORD_CHARS + BACKSPACE_LOOKBEHIND).coerceAtMost(FAST_DELETE_LOOKBEHIND)
+        val before = readBeforeCursor(connection, window).orEmpty()
         if (before.isEmpty()) {
-            deleteBeforeCursor(connection, 1, "")
+            deleteBeforeCursor(connection, 1, "", "")
             feedback.step(keyboardView)
             return
         }
         val count = Graphemes.deleteCharsForUnits(before, steps)
         ZgTrace.on("backspace") { "左滑连删 $steps 个单位，共 $count 个字符" }
         if (count > 0) {
-            val lengthBefore = before.length
+            val afterWindow = if (before.length > count) {
+                (before.length - count).coerceAtMost(BACKSPACE_LOOKBEHIND)
+            } else {
+                BACKSPACE_LOOKBEHIND
+            }
+            val checkCaret = BackspaceDeleteCheck.needsCaretCheck(before, count, afterWindow)
+            val caretBefore = if (checkCaret) backspaceCaretOffset(connection) else null
             connection.deleteSurroundingText(count, 0)
             // 删掉了才记撤销；编辑器忽略范围删除时记下来会让撤销重复插字
-            val lengthAfter = runCatching { connection.getTextBeforeCursor(lengthBefore, 0) }
-                .getOrNull()?.length ?: (lengthBefore - count)
-            if (lengthAfter < lengthBefore) {
+            val after = readBeforeCursor(connection, afterWindow)
+            val caretAfter = if (caretBefore != null) backspaceCaretOffset(connection) else null
+            val verdict = BackspaceDeleteCheck.verify(
+                before,
+                after,
+                count,
+                afterWindow,
+                caretBefore,
+                caretAfter,
+            )
+            if (verdict != DeleteVerifyResult.UNCHANGED) {
                 val deleted = before.takeLast(count)
                 rememberDeleted(deleted)
                 noteEditorBackspaceDeleted(deleted)
