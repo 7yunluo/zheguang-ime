@@ -313,7 +313,7 @@ LRESULT CALLBACK ServerWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
           app->engine->onIdleTick();
         }
         ++app->idleTicks;
-        if (app->statusBar && (app->idleTicks % 2u) == 0u) {
+        if (app->statusBar && (app->idleTicks % 10u) == 0u) {
           app->statusBar->refreshFullscreenState();
         }
         // Periodically join finished pipe worker threads so closed apps release stack memory promptly.
@@ -501,7 +501,9 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int) {
 
   zg::server::ServerEngine engine;
   engine.setSyncBridge(std::make_unique<zg::server::Win32SyncBridge>());
-  if (!engine.initialize()) {
+  // Defer heavy Rime/pipeline startup to the background worker so PipeServer starts
+  // listening immediately and never stalls explorer.exe / TSF clients during cold boot.
+  if (!engine.initialize(/*deferStartupWork=*/true)) {
     std::fprintf(stderr, "ServerEngine initialization failed\n");
     CloseHandle(hMutex);
     if (SUCCEEDED(comHr)) CoUninitialize();

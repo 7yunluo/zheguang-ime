@@ -45,14 +45,14 @@ class IpcClient {
   bool sendReset(std::string* outCommitOrClear = nullptr);
   void sendEndSession();
   bool sendToggleOption(const std::string& optionName, bool value,
-                        zg::ipc::ToggleOptionResponse& out);
+                        zg::ipc::ToggleOptionResponse& out, bool allowReconnect = true);
   bool pollPendingCommit(zg::ipc::PollPendingCommitResponse& out);
   bool getPopupFrame(uint64_t lastRevision, zg::ipc::PopupFrameResponse& out);
   bool sendPopupMouse(const zg::ipc::PopupMouseRequest& req, zg::ipc::PopupMouseResponse& out);
 
  private:
   bool queryAppContainer();
-  bool sendHello();
+  bool sendHello(DWORD timeoutMs);
   bool transactWithReconnect(uint16_t op, const std::vector<uint8_t>& payload,
                              std::vector<uint8_t>& outBody, zg::ipc::MsgHeader& outHdr);
 
@@ -64,6 +64,7 @@ class IpcClient {
   UINT notifyMsg_ = 0;
   bool isAppContainer_ = false;
   ULONGLONG lastAppContainerFailMs_ = 0;
+  ULONGLONG lastPrewarmFailMs_ = 0;
 };
 
 }  // namespace zg::tsf

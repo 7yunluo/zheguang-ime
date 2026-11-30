@@ -98,16 +98,24 @@ IFACEMETHODIMP TextService::OnSetFocus(BOOL fForeground) {
   tapModVk_ = 0;
   tapModAborted_ = false;
   if (!fForeground) {
+    lastFocusedDim_ = nullptr;
+    hasKeyActivitySinceReset_ = false;
     popupProxy_.hide();
-    if (ipc_.isConnected()) {
-      ipc_.sendFocus(false, {}, false);
+    if (focusSentActive_) {
+      focusSentActive_ = false;
+      if (ipc_.isConnected()) {
+        ipc_.sendFocus(false, {}, false);
+      }
     }
     return S_OK;
   }
   if (threadMgr_) {
     ITfDocumentMgr* focusDim = nullptr;
     if (SUCCEEDED(threadMgr_->GetFocus(&focusDim)) && focusDim) {
-      handleFocusDocument(focusDim);
+      // Deduplicate consecutive OnSetFocus(pdim) + OnSetFocus(TRUE) callbacks for the same focus.
+      if (!(focusDim == lastFocusedDim_ && focusSentActive_ && !contextDisabled_)) {
+        handleFocusDocument(focusDim);
+      }
       focusDim->Release();
     }
   }
@@ -133,9 +141,12 @@ HRESULT TextService::handleTestKey(ITfContext* pic, WPARAM wParam, LPARAM lParam
   const bool disabledNow = !pic || isContextDisabled(pic);
   if (disabledNow) {
     popupProxy_.hide();
-    if (!contextDisabled_ && ipc_.isConnected()) {
+    lastFocusedDim_ = nullptr;
+    hasKeyActivitySinceReset_ = false;
+    if ((!contextDisabled_ || focusSentActive_) && ipc_.isConnected()) {
       ipc_.sendFocus(false, {}, false);
     }
+    focusSentActive_ = false;
     contextDisabled_ = true;
     return S_OK;
   }
@@ -254,6 +265,8 @@ HRESULT TextService::handleTestKey(ITfContext* pic, WPARAM wParam, LPARAM lParam
   if (!ipc_.sendKeyEvent(ev, resp)) {
     return S_OK;
   }
+  focusSentActive_ = true;
+  hasKeyActivitySinceReset_ = true;
 
   if (clientPopup_) {
     if (resp.showPopup != 0) {

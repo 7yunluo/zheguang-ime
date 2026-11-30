@@ -355,7 +355,38 @@ std::wstring parentDirOf(const std::wstring& path) {
   return path.substr(0, pos);
 }
 
+std::wstring readRegSz(HKEY root, const std::wstring& subkey, const wchar_t* name, REGSAM view) {
+  HKEY key = nullptr;
+  if (RegOpenKeyExW(root, subkey.c_str(), 0, KEY_QUERY_VALUE | view, &key) != ERROR_SUCCESS) {
+    return {};
+  }
+  DWORD type = 0;
+  DWORD bytes = 0;
+  std::wstring out;
+  if (RegQueryValueExW(key, name, nullptr, &type, nullptr, &bytes) == ERROR_SUCCESS &&
+      (type == REG_SZ || type == REG_EXPAND_SZ) && bytes >= sizeof(wchar_t)) {
+    out.resize(bytes / sizeof(wchar_t), L'\0');
+    if (RegQueryValueExW(key, name, nullptr, &type, reinterpret_cast<BYTE*>(out.data()), &bytes) ==
+        ERROR_SUCCESS) {
+      while (!out.empty() && out.back() == L'\0') {
+        out.pop_back();
+      }
+    } else {
+      out.clear();
+    }
+  }
+  RegCloseKey(key);
+  return out;
+}
+
 std::wstring defaultInstallDir() {
+  // Reuse the previously recorded InstallLocation so overwrite upgrades default to the
+  // existing install folder (e.g. D:\Programs\ZheGuang) automatically.
+  const std::wstring existing = normalizeWindowsPath(
+      readRegSz(HKEY_LOCAL_MACHINE, kUninstallRegKey, L"InstallLocation", KEY_WOW64_64KEY));
+  if (!existing.empty() && !isProtectedInstallPath(existing)) {
+    return existing;
+  }
   std::wstring pf = knownFolderPath(FOLDERID_ProgramFilesX64);
   if (pf.empty()) {
     pf = knownFolderPath(FOLDERID_ProgramFiles);
@@ -859,6 +890,12 @@ bool grantAppContainerReadExecute(const std::wstring& installDir, std::string& e
     errOut = "icacls exited with code " + std::to_string(exitCode);
     return false;
   }
+  // Best-effort LPAC (*S-1-15-2-2 = ALL RESTRICTED APPLICATION PACKAGES) RX grant so
+  // SearchHost/StartMenuExperienceHost/Edge can load ZheGuangTSF64.dll from custom paths.
+  DWORD lpacExit = 0;
+  const std::wstring lpacArgs = L"\"" + installDir +
+                                L"\" /grant \"*S-1-15-2-2:(OI)(CI)(RX)\" /T /C /Q";
+  runCommandSync(icaclsExe, lpacArgs, 30000, &lpacExit, nullptr);
   return true;
 }
 

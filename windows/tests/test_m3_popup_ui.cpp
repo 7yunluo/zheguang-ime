@@ -1297,8 +1297,12 @@ void testFloatingStatusBarFullscreenAutoHide() {
     } actions;
 
     bool fakeFullscreen = false;
+    int probeCount = 0;
     D2dStatusBarWindow sb(actions, GetModuleHandleW(nullptr));
-    sb.setFullscreenDetectorForTest([&](HMONITOR) { return fakeFullscreen; });
+    sb.setFullscreenDetectorForTest([&](HMONITOR) {
+      ++probeCount;
+      return fakeFullscreen;
+    });
 
     auto hasWsVisible = [](HWND hwnd) {
       return hwnd != nullptr && (GetWindowLongPtrW(hwnd, GWL_STYLE) & WS_VISIBLE) != 0;
@@ -1371,18 +1375,54 @@ void testFloatingStatusBarFullscreenAutoHide() {
     ZG_CHECK(sb.isVisible());
 
     st.imeActive = false;
+    const int probesBeforeInactive = probeCount;
     sb.updateState(st);
     ZG_CHECK(!sb.isVisible());
     sb.refreshFullscreenState();
     ZG_CHECK(!sb.isVisible());
     sb.onSkinSettingsChanged();
     ZG_CHECK(!sb.isVisible());
+    // When IME is inactive, fullscreen detection must NOT run on updateState/refresh/skin reload.
+    ZG_CHECK(probeCount == probesBeforeInactive);
 
     st.imeActive = true;
     sb.updateState(st);
     ZG_CHECK(sb.isVisible());
+    ZG_CHECK(probeCount > probesBeforeInactive);
 
     sb.hide();
+  }
+
+  // 3b. Async background fullscreen probe smoke test (no test override: exercises worker thread,
+  // coalesced probing, kWmFullscreenResult delivery, and clean thread join on destruction).
+  {
+    struct DummyActions final : public IStatusBarActions {
+      void onStatusBarToggleAscii() override {}
+      void onStatusBarTogglePunct() override {}
+      void onStatusBarToggleTraditional() override {}
+      void onStatusBarToggleFullShape() override {}
+      void onStatusBarOpenAppearance() override {}
+      void onStatusBarOpenSettings() override {}
+      void onStatusBarHide() override {}
+      void onStatusBarPositionChanged(int, int) override {}
+    } actions;
+
+    D2dStatusBarWindow asyncSb(actions, GetModuleHandleW(nullptr));
+    StatusBarUiState st{};
+    st.imeActive = true;
+    asyncSb.updateState(st);
+    asyncSb.refreshFullscreenState();
+    const ULONGLONG t0 = GetTickCount64();
+    MSG msg{};
+    while (GetTickCount64() - t0 < 80) {
+      while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+      }
+      Sleep(5);
+    }
+    asyncSb.setImeActive(false);
+    ZG_CHECK(!asyncSb.isVisible());
   }
 
   // 4. Real Win32 HWND smoke test for isMonitorCoveredByFullscreenApp

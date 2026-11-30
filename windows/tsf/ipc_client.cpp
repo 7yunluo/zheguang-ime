@@ -37,7 +37,7 @@ void IpcClient::disconnect() {
   sessionId_ = 0;
 }
 
-bool IpcClient::sendHello() {
+bool IpcClient::sendHello(DWORD timeoutMs) {
   if (pipe_ == INVALID_HANDLE_VALUE) return false;
   zg::ipc::HelloRequest req;
   req.pid = GetCurrentProcessId();
@@ -51,7 +51,7 @@ bool IpcClient::sendHello() {
                                           zg::ipc::encodeHelloRequest(req));
   std::vector<uint8_t> outBody;
   zg::ipc::MsgHeader outHdr{};
-  if (!zg::ipc::transactFrame(pipe_, frame, outBody, outHdr)) {
+  if (!zg::ipc::transactFrame(pipe_, frame, outBody, outHdr, timeoutMs)) {
     return false;
   }
   if ((outHdr.flags & zg::ipc::kFlagError) != 0 || outHdr.op != zg::ipc::OP_HELLO) {
@@ -84,8 +84,8 @@ bool IpcClient::ensureConnected() {
   }
   if (pipe_ == INVALID_HANDLE_VALUE) {
     if (!isAppContainer_) {
-      if (zg::ipc::ensureServerRunning(g_hInst, 5000)) {
-        pipe_ = zg::ipc::connectPipe(pipeName, 3000);
+      if (zg::ipc::ensureServerRunning(g_hInst, 1500)) {
+        pipe_ = zg::ipc::connectPipe(pipeName, 500);
       }
     } else {
       // AppContainer processes (e.g. Microsoft Edge) must never invoke CreateProcessW
@@ -103,7 +103,8 @@ bool IpcClient::ensureConnected() {
     return false;
   }
   lastAppContainerFailMs_ = 0;
-  if (!sendHello()) {
+  lastPrewarmFailMs_ = 0;
+  if (!sendHello(zg::ipc::kDefaultClientIoTimeoutMs)) {
     disconnect();
     return false;
   }
@@ -149,10 +150,15 @@ bool IpcClient::prewarmOnActivate() {
   }
   disconnect();
 
+  const ULONGLONG now = GetTickCount64();
+  if (lastPrewarmFailMs_ != 0 && (now - lastPrewarmFailMs_) < 2000u) {
+    return false;
+  }
+
   const std::wstring pipeName = zg::ipc::buildPipeName();
   pipe_ = zg::ipc::connectPipe(pipeName, 0);
   if (pipe_ == INVALID_HANDLE_VALUE && GetLastError() == ERROR_PIPE_BUSY) {
-    pipe_ = zg::ipc::connectPipe(pipeName, 20);
+    pipe_ = zg::ipc::connectPipe(pipeName, 10);
   }
   if (pipe_ == INVALID_HANDLE_VALUE) {
     if (!isAppContainer_) {
@@ -160,13 +166,16 @@ bool IpcClient::prewarmOnActivate() {
       // the user moving from Win+Space to their first keystroke (0ms UI stall).
       (void)zg::ipc::launchServerAsync(g_hInst);
     }
+    lastPrewarmFailMs_ = GetTickCount64();
     return false;
   }
   lastAppContainerFailMs_ = 0;
-  if (!sendHello()) {
+  if (!sendHello(zg::ipc::kLifecycleClientIoTimeoutMs)) {
     disconnect();
+    lastPrewarmFailMs_ = GetTickCount64();
     return false;
   }
+  lastPrewarmFailMs_ = 0;
   return true;
 }
 
@@ -192,9 +201,11 @@ bool IpcClient::sendFocus(bool focused, const zg::ipc::WireRect& caret, bool cli
   zg::ipc::MsgHeader outHdr{};
   const auto frame = zg::ipc::encodeFrame(
       zg::ipc::OP_FOCUS, zg::ipc::kFlagNone, sessionId_, zg::ipc::encodeFocusRequest(req));
-  if (!zg::ipc::transactFrame(pipe_, frame, outBody, outHdr) ||
+  if (!zg::ipc::transactFrame(pipe_, frame, outBody, outHdr,
+                              zg::ipc::kLifecycleClientIoTimeoutMs) ||
       (outHdr.flags & zg::ipc::kFlagError) != 0 || outHdr.op != zg::ipc::OP_FOCUS) {
     disconnect();
+    lastPrewarmFailMs_ = GetTickCount64();
     return false;
   }
   const uint8_t* payload = nullptr;
@@ -212,7 +223,12 @@ bool IpcClient::sendReset(std::string* outCommitOrClear) {
   }
   std::vector<uint8_t> outBody;
   zg::ipc::MsgHeader outHdr{};
-  if (!transactWithReconnect(zg::ipc::OP_RESET, {}, outBody, outHdr)) {
+  const auto frame =
+      zg::ipc::encodeFrame(zg::ipc::OP_RESET, zg::ipc::kFlagNone, sessionId_, {});
+  if (!zg::ipc::transactFrame(pipe_, frame, outBody, outHdr,
+                              zg::ipc::kLifecycleClientIoTimeoutMs) ||
+      (outHdr.flags & zg::ipc::kFlagError) != 0 || outHdr.op != zg::ipc::OP_RESET) {
+    disconnect();
     return false;
   }
   const uint8_t* payload = nullptr;
@@ -239,20 +255,34 @@ void IpcClient::sendEndSession() {
       zg::ipc::encodeFrame(zg::ipc::OP_END_SESSION, zg::ipc::kFlagNone, sessionId_, {});
   std::vector<uint8_t> outBody;
   zg::ipc::MsgHeader outHdr{};
-  (void)zg::ipc::transactFrame(pipe_, frame, outBody, outHdr);
+  (void)zg::ipc::transactFrame(pipe_, frame, outBody, outHdr, 150u);
   disconnect();
 }
 
 bool IpcClient::sendToggleOption(const std::string& optionName, bool value,
-                                 zg::ipc::ToggleOptionResponse& out) {
+                                 zg::ipc::ToggleOptionResponse& out, bool allowReconnect) {
   zg::ipc::ToggleOptionRequest req;
   req.optionName = optionName;
   req.value = value ? 1 : 0;
+  const auto encoded = zg::ipc::encodeToggleOptionRequest(req);
   std::vector<uint8_t> outBody;
   zg::ipc::MsgHeader outHdr{};
-  if (!transactWithReconnect(zg::ipc::OP_TOGGLE_OPTION,
-                             zg::ipc::encodeToggleOptionRequest(req), outBody, outHdr)) {
-    return false;
+  if (allowReconnect) {
+    if (!transactWithReconnect(zg::ipc::OP_TOGGLE_OPTION, encoded, outBody, outHdr)) {
+      return false;
+    }
+  } else {
+    if (!isConnected()) {
+      return false;
+    }
+    const auto frame =
+        zg::ipc::encodeFrame(zg::ipc::OP_TOGGLE_OPTION, zg::ipc::kFlagNone, sessionId_, encoded);
+    if (!zg::ipc::transactFrame(pipe_, frame, outBody, outHdr,
+                                zg::ipc::kLifecycleClientIoTimeoutMs) ||
+        (outHdr.flags & zg::ipc::kFlagError) != 0 || outHdr.op != zg::ipc::OP_TOGGLE_OPTION) {
+      disconnect();
+      return false;
+    }
   }
   const uint8_t* payload = nullptr;
   size_t payloadLen = 0;
@@ -268,7 +298,13 @@ bool IpcClient::pollPendingCommit(zg::ipc::PollPendingCommitResponse& out) {
   }
   std::vector<uint8_t> outBody;
   zg::ipc::MsgHeader outHdr{};
-  if (!transactWithReconnect(zg::ipc::OP_POLL_PENDING_COMMIT, {}, outBody, outHdr)) {
+  const auto frame = zg::ipc::encodeFrame(
+      zg::ipc::OP_POLL_PENDING_COMMIT, zg::ipc::kFlagNone, sessionId_, {});
+  if (!zg::ipc::transactFrame(pipe_, frame, outBody, outHdr,
+                              zg::ipc::kLifecycleClientIoTimeoutMs) ||
+      (outHdr.flags & zg::ipc::kFlagError) != 0 ||
+      outHdr.op != zg::ipc::OP_POLL_PENDING_COMMIT) {
+    disconnect();
     return false;
   }
   const uint8_t* payload = nullptr;
@@ -290,7 +326,8 @@ bool IpcClient::getPopupFrame(uint64_t lastRevision, zg::ipc::PopupFrameResponse
   const auto frame = zg::ipc::encodeFrame(
       zg::ipc::OP_GET_POPUP_FRAME, zg::ipc::kFlagNone, sessionId_,
       zg::ipc::encodeGetPopupFrameRequest(req));
-  if (!zg::ipc::transactFrame(pipe_, frame, outBody, outHdr) ||
+  if (!zg::ipc::transactFrame(pipe_, frame, outBody, outHdr,
+                              zg::ipc::kLifecycleClientIoTimeoutMs) ||
       (outHdr.flags & zg::ipc::kFlagError) != 0 || outHdr.op != zg::ipc::OP_GET_POPUP_FRAME) {
     return false;
   }
@@ -312,7 +349,8 @@ bool IpcClient::sendPopupMouse(const zg::ipc::PopupMouseRequest& req,
   const auto frame = zg::ipc::encodeFrame(
       zg::ipc::OP_POPUP_MOUSE, zg::ipc::kFlagNone, sessionId_,
       zg::ipc::encodePopupMouseRequest(req));
-  if (!zg::ipc::transactFrame(pipe_, frame, outBody, outHdr) ||
+  if (!zg::ipc::transactFrame(pipe_, frame, outBody, outHdr,
+                              zg::ipc::kLifecycleClientIoTimeoutMs) ||
       (outHdr.flags & zg::ipc::kFlagError) != 0 || outHdr.op != zg::ipc::OP_POPUP_MOUSE) {
     return false;
   }
