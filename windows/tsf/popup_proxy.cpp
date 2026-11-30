@@ -47,7 +47,7 @@ CreateWindowInBandFn resolveCreateWindowInBand() {
   return fn;
 }
 
-bool needsTopmostRaise(HWND hwnd) {
+bool needsTopmostRaise(HWND hwnd, DWORD selfBand) {
   if (hwnd == nullptr) {
     return false;
   }
@@ -56,9 +56,13 @@ bool needsTopmostRaise(HWND hwnd) {
   }
   for (HWND prev = GetWindow(hwnd, GW_HWNDPREV); prev != nullptr;
        prev = GetWindow(prev, GW_HWNDPREV)) {
-    if (IsWindowVisible(prev)) {
-      return true;
+    if (!IsWindowVisible(prev)) {
+      continue;
     }
+    if (selfBand > 0u && queryWindowBand(prev) > selfBand) {
+      continue;
+    }
+    return true;
   }
   return false;
 }
@@ -328,7 +332,7 @@ bool PopupProxyWindow::present(HWND ownerHwnd,
       SetWindowPos(hwnd_, HWND_TOPMOST, 0, 0, 0, 0,
                    SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
       visible_ = true;
-    } else if (needsTopmostRaise(hwnd_)) {
+    } else if (needsTopmostRaise(hwnd_, actualBand_)) {
       SetWindowPos(hwnd_, HWND_TOPMOST, 0, 0, 0, 0,
                    SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER);
     }
@@ -370,7 +374,7 @@ bool PopupProxyWindow::present(HWND ownerHwnd,
     SetWindowPos(hwnd_, HWND_TOPMOST, 0, 0, 0, 0,
                  SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
     visible_ = true;
-  } else if (needsTopmostRaise(hwnd_)) {
+  } else if (needsTopmostRaise(hwnd_, actualBand_)) {
     SetWindowPos(hwnd_, HWND_TOPMOST, 0, 0, 0, 0,
                  SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOOWNERZORDER);
   }

@@ -19,10 +19,13 @@
 #include <wincodec.h>
 #include <wrl/client.h>
 
+#include <condition_variable>
 #include <cstdint>
 #include <functional>
+#include <mutex>
 #include <optional>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -140,6 +143,10 @@ class D2dStatusBarWindow final {
   bool shouldBeVisible() const;
   HMONITOR resolveTargetMonitor() const;
   bool detectFullscreenOnTargetMonitor() const;
+  void startFsProbeThread();
+  void stopFsProbeThread();
+  void requestAsyncFullscreenProbe();
+  void applyFullscreenProbeResult(bool isFullscreen, uint32_t seq);
   void ensureForegroundHook();
   void removeForegroundHook();
   bool ensureWindow();
@@ -177,6 +184,15 @@ class D2dStatusBarWindow final {
   bool hasPos_ = false;
   HWINEVENTHOOK fgHook_ = nullptr;
   std::function<bool(HMONITOR)> fullscreenDetectorOverride_;
+  std::mutex fsProbeMutex_;
+  std::condition_variable fsProbeCv_;
+  std::thread fsProbeThread_;
+  bool fsProbeStopping_ = false;
+  bool fsProbePending_ = false;
+  HMONITOR fsProbeTargetMon_ = nullptr;
+  HWND fsProbeNotifyHwnd_ = nullptr;
+  uint32_t fsProbeSeq_ = 0;
+  uint32_t fsAppliedSeq_ = 0;
   POINT dragStartScreen_{};
   POINT dragStartWin_{};
   int winX_ = SkinConfig::kStatusBarPosAuto;

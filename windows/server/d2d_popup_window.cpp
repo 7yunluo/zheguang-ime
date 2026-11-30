@@ -23,6 +23,23 @@ constexpr size_t kMaxIdleDibBytes = 1024u * 1024u;  // Trim >1 MiB DIBs when pop
 constexpr int kMaxTileDraws = 64;
 constexpr size_t kMaxExternalFramePixelBytes = ipc::kMaxFrameBytes - 128u;
 
+using GetWindowBandFn = BOOL(WINAPI*)(HWND, DWORD*);
+
+DWORD queryPopupWindowBand(HWND hwnd) {
+  static GetWindowBandFn fn = []() -> GetWindowBandFn {
+    HMODULE u32 = GetModuleHandleW(L"user32.dll");
+    return u32 ? reinterpret_cast<GetWindowBandFn>(GetProcAddress(u32, "GetWindowBand")) : nullptr;
+  }();
+  if (!fn || hwnd == nullptr) {
+    return 1u;
+  }
+  DWORD band = 1u;
+  if (!fn(hwnd, &band) || band == 0u) {
+    return 1u;
+  }
+  return band;
+}
+
 bool needsTopmostRaise(HWND hwnd) {
   if (hwnd == nullptr) {
     return false;
@@ -30,11 +47,18 @@ bool needsTopmostRaise(HWND hwnd) {
   if ((GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0) {
     return true;
   }
+  const DWORD selfBand = queryPopupWindowBand(hwnd);
   for (HWND prev = GetWindow(hwnd, GW_HWNDPREV); prev != nullptr;
        prev = GetWindow(prev, GW_HWNDPREV)) {
-    if (IsWindowVisible(prev)) {
-      return true;
+    if (!IsWindowVisible(prev)) {
+      continue;
     }
+    // Windows in higher ZBID bands (e.g. Shell_TrayWnd / Start / system overlays) always
+    // sit above desktop topmost windows; never spam SetWindowPos(HWND_TOPMOST) for them.
+    if (queryPopupWindowBand(prev) > selfBand) {
+      continue;
+    }
+    return true;
   }
   return false;
 }

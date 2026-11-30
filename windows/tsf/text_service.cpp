@@ -75,12 +75,35 @@ std::wstring findSettingsExe() {
   return {};
 }
 
+bool isNonEditableShellWindow(HWND hwnd) {
+  if (hwnd == nullptr) return false;
+  wchar_t cls[64]{};
+  if (GetClassNameW(hwnd, cls, static_cast<int>(std::size(cls))) <= 0) {
+    return false;
+  }
+  static constexpr const wchar_t* kNonEditableShellClasses[] = {
+      L"Shell_TrayWnd",
+      L"Shell_SecondaryTrayWnd",
+      L"MSTaskListWClass",
+      L"MSTaskSwWClass",
+      L"TrayNotifyWnd",
+      L"NotifyIconOverflowWindow",
+      L"TaskListThumbnailWnd",
+  };
+  for (const wchar_t* name : kNonEditableShellClasses) {
+    if (_wcsicmp(cls, name) == 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
 bool adviseCompartment(ITfThreadMgr* tm, ITfCompartmentEventSink* sink, REFGUID guid,
                        DWORD& outCookie) {
   outCookie = TF_INVALID_COOKIE;
   if (!tm || !sink) return false;
   ITfCompartmentMgr* compMgr = nullptr;
-  if (FAILED(tm->GetGlobalCompartment(&compMgr)) || !compMgr) return false;
+  if (FAILED(tm->QueryInterface(IID_PPV_ARGS(&compMgr))) || !compMgr) return false;
   ITfCompartment* comp = nullptr;
   bool ok = false;
   if (SUCCEEDED(compMgr->GetCompartment(guid, &comp)) && comp) {
@@ -98,7 +121,7 @@ bool adviseCompartment(ITfThreadMgr* tm, ITfCompartmentEventSink* sink, REFGUID 
 void unadviseCompartment(ITfThreadMgr* tm, REFGUID guid, DWORD& cookie) {
   if (!tm || cookie == TF_INVALID_COOKIE) return;
   ITfCompartmentMgr* compMgr = nullptr;
-  if (SUCCEEDED(tm->GetGlobalCompartment(&compMgr)) && compMgr) {
+  if (SUCCEEDED(tm->QueryInterface(IID_PPV_ARGS(&compMgr))) && compMgr) {
     ITfCompartment* comp = nullptr;
     if (SUCCEEDED(compMgr->GetCompartment(guid, &comp)) && comp) {
       ITfSource* src = nullptr;
@@ -381,6 +404,9 @@ IFACEMETHODIMP TextService::ActivateEx(ITfThreadMgr* ptim, TfClientId tid,
   uiLess_ = ((dwFlags | activeFlags) & TF_TMF_UIELEMENTENABLEDONLY) != 0;
   asciiMode_ = false;
   contextDisabled_ = false;
+  lastFocusedDim_ = nullptr;
+  focusSentActive_ = false;
+  hasKeyActivitySinceReset_ = false;
   cachedKey_ = {};
 
   createNotifyWindow();
@@ -391,21 +417,22 @@ IFACEMETHODIMP TextService::ActivateEx(ITfThreadMgr* ptim, TfClientId tid,
   initLangBar();
   syncAsciiState(false, /*updateCompartments=*/true);
 
-  // Prewarm immediately upon switching to ZheGuang IME (even before any edit box is focused):
-  // connects right away if ZheGuangServer.exe is already running, or spawns it asynchronously.
-  ipc_.prewarmOnActivate();
-
+  // Only prewarm / connect when this thread already owns an editable focused document;
+  // non-editable shell threads (e.g. explorer.exe taskbar) stay zero-IPC until real input.
   ITfDocumentMgr* focusDim = nullptr;
   if (SUCCEEDED(threadMgr_->GetFocus(&focusDim)) && focusDim) {
     handleFocusDocument(focusDim);
     focusDim->Release();
+  } else {
+    contextDisabled_ = true;
   }
   return S_OK;
 }
 
 IFACEMETHODIMP TextService::Deactivate() {
   cachedKey_ = {};
-  if (ipc_.isConnected() && threadMgr_) {
+  if (ipc_.isConnected() && threadMgr_ &&
+      (composition_ != nullptr || hasKeyActivitySinceReset_)) {
     std::string commitOnSwitch;
     if (ipc_.sendReset(&commitOnSwitch) && !commitOnSwitch.empty()) {
       ITfDocumentMgr* focusDim = nullptr;
@@ -421,6 +448,9 @@ IFACEMETHODIMP TextService::Deactivate() {
       }
     }
   }
+  lastFocusedDim_ = nullptr;
+  focusSentActive_ = false;
+  hasKeyActivitySinceReset_ = false;
   popupProxy_.destroy();
   hostHwnd_ = nullptr;
   hostBand_ = kZbidDesktop;
@@ -457,10 +487,10 @@ bool TextService::queryCompartmentInt(ITfCompartmentMgr* mgr, REFGUID guid,
   return false;
 }
 
-void TextService::setGlobalCompartmentInt(REFGUID guid, LONG val) {
+void TextService::setThreadCompartmentInt(REFGUID guid, LONG val) {
   if (!threadMgr_) return;
   ITfCompartmentMgr* compMgr = nullptr;
-  if (FAILED(threadMgr_->GetGlobalCompartment(&compMgr)) || !compMgr) return;
+  if (FAILED(threadMgr_->QueryInterface(IID_PPV_ARGS(&compMgr))) || !compMgr) return;
   LONG currentVal = 0;
   if (!queryCompartmentInt(compMgr, guid, currentVal) || currentVal != val) {
     ITfCompartment* comp = nullptr;
@@ -490,10 +520,12 @@ bool TextService::isContextDisabled(ITfContext* context) const {
   };
 
   if (threadMgr_) {
-    ITfCompartmentMgr* globalMgr = nullptr;
-    if (SUCCEEDED(threadMgr_->GetGlobalCompartment(&globalMgr)) && globalMgr) {
-      const bool dis = checkMgr(globalMgr);
-      globalMgr->Release();
+    // Check thread-level compartment manager (where msctf sets EMPTYCONTEXT / KEYBOARD_DISABLED
+    // for non-editable shell windows such as the Windows taskbar and desktop).
+    ITfCompartmentMgr* threadCompMgr = nullptr;
+    if (SUCCEEDED(threadMgr_->QueryInterface(IID_PPV_ARGS(&threadCompMgr))) && threadCompMgr) {
+      const bool dis = checkMgr(threadCompMgr);
+      threadCompMgr->Release();
       if (dis) return true;
     }
     ITfDocumentMgr* focusDim = nullptr;
@@ -522,6 +554,10 @@ bool TextService::isContextDisabled(ITfContext* context) const {
     if (SUCCEEDED(context->GetActiveView(&view)) && view) {
       HWND hwnd = nullptr;
       if (SUCCEEDED(view->GetWnd(&hwnd)) && hwnd) {
+        if (isNonEditableShellWindow(hwnd)) {
+          view->Release();
+          return true;
+        }
         const LONG style = GetWindowLongW(hwnd, GWL_STYLE);
         if ((style & ES_PASSWORD) != 0) {
           view->Release();
@@ -542,8 +578,8 @@ void TextService::syncAsciiState(bool asciiMode, bool updateCompartments) {
   }
   if (updateCompartments && !updatingCompartments_) {
     updatingCompartments_ = true;
-    setGlobalCompartmentInt(GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, 1);
-    setGlobalCompartmentInt(
+    setThreadCompartmentInt(GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, 1);
+    setThreadCompartmentInt(
         GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION,
         asciiMode ? TF_CONVERSIONMODE_ALPHANUMERIC : TF_CONVERSIONMODE_NATIVE);
     updatingCompartments_ = false;
@@ -585,28 +621,44 @@ void TextService::handleFocusDocument(ITfDocumentMgr* pdim) {
   }
   if (!pdim) {
     contextDisabled_ = true;
+    lastFocusedDim_ = nullptr;
+    hasKeyActivitySinceReset_ = false;
     popupProxy_.hide();
-    if (ipc_.isConnected()) {
-      ipc_.sendFocus(false, {}, false);
+    if (focusSentActive_) {
+      focusSentActive_ = false;
+      if (ipc_.isConnected()) {
+        ipc_.sendFocus(false, {}, false);
+      }
     }
     return;
   }
   ITfContext* topCtx = nullptr;
   if (FAILED(pdim->GetTop(&topCtx)) || !topCtx) {
     contextDisabled_ = true;
+    lastFocusedDim_ = nullptr;
+    hasKeyActivitySinceReset_ = false;
     popupProxy_.hide();
-    if (ipc_.isConnected()) {
-      ipc_.sendFocus(false, {}, false);
+    if (focusSentActive_) {
+      focusSentActive_ = false;
+      if (ipc_.isConnected()) {
+        ipc_.sendFocus(false, {}, false);
+      }
     }
     return;
   }
   contextDisabled_ = isContextDisabled(topCtx);
   if (contextDisabled_) {
+    lastFocusedDim_ = nullptr;
+    hasKeyActivitySinceReset_ = false;
     popupProxy_.hide();
-    if (ipc_.isConnected()) {
-      ipc_.sendFocus(false, {}, false);
+    if (focusSentActive_) {
+      focusSentActive_ = false;
+      if (ipc_.isConnected()) {
+        ipc_.sendFocus(false, {}, false);
+      }
     }
   } else {
+    lastFocusedDim_ = pdim;
     updateHostBand(topCtx);
     ReadContextSession::Result ctxInfo;
     auto* readSession =
@@ -617,8 +669,8 @@ void TextService::handleFocusDocument(ITfDocumentMgr* pdim) {
                                  &hrSession);
       readSession->Release();
     }
-    ipc_.sendFocus(true, ctxInfo.caret, clientPopup_);
-    if (clientPopup_) {
+    focusSentActive_ = ipc_.sendFocus(true, ctxInfo.caret, clientPopup_);
+    if (clientPopup_ && (composition_ != nullptr || popupProxy_.isVisible())) {
       syncClientPopup();
     }
   }
@@ -756,22 +808,31 @@ void TextService::handlePendingCommitNotification() {
 
 IFACEMETHODIMP TextService::OnInitDocumentMgr(ITfDocumentMgr* /*pdim*/) { return S_OK; }
 
-IFACEMETHODIMP TextService::OnUninitDocumentMgr(ITfDocumentMgr* /*pdim*/) {
+IFACEMETHODIMP TextService::OnUninitDocumentMgr(ITfDocumentMgr* pdim) {
+  if (pdim != nullptr && pdim == lastFocusedDim_) {
+    lastFocusedDim_ = nullptr;
+    focusSentActive_ = false;
+    hasKeyActivitySinceReset_ = false;
+  }
   return S_OK;
 }
 
 IFACEMETHODIMP TextService::OnSetFocus(ITfDocumentMgr* pdimFocus,
                                        ITfDocumentMgr* pdimPrevFocus) {
-  if (pdimPrevFocus != nullptr && pdimPrevFocus != pdimFocus && ipc_.isConnected()) {
+  if (pdimPrevFocus != nullptr && pdimPrevFocus != pdimFocus) {
     popupProxy_.hide();
-    std::string commitOnSwitch;
-    if (ipc_.sendReset(&commitOnSwitch) && !commitOnSwitch.empty()) {
-      ITfContext* prevCtx = nullptr;
-      if (SUCCEEDED(pdimPrevFocus->GetTop(&prevCtx)) && prevCtx) {
-        zg::ipc::KeyEventResponse synthetic{};
-        synthetic.commitTextUTF8 = std::move(commitOnSwitch);
-        applyResponse(prevCtx, synthetic, /*asyncFallback=*/true);
-        prevCtx->Release();
+    const bool needReset = (composition_ != nullptr || hasKeyActivitySinceReset_);
+    hasKeyActivitySinceReset_ = false;
+    if (needReset && ipc_.isConnected()) {
+      std::string commitOnSwitch;
+      if (ipc_.sendReset(&commitOnSwitch) && !commitOnSwitch.empty()) {
+        ITfContext* prevCtx = nullptr;
+        if (SUCCEEDED(pdimPrevFocus->GetTop(&prevCtx)) && prevCtx) {
+          zg::ipc::KeyEventResponse synthetic{};
+          synthetic.commitTextUTF8 = std::move(commitOnSwitch);
+          applyResponse(prevCtx, synthetic, /*asyncFallback=*/true);
+          prevCtx->Release();
+        }
       }
     }
   }
@@ -787,6 +848,7 @@ IFACEMETHODIMP TextService::OnCompositionTerminated(TfEditCookie /*ecWrite*/,
                                                     ITfComposition* pComposition) {
   if (pComposition && pComposition == composition_) {
     clearCompositionPtr();
+    hasKeyActivitySinceReset_ = false;
     popupProxy_.hide();
     if (ipc_.isConnected()) {
       ipc_.sendReset();
@@ -812,7 +874,7 @@ IFACEMETHODIMP TextService::OnChange(REFGUID rguid) {
 
   if (IsEqualGUID(rguid, GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION)) {
     ITfCompartmentMgr* compMgr = nullptr;
-    if (SUCCEEDED(threadMgr_->GetGlobalCompartment(&compMgr)) && compMgr) {
+    if (SUCCEEDED(threadMgr_->QueryInterface(IID_PPV_ARGS(&compMgr))) && compMgr) {
       LONG mode = TF_CONVERSIONMODE_NATIVE;
       if (queryCompartmentInt(compMgr, GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION,
                               mode)) {
@@ -820,7 +882,7 @@ IFACEMETHODIMP TextService::OnChange(REFGUID rguid) {
         if (nextAscii != asciiMode_) {
           zg::ipc::ToggleOptionResponse resp{};
           if (ipc_.isConnected() &&
-              ipc_.sendToggleOption("ascii_mode", nextAscii, resp)) {
+              ipc_.sendToggleOption("ascii_mode", nextAscii, resp, /*allowReconnect=*/false)) {
             syncAsciiState(resp.asciiMode != 0, /*updateCompartments=*/false);
           } else {
             syncAsciiState(nextAscii, /*updateCompartments=*/false);

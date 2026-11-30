@@ -45,11 +45,19 @@ class LangBarButton final : public ITfLangBarItemButton, public ITfSource {
   IFACEMETHODIMP UnadviseSink(DWORD dwCookie) override;
 
  private:
+  void clearIconCache();
+
   std::atomic<long> refCount_{1};
   TextService* owner_ = nullptr;
   ITfLangBarItemSink* sink_ = nullptr;
   bool asciiMode_ = false;
   DWORD status_ = 0;
+
+  HICON cachedCnIcon_ = nullptr;
+  HICON cachedEnIcon_ = nullptr;
+  int cachedIconSize_ = 0;
+  bool cachedLightTaskbar_ = false;
+  ULONGLONG lastThemeCheckMs_ = 0;
 };
 
 }  // namespace zg::tsf

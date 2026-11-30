@@ -195,11 +195,11 @@ std::string homeDir() {
   if (!explicitHome.empty()) {
     return explicitHome;
   }
-  const std::string roaming = knownFolder(FOLDERID_RoamingAppData);
-  if (!roaming.empty()) {
-    return roaming + "\\ZheGuang";
-  }
-  return "ZheGuang";
+  static const std::string kDefaultHome = []() {
+    const std::string roaming = knownFolder(FOLDERID_RoamingAppData);
+    return roaming.empty() ? std::string("ZheGuang") : (roaming + "\\ZheGuang");
+  }();
+  return kDefaultHome;
 #elif defined(__APPLE__)
   const char *explicitHome = std::getenv("ZHEGUANG_HOME");
   if (explicitHome != nullptr && *explicitHome != '\0') {
