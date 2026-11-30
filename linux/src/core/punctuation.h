@@ -1,0 +1,83 @@
+// SPDX-FileCopyrightText: 2026 7yunluo
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// 标点转换与成对标点补全：中英文标点对照与左右半边配对。
+#ifndef ZG_CORE_PUNCTUATION_H_
+#define ZG_CORE_PUNCTUATION_H_
+
+#include <cstddef>
+#include <cstdint>
+#include <string>
+
+namespace zg {
+
+/** 按输入语言转换标点：中文模式下把半角标点换成中文标点，英文模式原样返回。 */
+std::string convertPunctuation(const std::string &text, bool chineseMode);
+/** 这段文字整个是一个左标点时，返回该补的右标点（UTF-8 串）；否则返回空串。 */
+std::string closingPunctOf(const std::string &text);
+/** 这段文字整个是一个右半边标点。 */
+bool isClosingPunct(const std::string &text);
+
+/** 这颗标点键在英文或数字后是否应自动保持英文/半角（不含括号/双引号等配对符）。 */
+bool isContextAsciiPunct(uint32_t sym);
+/** UTF-8 文本最后一个字符是否为 ASCII 英文字母或数字（A-Z / a-z / 0-9）。 */
+bool endsWithAsciiAlphaNum(const std::string &utf8);
+
+/**
+ * 标点前文英数检测与退格恢复跟踪器（Linux fcitx5 与 Windows TSF 共用）。
+ * - 前方是英文或数字时，`.` `,` `:` `;` `\` `|` `~` `?` `!` `'` 自动保持英文半角
+ *   （如 `www.baidu.com`、`11.23`、`1,000`、`12:30`、`http://`、`don't`）。
+ * - 非组字状态下按下退格（删除了自动半角标点等）后，下一次标点自动恢复正常中文标点；
+ *   继续输入字符、提交文字或重置会话后恢复智能检测。
+ * - 同时记住最近一次提交/直通的 ASCII 字符，在不支持 surroundingText 的宿主中兜底。
+ */
+class SmartPunctTracker {
+ public:
+  /** 判定本次标点是否应保持英文半角（并消费退格抑制标记）。 */
+  bool shouldKeepHalf(uint32_t sym, const std::string &justCommittedUTF8,
+                      bool surroundingValid,
+                      const std::string &surroundingBeforeUTF8);
+
+  /** 标点上屏或跳过右括号后更新状态。 */
+  void onPunctuationCommitted(const std::string &committedUTF8);
+
+  /** 非标点文字落屏（选词、提交原文、全角字符等）后更新状态。 */
+  void onTextCommitted(const std::string &committedUTF8);
+
+  /** 组字期间输入新编码或大写原文：解除退格抑制。 */
+  void onComposingInput();
+
+  /** 非组字状态下直通给应用的按键（数字、英文模式字符、空格、导航键等）。 */
+  void onPassThroughKey(uint32_t sym);
+
+  /** 非组字状态下按下 Backspace / Ctrl+Backspace：抑制下一次自动英文标点。 */
+  void onBackspace();
+
+  /** 模式切换等仅解除退格抑制、保留前文兜底字符。 */
+  void clearSuppression() { suppressedAfterBackspace_ = false; }
+
+  /** 焦点切换、会话重置或修饰快捷键后清空全部状态。 */
+  void reset();
+
+  bool isSuppressed() const { return suppressedAfterBackspace_; }
+  char lastFallbackChar() const { return lastAsciiChar_; }
+
+ private:
+  bool suppressedAfterBackspace_ = false;
+  char lastAsciiChar_ = '\0';
+};
+
+/** 按一次标点键最终要上屏什么。 */
+struct PunctuationResult {
+  std::string text;           // 要上屏的文字（可能已成对补全）
+  bool cursorInside = false;  // 成对补全时光标要落在两半之间
+  size_t cursor = 0;          // cursorInside 为真时光标位置（字符数，与 fcitx 的 API 一致）
+};
+
+/** 标点键的最终输出：英文模式原样上屏、不补全；中文模式按开关转换与补全。 */
+PunctuationResult punctuationOutput(const std::string &symbol, bool asciiMode,
+                                    bool chinesePunct, bool autoPair);
+
+}  // namespace zg
+
+#endif  // ZG_CORE_PUNCTUATION_H_

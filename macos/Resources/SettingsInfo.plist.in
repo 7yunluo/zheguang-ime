@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key>
+  <string>zh-Hans</string>
+  <key>CFBundleDisplayName</key>
+  <string>ZheGuangSettings</string>
+  <key>LSHasLocalizedDisplayName</key>
+  <true/>
+  <key>CFBundleLocalizations</key>
+  <array>
+    <string>zh-Hans</string>
+    <string>zh-Hant</string>
+    <string>en</string>
+  </array>
+  <key>CFBundleExecutable</key>
+  <string>zheguang-settings</string>
+  <key>CFBundleIconFile</key>
+  <string>ZheGuang.icns</string>
+  <key>CFBundleIdentifier</key>
+  <string>dev.yunluo.zheguang.settings</string>
+  <key>CFBundleInfoDictionaryVersion</key>
+  <string>6.0</string>
+  <key>CFBundleName</key>
+  <string>ZheGuangSettings</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleShortVersionString</key>
+  <string>@ZG_VERSION_NAME@</string>
+  <key>CFBundleVersion</key>
+  <string>@ZG_VERSION_CODE@</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>13.0</string>
+  <key>NSHighResolutionCapable</key>
+  <true/>
+</dict>
+</plist>

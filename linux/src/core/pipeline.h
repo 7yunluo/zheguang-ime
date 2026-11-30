@@ -1,0 +1,54 @@
+// SPDX-FileCopyrightText: 2026 7yunluo
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// 候选装配的对外入口：把引擎原始候选拼成用户看到的那一列。
+#ifndef ZG_CORE_PIPELINE_H_
+#define ZG_CORE_PIPELINE_H_
+
+#include <functional>
+#include <set>
+#include <string>
+#include <vector>
+
+#include "core/types.h"
+
+namespace zg {
+
+struct AssembleOptions {
+  bool doublePinyin = false;  // 当前方案是双拼
+  std::string schema = "zheguang_pinyin";  // 当前方案 id
+  std::string uncommittedInput;  // 尚未选字的那段编码（空串表示整串 input）
+  std::set<std::string> fuzzyRules;  // 当前生效的模糊音规则
+  bool correction = true;     // 开智能纠错
+  bool rareChars = false;     // 生僻字候选
+  bool mixed = false;         // 中英混输：拉丁候选摆回中文候选里
+  bool mixedPinyinValid = true;  // 整串输入读得成合法拼音
+  std::vector<std::string> learnedEnglish;  // 当前编码命中的自学习英文词（保留大小写）
+  std::set<std::string> blocked;  // 屏蔽掉的词，装配后过滤
+  std::vector<std::string> priorityWords;  // 当前编码命中的用户词，按优先级排好，提到最前
+  std::vector<std::string> demoted;  // 退格后临时往后挪 1 位的首位候选
+  bool *demotedApplied = nullptr;  // 可选输出：本轮装配是否真的把首位候选往后挪了
+  bool neighbor = true;       // 纠错：邻键
+  bool transposition = true;  // 纠错：顺序
+  bool extra = true;          // 纠错：多键
+  bool omission = true;       // 纠错：漏键
+  std::string correctionStrength = "careful";  // 纠错强度：never / careful / standard / eager
+  bool hasNativeCorrection = false;  // librime 内核本轮已带 \x02 纠错结果
+};
+
+/** 纠错时用来向引擎要某个编码的候选（返回空表示这编码没有词）。 */
+using ProbeFn = std::function<Candidates(const std::string &code)>;
+
+/** 载入运行时数据表（繁简、生僻字、常用字），重复调用只生效一次。 */
+void preparePipeline(const std::string &dataDir,
+                     const std::string &sharedDir);
+
+/** 输入音节数与输入串算出来的预期字数。 */
+int expectedSyllables(const std::string &input, bool doublePinyin);
+
+/** 拼装候选：长度裁剪 → 中英混输摆放 → 生僻字后置 → 纠错追加 → 用户词置顶 → 表情挂回。 */
+Candidates assemble(const Candidates &raw, const std::string &input,
+                    const AssembleOptions &options, const ProbeFn &probe);
+}  // namespace zg
+
+#endif  // ZG_CORE_PIPELINE_H_

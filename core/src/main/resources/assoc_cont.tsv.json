@@ -1,0 +1,14 @@
+{
+  "contexts": 249987,
+  "contexts_dropped_rare": 13,
+  "entries": 1254607,
+  "words": 34245,
+  "bytes": 8962339,
+  "max_context": 4,
+  "top_per_context": 6,
+  "corpus_limit": 6000000,
+  "corpus_utterances": 18432708,
+  "dict_weight": 0.25,
+  "source": "LCCC(MIT) 按原句累积上文 + 词库切分(zheguang_pinyin_26)",
+  "score": "count / 该上下文的总数，即 P(下一个词 | 上文)"
+}

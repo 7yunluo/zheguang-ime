@@ -1,0 +1,7 @@
+rare_chars.tsv.gz 是生僻字读音表，格式为「音节<TAB>汉字…」。
+由 dict/build_rare_chars.py 生成。
+
+读音来源：pinyin-data（https://github.com/mozillazg/pinyin-data），MIT License，
+Copyright (c) 2016 mozillazg。该项目的拼音数据取自 Unihan 数据库
+（UNICODE LICENSE V3）、汉典与 CC-CEDICT。
+笔画数来源：Unihan 数据库 kTotalStrokes（UNICODE LICENSE V3）。

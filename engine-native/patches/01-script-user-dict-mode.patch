@@ -1,0 +1,187 @@
+diff --git a/src/rime/dict/user_dictionary.cc b/src/rime/dict/user_dictionary.cc
+index 2944c2d..001f7b3 100644
+--- a/src/rime/dict/user_dictionary.cc
++++ b/src/rime/dict/user_dictionary.cc
+@@ -456,6 +456,18 @@ bool UserDictionary::UpdateEntry(const DictEntry& entry,
+   return db_->Update(key, v.Pack());
+ }
+ 
++bool UserDictionary::SetEntry(const DictEntry& entry, int commits, double dee) {
++  string code_str(entry.custom_code);
++  if (code_str.empty() && !TranslateCodeToString(entry.code, &code_str))
++    return false;
++  string key(code_str + '\t' + entry.text);
++  UserDbValue v;
++  v.commits = commits < 0 ? -1 : commits;
++  v.dee = commits < 0 ? 0.0 : dee;
++  v.tick = tick_;
++  return db_->Update(key, v.Pack());
++}
++
+ bool UserDictionary::UpdateTickCount(TickCount increment) {
+   tick_ += increment;
+   try {
+diff --git a/src/rime/dict/user_dictionary.h b/src/rime/dict/user_dictionary.h
+index 5ebeac0..93156ad 100644
+--- a/src/rime/dict/user_dictionary.h
++++ b/src/rime/dict/user_dictionary.h
+@@ -70,6 +70,7 @@ class UserDictionary : public Class<UserDictionary, const Ticket&> {
+   bool UpdateEntry(const DictEntry& entry,
+                    int commits,
+                    const string& new_entry_prefix);
++  bool SetEntry(const DictEntry& entry, int commits, double dee);
+   bool UpdateTickCount(TickCount increment);
+ 
+   bool NewTransaction();
+diff --git a/src/rime/gear/memory.cc b/src/rime/gear/memory.cc
+index 9da80fa..0e59755 100644
+--- a/src/rime/gear/memory.cc
++++ b/src/rime/gear/memory.cc
+@@ -82,12 +82,19 @@ Memory::Memory(const Ticket& ticket) {
+                  : nullptr);
+ 
+   Context* ctx = ticket.engine->context();
+-  commit_connection_ =
+-      ctx->commit_notifier().connect([this](Context* ctx) { OnCommit(ctx); });
++  bool memorize = true;
++  if (ticket.schema && ticket.schema->config()) {
++    ticket.schema->config()->GetBool(ticket.name_space + "/memorize_user_dict",
++                                     &memorize);
++  }
++  if (memorize) {
++    commit_connection_ =
++        ctx->commit_notifier().connect([this](Context* ctx) { OnCommit(ctx); });
++    unhandled_key_connection_ = ctx->unhandled_key_notifier().connect(
++        [this](Context* ctx, const KeyEvent& key) { OnUnhandledKey(ctx, key); });
++  }
+   delete_connection_ = ctx->delete_notifier().connect(
+       [this](Context* ctx) { OnDeleteEntry(ctx); });
+-  unhandled_key_connection_ = ctx->unhandled_key_notifier().connect(
+-      [this](Context* ctx, const KeyEvent& key) { OnUnhandledKey(ctx, key); });
+ }
+ 
+ Memory::~Memory() {
+diff --git a/src/rime/gear/script_translator.cc b/src/rime/gear/script_translator.cc
+index aef6217..98db960 100644
+--- a/src/rime/gear/script_translator.cc
++++ b/src/rime/gear/script_translator.cc
+@@ -139,7 +139,8 @@ class ScriptTranslation : public Translation {
+   bool PrepareCandidate();
+   template <class QueryResult>
+   void EnrollEntries(map<int, DictEntryList>& entries_by_end_pos,
+-                     const an<QueryResult>& query_result);
++                     const an<QueryResult>& query_result,
++                     bool separate_budget = false);
+   WordGraph PrepareForMakingSentence(Dictionary* dict,
+                                      UserDictionary* user_dict);
+   an<Sentence> MakeSentence(Dictionary* dict, UserDictionary* user_dict);
+@@ -195,6 +196,10 @@ ScriptTranslator::ScriptTranslator(const Ticket& ticket)
+       enable_word_completion_ = enable_completion_;
+     }
+     config->GetInt(name_space_ + "/max_homophones", &max_homophones_);
++    config->GetBool(name_space_ + "/user_phrase_blocks_sentence",
++                    &user_phrase_blocks_sentence_);
++    config->GetDouble(name_space_ + "/user_dict_sentence_credibility",
++                      &user_dict_sentence_credibility_);
+     poet_.reset(new Poet(language(), config));
+   }
+   if (enable_correction_) {
+@@ -458,7 +463,7 @@ bool ScriptTranslation::Evaluate(Dictionary* dict, UserDictionary* user_dict) {
+ 
+   phrase_ =
+       dict->Lookup(syllable_graph, 0, &translator_->blacklist(), predict_word);
+-  if (user_dict) {
++  if (user_dict && translator_->user_phrase_blocks_sentence()) {
+     const size_t kUnlimitedDepth = 0;
+     const size_t kNumSyllablesToPredictWord = 4;
+     user_phrase_ =
+@@ -494,7 +499,8 @@ bool ScriptTranslation::Evaluate(Dictionary* dict, UserDictionary* user_dict) {
+              << ", has_at_least_two_syllables: " << has_at_least_two_syllables;
+   // make sentences when there is no exact-matching phrase candidate
+   if (has_at_least_two_syllables && !has_reliable_phrase &&
+-      !has_reliable_user_phrase) {
++      (!has_reliable_user_phrase ||
++       !translator_->user_phrase_blocks_sentence())) {
+     if (max_sentences_ > 1)
+       sentences_ = MakeSentences(dict, user_dict);
+     else if (max_sentences_) {
+@@ -681,13 +687,16 @@ bool ScriptTranslation::CheckEmpty() {
+ template <class QueryResult>
+ void ScriptTranslation::EnrollEntries(
+     map<int, DictEntryList>& entries_by_end_pos,
+-    const an<QueryResult>& query_result) {
++    const an<QueryResult>& query_result,
++    bool separate_budget) {
+   if (query_result) {
+     for (auto& y : *query_result) {
+       DictEntryList& homophones = entries_by_end_pos[y.first];
+-      while (homophones.size() < translator_->max_homophones() &&
++      size_t count = separate_budget ? 0 : homophones.size();
++      while (count < translator_->max_homophones() &&
+              !y.second.exhausted()) {
+         homophones.push_back(y.second.Peek());
++        ++count;
+         if (!y.second.Next())
+           break;
+       }
+@@ -703,14 +712,27 @@ WordGraph ScriptTranslation::PrepareForMakingSentence(
+   WordGraph graph;
+   for (const auto& x : syllable_graph.edges) {
+     auto& same_start_pos = graph[x.first];
+-    if (user_dict) {
+-      EnrollEntries(same_start_pos,
+-                    user_dict->Lookup(syllable_graph, x.first,
+-                                      kMaxSyllablesForUserPhraseQuery));
++    if (!translator_->user_phrase_blocks_sentence()) {
++      EnrollEntries(same_start_pos, dict->Lookup(syllable_graph, x.first,
++                                                 &translator_->blacklist()));
++      if (user_dict) {
++        EnrollEntries(same_start_pos,
++                      user_dict->Lookup(
++                          syllable_graph, x.first,
++                          kMaxSyllablesForUserPhraseQuery, 0,
++                          translator_->user_dict_sentence_credibility()),
++                      true);
++      }
++    } else {
++      if (user_dict) {
++        EnrollEntries(same_start_pos,
++                      user_dict->Lookup(syllable_graph, x.first,
++                                        kMaxSyllablesForUserPhraseQuery));
++      }
++      // merge lookup results
++      EnrollEntries(same_start_pos, dict->Lookup(syllable_graph, x.first,
++                                                 &translator_->blacklist()));
+     }
+-    // merge lookup results
+-    EnrollEntries(same_start_pos, dict->Lookup(syllable_graph, x.first,
+-                                               &translator_->blacklist()));
+   }
+   return graph;
+ }
+diff --git a/src/rime/gear/script_translator.h b/src/rime/gear/script_translator.h
+index e5b60a7..4e66ad3 100644
+--- a/src/rime/gear/script_translator.h
++++ b/src/rime/gear/script_translator.h
+@@ -50,6 +50,12 @@ class ScriptTranslator : public Translator,
+   int spelling_hints() const { return spelling_hints_; }
+   bool always_show_comments() const { return always_show_comments_; }
+   bool enable_word_completion() const { return enable_word_completion_; }
++  bool user_phrase_blocks_sentence() const {
++    return user_phrase_blocks_sentence_;
++  }
++  double user_dict_sentence_credibility() const {
++    return user_dict_sentence_credibility_;
++  }
+   int max_word_length() const { return max_word_length_; }
+   int core_word_length() const;
+ 
+@@ -61,6 +67,8 @@ class ScriptTranslator : public Translator,
+   bool always_show_comments_ = false;
+   bool enable_correction_ = false;
+   bool enable_word_completion_ = false;
++  bool user_phrase_blocks_sentence_ = true;
++  double user_dict_sentence_credibility_ = 0.0;
+   the<Corrector> corrector_;
+   the<Poet> poet_;
+   vector<an<Phrase>> queue_;

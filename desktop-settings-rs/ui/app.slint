@@ -1,0 +1,1822 @@
+// SPDX-FileCopyrightText: 2026 7yunluo
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import { ScrollView } from "std-widgets.slint";
+import {
+    Theme,
+    DayBarItem,
+    HeatmapKeyItem,
+    WordCloudItem,
+    CloudPlacedWord,
+    CalendarDayItem,
+    TypoRankItem,
+    KeyRankItem,
+    WordRankItem,
+    DeviceStatItem,
+    PresetCardItem,
+    ColorSwatchItem,
+    FuzzyPillItem,
+    PhraseRowItem,
+    InstalledSkinItem,
+    PagingChipItem,
+    PagingPresetItem,
+} from "theme.slint";
+import { NavTab, Divider, M3Button, CaptionButton } from "widgets.slint";
+import { StatsPage } from "stats_page.slint";
+import { InputPage } from "input_page.slint";
+import { AppearancePage, AppearancePreviewHeader } from "appearance_page.slint";
+import { DictPage } from "dict_page.slint";
+import { ShortcutsPage } from "shortcuts_page.slint";
+import { SyncPage } from "sync_page.slint";
+import { PhrasesPage } from "phrases_page.slint";
+import { OutputPage } from "output_page.slint";
+
+export {
+    Theme,
+    DayBarItem,
+    HeatmapKeyItem,
+    WordCloudItem,
+    CloudPlacedWord,
+    CalendarDayItem,
+    TypoRankItem,
+    KeyRankItem,
+    WordRankItem,
+    DeviceStatItem,
+    PresetCardItem,
+    ColorSwatchItem,
+    FuzzyPillItem,
+    PhraseRowItem,
+    InstalledSkinItem,
+    PagingChipItem,
+    PagingPresetItem,
+}
+
+export component AppWindow inherits Window {
+    title: "晢珖输入法设置";
+    icon: @image-url("../assets/zheguang.png");
+    no-frame: !root.is-macos;
+    preferred-width: 980px;
+    preferred-height: 780px;
+    min-width: 720px;
+    min-height: 520px;
+    background: Theme.surface;
+    default-font-family: root.app-font-family;
+
+    in-out property <bool> is-windows: true;
+    in-out property <bool> is-macos: false;
+    in-out property <bool> has-native-popup-skin: true;
+    in-out property <bool> uses-fcitx5-skin: false;
+    in-out property <string> app-font-family: "Microsoft YaHei UI";
+    in-out property <bool> window-maximized: false;
+    in-out property <bool> dwm-rounded: false;
+    in-out property <int> active-tab: 0;
+    in-out property <string> toast-message: "";
+
+    changed width => { root.window-resized(); }
+    changed height => { root.window-resized(); }
+
+    // ---- Stats props ----
+    in-out property <string> stats-subpage: "overview";
+    in-out property <string> device-display-name: "";
+    in-out property <string> device-default-name: "";
+    in-out property <string> device-initial: "晢";
+    in-out property <bool> device-is-custom: false;
+    in-out property <bool> editing-device-name: false;
+    in-out property <string> draft-device-name: "";
+    in-out property <bool> has-user-avatar: false;
+    in-out property <image> user-avatar;
+    in-out property <[DeviceStatItem]> device-stats;
+    in-out property <string> device-overview-summary: "";
+    in-out property <string> selected-device-name: "";
+    in-out property <string> selected-device-id: "";
+    in-out property <bool> selected-device-is-current: false;
+    in-out property <string> pending-delete-device-name: "";
+    in-out property <string> selected-device-speed: "0 字/分";
+    in-out property <string> selected-device-tier: "微光";
+    in-out property <string> selected-device-day-label: "今日字数";
+    in-out property <string> selected-device-day-chars: "0 字";
+    in-out property <string> selected-device-week-chars: "0 字";
+    in-out property <string> selected-device-month-chars: "0 字";
+    in-out property <string> selected-device-total-chars: "0 字";
+    in-out property <string> selected-device-time: "0 秒";
+    in-out property <string> selected-device-keys: "0 次";
+    in-out property <string> selected-device-active: "0 天";
+    in-out property <string> level-uia-label: "输入等级 Lv.1 拾光 · 累计 0 字";
+    in-out property <int> level-number: 1;
+    in-out property <string> level-title: "拾光";
+    in-out property <int> total-chars: 0;
+    in-out property <float> level-progress: 0.0;
+    in-out property <string> level-nums-text: "0/800";
+    in-out property <string> level-hint-text: "再打 800 字升到「初笔」";
+    in-out property <int> today-chars: 0;
+    in-out property <bool> typing-today-enabled: true;
+    in-out property <bool> typing-analysis-enabled: true;
+    in-out property <bool> typing-words-enabled: true;
+    in-out property <string> metric-cpm: "0";
+    in-out property <string> metric-today: "0";
+    in-out property <string> metric-keys: "0";
+    in-out property <string> metric-del-pct: "0%";
+    in-out property <[DayBarItem]> recent-7-days;
+    in-out property <[HeatmapKeyItem]> heat-row-0;
+    in-out property <[HeatmapKeyItem]> heat-row-1;
+    in-out property <[HeatmapKeyItem]> heat-row-2;
+    in-out property <[HeatmapKeyItem]> heat-row-3;
+    in-out property <string> typos-text: "常见改错：暂无";
+    in-out property <[CloudPlacedWord]> overview-cloud-items;
+    in-out property <length> overview-cloud-width: 620px;
+    in-out property <length> overview-cloud-height: 210px;
+    in-out property <string> overview-top-word-text: "";
+    in-out property <bool> has-top-words: false;
+
+    // Stats subpage 1: 每日详情
+    in-out property <string> detail-date-title: "今天";
+    in-out property <bool> detail-can-prev-day: false;
+    in-out property <bool> detail-can-next-day: false;
+    in-out property <bool> calendar-open: false;
+    in-out property <string> calendar-month-title: "";
+    in-out property <[CalendarDayItem]> cal-row-0;
+    in-out property <[CalendarDayItem]> cal-row-1;
+    in-out property <[CalendarDayItem]> cal-row-2;
+    in-out property <[CalendarDayItem]> cal-row-3;
+    in-out property <[CalendarDayItem]> cal-row-4;
+    in-out property <[CalendarDayItem]> cal-row-5;
+    in-out property <string> detail-speed-text: "0 字/分";
+    in-out property <string> detail-speed-tier: "微光";
+    in-out property <string> detail-speed-hint: "";
+    in-out property <float> detail-speed-fill: 0.0;
+    in-out property <string> detail-chars-text: "0 字";
+    in-out property <string> detail-time-text: "0 秒";
+    in-out property <string> detail-keys-text: "0 次";
+    in-out property <string> detail-deletes-text: "0 次";
+    in-out property <string> detail-avg-commit-text: "—";
+    in-out property <bool> detail-has-words: false;
+    in-out property <[WordCloudItem]> detail-words-row-0;
+    in-out property <[WordCloudItem]> detail-words-row-1;
+    in-out property <[WordCloudItem]> detail-words-row-2;
+    in-out property <[DayBarItem]> detail-week-bars;
+    in-out property <string> detail-week-summary: "7 天共输入 0 字，日均 0 字";
+
+    // Stats subpage 2: 输入分析
+    in-out property <int> analysis-range-days: 1;
+    in-out property <[HeatmapKeyItem]> analysis-heat-row-0;
+    in-out property <[HeatmapKeyItem]> analysis-heat-row-1;
+    in-out property <[HeatmapKeyItem]> analysis-heat-row-2;
+    in-out property <[HeatmapKeyItem]> analysis-heat-row-3;
+    in-out property <string> analysis-key-info: "";
+    in-out property <[TypoRankItem]> analysis-typos;
+    in-out property <[KeyRankItem]> analysis-key-ranks;
+
+    // Stats subpage 3: 输入词可视化
+    in-out property <int> words-range-days: 1;
+    in-out property <bool> words-has-data: false;
+    in-out property <string> words-info-text: "";
+    in-out property <[CloudPlacedWord]> words-cloud-items;
+    in-out property <length> words-cloud-width: 620px;
+    in-out property <length> words-cloud-height: 220px;
+    in-out property <[WordRankItem]> words-ranks;
+
+    // ---- Input & Appearance props ----
+    in-out property <string> current-schema: "zheguang_pinyin";
+    in-out property <bool> linux-skin-enabled: false;
+    in-out property <string> linux-skin-status-text: "";
+    in-out property <string> skin-mode: "system";
+    in-out property <bool> skin-follow-accent: false;
+    in-out property <bool> skin-first-pill-only: false;
+    in-out property <[PresetCardItem]> preset-row-0;
+    in-out property <[PresetCardItem]> preset-row-1;
+    in-out property <[PresetCardItem]> preset-row-2;
+    in-out property <bool> skin-is-custom: false;
+    in-out property <string> custom-seed-hex-text: "#4285F4";
+    in-out property <[ColorSwatchItem]> swatches;
+
+    // Appearance v2 live Direct2D preview props
+    in-out property <string> active-skin-title: "默认皮肤";
+    in-out property <bool> preview-has-rendered: false;
+    in-out property <image> preview-bg-image;
+    in-out property <length> preview-bg-width: 360px;
+    in-out property <length> preview-bg-height: 76px;
+    in-out property <bool> preview-has-statusbar-image: false;
+    in-out property <image> preview-statusbar-image;
+    in-out property <length> preview-statusbar-width: 170px;
+    in-out property <length> preview-statusbar-height: 36px;
+    in-out property <bool> preview-focus-statusbar: false;
+
+    in-out property <[InstalledSkinItem]> installed-skins;
+    in-out property <bool> has-installed-skins: false;
+    in-out property <string> active-skin-package: "";
+    in-out property <string> skin-orientation: "horizontal";
+    in-out property <string> skin-window-mode: "combined";
+    in-out property <string> skin-font-ch-text: "";
+    in-out property <string> skin-font-en-text: "";
+    in-out property <string> skin-font-size-text: "自动";
+    in-out property <bool> skin-font-size-custom: false;
+    in-out property <string> skin-scale-text: "100%";
+    in-out property <string> skin-opacity-text: "100%";
+    in-out property <string> skin-board-radius-text: "自动";
+    in-out property <bool> skin-board-radius-custom: false;
+    in-out property <string> skin-pill-radius-text: "自动";
+    in-out property <bool> skin-pill-radius-custom: false;
+    in-out property <string> skin-border-width-text: "自动";
+    in-out property <bool> skin-border-width-custom: false;
+    in-out property <string> skin-candidate-gap-text: "自动";
+    in-out property <bool> skin-candidate-gap-custom: false;
+    in-out property <string> skin-number-format: "auto";
+    in-out property <string> skin-show-controls: "auto";
+    in-out property <string> skin-statusbar-mode: "skin";
+    in-out property <string> skin-statusbar-opacity-text: "100%";
+
+    in-out property <bool> color-overrides-open: false;
+    in-out property <string> ov-bg-text: "";
+    in-out property <color> ov-bg-color: transparent;
+    in-out property <bool> ov-bg-set: false;
+    in-out property <string> ov-border-text: "";
+    in-out property <color> ov-border-color: transparent;
+    in-out property <bool> ov-border-set: false;
+    in-out property <string> ov-pinyin-text: "";
+    in-out property <color> ov-pinyin-color: transparent;
+    in-out property <bool> ov-pinyin-set: false;
+    in-out property <string> ov-first-text: "";
+    in-out property <color> ov-first-color: transparent;
+    in-out property <bool> ov-first-set: false;
+    in-out property <string> ov-cand-text: "";
+    in-out property <color> ov-cand-color: transparent;
+    in-out property <bool> ov-cand-set: false;
+    in-out property <string> ov-num-text: "";
+    in-out property <color> ov-num-color: transparent;
+    in-out property <bool> ov-num-set: false;
+    in-out property <string> ov-comment-text: "";
+    in-out property <color> ov-comment-color: transparent;
+    in-out property <bool> ov-comment-set: false;
+    in-out property <string> ov-pill-text: "";
+    in-out property <color> ov-pill-color: transparent;
+    in-out property <bool> ov-pill-set: false;
+
+    in-out property <bool> editor-open: false;
+    in-out property <string> editor-skin-id: "";
+    in-out property <string> editor-name: "";
+    in-out property <string> editor-author: "";
+    in-out property <string> editor-desc: "";
+    in-out property <string> editor-scheme: "h1";
+    in-out property <string> editor-scheme-label: "横排合窗 (H1)";
+    in-out property <string> editor-image-label: "未设置背景图";
+    in-out property <bool> editor-can-transform: false;
+    in-out property <string> editor-image-mode: "cover";
+    in-out property <float> editor-image-scale: 1.0;
+    in-out property <float> editor-image-scale-min: 0.2;
+    in-out property <float> editor-image-scale-max: 4.0;
+    in-out property <string> editor-image-scale-text: "100%";
+    in-out property <float> editor-image-opacity: 1.0;
+    in-out property <string> editor-image-opacity-text: "100%";
+    in-out property <bool> editor-advanced-open: false;
+    in-out property <string> editor-hslice-mode: "stretch";
+    in-out property <string> editor-hslice-start: "0";
+    in-out property <string> editor-hslice-end: "0";
+    in-out property <string> editor-vslice-mode: "stretch";
+    in-out property <string> editor-vslice-start: "0";
+    in-out property <string> editor-vslice-end: "0";
+    in-out property <string> editor-pm-top: "0";
+    in-out property <string> editor-pm-bottom: "0";
+    in-out property <string> editor-pm-left: "0";
+    in-out property <string> editor-pm-right: "0";
+    in-out property <string> editor-cm-top: "0";
+    in-out property <string> editor-cm-bottom: "0";
+    in-out property <string> editor-cm-left: "0";
+    in-out property <string> editor-cm-right: "0";
+    in-out property <string> editor-font-size: "15";
+    in-out property <string> editor-board-radius: "14";
+    in-out property <string> editor-bg-hex: "";
+    in-out property <color> editor-bg-preview: transparent;
+    in-out property <string> editor-border-hex: "";
+    in-out property <color> editor-border-preview: transparent;
+    in-out property <string> editor-pinyin-hex: "#191B23";
+    in-out property <color> editor-pinyin-preview: #191b23;
+    in-out property <string> editor-first-hex: "#455D97";
+    in-out property <color> editor-first-preview: #455d97;
+    in-out property <string> editor-cand-hex: "#191B23";
+    in-out property <color> editor-cand-preview: #191b23;
+    in-out property <string> editor-comment-hex: "#455D97";
+    in-out property <color> editor-comment-preview: #455d97;
+    in-out property <bool> correction: true;
+    in-out property <bool> correction-neighbor: true;
+    in-out property <bool> correction-transposition: true;
+    in-out property <bool> correction-extra: true;
+    in-out property <bool> correction-omission: true;
+    in-out property <string> correction-strength: "careful";
+    in-out property <bool> fuzzy-enabled: false;
+    in-out property <[FuzzyPillItem]> fuzzy-initial-row-0;
+    in-out property <[FuzzyPillItem]> fuzzy-initial-row-1;
+    in-out property <[FuzzyPillItem]> fuzzy-final-row;
+    in-out property <bool> context-reorder: false;
+    in-out property <bool> rare-chars: false;
+    in-out property <bool> mixed-input: true;
+    in-out property <bool> capital-english-compose: true;
+    in-out property <bool> chinese-punct: true;
+    in-out property <bool> auto-pair: false;
+    in-out property <bool> show-pinyin: false;
+    in-out property <bool> embed-preedit: false;
+    in-out property <string> switch-behavior: "clear";
+    in-out property <bool> traditional: false;
+    in-out property <bool> emoji: true;
+    in-out property <bool> full-shape: false;
+    in-out property <string> page-size-text: "9";
+    in-out property <string> candidate-limit-text: "40";
+    in-out property <string> ascii-shortcut-display: "Shift";
+    in-out property <bool> ascii-shortcut-set: true;
+    in-out property <bool> capturing-ascii-shortcut: false;
+    in-out property <string> delete-shortcut-display: "Ctrl+Delete";
+    in-out property <bool> delete-shortcut-set: true;
+    in-out property <bool> capturing-delete-shortcut: false;
+    in-out property <string> traditional-shortcut-display: "无";
+    in-out property <bool> traditional-shortcut-set: false;
+    in-out property <bool> capturing-traditional-shortcut: false;
+    in-out property <string> full-shape-shortcut-display: "无";
+    in-out property <bool> full-shape-shortcut-set: false;
+    in-out property <bool> capturing-full-shape-shortcut: false;
+    in-out property <string> chinese-punct-shortcut-display: "Ctrl+.";
+    in-out property <bool> chinese-punct-shortcut-set: true;
+    in-out property <bool> capturing-chinese-punct-shortcut: false;
+    in-out property <[PagingPresetItem]> paging-presets;
+    in-out property <[PagingChipItem]> page-prev-chips;
+    in-out property <[PagingChipItem]> page-next-chips;
+    in-out property <bool> capturing-page-prev: false;
+    in-out property <bool> capturing-page-next: false;
+    in-out property <string> blocked-input-text: "";
+    in-out property <[string]> blocked-words-row-0;
+    in-out property <[string]> blocked-words-row-1;
+    in-out property <[string]> blocked-words-row-2;
+    in-out property <[string]> blocked-words-row-3;
+    in-out property <bool> has-blocked-words: false;
+    in-out property <bool> autostart-enabled: false;
+    in-out property <string> autostart-subtitle: "登录 Windows 时自动拉起 ZheGuangServer.exe";
+    in-out property <bool> show-tray-icon: true;
+    in-out property <string> desktop-status-text: "检测服务状态中…";
+
+    // ---- Dict props ----
+    in-out property <string> dict-stats-text: "读取词库统计中…";
+    in-out property <string> grammar-active-id: "builtin";
+    in-out property <bool> grammar-wanxiang-installed: false;
+    in-out property <bool> grammar-wanxiang-partial: false;
+    in-out property <bool> grammar-downloading: false;
+    in-out property <bool> grammar-deleting: false;
+    in-out property <string> grammar-status-text: "未下载 · 约 373 MB";
+    in-out property <string> grammar-error-text: "";
+    in-out property <float> grammar-progress-ratio: 0.0;
+
+    // ---- Sync props ----
+    in-out property <string> sync-mode: "none";
+    in-out property <bool> sync-busy: false;
+    in-out property <string> sync-op-kind: "";
+    in-out property <bool> sync-clipboard: false;
+    in-out property <bool> sync-auto: true;
+    in-out property <string> cloud-mode-pill-label: "自建云同步";
+    in-out property <string> cloud-service-label: "自建云同步";
+    in-out property <bool> cloud-url-editable: true;
+    in-out property <bool> cloud-logged-in: false;
+    in-out property <string> cloud-url: "";
+    in-out property <string> cloud-user: "";
+    in-out property <string> cloud-password: "";
+    in-out property <string> cloud-auth-status: "还没有登录云端账号";
+    in-out property <bool> cloud-auth-accent: false;
+    in-out property <string> webdav-url: "";
+    in-out property <string> webdav-user: "";
+    in-out property <string> webdav-password: "";
+    in-out property <string> webdav-path: "zheguang";
+    in-out property <string> sync-status-text: "上次同步：还没同步";
+
+    // ---- Phrases props ----
+    in-out property <string> draft-phrase-label: "";
+    in-out property <string> draft-phrase-content: "";
+    in-out property <[PhraseRowItem]> phrases;
+
+    // ---- Output props ----
+    in-out property <string> log-text: "";
+    in-out property <string> config-dir-text: "";
+    in-out property <string> data-dir-text: "";
+    in-out property <string> stats-dir-text: "";
+    in-out property <string> user-dir-text: "";
+    in-out property <string> install-dir-text: "";
+
+    // ---- Version & Update props (Beta channel) ----
+    in-out property <string> app-version-text: "0.2.0-beta.1";
+    in-out property <string> app-version-short: "v0.2.0-beta.1";
+    in-out property <string> update-channel-label: "测试版";
+    in-out property <string> update-channel-summary: "当前仅开放测试版通道，抢先体验最新功能与修复";
+    in-out property <string> update-state-kind: "idle";
+    in-out property <string> update-summary-text: "";
+    in-out property <string> update-badge-text: "";
+    in-out property <string> update-action-label: "检查更新";
+    in-out property <string> update-rail-subtext: "测试版 · 检查更新";
+    in-out property <bool> update-auto-check: true;
+    in-out property <bool> update-dialog-visible: false;
+    in-out property <string> update-dialog-title: "";
+    in-out property <string> update-dialog-meta: "";
+    in-out property <string> update-dialog-notes: "";
+    in-out property <float> update-progress-ratio: 0.0;
+    in-out property <string> update-progress-text: "";
+    in-out property <string> update-error-text: "";
+
+    // ---- Window Chrome Callbacks ----
+    callback begin-window-drag();
+    callback begin-window-resize(int);
+    callback minimize-window();
+    callback toggle-window-maximize();
+    callback close-window();
+    callback window-resized();
+
+    // ---- App Callbacks ----
+    callback tab-selected(int);
+
+    // Stats
+    callback toggle-typing-today();
+    callback toggle-typing-analysis();
+    callback toggle-typing-words();
+    callback refresh-stats();
+    callback clear-stats();
+    callback open-stats-subpage(string);
+    callback step-detail-day(int);
+    callback select-detail-date(string);
+    callback toggle-calendar();
+    callback step-calendar-month(int);
+    callback select-analysis-range(int);
+    callback select-analysis-key(string);
+    callback select-words-range(int);
+    callback select-words-item(string);
+    callback pick-user-avatar();
+    callback clear-user-avatar();
+    callback start-edit-device-name();
+    callback save-device-name(string);
+    callback reset-device-name();
+    callback cancel-edit-device-name();
+    callback select-device-stat(string);
+    callback request-delete-device(string, string);
+    callback confirm-delete-device();
+    callback cancel-delete-device();
+
+    // Input
+    callback select-schema(string);
+    callback toggle-linux-skin-enabled();
+    callback select-skin-mode(string);
+    callback toggle-follow-accent();
+    callback toggle-first-pill-only();
+    callback select-preset(string);
+    callback select-seed-hex(string);
+    callback toggle-correction();
+    callback toggle-correction-sub(int);
+    callback select-correction-strength(string);
+    callback toggle-fuzzy-enabled();
+    callback toggle-fuzzy-rule(string);
+    callback toggle-behavior(string);
+    callback select-switch-behavior(string);
+    callback step-page-size(int);
+    callback step-candidate-limit(int);
+    callback toggle-capture-shortcut(string);
+    callback clear-shortcut(string);
+    callback shortcut-key-pressed(string, KeyEvent);
+    callback shortcut-key-released(string, KeyEvent);
+    callback toggle-paging-preset(string, string);
+    callback remove-paging-shortcut(string, string);
+    callback reset-shortcut-defaults();
+    callback add-blocked-word();
+    callback remove-blocked-word(string);
+    callback toggle-autostart();
+    callback toggle-show-tray-icon();
+    callback restart-server();
+    callback deploy-rime();
+    callback open-windows-lang();
+    callback reset-defaults();
+    callback save-settings();
+
+    // Appearance v2 callbacks
+    callback import-skin-file();
+    callback create-blank-skin();
+    callback open-skins-folder();
+    callback select-skin-package(string);
+    callback edit-skin-package(string);
+    callback export-skin-package(string);
+    callback delete-skin-package(string);
+    callback reset-appearance-defaults();
+    callback select-orientation(string);
+    callback select-window-mode(string);
+    callback apply-font-families(string, string);
+    callback step-font-size(int);
+    callback reset-font-size();
+    callback step-scale(int);
+    callback step-opacity(int);
+    callback step-board-radius(int);
+    callback reset-board-radius();
+    callback step-pill-radius(int);
+    callback reset-pill-radius();
+    callback step-border-width(int);
+    callback reset-border-width();
+    callback step-candidate-gap(int);
+    callback reset-candidate-gap();
+    callback select-number-format(string);
+    callback select-show-controls(string);
+    callback select-statusbar-mode(string);
+    callback step-statusbar-opacity(int);
+    callback reset-statusbar-position();
+    callback set-color-override(string, string);
+    callback clear-all-color-overrides();
+    callback editor-select-scheme(string);
+    callback editor-pick-image();
+    callback editor-clear-image();
+    callback editor-apply-image-to-all();
+    callback editor-drag-image(float, float);
+    callback editor-zoom-wheel(float);
+    callback editor-corner-zoom(float);
+    callback editor-set-image-scale(float);
+    callback editor-set-image-opacity(float);
+    callback editor-set-image-mode(string);
+    callback editor-reset-image-transform();
+    callback editor-select-hslice-mode(string);
+    callback editor-select-vslice-mode(string);
+    callback editor-live-changed();
+    callback editor-save();
+    callback editor-close();
+
+    // Dict
+    callback refresh-dict();
+    callback import-dict();
+    callback export-dict();
+    callback rime-import();
+    callback rime-export();
+    callback select-grammar-model(string);
+    callback download-grammar-model();
+    callback pause-grammar-download();
+    callback delete-grammar-model();
+
+    // Sync
+    callback select-sync-mode(string);
+    callback toggle-sync-clipboard();
+    callback toggle-sync-auto();
+    callback cloud-login();
+    callback cloud-register();
+    callback cloud-logout();
+    callback webdav-save();
+    callback webdav-test();
+    callback sync-now();
+
+    // Phrases
+    callback add-phrase();
+    callback remove-phrase(int);
+    callback apply-phrases();
+
+    // Output
+    callback clear-output();
+
+    // Version & Update
+    callback update-primary-action();
+    callback toggle-update-auto-check();
+    callback dismiss-update-dialog();
+    callback ignore-update();
+    callback download-update();
+    callback cancel-update-download();
+    callback install-update();
+
+    property <[string]> tab-titles: [
+        "晢珖设置 · 统计",
+        "晢珖设置 · 输入",
+        "晢珖设置 · 外观",
+        "晢珖设置 · 词库",
+        "晢珖设置 · 快捷键",
+        "晢珖设置 · 同步",
+        "晢珖设置 · 快捷短语",
+        "晢珖设置 · 输出",
+    ];
+
+    // Main rounded frameless window shell
+    Rectangle {
+        width: 100%;
+        height: 100%;
+        background: Theme.surface;
+        border-radius: (root.window-maximized || root.dwm-rounded || !root.is-windows) ? 0px : 14px;
+        border-width: (root.window-maximized || root.dwm-rounded || root.is-macos) ? 0px : 1px;
+        border-color: Theme.outline-variant;
+        clip: true;
+
+        HorizontalLayout {
+            // Left navigation rail
+            Rectangle {
+                width: 196px;
+                background: Theme.rail-bg;
+
+                VerticalLayout {
+                    padding: 12px;
+                    padding-top: root.is-macos ? 36px : 12px;
+                    spacing: 6px;
+                    alignment: space-between;
+
+                    VerticalLayout {
+                        spacing: 4px;
+
+                        // Brand Header (draggable window caption zone)
+                        Rectangle {
+                            height: 62px;
+                            background: transparent;
+
+                            TouchArea {
+                                property <bool> drag-fired: false;
+                                pointer-event(ev) => {
+                                    if (ev.kind == PointerEventKind.down) {
+                                        self.drag-fired = false;
+                                    } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                                        self.drag-fired = false;
+                                    }
+                                }
+                                moved => {
+                                    if (self.pressed && !self.drag-fired
+                                        && (Math.abs(self.mouse-x - self.pressed-x) > 3px
+                                            || Math.abs(self.mouse-y - self.pressed-y) > 3px)) {
+                                        self.drag-fired = true;
+                                        root.begin-window-drag();
+                                    }
+                                }
+                                double-clicked => { root.toggle-window-maximize(); }
+                            }
+
+                            HorizontalLayout {
+                                padding-left: 6px;
+                                padding-top: 6px;
+                                padding-bottom: 10px;
+                                spacing: 10px;
+                                alignment: start;
+
+                                Image {
+                                    width: 36px;
+                                    height: 36px;
+                                    y: (parent.height - self.height) / 2;
+                                    source: @image-url("../assets/zheguang.png");
+                                    image-fit: contain;
+                                }
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    spacing: 1px;
+
+                                    Text {
+                                        text: "晢珖";
+                                        color: Theme.primary;
+                                        font-size: 19px;
+                                        font-weight: 700;
+                                    }
+
+                                    Text {
+                                        text: "输入法设置";
+                                        color: Theme.on-surface-variant;
+                                        font-size: 11.5px;
+                                    }
+                                }
+                            }
+                        }
+
+                        NavTab {
+                            label: "统计";
+                            icon-kind: "stats";
+                            active: root.active-tab == 0;
+                            clicked => {
+                                root.active-tab = 0;
+                                content-scroll.content-y = 0px;
+                                root.tab-selected(0);
+                            }
+                        }
+                        NavTab {
+                            label: "输入";
+                            icon-kind: "input";
+                            active: root.active-tab == 1;
+                            clicked => {
+                                root.active-tab = 1;
+                                content-scroll.content-y = 0px;
+                                root.tab-selected(1);
+                            }
+                        }
+                        NavTab {
+                            label: "外观";
+                            icon-kind: "appearance";
+                            active: root.active-tab == 2;
+                            clicked => {
+                                root.active-tab = 2;
+                                content-scroll.content-y = 0px;
+                                root.tab-selected(2);
+                            }
+                        }
+                        NavTab {
+                            label: "词库";
+                            icon-kind: "dict";
+                            active: root.active-tab == 3;
+                            clicked => {
+                                root.active-tab = 3;
+                                content-scroll.content-y = 0px;
+                                root.tab-selected(3);
+                            }
+                        }
+                        NavTab {
+                            label: "快捷键";
+                            icon-kind: "shortcuts";
+                            active: root.active-tab == 4;
+                            clicked => {
+                                root.active-tab = 4;
+                                content-scroll.content-y = 0px;
+                                root.tab-selected(4);
+                            }
+                        }
+                        NavTab {
+                            label: "同步";
+                            icon-kind: "sync";
+                            active: root.active-tab == 5;
+                            clicked => {
+                                root.active-tab = 5;
+                                content-scroll.content-y = 0px;
+                                root.tab-selected(5);
+                            }
+                        }
+                        NavTab {
+                            label: "快捷短语";
+                            icon-kind: "phrases";
+                            active: root.active-tab == 6;
+                            clicked => {
+                                root.active-tab = 6;
+                                content-scroll.content-y = 0px;
+                                root.tab-selected(6);
+                            }
+                        }
+                        NavTab {
+                            label: "输出";
+                            icon-kind: "output";
+                            active: root.active-tab == 7;
+                            clicked => {
+                                root.active-tab = 7;
+                                content-scroll.content-y = 0px;
+                                root.tab-selected(7);
+                            }
+                        }
+                    }
+
+                    // Bottom footer inside rail (toast + version/update pill)
+                    VerticalLayout {
+                        spacing: 8px;
+
+                        Rectangle {
+                            min-height: 36px;
+                            border-radius: 10px;
+                            background: root.toast-message != "" ? Theme.primary-container : transparent;
+                            opacity: root.toast-message != "" ? 1.0 : 0.0;
+
+                            animate opacity { duration: 180ms; }
+
+                            HorizontalLayout {
+                                padding: 8px;
+                                alignment: center;
+
+                                Text {
+                                    text: root.toast-message;
+                                    color: Theme.on-primary-container;
+                                    font-size: 12px;
+                                    font-weight: 500;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+
+                        // Compact version & beta update entry always reachable from any tab (Windows)
+                        if root.is-windows: upd-card := Rectangle {
+                            property <bool> has-alert: root.update-state-kind == "available"
+                                || root.update-state-kind == "ready"
+                                || root.update-state-kind == "downloading";
+
+                            border-radius: 12px;
+                            background: self.has-alert
+                                ? Theme.primary-container
+                                : (upd-ta.has-hover ? Theme.surface-container-highest : Theme.surface-container-low);
+                            border-width: 1px;
+                            border-color: self.has-alert
+                                ? Theme.primary.with-alpha(0.55)
+                                : Theme.outline-variant.with-alpha(0.45);
+
+                            animate background { duration: 120ms; }
+
+                            accessible-role: button;
+                            accessible-label: "检查更新";
+                            accessible-action-default => { root.update-primary-action(); }
+
+                            VerticalLayout {
+                                padding-left: 11px;
+                                padding-right: 11px;
+                                padding-top: 8px;
+                                padding-bottom: 8px;
+                                spacing: 2px;
+
+                                HorizontalLayout {
+                                    alignment: space-between;
+                                    spacing: 6px;
+
+                                    Text {
+                                        text: root.app-version-short;
+                                        color: upd-card.has-alert ? Theme.on-primary-container : Theme.on-surface;
+                                        font-size: 12px;
+                                        font-weight: 600;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+
+                                    if upd-card.has-alert: Rectangle {
+                                        width: 7px;
+                                        height: 7px;
+                                        y: (parent.height - self.height) / 2;
+                                        border-radius: 3.5px;
+                                        background: Theme.primary;
+                                    }
+                                }
+
+                                Text {
+                                    text: root.update-rail-subtext;
+                                    color: upd-card.has-alert ? Theme.on-primary-container : Theme.on-surface-variant;
+                                    font-size: 11px;
+                                    overflow: elide;
+                                }
+                            }
+
+                            upd-ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.update-primary-action(); }
+                            }
+                        }
+
+                        // Compact version badge on Linux
+                        if !root.is-windows: Rectangle {
+                            border-radius: 12px;
+                            background: Theme.surface-container-low;
+                            border-width: 1px;
+                            border-color: Theme.outline-variant.with-alpha(0.45);
+
+                            VerticalLayout {
+                                padding-left: 11px;
+                                padding-right: 11px;
+                                padding-top: 8px;
+                                padding-bottom: 8px;
+                                spacing: 2px;
+
+                                Text {
+                                    text: root.app-version-short;
+                                    color: Theme.on-surface;
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                    overflow: elide;
+                                }
+
+                                Text {
+                                    text: root.is-macos ? "macOS · IMK" : "Linux · Fcitx5";
+                                    color: Theme.on-surface-variant;
+                                    font-size: 11px;
+                                    overflow: elide;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Vertical rail divider
+            Rectangle {
+                width: 1px;
+                background: Theme.outline-variant.with-alpha(0.55);
+            }
+
+            // Right main content area
+            VerticalLayout {
+                horizontal-stretch: 1;
+
+                // Custom frameless title bar (drag + page title + page actions + caption buttons)
+                Rectangle {
+                    height: 48px;
+                    background: Theme.surface;
+
+                    TouchArea {
+                        property <bool> drag-fired: false;
+                        pointer-event(ev) => {
+                            if (ev.kind == PointerEventKind.down) {
+                                self.drag-fired = false;
+                            } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                                self.drag-fired = false;
+                            }
+                        }
+                        moved => {
+                            if (self.pressed && !self.drag-fired
+                                && (Math.abs(self.mouse-x - self.pressed-x) > 3px
+                                    || Math.abs(self.mouse-y - self.pressed-y) > 3px)) {
+                                self.drag-fired = true;
+                                root.begin-window-drag();
+                            }
+                        }
+                        double-clicked => { root.toggle-window-maximize(); }
+                    }
+
+                    HorizontalLayout {
+                        padding-left: 22px;
+                        padding-right: root.is-macos ? 18px : 10px;
+                        spacing: 10px;
+                        alignment: space-between;
+
+                        Text {
+                            text: root.tab-titles[root.active-tab];
+                            color: Theme.on-surface;
+                            font-size: 14px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: end;
+
+                            if root.active-tab == 0: HorizontalLayout {
+                                spacing: 8px;
+                                padding-top: 8px;
+                                padding-bottom: 8px;
+
+                                M3Button {
+                                    label: "刷新统计";
+                                    variant: "secondary";
+                                    min-height: 30px;
+                                    min-width: 86px;
+                                    clicked => { root.refresh-stats(); }
+                                }
+
+                                M3Button {
+                                    label: "清空统计";
+                                    variant: "destructive";
+                                    min-height: 30px;
+                                    min-width: 86px;
+                                    clicked => { root.clear-stats(); }
+                                }
+                            }
+
+                            if root.active-tab == 1: HorizontalLayout {
+                                spacing: 8px;
+                                padding-top: 8px;
+                                padding-bottom: 8px;
+
+                                M3Button {
+                                    label: "恢复默认";
+                                    variant: "secondary";
+                                    min-height: 30px;
+                                    min-width: 86px;
+                                    clicked => { root.reset-defaults(); }
+                                }
+
+                                M3Button {
+                                    label: "保存设置";
+                                    variant: "primary";
+                                    min-height: 30px;
+                                    min-width: 96px;
+                                    clicked => { root.save-settings(); }
+                                }
+                            }
+
+                            if root.active-tab == 2: HorizontalLayout {
+                                spacing: 8px;
+                                padding-top: 8px;
+                                padding-bottom: 8px;
+
+                                M3Button {
+                                    label: "导入皮肤";
+                                    variant: "secondary";
+                                    min-height: 30px;
+                                    min-width: 86px;
+                                    clicked => { root.import-skin-file(); }
+                                }
+
+                                M3Button {
+                                    label: "恢复默认外观";
+                                    variant: "secondary";
+                                    min-height: 30px;
+                                    min-width: 100px;
+                                    clicked => { root.reset-appearance-defaults(); }
+                                }
+
+                                M3Button {
+                                    label: "保存设置";
+                                    variant: "primary";
+                                    min-height: 30px;
+                                    min-width: 96px;
+                                    clicked => { root.save-settings(); }
+                                }
+                            }
+
+                            if root.active-tab == 4: HorizontalLayout {
+                                spacing: 8px;
+                                padding-top: 8px;
+                                padding-bottom: 8px;
+
+                                M3Button {
+                                    label: "恢复默认快捷键";
+                                    variant: "secondary";
+                                    min-height: 30px;
+                                    min-width: 110px;
+                                    clicked => { root.reset-shortcut-defaults(); }
+                                }
+                            }
+
+                            if !root.is-macos && (root.active-tab == 0 || root.active-tab == 1 || root.active-tab == 2 || root.active-tab == 4): Rectangle {
+                                width: 1px;
+                                height: 20px;
+                                y: (parent.height - self.height) / 2;
+                                background: Theme.outline-variant.with-alpha(0.6);
+                            }
+
+                            // Window Min / Max / Close controls
+                            if !root.is-macos: HorizontalLayout {
+                                spacing: 2px;
+                                padding-top: 9px;
+                                padding-bottom: 9px;
+
+                                CaptionButton {
+                                    kind: "min";
+                                    label: "最小化";
+                                    clicked => { root.minimize-window(); }
+                                }
+                                CaptionButton {
+                                    kind: root.window-maximized ? "restore" : "max";
+                                    label: root.window-maximized ? "还原" : "最大化";
+                                    clicked => { root.toggle-window-maximize(); }
+                                }
+                                CaptionButton {
+                                    kind: "close";
+                                    label: "关闭";
+                                    clicked => { root.close-window(); }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Divider {}
+
+                // Permanently pinned live preview on the Appearance tab (mirrors Android UX)
+                if root.active-tab == 2: VerticalLayout {
+                    vertical-stretch: 0;
+                    padding-left: 22px;
+                    padding-right: 22px;
+                    padding-top: 12px;
+                    padding-bottom: 10px;
+
+                    AppearancePreviewHeader {
+                        is-windows: root.is-windows;
+                        has-native-popup-skin: root.has-native-popup-skin;
+                        active-skin-title: root.active-skin-title;
+                        preview-has-rendered: root.preview-has-rendered;
+                        preview-bg-image: root.preview-bg-image;
+                        preview-bg-width: root.preview-bg-width;
+                        preview-bg-height: root.preview-bg-height;
+                        preview-has-statusbar-image: root.preview-has-statusbar-image;
+                        preview-statusbar-image: root.preview-statusbar-image;
+                        preview-statusbar-width: root.preview-statusbar-width;
+                        preview-statusbar-height: root.preview-statusbar-height;
+                        preview-focus-statusbar: root.preview-focus-statusbar;
+                        skin-orientation: root.skin-orientation;
+                        skin-window-mode: root.skin-window-mode;
+
+                        editor-open: root.editor-open;
+                        editor-can-transform: root.editor-can-transform;
+                        editor-scheme-label: root.editor-scheme-label;
+                        editor-image-mode: root.editor-image-mode;
+                        editor-image-scale <=> root.editor-image-scale;
+                        editor-image-scale-min: root.editor-image-scale-min;
+                        editor-image-scale-max: root.editor-image-scale-max;
+                        editor-image-scale-text: root.editor-image-scale-text;
+                        editor-image-opacity <=> root.editor-image-opacity;
+                        editor-image-opacity-text: root.editor-image-opacity-text;
+
+                        select-orientation(o) => { root.select-orientation(o); }
+                        select-window-mode(m) => { root.select-window-mode(m); }
+                        editor-drag-image(dx, dy) => { root.editor-drag-image(dx, dy); }
+                        editor-zoom-wheel(dy) => { root.editor-zoom-wheel(dy); }
+                        editor-corner-zoom(d) => { root.editor-corner-zoom(d); }
+                        editor-set-image-scale(v) => { root.editor-set-image-scale(v); }
+                        editor-set-image-opacity(v) => { root.editor-set-image-opacity(v); }
+                        editor-set-image-mode(m) => { root.editor-set-image-mode(m); }
+                        editor-reset-image-transform => { root.editor-reset-image-transform(); }
+                        editor-pick-image => { root.editor-pick-image(); }
+                    }
+                }
+
+                if root.active-tab == 2: Divider {}
+
+                // Smooth GPU-accelerated ScrollView
+                content-scroll := ScrollView {
+                    vertical-stretch: 1;
+                    content-width: self.visible-width;
+
+                    VerticalLayout {
+                        padding-left: 22px;
+                        padding-right: 22px;
+                        padding-top: 18px;
+                        padding-bottom: 24px;
+                        alignment: start;
+
+                        if root.active-tab == 0: StatsPage {
+                            subpage: root.stats-subpage;
+                            device-display-name: root.device-display-name;
+                            device-default-name: root.device-default-name;
+                            device-initial: root.device-initial;
+                            device-is-custom: root.device-is-custom;
+                            editing-device-name <=> root.editing-device-name;
+                            draft-device-name <=> root.draft-device-name;
+                            has-user-avatar: root.has-user-avatar;
+                            user-avatar: root.user-avatar;
+                            device-stats: root.device-stats;
+                            device-overview-summary: root.device-overview-summary;
+                            selected-device-name: root.selected-device-name;
+                            selected-device-id: root.selected-device-id;
+                            selected-device-is-current: root.selected-device-is-current;
+                            pending-delete-device-name: root.pending-delete-device-name;
+                            selected-device-speed: root.selected-device-speed;
+                            selected-device-tier: root.selected-device-tier;
+                            selected-device-day-label: root.selected-device-day-label;
+                            selected-device-day-chars: root.selected-device-day-chars;
+                            selected-device-week-chars: root.selected-device-week-chars;
+                            selected-device-month-chars: root.selected-device-month-chars;
+                            selected-device-total-chars: root.selected-device-total-chars;
+                            selected-device-time: root.selected-device-time;
+                            selected-device-keys: root.selected-device-keys;
+                            selected-device-active: root.selected-device-active;
+                            level-uia-label: root.level-uia-label;
+                            level-number: root.level-number;
+                            level-title: root.level-title;
+                            total-chars: root.total-chars;
+                            level-progress: root.level-progress;
+                            level-nums-text: root.level-nums-text;
+                            level-hint-text: root.level-hint-text;
+                            today-chars: root.today-chars;
+                            typing-today-enabled: root.typing-today-enabled;
+                            typing-analysis-enabled: root.typing-analysis-enabled;
+                            typing-words-enabled: root.typing-words-enabled;
+                            metric-cpm: root.metric-cpm;
+                            metric-today: root.metric-today;
+                            metric-keys: root.metric-keys;
+                            metric-del-pct: root.metric-del-pct;
+                            recent-7-days: root.recent-7-days;
+                            heat-row-0: root.heat-row-0;
+                            heat-row-1: root.heat-row-1;
+                            heat-row-2: root.heat-row-2;
+                            heat-row-3: root.heat-row-3;
+                            typos-text: root.typos-text;
+                            overview-cloud-items: root.overview-cloud-items;
+                            overview-cloud-width: root.overview-cloud-width;
+                            overview-cloud-height: root.overview-cloud-height;
+                            overview-top-word-text: root.overview-top-word-text;
+                            has-top-words: root.has-top-words;
+
+                            detail-date-title: root.detail-date-title;
+                            detail-can-prev-day: root.detail-can-prev-day;
+                            detail-can-next-day: root.detail-can-next-day;
+                            calendar-open: root.calendar-open;
+                            calendar-month-title: root.calendar-month-title;
+                            cal-row-0: root.cal-row-0;
+                            cal-row-1: root.cal-row-1;
+                            cal-row-2: root.cal-row-2;
+                            cal-row-3: root.cal-row-3;
+                            cal-row-4: root.cal-row-4;
+                            cal-row-5: root.cal-row-5;
+                            detail-speed-text: root.detail-speed-text;
+                            detail-speed-tier: root.detail-speed-tier;
+                            detail-speed-hint: root.detail-speed-hint;
+                            detail-speed-fill: root.detail-speed-fill;
+                            detail-chars-text: root.detail-chars-text;
+                            detail-time-text: root.detail-time-text;
+                            detail-keys-text: root.detail-keys-text;
+                            detail-deletes-text: root.detail-deletes-text;
+                            detail-avg-commit-text: root.detail-avg-commit-text;
+                            detail-has-words: root.detail-has-words;
+                            detail-words-row-0: root.detail-words-row-0;
+                            detail-words-row-1: root.detail-words-row-1;
+                            detail-words-row-2: root.detail-words-row-2;
+                            detail-week-bars: root.detail-week-bars;
+                            detail-week-summary: root.detail-week-summary;
+
+                            analysis-range-days: root.analysis-range-days;
+                            analysis-heat-row-0: root.analysis-heat-row-0;
+                            analysis-heat-row-1: root.analysis-heat-row-1;
+                            analysis-heat-row-2: root.analysis-heat-row-2;
+                            analysis-heat-row-3: root.analysis-heat-row-3;
+                            analysis-key-info: root.analysis-key-info;
+                            analysis-typos: root.analysis-typos;
+                            analysis-key-ranks: root.analysis-key-ranks;
+
+                            words-range-days: root.words-range-days;
+                            words-has-data: root.words-has-data;
+                            words-info-text: root.words-info-text;
+                            words-cloud-items: root.words-cloud-items;
+                            words-cloud-width: root.words-cloud-width;
+                            words-cloud-height: root.words-cloud-height;
+                            words-ranks: root.words-ranks;
+
+                            toggle-typing-today => { root.toggle-typing-today(); }
+                            toggle-typing-analysis => { root.toggle-typing-analysis(); }
+                            toggle-typing-words => { root.toggle-typing-words(); }
+                            open-subpage(p) => {
+                                content-scroll.content-y = 0px;
+                                root.open-stats-subpage(p);
+                            }
+                            step-detail-day(d) => { root.step-detail-day(d); }
+                            select-detail-date(iso) => { root.select-detail-date(iso); }
+                            toggle-calendar => { root.toggle-calendar(); }
+                            step-calendar-month(d) => { root.step-calendar-month(d); }
+                            select-analysis-range(d) => { root.select-analysis-range(d); }
+                            select-analysis-key(k) => { root.select-analysis-key(k); }
+                            select-words-range(d) => { root.select-words-range(d); }
+                            select-words-item(w) => { root.select-words-item(w); }
+                            pick-user-avatar => { root.pick-user-avatar(); }
+                            clear-user-avatar => { root.clear-user-avatar(); }
+                            start-edit-device-name => { root.start-edit-device-name(); }
+                            save-device-name(n) => { root.save-device-name(n); }
+                            reset-device-name => { root.reset-device-name(); }
+                            cancel-edit-device-name => { root.cancel-edit-device-name(); }
+                            select-device-stat(n) => { root.select-device-stat(n); }
+                            request-delete-device(n, id) => { root.request-delete-device(n, id); }
+                            confirm-delete-device => { root.confirm-delete-device(); }
+                            cancel-delete-device => { root.cancel-delete-device(); }
+                        }
+
+                        if root.active-tab == 1: InputPage {
+                            is-windows: root.is-windows;
+                            is-macos: root.is-macos;
+                            has-native-popup-skin: root.has-native-popup-skin;
+                            current-schema: root.current-schema;
+                            grammar-active-id: root.grammar-active-id;
+                            grammar-wanxiang-installed: root.grammar-wanxiang-installed;
+                            grammar-wanxiang-partial: root.grammar-wanxiang-partial;
+                            grammar-downloading: root.grammar-downloading;
+                            grammar-deleting: root.grammar-deleting;
+                            grammar-status-text: root.grammar-status-text;
+                            grammar-error-text: root.grammar-error-text;
+                            grammar-progress-ratio: root.grammar-progress-ratio;
+                            correction: root.correction;
+                            correction-neighbor: root.correction-neighbor;
+                            correction-transposition: root.correction-transposition;
+                            correction-extra: root.correction-extra;
+                            correction-omission: root.correction-omission;
+                            correction-strength: root.correction-strength;
+                            fuzzy-enabled: root.fuzzy-enabled;
+                            fuzzy-initial-row-0: root.fuzzy-initial-row-0;
+                            fuzzy-initial-row-1: root.fuzzy-initial-row-1;
+                            fuzzy-final-row: root.fuzzy-final-row;
+                            context-reorder: root.context-reorder;
+                            rare-chars: root.rare-chars;
+                            mixed-input: root.mixed-input;
+                            capital-english-compose: root.capital-english-compose;
+                            chinese-punct: root.chinese-punct;
+                            auto-pair: root.auto-pair;
+                            show-pinyin: root.show-pinyin;
+                            embed-preedit: root.embed-preedit;
+                            switch-behavior: root.switch-behavior;
+                            traditional: root.traditional;
+                            emoji: root.emoji;
+                            full-shape: root.full-shape;
+                            page-size-text <=> root.page-size-text;
+                            candidate-limit-text <=> root.candidate-limit-text;
+                            blocked-input-text <=> root.blocked-input-text;
+                            blocked-words-row-0: root.blocked-words-row-0;
+                            blocked-words-row-1: root.blocked-words-row-1;
+                            blocked-words-row-2: root.blocked-words-row-2;
+                            blocked-words-row-3: root.blocked-words-row-3;
+                            has-blocked-words: root.has-blocked-words;
+                            autostart-enabled: root.autostart-enabled;
+                            autostart-subtitle: root.autostart-subtitle;
+                            show-tray-icon: root.show-tray-icon;
+                            desktop-status-text: root.desktop-status-text;
+                            app-version-text: root.app-version-text;
+                            update-channel-label: root.update-channel-label;
+                            update-channel-summary: root.update-channel-summary;
+                            update-state-kind: root.update-state-kind;
+                            update-summary-text: root.update-summary-text;
+                            update-badge-text: root.update-badge-text;
+                            update-action-label: root.update-action-label;
+                            update-auto-check: root.update-auto-check;
+
+                            select-schema(id) => { root.select-schema(id); }
+                            select-grammar-model(id) => { root.select-grammar-model(id); }
+                            download-grammar-model => { root.download-grammar-model(); }
+                            pause-grammar-download => { root.pause-grammar-download(); }
+                            delete-grammar-model => { root.delete-grammar-model(); }
+                            toggle-correction => { root.toggle-correction(); }
+                            toggle-correction-sub(i) => { root.toggle-correction-sub(i); }
+                            select-correction-strength(s) => { root.select-correction-strength(s); }
+                            toggle-fuzzy-enabled => { root.toggle-fuzzy-enabled(); }
+                            toggle-fuzzy-rule(id) => { root.toggle-fuzzy-rule(id); }
+                            toggle-behavior(k) => { root.toggle-behavior(k); }
+                            select-switch-behavior(v) => { root.select-switch-behavior(v); }
+                            step-page-size(d) => { root.step-page-size(d); }
+                            step-candidate-limit(d) => { root.step-candidate-limit(d); }
+                            add-blocked-word => { root.add-blocked-word(); }
+                            remove-blocked-word(w) => { root.remove-blocked-word(w); }
+                            toggle-autostart => { root.toggle-autostart(); }
+                            toggle-show-tray-icon => { root.toggle-show-tray-icon(); }
+                            restart-server => { root.restart-server(); }
+                            deploy-rime => { root.deploy-rime(); }
+                            open-windows-lang => { root.open-windows-lang(); }
+                            update-primary-action => { root.update-primary-action(); }
+                            toggle-update-auto-check => { root.toggle-update-auto-check(); }
+                        }
+
+                        if root.active-tab == 2: AppearancePage {
+                            is-windows: root.is-windows;
+                            is-macos: root.is-macos;
+                            has-native-popup-skin: root.has-native-popup-skin;
+                            uses-fcitx5-skin: root.uses-fcitx5-skin;
+                            linux-skin-enabled: root.linux-skin-enabled;
+                            linux-skin-status-text: root.linux-skin-status-text;
+                            installed-skins: root.installed-skins;
+                            has-installed-skins: root.has-installed-skins;
+                            active-skin-package: root.active-skin-package;
+
+                            skin-mode: root.skin-mode;
+                            skin-follow-accent: root.skin-follow-accent;
+                            skin-first-pill-only: root.skin-first-pill-only;
+                            preset-row-0: root.preset-row-0;
+                            preset-row-1: root.preset-row-1;
+                            preset-row-2: root.preset-row-2;
+                            skin-is-custom: root.skin-is-custom;
+                            custom-seed-hex-text <=> root.custom-seed-hex-text;
+                            swatches: root.swatches;
+
+                            embed-preedit: root.embed-preedit;
+                            page-size-text <=> root.page-size-text;
+                            skin-orientation: root.skin-orientation;
+                            skin-window-mode: root.skin-window-mode;
+                            skin-font-ch-text <=> root.skin-font-ch-text;
+                            skin-font-en-text <=> root.skin-font-en-text;
+                            skin-font-size-text: root.skin-font-size-text;
+                            skin-font-size-custom: root.skin-font-size-custom;
+                            skin-scale-text: root.skin-scale-text;
+                            skin-opacity-text: root.skin-opacity-text;
+                            skin-board-radius-text: root.skin-board-radius-text;
+                            skin-board-radius-custom: root.skin-board-radius-custom;
+                            skin-pill-radius-text: root.skin-pill-radius-text;
+                            skin-pill-radius-custom: root.skin-pill-radius-custom;
+                            skin-border-width-text: root.skin-border-width-text;
+                            skin-border-width-custom: root.skin-border-width-custom;
+                            skin-candidate-gap-text: root.skin-candidate-gap-text;
+                            skin-candidate-gap-custom: root.skin-candidate-gap-custom;
+                            skin-number-format: root.skin-number-format;
+                            skin-show-controls: root.skin-show-controls;
+                            skin-statusbar-mode: root.skin-statusbar-mode;
+                            skin-statusbar-opacity-text: root.skin-statusbar-opacity-text;
+
+                            color-overrides-open <=> root.color-overrides-open;
+                            ov-bg-text <=> root.ov-bg-text;
+                            ov-bg-color: root.ov-bg-color;
+                            ov-bg-set: root.ov-bg-set;
+                            ov-border-text <=> root.ov-border-text;
+                            ov-border-color: root.ov-border-color;
+                            ov-border-set: root.ov-border-set;
+                            ov-pinyin-text <=> root.ov-pinyin-text;
+                            ov-pinyin-color: root.ov-pinyin-color;
+                            ov-pinyin-set: root.ov-pinyin-set;
+                            ov-first-text <=> root.ov-first-text;
+                            ov-first-color: root.ov-first-color;
+                            ov-first-set: root.ov-first-set;
+                            ov-cand-text <=> root.ov-cand-text;
+                            ov-cand-color: root.ov-cand-color;
+                            ov-cand-set: root.ov-cand-set;
+                            ov-num-text <=> root.ov-num-text;
+                            ov-num-color: root.ov-num-color;
+                            ov-num-set: root.ov-num-set;
+                            ov-comment-text <=> root.ov-comment-text;
+                            ov-comment-color: root.ov-comment-color;
+                            ov-comment-set: root.ov-comment-set;
+                            ov-pill-text <=> root.ov-pill-text;
+                            ov-pill-color: root.ov-pill-color;
+                            ov-pill-set: root.ov-pill-set;
+
+                            editor-open <=> root.editor-open;
+                            editor-skin-id: root.editor-skin-id;
+                            editor-name <=> root.editor-name;
+                            editor-author <=> root.editor-author;
+                            editor-desc <=> root.editor-desc;
+                            editor-scheme: root.editor-scheme;
+                            editor-image-label: root.editor-image-label;
+                            editor-can-transform: root.editor-can-transform;
+                            editor-image-mode: root.editor-image-mode;
+                            editor-advanced-open <=> root.editor-advanced-open;
+                            editor-hslice-mode: root.editor-hslice-mode;
+                            editor-hslice-start <=> root.editor-hslice-start;
+                            editor-hslice-end <=> root.editor-hslice-end;
+                            editor-vslice-mode: root.editor-vslice-mode;
+                            editor-vslice-start <=> root.editor-vslice-start;
+                            editor-vslice-end <=> root.editor-vslice-end;
+                            editor-pm-top <=> root.editor-pm-top;
+                            editor-pm-bottom <=> root.editor-pm-bottom;
+                            editor-pm-left <=> root.editor-pm-left;
+                            editor-pm-right <=> root.editor-pm-right;
+                            editor-cm-top <=> root.editor-cm-top;
+                            editor-cm-bottom <=> root.editor-cm-bottom;
+                            editor-cm-left <=> root.editor-cm-left;
+                            editor-cm-right <=> root.editor-cm-right;
+                            editor-font-size <=> root.editor-font-size;
+                            editor-board-radius <=> root.editor-board-radius;
+                            editor-bg-hex <=> root.editor-bg-hex;
+                            editor-bg-preview: root.editor-bg-preview;
+                            editor-border-hex <=> root.editor-border-hex;
+                            editor-border-preview: root.editor-border-preview;
+                            editor-pinyin-hex <=> root.editor-pinyin-hex;
+                            editor-pinyin-preview: root.editor-pinyin-preview;
+                            editor-first-hex <=> root.editor-first-hex;
+                            editor-first-preview: root.editor-first-preview;
+                            editor-cand-hex <=> root.editor-cand-hex;
+                            editor-cand-preview: root.editor-cand-preview;
+                            editor-comment-hex <=> root.editor-comment-hex;
+                            editor-comment-preview: root.editor-comment-preview;
+
+                            import-skin-file => { root.import-skin-file(); }
+                            create-blank-skin => { root.create-blank-skin(); }
+                            open-skins-folder => { root.open-skins-folder(); }
+                            select-skin-package(id) => { root.select-skin-package(id); }
+                            edit-skin-package(id) => { root.edit-skin-package(id); }
+                            export-skin-package(id) => { root.export-skin-package(id); }
+                            delete-skin-package(id) => { root.delete-skin-package(id); }
+
+                            toggle-linux-skin-enabled => { root.toggle-linux-skin-enabled(); }
+                            select-skin-mode(m) => { root.select-skin-mode(m); }
+                            toggle-follow-accent => { root.toggle-follow-accent(); }
+                            toggle-first-pill-only => { root.toggle-first-pill-only(); }
+                            select-preset(id) => { root.select-preset(id); }
+                            select-seed-hex(h) => { root.select-seed-hex(h); }
+
+                            toggle-embed-preedit => { root.toggle-behavior("embed_preedit"); }
+                            step-page-size(d) => { root.step-page-size(d); }
+                            select-orientation(o) => { root.select-orientation(o); }
+                            select-window-mode(m) => { root.select-window-mode(m); }
+                            apply-font-families(ch, en) => { root.apply-font-families(ch, en); }
+                            step-font-size(d) => { root.step-font-size(d); }
+                            reset-font-size => { root.reset-font-size(); }
+                            step-scale(d) => { root.step-scale(d); }
+                            step-opacity(d) => { root.step-opacity(d); }
+                            step-board-radius(d) => { root.step-board-radius(d); }
+                            reset-board-radius => { root.reset-board-radius(); }
+                            step-pill-radius(d) => { root.step-pill-radius(d); }
+                            reset-pill-radius => { root.reset-pill-radius(); }
+                            step-border-width(d) => { root.step-border-width(d); }
+                            reset-border-width => { root.reset-border-width(); }
+                            step-candidate-gap(d) => { root.step-candidate-gap(d); }
+                            reset-candidate-gap => { root.reset-candidate-gap(); }
+                            select-number-format(f) => { root.select-number-format(f); }
+                            select-show-controls(c) => { root.select-show-controls(c); }
+                            select-statusbar-mode(m) => { root.select-statusbar-mode(m); }
+                            step-statusbar-opacity(d) => { root.step-statusbar-opacity(d); }
+                            reset-statusbar-position => { root.reset-statusbar-position(); }
+                            set-color-override(k, v) => { root.set-color-override(k, v); }
+                            clear-all-color-overrides => { root.clear-all-color-overrides(); }
+
+                            editor-select-scheme(s) => { root.editor-select-scheme(s); }
+                            editor-pick-image => { root.editor-pick-image(); }
+                            editor-clear-image => { root.editor-clear-image(); }
+                            editor-apply-image-to-all => { root.editor-apply-image-to-all(); }
+                            editor-select-hslice-mode(m) => { root.editor-select-hslice-mode(m); }
+                            editor-select-vslice-mode(m) => { root.editor-select-vslice-mode(m); }
+                            editor-live-changed => { root.editor-live-changed(); }
+                            editor-save => { root.editor-save(); }
+                            editor-close => { root.editor-close(); }
+                        }
+
+                        if root.active-tab == 3: DictPage {
+                            dict-stats-text: root.dict-stats-text;
+                            refresh-dict => { root.refresh-dict(); }
+                            import-dict => { root.import-dict(); }
+                            export-dict => { root.export-dict(); }
+                            rime-import => { root.rime-import(); }
+                            rime-export => { root.rime-export(); }
+                        }
+
+                        if root.active-tab == 4: ShortcutsPage {
+                            ascii-shortcut-display: root.ascii-shortcut-display;
+                            ascii-shortcut-set: root.ascii-shortcut-set;
+                            capturing-ascii-shortcut: root.capturing-ascii-shortcut;
+                            delete-shortcut-display: root.delete-shortcut-display;
+                            delete-shortcut-set: root.delete-shortcut-set;
+                            capturing-delete-shortcut: root.capturing-delete-shortcut;
+                            traditional-shortcut-display: root.traditional-shortcut-display;
+                            traditional-shortcut-set: root.traditional-shortcut-set;
+                            capturing-traditional-shortcut: root.capturing-traditional-shortcut;
+                            full-shape-shortcut-display: root.full-shape-shortcut-display;
+                            full-shape-shortcut-set: root.full-shape-shortcut-set;
+                            capturing-full-shape-shortcut: root.capturing-full-shape-shortcut;
+                            chinese-punct-shortcut-display: root.chinese-punct-shortcut-display;
+                            chinese-punct-shortcut-set: root.chinese-punct-shortcut-set;
+                            capturing-chinese-punct-shortcut: root.capturing-chinese-punct-shortcut;
+                            paging-presets: root.paging-presets;
+                            page-prev-chips: root.page-prev-chips;
+                            page-next-chips: root.page-next-chips;
+                            capturing-page-prev: root.capturing-page-prev;
+                            capturing-page-next: root.capturing-page-next;
+
+                            toggle-capture-shortcut(t) => { root.toggle-capture-shortcut(t); }
+                            clear-shortcut(t) => { root.clear-shortcut(t); }
+                            shortcut-key-pressed(t, ev) => { root.shortcut-key-pressed(t, ev); }
+                            shortcut-key-released(t, ev) => { root.shortcut-key-released(t, ev); }
+                            toggle-paging-preset(p, n) => { root.toggle-paging-preset(p, n); }
+                            remove-paging-shortcut(d, k) => { root.remove-paging-shortcut(d, k); }
+                        }
+
+                        if root.active-tab == 5: SyncPage {
+                            sync-mode: root.sync-mode;
+                            sync-busy: root.sync-busy;
+                            sync-op-kind: root.sync-op-kind;
+                            sync-clipboard: root.sync-clipboard;
+                            sync-auto: root.sync-auto;
+                            cloud-mode-pill-label: root.cloud-mode-pill-label;
+                            cloud-service-label: root.cloud-service-label;
+                            cloud-url-editable: root.cloud-url-editable;
+                            cloud-logged-in: root.cloud-logged-in;
+                            cloud-url <=> root.cloud-url;
+                            cloud-user <=> root.cloud-user;
+                            cloud-password <=> root.cloud-password;
+                            cloud-auth-status: root.cloud-auth-status;
+                            cloud-auth-accent: root.cloud-auth-accent;
+                            webdav-url <=> root.webdav-url;
+                            webdav-user <=> root.webdav-user;
+                            webdav-password <=> root.webdav-password;
+                            webdav-path <=> root.webdav-path;
+                            sync-status-text: root.sync-status-text;
+
+                            select-sync-mode(m) => { root.select-sync-mode(m); }
+                            toggle-sync-clipboard => { root.toggle-sync-clipboard(); }
+                            toggle-sync-auto => { root.toggle-sync-auto(); }
+                            cloud-login => { root.cloud-login(); }
+                            cloud-register => { root.cloud-register(); }
+                            cloud-logout => { root.cloud-logout(); }
+                            webdav-save => { root.webdav-save(); }
+                            webdav-test => { root.webdav-test(); }
+                            sync-now => { root.sync-now(); }
+                        }
+
+                        if root.active-tab == 6: PhrasesPage {
+                            draft-label <=> root.draft-phrase-label;
+                            draft-content <=> root.draft-phrase-content;
+                            phrases: root.phrases;
+
+                            add-phrase => { root.add-phrase(); }
+                            remove-phrase(i) => { root.remove-phrase(i); }
+                            apply-phrases => { root.apply-phrases(); }
+                        }
+
+                        if root.active-tab == 7: OutputPage {
+                            log-text: root.log-text;
+                            config-dir-text: root.config-dir-text;
+                            data-dir-text: root.data-dir-text;
+                            stats-dir-text: root.stats-dir-text;
+                            user-dir-text: root.user-dir-text;
+                            install-dir-text: root.install-dir-text;
+
+                            clear-output => { root.clear-output(); }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Modal Update Dialog (aligned with Android UpdateSection.kt UpdateDialog)
+        if root.update-dialog-visible: Rectangle {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+            background: #000000.with-alpha(0.45);
+
+            TouchArea {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+                clicked => { root.dismiss-update-dialog(); }
+            }
+
+            dialog-card := Rectangle {
+                width: Math.min(440px, parent.width - 48px);
+                height: dialog-content.preferred-height;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                border-radius: 18px;
+                background: Theme.card-bg;
+                border-width: 1px;
+                border-color: Theme.outline-variant;
+                drop-shadow-blur: 28px;
+                drop-shadow-offset-y: 8px;
+                drop-shadow-color: #000000.with-alpha(0.24);
+
+                // Absorb clicks inside the dialog card so backdrop doesn't dismiss
+                TouchArea {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width;
+                    height: parent.height;
+                }
+
+                dialog-content := VerticalLayout {
+                    x: 0px;
+                    y: 0px;
+                    width: parent.width;
+                    padding: 22px;
+                    spacing: 12px;
+                    alignment: start;
+
+                    Text {
+                        text: root.update-dialog-title;
+                        color: Theme.on-surface;
+                        font-size: 16.5px;
+                        font-weight: 700;
+                        wrap: word-wrap;
+                    }
+
+                    Text {
+                        text: root.update-dialog-meta;
+                        color: Theme.on-surface-variant;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                    }
+
+                    Rectangle {
+                        height: 148px;
+                        border-radius: 10px;
+                        background: Theme.surface-container-highest;
+                        border-width: 1px;
+                        border-color: Theme.outline-variant.with-alpha(0.5);
+                        clip: true;
+
+                        ScrollView {
+                            width: 100%;
+                            height: 100%;
+                            content-width: self.visible-width;
+
+                            VerticalLayout {
+                                padding: 12px;
+                                alignment: start;
+
+                                Text {
+                                    text: root.update-dialog-notes;
+                                    color: Theme.on-surface;
+                                    font-size: 12.5px;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+                    }
+
+                    if root.update-state-kind == "downloading": VerticalLayout {
+                        spacing: 6px;
+
+                        Rectangle {
+                            height: 6px;
+                            border-radius: 3px;
+                            background: Theme.on-surface.with-alpha(0.12);
+                            clip: true;
+
+                            Rectangle {
+                                x: 0px;
+                                y: 0px;
+                                width: parent.width * Math.clamp(root.update-progress-ratio, 0.0, 1.0);
+                                height: parent.height;
+                                border-radius: 3px;
+                                background: Theme.primary;
+                            }
+                        }
+
+                        Text {
+                            text: root.update-progress-text;
+                            color: Theme.on-surface-variant;
+                            font-size: 12px;
+                        }
+                    }
+
+                    if root.update-state-kind == "failed" && root.update-error-text != "": Text {
+                        text: root.update-error-text;
+                        color: Theme.error;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                    }
+
+                    HorizontalLayout {
+                        padding-top: 4px;
+                        spacing: 8px;
+                        alignment: end;
+
+                        if root.update-state-kind == "downloading": M3Button {
+                            label: "后台下载";
+                            variant: "secondary";
+                            min-width: 88px;
+                            clicked => { root.dismiss-update-dialog(); }
+                        }
+                        if root.update-state-kind == "downloading": M3Button {
+                            label: "取消下载";
+                            variant: "destructive";
+                            min-width: 88px;
+                            clicked => { root.cancel-update-download(); }
+                        }
+
+                        if root.update-state-kind == "ready": M3Button {
+                            label: "稍后";
+                            variant: "secondary";
+                            min-width: 78px;
+                            clicked => { root.dismiss-update-dialog(); }
+                        }
+                        if root.update-state-kind == "ready": M3Button {
+                            label: "立即安装";
+                            variant: "primary";
+                            min-width: 96px;
+                            clicked => { root.install-update(); }
+                        }
+
+                        if root.update-state-kind == "failed": M3Button {
+                            label: "关闭";
+                            variant: "secondary";
+                            min-width: 78px;
+                            clicked => { root.dismiss-update-dialog(); }
+                        }
+                        if root.update-state-kind == "failed": M3Button {
+                            label: "重试";
+                            variant: "primary";
+                            min-width: 88px;
+                            clicked => { root.download-update(); }
+                        }
+
+                        if root.update-state-kind != "downloading"
+                            && root.update-state-kind != "ready"
+                            && root.update-state-kind != "failed": M3Button {
+                            label: "忽略";
+                            variant: "secondary";
+                            min-width: 78px;
+                            clicked => { root.ignore-update(); }
+                        }
+                        if root.update-state-kind != "downloading"
+                            && root.update-state-kind != "ready"
+                            && root.update-state-kind != "failed": M3Button {
+                            label: "下载";
+                            variant: "primary";
+                            min-width: 88px;
+                            clicked => { root.download-update(); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 8-direction invisible edge resize strips when not maximized
+    if !root.window-maximized && !root.is-macos: TouchArea {
+        x: 0px; y: 8px; width: 5px; height: parent.height - 16px;
+        mouse-cursor: ew-resize;
+        pointer-event(ev) => {
+            if (ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down) { root.begin-window-resize(1); }
+        }
+    }
+    if !root.window-maximized: TouchArea {
+        x: parent.width - 5px; y: 8px; width: 5px; height: parent.height - 16px;
+        mouse-cursor: ew-resize;
+        pointer-event(ev) => {
+            if (ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down) { root.begin-window-resize(2); }
+        }
+    }
+    if !root.window-maximized: TouchArea {
+        x: 8px; y: 0px; width: parent.width - 16px; height: 5px;
+        mouse-cursor: ns-resize;
+        pointer-event(ev) => {
+            if (ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down) { root.begin-window-resize(3); }
+        }
+    }
+    if !root.window-maximized: TouchArea {
+        x: 8px; y: parent.height - 5px; width: parent.width - 16px; height: 5px;
+        mouse-cursor: ns-resize;
+        pointer-event(ev) => {
+            if (ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down) { root.begin-window-resize(4); }
+        }
+    }
+    if !root.window-maximized: TouchArea {
+        x: 0px; y: 0px; width: 8px; height: 8px;
+        mouse-cursor: nwse-resize;
+        pointer-event(ev) => {
+            if (ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down) { root.begin-window-resize(5); }
+        }
+    }
+    if !root.window-maximized: TouchArea {
+        x: parent.width - 8px; y: 0px; width: 8px; height: 8px;
+        mouse-cursor: nesw-resize;
+        pointer-event(ev) => {
+            if (ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down) { root.begin-window-resize(6); }
+        }
+    }
+    if !root.window-maximized: TouchArea {
+        x: 0px; y: parent.height - 8px; width: 8px; height: 8px;
+        mouse-cursor: nesw-resize;
+        pointer-event(ev) => {
+            if (ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down) { root.begin-window-resize(7); }
+        }
+    }
+    if !root.window-maximized: TouchArea {
+        x: parent.width - 8px; y: parent.height - 8px; width: 8px; height: 8px;
+        mouse-cursor: nwse-resize;
+        pointer-event(ev) => {
+            if (ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down) { root.begin-window-resize(8); }
+        }
+    }
+}

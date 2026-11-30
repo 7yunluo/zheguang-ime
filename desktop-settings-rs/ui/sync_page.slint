@@ -1,0 +1,361 @@
+// SPDX-FileCopyrightText: 2026 7yunluo
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import { Theme } from "theme.slint";
+import { SectionCard, PillButton, M3SwitchRow, M3Button, M3TextInput, Divider } from "widgets.slint";
+
+export component SyncPage inherits VerticalLayout {
+    in property <string> sync-mode: "none";
+    in property <bool> sync-busy: false;
+    in property <string> sync-op-kind: "";
+    in property <bool> sync-clipboard: false;
+    in property <bool> sync-auto: true;
+
+    // Cloud
+    in property <string> cloud-mode-pill-label: "自建云同步";
+    in property <string> cloud-service-label: "自建云同步";
+    in property <bool> cloud-url-editable: true;
+    in property <bool> cloud-logged-in: false;
+    in-out property <string> cloud-url: "";
+    in-out property <string> cloud-user: "";
+    in-out property <string> cloud-password: "";
+    in property <string> cloud-auth-status: "还没有登录云端账号";
+    in property <bool> cloud-auth-accent: false;
+
+    // WebDAV
+    in-out property <string> webdav-url: "";
+    in-out property <string> webdav-user: "";
+    in-out property <string> webdav-password: "";
+    in-out property <string> webdav-path: "zheguang";
+
+    // Status
+    in property <string> sync-status-text: "上次同步：还没同步";
+
+    callback select-sync-mode(string);
+    callback toggle-sync-clipboard();
+    callback toggle-sync-auto();
+    callback cloud-login();
+    callback cloud-register();
+    callback cloud-logout();
+    callback webdav-save();
+    callback webdav-test();
+    callback sync-now();
+
+    spacing: 18px;
+
+    SectionCard {
+        title: "同步方式";
+
+        HorizontalLayout {
+            spacing: 8px;
+            for m in [
+                { id: "cloud", label: root.cloud-mode-pill-label },
+                { id: "webdav", label: "WebDAV" },
+                { id: "none", label: "不同步" },
+            ]: PillButton {
+                horizontal-stretch: 1;
+                label: m.label;
+                selected: root.sync-mode == m.id;
+                enabled: !root.sync-busy;
+                clicked => { root.select-sync-mode(m.id); }
+            }
+        }
+
+        Text {
+            text: "同步的是用户词库层与输入统计：手动词、学习词、导入的用户词库与每日输入统计。";
+            color: Theme.on-surface-variant;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+
+        Divider {}
+
+        M3SwitchRow {
+            title: "同步剪贴板";
+            subtitle: "后台服务监听剪贴板变化并与云端加密同步";
+            checked: root.sync-clipboard;
+            enabled: root.sync-mode != "none";
+            toggled => { root.toggle-sync-clipboard(); }
+        }
+
+        Divider {}
+
+        M3SwitchRow {
+            title: "空闲时自动同步";
+            subtitle: "停下打字 90 秒后自动同步，每小时兜底一次";
+            checked: root.sync-auto;
+            enabled: root.sync-mode != "none";
+            toggled => { root.toggle-sync-auto(); }
+        }
+    }
+
+    // Cloud card (strictly omitted from element tree when mode != "cloud")
+    if root.sync-mode == "cloud": SectionCard {
+        title: "云端账号";
+
+        Text {
+            text: "云端服务：" + root.cloud-service-label;
+            color: Theme.on-surface;
+            font-size: 14px;
+            font-weight: 700;
+        }
+
+        Text {
+            text: "数据端到端加密：词库同步包在本机用你的密码派生钥匙加密后上传，云端只保存密文，不保存密码或解密钥匙。";
+            color: Theme.on-surface-variant;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+
+        if root.cloud-logged-in: VerticalLayout {
+            spacing: 10px;
+
+            if root.cloud-url-editable && root.cloud-url != "": Text {
+                text: "服务器地址：" + root.cloud-url;
+                color: Theme.on-surface-variant;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+
+            Text {
+                text: "当前已登录：" + root.cloud-user;
+                color: Theme.primary;
+                font-size: 14px;
+                font-weight: 700;
+            }
+
+            HorizontalLayout {
+                alignment: start;
+                M3Button {
+                    label: root.sync-op-kind == "cloud_logout" ? "正在退出…" : "退出登录";
+                    variant: "secondary";
+                    enabled: !root.sync-busy;
+                    min-width: 110px;
+                    clicked => { root.cloud-logout(); }
+                }
+            }
+        }
+
+        if !root.cloud-logged-in: VerticalLayout {
+            spacing: 10px;
+
+            if root.cloud-url-editable: HorizontalLayout {
+                spacing: 10px;
+                Text {
+                    width: 88px;
+                    text: "服务器地址";
+                    color: Theme.on-surface-variant;
+                    font-size: 13px;
+                    vertical-alignment: center;
+                }
+                M3TextInput {
+                    horizontal-stretch: 1;
+                    label: "https://sync.example.com";
+                    text <=> root.cloud-url;
+                    enabled: !root.sync-busy;
+                }
+            }
+
+            if root.cloud-url-editable: Text {
+                text: "可自部署仓库中的 sync-server 后端；局域网 HTTP 地址可直接用，公网必须走 HTTPS。";
+                color: Theme.on-surface-variant;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+
+            HorizontalLayout {
+                spacing: 10px;
+                Text {
+                    width: 88px;
+                    text: "账号";
+                    color: Theme.on-surface-variant;
+                    font-size: 13px;
+                    vertical-alignment: center;
+                }
+                M3TextInput {
+                    horizontal-stretch: 1;
+                    label: "账号";
+                    text <=> root.cloud-user;
+                    enabled: !root.sync-busy;
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 10px;
+                Text {
+                    width: 88px;
+                    text: "密码";
+                    color: Theme.on-surface-variant;
+                    font-size: 13px;
+                    vertical-alignment: center;
+                }
+                M3TextInput {
+                    horizontal-stretch: 1;
+                    label: "密码";
+                    password: true;
+                    text <=> root.cloud-password;
+                    enabled: !root.sync-busy;
+                }
+            }
+
+            Text {
+                text: "密码同时用于派生备份加密钥匙：云端只存密文，忘记密码就没有人能帮你找回备份。密码至少 8 位。";
+                color: Theme.on-surface-variant;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+
+            HorizontalLayout {
+                spacing: 10px;
+                alignment: start;
+
+                M3Button {
+                    label: root.sync-op-kind == "cloud_login" ? "正在登录…" : "登录";
+                    variant: "primary";
+                    enabled: !root.sync-busy;
+                    min-width: 108px;
+                    clicked => { root.cloud-login(); }
+                }
+
+                M3Button {
+                    label: root.sync-op-kind == "cloud_register" ? "正在注册…" : "注册";
+                    variant: "secondary";
+                    enabled: !root.sync-busy;
+                    min-width: 108px;
+                    clicked => { root.cloud-register(); }
+                }
+            }
+
+            Text {
+                text: root.cloud-auth-status;
+                color: root.cloud-auth-accent ? Theme.primary : Theme.on-surface-variant;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+        }
+    }
+
+    // WebDAV card
+    if root.sync-mode == "webdav": SectionCard {
+        title: "WebDAV";
+
+        HorizontalLayout {
+            spacing: 10px;
+            Text {
+                width: 102px;
+                text: "WebDAV 地址";
+                color: Theme.on-surface-variant;
+                font-size: 13px;
+                vertical-alignment: center;
+            }
+            M3TextInput {
+                horizontal-stretch: 1;
+                label: "WebDAV 地址";
+                text <=> root.webdav-url;
+                enabled: !root.sync-busy;
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 10px;
+            Text {
+                width: 102px;
+                text: "WebDAV 账号";
+                color: Theme.on-surface-variant;
+                font-size: 13px;
+                vertical-alignment: center;
+            }
+            M3TextInput {
+                horizontal-stretch: 1;
+                label: "WebDAV 账号";
+                text <=> root.webdav-user;
+                enabled: !root.sync-busy;
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 10px;
+            Text {
+                width: 102px;
+                text: "WebDAV 密码";
+                color: Theme.on-surface-variant;
+                font-size: 13px;
+                vertical-alignment: center;
+            }
+            M3TextInput {
+                horizontal-stretch: 1;
+                label: "WebDAV 密码";
+                password: true;
+                text <=> root.webdav-password;
+                enabled: !root.sync-busy;
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 10px;
+            Text {
+                width: 102px;
+                text: "WebDAV 子目录";
+                color: Theme.on-surface-variant;
+                font-size: 13px;
+                vertical-alignment: center;
+            }
+            M3TextInput {
+                horizontal-stretch: 1;
+                label: "WebDAV 子目录";
+                text <=> root.webdav-path;
+                enabled: !root.sync-busy;
+            }
+        }
+
+        Text {
+            text: "局域网 HTTP 地址可以直接用；公网 WebDAV 必须走 HTTPS。";
+            color: Theme.on-surface-variant;
+            font-size: 12px;
+        }
+
+        HorizontalLayout {
+            spacing: 10px;
+            alignment: start;
+
+            M3Button {
+                label: "保存";
+                variant: "primary";
+                enabled: !root.sync-busy;
+                min-width: 104px;
+                clicked => { root.webdav-save(); }
+            }
+
+            M3Button {
+                label: root.sync-op-kind == "webdav_test" ? "测试中…" : "测试连接";
+                variant: "secondary";
+                enabled: !root.sync-busy;
+                min-width: 112px;
+                clicked => { root.webdav-test(); }
+            }
+        }
+    }
+
+    // Status & Sync Now (hidden when mode == "none")
+    if root.sync-mode != "none": SectionCard {
+        title: "同步状态";
+
+        Text {
+            text: root.sync-status-text;
+            color: Theme.on-surface-variant;
+            font-size: 13px;
+            wrap: word-wrap;
+        }
+
+        HorizontalLayout {
+            alignment: start;
+            M3Button {
+                label: root.sync-op-kind == "sync" ? "正在同步…" : "立即同步";
+                variant: "primary";
+                enabled: !root.sync-busy;
+                min-width: 124px;
+                clicked => { root.sync-now(); }
+            }
+        }
+    }
+}

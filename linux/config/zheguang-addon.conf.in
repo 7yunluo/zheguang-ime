@@ -1,0 +1,11 @@
+[Addon]
+Name=ZheGuang
+Name[zh_CN]=晢珖
+Comment=晢珖输入法（librime 拼音方案）
+Comment[zh_CN]=晢珖输入法
+Category=InputMethod
+Version=@PROJECT_VERSION@
+Library=libzheguang
+Type=SharedLibrary
+OnDemand=False
+Configurable=True

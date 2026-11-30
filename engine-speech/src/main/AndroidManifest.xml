@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <application>
+        <!-- 离线语音识别跑在独立的 :asr 进程，避免模型加载阻塞输入法主线程 -->
+        <service
+            android:name=".SpeechInferenceService"
+            android:exported="false"
+            android:process=":asr" />
+    </application>
+
+</manifest>

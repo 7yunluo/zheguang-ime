@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  局域网 WebDAV 与自建同步服务器可能是明文 HTTP，所以基础配置放开明文；
+  公网同步与公网 WebDAV 在代码里强制 HTTPS，只放行私有网段。
+  GitHub Releases 更新等第三方请求均走 HTTPS。
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

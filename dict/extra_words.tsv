@@ -1,0 +1,685 @@
+# 补充词表：拼音<TAB>词<TAB>词频
+zhe guang	折光	60000
+zhe guang shu ru fa	折光输入法	30000
+zhe die	折叠	15000
+zhe die ping	折叠屏	30000
+jian pan	键盘	25000
+shu ru fa	输入法	30000
+ping mu	屏幕	25000
+shuang pin	双拼	25000
+quan pin	全拼	25000
+jiu jian	九键	25000
+xiao he shuang pin	小鹤双拼	20000
+zi ran ma	自然码	18000
+hou xuan ci	候选词	20000
+ci ku	词库	25000
+yong hu ci ku	用户词库	18000
+lian xiang ci	联想词	15000
+mo hu yin	模糊音	18000
+jian tie ban	剪贴板	22000
+yu yin shu ru	语音输入	18000
+shou xie shu ru	手写输入	18000
+nei juan	内卷	45000
+tang ping	躺平	45000
+mo yu	摸鱼	45000
+bai lan	摆烂	40000
+po fang	破防	40000
+po da fang	破大防	25000
+she si	社死	35000
+she kong	社恐	35000
+she niu	社牛	30000
+chi gua	吃瓜	40000
+chi gua qun zhong	吃瓜群众	25000
+zheng huo	整活	35000
+xian yan bao	显眼包	38000
+da zi	搭子	42000
+fan da zi	饭搭子	30000
+lv you da zi	旅游搭子	18000
+you xi da zi	游戏搭子	18000
+yun dong da zi	运动搭子	15000
+ban wei	班味	35000
+song chi gan	松弛感	38000
+bian jie gan	边界感	30000
+fen cun gan	分寸感	25000
+po sui gan	破碎感	25000
+fen wei gan	氛围感	35000
+shao nian gan	少年感	25000
+gao ji gan	高级感	28000
+an quan gan	安全感	38000
+yi shi gan	仪式感	35000
+xin xian gan	新鲜感	30000
+cun zai gan	存在感	32000
+dun gan li	钝感力	22000
+cao tai ban zi	草台班子	32000
+dian zi zha cai	电子榨菜	28000
+dian zi mu yu	电子木鱼	18000
+jing shen zhuang tai	精神状态	38000
+qing xu jia zhi	情绪价值	38000
+jing shen nei hao	精神内耗	32000
+nei hao	内耗	38000
+hong wen	红温	32000
+ying kong	硬控	35000
+tou gan	偷感	28000
+shui ling ling	水灵灵	32000
+chou xiang	抽象	45000
+xiao chou	小丑	40000
+lao liu	老六	35000
+le zi	乐子	30000
+le zi ren	乐子人	25000
+yao yao ling xian	遥遥领先	35000
+zun du jia du	尊嘟假嘟	28000
+pei xiang tai miao	配享太庙	25000
+yi du luan hui	已读乱回	25000
+yi du bu hui	已读不回	28000
+chun ai zhan shen	纯爱战神	25000
+chun ai	纯爱	30000
+lian ai nao	恋爱脑	35000
+tao hao xing ren ge	讨好型人格	22000
+cui pi	脆皮	30000
+cui pi da xue sheng	脆皮大学生	25000
+te zhong bing	特种兵	32000
+zui ti	嘴替	30000
+hu lian wang zui ti	互联网嘴替	22000
+wo de zui ti	我的嘴替	20000
+bao de	包的	38000
+bao ying de	包赢的	20000
+na za le	那咋了	28000
+you za le	又咋了	22000
+jue jue zi	绝绝子	25000
+tai ku la	泰裤辣	20000
+zhen xiang	真香	38000
+da lian	打脸	35000
+fan che	翻车	38000
+ta fang	塌房	32000
+shi chui	实锤	32000
+shi chui	石锤	22000
+fan zhuan	反转	38000
+lan wei	烂尾	30000
+shui ni	水逆	25000
+jin li	锦鲤	30000
+ou huang	欧皇	28000
+fei qiu	非酋	28000
+ke jin	氪金	32000
+gan di	肝帝	22000
+bai piao	白嫖	35000
+hao yang mao	薅羊毛	30000
+zhong cao	种草	35000
+ba cao	拔草	28000
+cai lei	踩雷	30000
+bi lei	避雷	32000
+an li	安利	35000
+hui gou	回购	30000
+ping ti	平替	32000
+gui ti	贵替	20000
+zhi shang shui	智商税	32000
+ge jiu cai	割韭菜	32000
+da yuan zhong	大冤种	28000
+yuan zhong	冤种	28000
+zhu da yi ge	主打一个	28000
+jia ren men	家人们	35000
+shui dong a	谁懂啊	30000
+jia ren men shui dong a	家人们谁懂啊	22000
+dong de dou dong	懂的都懂	28000
+you yi shuo yi	有一说一	32000
+jiang zhen	讲真	30000
+shuo zhen de	说真的	35000
+lao tie	老铁	32000
+ji mei	集美	25000
+bao zi	宝子	32000
+bao zi men	宝子们	28000
+xiao si	笑死	42000
+xiao bu huo le	笑不活了	25000
+xiao fa cai le	笑发财了	22000
+beng bu zhu le	蚌埠住了	25000
+beng bu zhu le	绷不住了	30000
+ren ma le	人麻了	28000
+ma le	麻了	32000
+fu le	服了	35000
+da wu yu	大无语	25000
+wu yu zi	无语子	20000
+jiu ming	救命	38000
+ni tian	逆天	38000
+li pu	离谱	45000
+li da pu	离大谱	28000
+da li pu	大离谱	25000
+hao jia huo	好家伙	35000
+zhi hu nei hang	直呼内行	25000
+ge ju da kai	格局打开	28000
+ge ju xiao le	格局小了	25000
+xiao chang mian	小场面	25000
+na nie	拿捏	38000
+hen hen na nie	狠狠拿捏	25000
+qing song na nie	轻松拿捏	25000
+xia tou	下头	32000
+shang tou	上头	35000
+qu mei	祛魅	28000
+bei guo	背锅	32000
+shuai guo	甩锅	32000
+hua bing	画饼	30000
+hua da bing	画大饼	25000
+ke li du	颗粒度	25000
+zu he quan	组合拳	25000
+bi huan	闭环	28000
+zhua shou	抓手	25000
+fu neng	赋能	28000
+dui qi	对齐	28000
+fu pan	复盘	32000
+da gong ren	打工人	38000
+niu ma	牛马	32000
+zao ba	早八	30000
+wan ba	晚八	22000
+da xiao zhou	大小周	22000
+tiao xiu	调休	35000
+jing shen li zhi	精神离职	20000
+shang an	上岸	35000
+kao gong	考公	32000
+kao bian	考编	32000
+fu ye	副业	30000
+shu zi you min	数字游民	22000
+quan zhi er nv	全职儿女	20000
+er chuang	二创	30000
+gu zi	谷子	32000
+chi gu	吃谷	25000
+tong bao	痛包	28000
+tong che	痛车	22000
+sheng ken	生啃	22000
+shu rou	熟肉	25000
+sheng rou	生肉	25000
+dai can	代餐	28000
+zhu tui	主推	25000
+dan tui	单推	25000
+ben ming	本命	28000
+qiang tou	墙头	22000
+shou ban	手办	32000
+mang he	盲盒	32000
+chao wan	潮玩	25000
+man zhan	漫展	28000
+chang zhao	场照	22000
+zheng pian	正片	28000
+kuo lie	扩列	22000
+yue gao	约稿	25000
+hua shi	画师	30000
+kai hei	开黑	35000
+shang fen	上分	32000
+diao fen	掉分	28000
+diao xing	掉星	25000
+du jie	渡劫	28000
+lian gui	连跪	25000
+lian sheng	连胜	30000
+gua ji	挂机	32000
+zha yu	炸鱼	25000
+nve cai	虐菜	25000
+tuan mie	团灭	30000
+wu sha	五杀	28000
+chao shen	超神	28000
+si xue	丝血	22000
+can xue	残血	28000
+hui xue	回血	28000
+man xue fu huo	满血复活	25000
+fang da zhao	放大招	25000
+ke lao	氪佬	22000
+meng xin	萌新	30000
+da lao	大佬	40000
+ju lao	巨佬	25000
+dai fei	带飞	28000
+tang ying	躺赢	30000
+tuan jian	团建	32000
+zheng zheng qi qi	整整齐齐	28000
+sai bo	赛博	32000
+sai bo peng ke	赛博朋克	28000
+ren gong zhi neng	人工智能	45000
+da mo xing	大模型	40000
+sheng cheng shi	生成式	28000
+zhi neng ti	智能体	30000
+ti shi ci	提示词	30000
+suan li	算力	32000
+wei tiao	微调	28000
+kai yuan	开源	35000
+bi yuan	闭源	25000
+duan ce	端侧	25000
+yun duan	云端	32000
+gao shua	高刷	25000
+kuai chong	快充	32000
+shan chong	闪充	25000
+xu hang	续航	35000
+diao dian	掉电	28000
+fa tang	发烫	28000
+ka dun	卡顿	32000
+diao zhen	掉帧	28000
+man zhen	满帧	25000
+hua zhi	画质	32000
+jiang zao	降噪	30000
+zhu dong jiang zao	主动降噪	22000
+kong jian yin pin	空间音频	20000
+tou ping	投屏	30000
+fen ping	分屏	28000
+xiao chuang	小窗	25000
+lu ping	录屏	30000
+jie ping	截屏	32000
+jie tu	截图	40000
+chang jie tu	长截图	25000
+an zhuang bao	安装包	32000
+gu jian	固件	28000
+shua ji	刷机	28000
+nei ce	内测	30000
+gong ce	公测	30000
+wen ding ban	稳定版	28000
+ce shi ban	测试版	28000
+shen se mo shi	深色模式	25000
+qian se mo shi	浅色模式	22000
+hu yan mo shi	护眼模式	22000
+wu rao mo shi	勿扰模式	22000
+fei xing mo shi	飞行模式	25000
+sheng dian mo shi	省电模式	25000
+ge ren re dian	个人热点	25000
+yan zheng ma	验证码	38000
+er wei ma	二维码	38000
+sao ma	扫码	35000
+fu kuan ma	付款码	28000
+shou kuan ma	收款码	28000
+cheng che ma	乘车码	25000
+xiao cheng xu	小程序	38000
+gong zhong hao	公众号	38000
+peng you quan	朋友圈	42000
+shi pin hao	视频号	30000
+xiao hong shu	小红书	38000
+dou yin	抖音	42000
+kuai shou	快手	35000
+bi li bi li	哔哩哔哩	32000
+xian yu	闲鱼	32000
+pin duo duo	拼多多	35000
+tao bao	淘宝	42000
+jing dong	京东	38000
+mei tuan	美团	38000
+e le me	饿了么	32000
+gao de	高德	30000
+bai du di tu	百度地图	28000
+wang yi yun	网易云	30000
+zhi fu bao	支付宝	42000
+wei xin zhi fu	微信支付	32000
+yun shan fu	云闪付	25000
+dian wai mai	点外卖	35000
+na kuai di	拿快递	30000
+qu kuai di	取快递	32000
+ji kuai di	寄快递	28000
+kuai di gui	快递柜	25000
+cai niao yi zhan	菜鸟驿站	25000
+wai mai xiao ge	外卖小哥	25000
+qi shou	骑手	30000
+nai cha	奶茶	40000
+bing mei shi	冰美式	28000
+sheng ye na tie	生椰拿铁	25000
+na tie	拿铁	32000
+quan tang	全糖	22000
+ban tang	半糖	25000
+shao bing	少冰	22000
+qu bing	去冰	25000
+zheng chang bing	正常冰	20000
+ma la tang	麻辣烫	32000
+luo si fen	螺蛳粉	30000
+suan la fen	酸辣粉	28000
+mi xian	米线	30000
+zha ji	炸鸡	32000
+han bao	汉堡	32000
+shu tiao	薯条	30000
+ye xiao	夜宵	32000
+xiao ye	宵夜	32000
+xia wu cha	下午茶	32000
+jian zhi can	减脂餐	25000
+qing shi	轻食	25000
+jian shen fang	健身房	32000
+lu tie	撸铁	25000
+ba duan jin	八段锦	25000
+pu la ti	普拉提	25000
+ye pao	夜跑	25000
+qi xing	骑行	30000
+lu ying	露营	30000
+fei pan	飞盘	25000
+zhuo you	桌游	28000
+ju ben sha	剧本杀	28000
+mi shi tao tuo	密室逃脱	25000
+zhua wa wa	抓娃娃	25000
+guang jie	逛街	35000
+da ka	打卡	35000
+tan dian	探店	28000
+deng wei	等位	25000
+pin dan	拼单	28000
+pin che	拼车	28000
+shun feng che	顺风车	28000
+wang yue che	网约车	30000
+zao gao feng	早高峰	28000
+wan gao feng	晚高峰	28000
+du che	堵车	35000
+chong dian zhuang	充电桩	30000
+xin neng yuan	新能源	35000
+lv pai	绿牌	25000
+lan pai	蓝牌	22000
+ke mu yi	科目一	25000
+ke mu er	科目二	25000
+ke mu san	科目三	28000
+ke mu si	科目四	25000
+jia zhao	驾照	35000
+she bao	社保	38000
+yi bao	医保	38000
+gong ji jin	公积金	38000
+ge shui	个税	32000
+tui shui	退税	30000
+nian zhong jiang	年终奖	32000
+wu xian yi jin	五险一金	30000
+zu fang	租房	35000
+fang dong	房东	35000
+ya yi fu san	押一付三	22000
+shui dian fei	水电费	30000
+wu ye fei	物业费	30000
+chong dian bao	充电宝	35000
+shu ju xian	数据线	32000
+lan ya er ji	蓝牙耳机	28000
+wu xian er ji	无线耳机	28000
+shou ji ke	手机壳	30000
+gang hua mo	钢化膜	28000
+shuang xiang ben fu	双向奔赴	28000
+yi nan ping	意难平	28000
+bai yue guang	白月光	30000
+zhu sha zhi	朱砂痣	22000
+tuo dan	脱单	30000
+xiang qin	相亲	35000
+gui mi	闺蜜	35000
+si dang	死党	28000
+shi you	室友	35000
+she you	舍友	32000
+qian ren	前任	32000
+an lian	暗恋	32000
+tian gou	舔狗	30000
+hai wang	海王	28000
+lv cha	绿茶	30000
+zai ma	在吗	35000
+deng yi xia	等一下	38000
+shao deng yi xia	稍等一下	32000
+ma shang dao	马上到	32000
+zai lu shang	在路上	35000
+kuai dao le	快到了	32000
+gang dao jia	刚到家	28000
+dao jia le	到家了	32000
+qi chuang le	起床了	30000
+shui xing le	睡醒了	28000
+wan an la	晚安啦	28000
+zao an ya	早安呀	25000
+chi fan le ma	吃饭了吗	28000
+chi guo le	吃过了	30000
+hai mei chi	还没吃	28000
+zhou mo yu kuai	周末愉快	28000
+sheng ri kuai le	生日快乐	40000
+xin nian kuai le	新年快乐	38000
+jie ri kuai le	节日快乐	30000
+xin ku le	辛苦了	38000
+xin ku la	辛苦啦	30000
+tai gan xie le	太感谢了	28000
+ma fan ni le	麻烦你了	28000
+bu hao yi si	不好意思	42000
+mei guan xi	没关系	42000
+mei shi de	没事的	32000
+mei wen ti	没问题	45000
+shou dao	收到	40000
+hao de ne	好的呢	30000
+hao lei	好嘞	30000
+tuo tuo de	妥妥的	28000
+an pai shang	安排上	28000
+chong chong chong	冲冲冲	28000
+gao qi lai	搞起来	28000
+zou qi	走起	30000
+xia ci yi ding	下次一定	28000
+gai tian yue	改天约	25000
+hui liao	回聊	28000
+xian mang	先忙	28000
+qu mang ba	去忙吧	25000
+zhu yi an quan	注意安全	35000
+zhao gu hao zi ji	照顾好自己	28000
+duo he re shui	多喝热水	30000
+zao dian xiu xi	早点休息	32000
+bie ao ye	别熬夜	28000
+yuan shen	原神	45000
+ming ri fang zhou	明日方舟	42000
+zhong mo di	终末地	38000
+ming ri fang zhou zhong mo di	明日方舟终末地	28000
+xing qiong tie dao	星穹铁道	40000
+beng huai xing qiong tie dao	崩坏星穹铁道	30000
+beng tie	崩铁	38000
+beng huai	崩坏	35000
+beng huai san	崩坏三	30000
+jue qu ling	绝区零	40000
+ming chao	鸣潮	38000
+wang zhe rong yao	王者荣耀	45000
+he ping jing ying	和平精英	40000
+ying xiong lian meng	英雄联盟	42000
+wu wei qi yue	无畏契约	38000
+wa luo lan te	瓦罗兰特	30000
+da wa	打瓦	28000
+san jiao zhou xing dong	三角洲行动	35000
+an qu tu wei	暗区突围	32000
+yong jie wu jian	永劫无间	35000
+jin chan chan	金铲铲	36000
+jin chan chan zhi zhan	金铲铲之战	30000
+yun ding zhi yi	云顶之弈	35000
+hei shen hua	黑神话	38000
+hei shen hua wu kong	黑神话悟空	35000
+wei lan dang an	蔚蓝档案	35000
+bi lan hang xian	碧蓝航线	32000
+chen bai jin qu	尘白禁区	30000
+chong fan wei lai	重返未来	30000
+shao nv qian xian	少女前线	28000
+shao qian	少前	25000
+lian yu shen kong	恋与深空	35000
+guang yu ye zhi lian	光与夜之恋	28000
+wu xian nuan nuan	无限暖暖	30000
+shan yao nuan nuan	闪耀暖暖	28000
+di wu ren ge	第五人格	35000
+guang yu	光遇	35000
+dan zai pai dui	蛋仔派对	35000
+yuan meng zhi xing	元梦之星	28000
+ni shui han	逆水寒	32000
+yan yun shi liu sheng	燕云十六声	30000
+jian wang san	剑网三	30000
+meng huan xi you	梦幻西游	32000
+yin yang shi	阴阳师	32000
+chuan yue huo xian	穿越火线	32000
+di xia cheng yu yong shi	地下城与勇士	30000
+wo de shi jie	我的世界	38000
+mi ni shi jie	迷你世界	28000
+tai la rui ya	泰拉瑞亚	30000
+xing lu gu	星露谷	30000
+xing lu gu wu yu	星露谷物语	26000
+huan shou pa lu	幻兽帕鲁	30000
+ai er deng fa huan	艾尔登法环	32000
+lao tou huan	老头环	32000
+bo de zhi men	博德之门	28000
+zhi lang	只狼	32000
+kong dong qi shi	空洞骑士	30000
+si zhi ge	丝之歌	28000
+shou wang xian feng	守望先锋	32000
+fan kong jing ying	反恐精英	28000
+lu shi chuan shuo	炉石传说	32000
+lu shi	炉石	30000
+mo shou shi jie	魔兽世界	35000
+an hei po huai shen	暗黑破坏神	28000
+jue di qiu sheng	绝地求生	32000
+chi ji	吃鸡	35000
+huan le dou di zhu	欢乐斗地主	30000
+san guo sha	三国杀	32000
+qiu qiu da zuo zhan	球球大作战	25000
+zhi wu da zhan jiang shi	植物大战僵尸	30000
+bu luo chong tu	部落冲突	28000
+huang shi zhan zheng	皇室战争	28000
+huang ye luan dou	荒野乱斗	28000
+e ya sha	鹅鸭杀	28000
+meng shou pai dui	猛兽派对	26000
+shuang ren cheng xing	双人成行	30000
+hu nao chu fang	胡闹厨房	26000
+fen shou chu fang	分手厨房	26000
+si wang ge qian	死亡搁浅	28000
+huang ye da biao ke	荒野大镖客	28000
+wu shi san	巫师三	26000
+nv shen yi wen lu	女神异闻录	28000
+guai wu lie ren	怪物猎人	30000
+guai lie	怪猎	28000
+bao ke meng	宝可梦	35000
+sai er da	塞尔达	32000
+sai er da chuan shuo	塞尔达传说	28000
+wang guo zhi lei	王国之泪	28000
+kuang ye zhi xi	旷野之息	28000
+ma li ao	马里奥	30000
+dong sen	动森	28000
+si pu la dun	斯普拉遁	25000
+pen she zhan shi	喷射战士	25000
+chou ka	抽卡	35000
+shi lian	十连	30000
+shi lian chou	十连抽	28000
+dan chou	单抽	28000
+xiao bao di	小保底	30000
+da bao di	大保底	30000
+chi bao di	吃保底	25000
+wai le	歪了	30000
+mei wai	没歪	28000
+shuang huang	双黄	25000
+chu jin	出金	28000
+yuan shi	原石	30000
+xing qiong	星琼	28000
+he cheng yu	合成玉	26000
+yuan shi	源石	26000
+sheng yi wu	圣遗物	32000
+yi qi	遗器	26000
+sheng hai	声骸	26000
+qu dong pan	驱动盘	25000
+ming zuo	命座	30000
+man ming	满命	30000
+ling ming	零命	26000
+xing hun	星魂	26000
+zhuan wu	专武	30000
+guang zhui	光锥	28000
+yin qing	音擎	25000
+jing lian	精炼	26000
+man jing	满精	25000
+ci tiao	词条	30000
+shuang bao	双暴	26000
+qiang du dang	强度党	26000
+tu jian dang	图鉴党	24000
+ju qing dang	剧情党	24000
+gan yuan	干员	32000
+liu xing gan yuan	六星干员	25000
+lv xing zhe	旅行者	30000
+kai tuo zhe	开拓者	28000
+sheng jiang	绳匠	25000
+piao bo zhe	漂泊者	26000
+pai meng	派蒙	28000
+a mi ya	阿米娅	28000
+kai er xi	凯尔希	26000
+wei shen dai er	维什戴尔	25000
+ma en na	玛恩纳	25000
+shui chen	水陈	25000
+yin hui	银灰	25000
+shi er te er	史尔特尔	25000
+neng tian shi	能天使	25000
+de ke sa si	德克萨斯	26000
+la pu lan de	拉普兰德	25000
+si ka di	斯卡蒂	26000
+pei li ka	佩丽卡	25000
+guan li yuan	管理员	30000
+luo de dao	罗德岛	28000
+tai la da lu	泰拉大陆	24000
+ti wa te	提瓦特	28000
+meng de	蒙德	26000
+li yue	璃月	28000
+dao qi	稻妻	28000
+xu mi	须弥	28000
+feng dan	枫丹	28000
+na ta	纳塔	28000
+zhi dong	至冬	25000
+zhong li	钟离	30000
+lei dian jiang jun	雷电将军	28000
+na xi da	纳西妲	28000
+fu ning na	芙宁娜	30000
+na wei lai te	那维莱特	28000
+hu tao	胡桃	28000
+wan ye	万叶	28000
+ye lan	夜兰	28000
+shen li ling hua	神里绫华	26000
+liu ying	流萤	30000
+huang quan	黄泉	28000
+ka fu ka	卡芙卡	28000
+yin yue	饮月	25000
+zhi geng niao	知更鸟	28000
+sha jin	砂金	26000
+ruan mei	阮梅	26000
+fei xiao	飞霄	26000
+hua huo	花火	28000
+jing liu	镜流	26000
+xing jian ya	星见雅	26000
+ai lian	艾莲	26000
+zhu yuan	朱鸢	25000
+jian du	简杜	25000
+jin xi	今汐	26000
+chang li	长离	26000
+shou an ren	守岸人	26000
+ji yan	忌炎	25000
+yin lin	吟霖	25000
+shang hao	上号	32000
+tui you	退游	30000
+hui keng	回坑	28000
+ru keng	入坑	32000
+qi keng	弃坑	28000
+ban ben zhi zi	版本之子	25000
+ren quan ka	人权卡	26000
+xian ding chi	限定池	26000
+chang zhu chi	常驻池	26000
+wu qi chi	武器池	26000
+fu ke	复刻	30000
+zhang cao qi	长草期	25000
+qing ti li	清体力	26000
+ri chang ren wu	日常任务	28000
+zhou ben	周本	26000
+shen yuan	深渊	30000
+man xing	满星	26000
+rou ge	肉鸽	28000
+wei ji he yue	危机合约	25000
+bao quan pai zhu	保全派驻	22000
+ji cheng zhan lve	集成战略	24000
+mo ni yu zhou	模拟宇宙	26000
+wang que zhi ting	忘却之庭	24000
+xu gou xu shi	虚构叙事	24000
+mo ri huan ying	末日幻影	24000
+shi yu fang wei zhan	式舆防卫战	22000
+pai wei	排位	32000
+pai wei sai	排位赛	28000
+dian feng sai	巅峰赛	28000
+zui qiang wang zhe	最强王者	26000
+rong yao wang zhe	荣耀王者	25000
+da ji ba	打几把	1300
+da ye	打野	32000
+zhong dan	中单	30000
+shang dan	上单	30000
+she shou	射手	30000
+you zou	游走	28000
+fa yu lu	发育路	26000
+dui kang lu	对抗路	26000
+ye qu	野区	28000
+da long	大龙	28000
+xiao long	小龙	28000
+tui ta	推塔	28000
+tou jia	偷家	28000
+shou jia	守家	26000
+zhua ren	抓人	28000
+dun cao	蹲草	26000
+shan xian	闪现	30000
+bu dao	补刀	28000
+chi xian	吃线	25000
+ceng xian	蹭线	25000
+zang bing	脏兵	24000
+yue ta	越塔	26000
+fan ye	反野	26000
+kong long	控龙	25000
+kai tuan	开团	28000
+ji huo	集火	26000
+si xue fan sha	丝血反杀	25000
+tang shu	躺输	26000
+jin li ju	尽力局	26000
+zuo lao	坐牢	30000
+zuo da lao	坐大牢	26000

@@ -1,0 +1,205 @@
+# 九键评测夹具：id / 目标文本 / 每字一个音节 / 九键数字码 / tune|final
+id	text	pinyin	keys	split
+t001	好的	hao de	42633	final
+t002	在吗	zai ma	92462	tune
+t003	在哪	zai na	92462	tune
+t004	你好	ni hao	64426	final
+t005	谢谢	xie xie	943943	final
+t006	谢谢啦	xie xie la	94394352	tune
+t007	收到	shou dao	7468326	tune
+t008	没问题	mei wen ti	63493684	tune
+t009	我等会儿	wo deng hui er	96336448437	final
+t010	马上到	ma shang dao	6274264326	tune
+t011	在路上	zai lu shang	9245874264	tune
+t012	到家了	dao jia le	32654253	tune
+t013	吃饭了吗	chi fan le ma	2443265362	final
+t014	你吃了吗	ni chi le ma	642445362	tune
+t015	好的没问题	hao de mei wen ti	4263363493684	final
+t016	明天见	ming tian jian	646484265426	tune
+t017	晚上好	wan shang hao	92674264426	tune
+t018	早上好	zao shang hao	92674264426	tune
+t019	睡了吗	shui le ma	74845362	tune
+t020	我睡了	wo shui le	96748453	tune
+t021	开会中	kai hui zhong	52448494664	tune
+t022	稍等一下	shao deng yi xia	7426336494942	tune
+t023	帮我看看	bang wo kan kan	226496526526	final
+t024	你看一下	ni kan yi xia	6452694942	final
+t025	发给你了	fa gei ni le	324346453	final
+t026	收到了吗	shou dao le ma	74683265362	final
+t027	刚刚看到	gang gang kan dao	42644264526326	tune
+t028	晚点说	wan dian shuo	92634267486	final
+t029	什么意思	shen me yi si	7436639474	final
+t030	怎么了	zen me le	9366353	final
+t031	为什么	wei shen me	934743663	final
+t032	怎么办	zen me ban	93663226	final
+t033	多少钱	duo shao qian	38674267426	tune
+t034	太贵了	tai gui le	82448453	tune
+t035	便宜点	pian yi dian	7426943426	final
+t036	我同意了	wo tong yi le	9686649453	final
+t037	不行不行	bu xing bu xing	289464289464	tune
+t038	可以可以	ke yi ke yi	53945394	tune
+t039	我觉得可以	wo jue de ke yi	96583335394	final
+t040	我觉得不行	wo jue de bu xing	9658333289464	tune
+t041	你觉得呢	ni jue de ne	645833363	final
+t042	随便你	sui bian ni	784242664	tune
+t043	听你的	ting ni de	84646433	final
+t044	别生气	bie sheng qi	2437436474	tune
+t045	对不起	dui bu qi	3842874	final
+t046	不好意思	bu hao yi si	284269474	tune
+t047	没关系	mei guan xi	634482694	tune
+t048	加油	jia you	542968	final
+t049	辛苦了	xin ku le	9465853	final
+t050	早安	zao an	92626	final
+t051	晚安	wan an	92626	final
+t052	生日快乐	sheng ri kuai le	7436474582453	final
+t053	新年快乐	xin nian kuai le	9466426582453	tune
+t054	恭喜发财	gong xi fa cai	46649432224	final
+t055	身体健康	shen ti jian kang	74368454265264	tune
+t056	一路顺风	yi lu shun feng	945874863364	tune
+t057	注意安全	zhu yi an quan	94894267826	final
+t058	小心一点	xiao xin yi dian	9426946943426	final
+t059	记得吃饭	ji de chi fan	5433244326	tune
+t060	多喝热水	duo he re shui	38643737484	final
+t061	我在家里	wo zai jia li	9692454254	final
+t062	我在公司	wo zai gong si	96924466474	tune
+t063	手机没电	shou ji mei dian	7468546343426	final
+t064	信号不好	xin hao bu hao	94642628426	tune
+t065	打不通	da bu tong	32288664	tune
+t066	发消息	fa xiao xi	32942694	final
+t067	看朋友圈	kan peng you quan	52673649687826	tune
+t068	刷视频	shua shi pin	7482744746	tune
+t069	打游戏	da you xi	3296894	final
+t070	睡觉吧	shui jiao ba	7484542622	final
+t071	起床了	qi chuang le	7424826453	final
+t072	迟到了	chi dao le	24432653	final
+t073	快迟到了	kuai chi dao le	582424432653	tune
+t074	堵车了	du che le	3824353	tune
+t075	打车过去	da che guo qu	3224348678	final
+t076	地铁站	di tie zhan	348439426	tune
+t077	医院在哪	yi yuan zai na	94982692462	tune
+t078	挂号了吗	gua hao le ma	4824265362	final
+t079	发烧了	fa shao le	32742653	tune
+t080	多休息	duo xiu xi	38694894	tune
+t081	买什么菜	mai shen me cai	624743663224	final
+t082	我做饭	wo zuo fan	96986326	tune
+t083	点外卖	dian wai mai	3426924624	tune
+t084	喝水了吗	he shui le ma	4374845362	final
+t085	帮我拿一下	bang wo na yi xia	2264966294942	tune
+t086	东西放了	dong xi fang le	366494326453	tune
+t087	钥匙在哪	yao shi zai na	92674492462	final
+t088	别忘了	bie wang le	243926453	tune
+t089	记住了	ji zhu le	5494853	tune
+t090	我试试	wo shi shi	96744744	final
+t091	明天开会	ming tian kai hui	64648426524484	tune
+t092	改到下午	gai dao xia wu	42432694298	tune
+t093	三点半	san dian ban	7263426226	tune
+t094	周五见	zhou wu jian	9468985426	final
+t095	报告写完了	bao gao xie wan le	22642694392653	tune
+t096	文件发我	wen jian fa wo	93654263296	final
+t097	收到谢谢	shou dao xie xie	7468326943943	tune
+t098	辛苦了晚安	xin ku le wan an	946585392626	final
+t099	我马上回来	wo ma shang hui lai	966274264484524	tune
+t100	一会儿聊	yi hui er liao	94484375426	final
+t102	你等一下我	ni deng yi xia wo	6433649494296	tune
+t103	我马上就好	wo ma shang jiu hao	966274264548426	tune
+t104	你在干什么	ni zai gan shen me	64924426743663	final
+t105	我在忙工作	wo zai mang gong zuo	9692462644664986	final
+t106	晚点再聊吧	wan dian zai liao ba	9263426924542622	final
+t107	今天好累啊	jin tian hao lei a	54684264265342	final
+t108	我想睡觉了	wo xiang shui jiao le	96942647484542653	tune
+t109	明天几点走	ming tian ji dian zou	64648426543426968	final
+t110	下午三点开	xia wu san dian kai	942987263426524	tune
+t111	你吃饭了吗	ni chi fan le ma	642443265362	tune
+t112	我刚吃过了	wo gang chi guo le	96426424448653	final
+t113	一起吃饭吧	yi qi chi fan ba	947424432622	tune
+t114	我看一下先	wo kan yi xia xian	96526949429426	final
+t115	这个多少钱	zhe ge duo shao qian	9434338674267426	tune
+t116	有点贵了吧	you dian gui le ba	96834264845322	tune
+t117	便宜一点吧	pian yi yi dian ba	74269494342622	tune
+t118	那就这样吧	na jiu zhe yang ba	62548943926422	tune
+t119	明天再说吧	ming tian zai shuo ba	64648426924748622	tune
+t120	我考虑一下	wo kao lv yi xia	965265894942	final
+t121	你决定就好	ni jue ding jiu hao	645833464548426	tune
+t122	听你安排吧	ting ni an pai ba	8464642672422	final
+t123	别着急慢慢来	bie zhao ji man man lai	243942654626626524	tune
+t124	路上注意安全	lu shang zhu yi an quan	587426494894267826	final
+t125	到了跟我说	dao le gen wo shuo	32653436967486	tune
+t126	我已经到家	wo yi jing dao jia	96945464326542	tune
+t127	手机快没电	shou ji kuai mei dian	74685458246343426	final
+t128	信号不太好	xin hao bu tai hao	94642628824426	final
+t129	你听得见吗	ni ting de jian ma	64846433542662	final
+t130	我发你微信	wo fa ni wei xin	963264934946	final
+t131	收到请回复	shou dao qing hui fu	7468326746448438	final
+t132	文件看到了	wen jian kan dao le	936542652632653	tune
+t133	我改一下下	wo gai yi xia xia	9642494942942	tune
+t134	明天开会吧	ming tian kai hui ba	6464842652448422	tune
+t135	改到下午吧	gai dao xia wu ba	4243269429822	tune
+t136	周五见一面	zhou wu jian yi mian	9468985426946426	final
+t137	我明天请假	wo ming tian qing jia	96646484267464542	tune
+t138	身体不舒服	shen ti bu shu fu	7436842874838	tune
+t139	多喝点热水	duo he dian re shui	386433426737484	tune
+t140	记得吃药啊	ji de chi yao a	54332449262	tune
+t141	早点休息吧	zao dian xiu xi ba	92634269489422	tune
+t142	生日快乐呀	sheng ri kuai le ya	743647458245392	tune
+t143	新年快乐啊	xin nian kuai le a	94664265824532	tune
+t144	恭喜发财呀	gong xi fa cai ya	4664943222492	tune
+t145	我一会儿到	wo yi hui er dao	969448437326	final
+t146	等我十分钟	deng wo shi fen zhong	33649674433694664	tune
+t147	堵在路上了	du zai lu shang le	38924587426453	final
+t148	打车过去吧	da che guo qu ba	322434867822	final
+t149	地铁站见吧	di tie zhan jian ba	348439426542622	tune
+t150	医院怎么走	yi yuan zen me zou	94982693663968	tune
+t151	挂号挂哪个	gua hao gua na ge	4824264826243	final
+t152	买点什么菜	mai dian shen me cai	6243426743663224	final
+t153	我做饭你吃	wo zuo fan ni chi	9698632664244	tune
+t154	点个外卖吧	dian ge wai mai ba	34264392462422	tune
+x001	画蛇添足	hua she tian zu	482743842698	tune
+x002	一箭双雕	yi jian shuang diao	9454267482643426	final
+x003	亡羊补牢	wang yang bu lao	9264926428526	final
+x004	守株待兔	shou zhu dai tu	746894832488	final
+x005	破釜沉舟	po fu chen zhou	763824369468	final
+x006	望梅止渴	wang mei zhi ke	926463494453	tune
+x007	熟能生巧	shu neng sheng qiao	7486364743647426	final
+x008	井底之蛙	jing di zhi wa	54643494492	final
+x009	火上浇油	huo shang jiao you	486742645426968	final
+x010	前功尽弃	qian gong jin qi	7426466454674	tune
+x011	水到渠成	shui dao qu cheng	74843267824364	final
+x012	名不虚传	ming bu xu chuan	6464289824826	tune
+x013	迎刃而解	ying ren er jie	946473637543	tune
+x014	循序渐进	xun xu jian jin	986985426546	tune
+x015	一丝不苟	yi si bu gou	947428468	tune
+x016	迫不及待	po bu ji dai	762854324	tune
+x017	莫名其妙	mo ming qi miao	666464746426	final
+x018	全力以赴	quan li yi fu	7826549438	final
+x019	实事求是	shi shi qiu shi	744744748744	tune
+x020	精益求精	jing yi qiu jing	5464947485464	final
+x021	说说呗	shuo shuo bei	74867486234	tune
+x022	算了吧	suan le ba	78265322	final
+x023	走呗	zou bei	968234	final
+x024	好呗	hao bei	426234	tune
+x025	你先走吧	ni xian zou ba	64942696822	final
+x026	我们回家吧	wo men hui jia ba	9663648454222	final
+x027	就这样吧	jiu zhe yang ba	548943926422	tune
+x028	你说呢	ni shuo ne	64748663	final
+x029	我还没吃饭呢	wo hai mei chi fan ne	9642463424432663	tune
+x030	别着急啊	bie zhao ji a	2439426542	final
+x031	快点啊	kuai dian a	582434262	tune
+x032	把门关上	ba men guan shang	22636482674264	final
+x033	被雨淋了	bei yu lin le	2349854653	final
+x034	被我发现了	bei wo fa xian le	2349632942653	final
+x035	把话说清楚	ba hua shuo qing chu	2248274867464248	tune
+x036	你被坑了	ni bei keng le	64234536453	tune
+x037	他把书拿走了	ta ba shu na zou le	82227486296853	tune
+x038	杯子被打破了	bei zi bei da po le	23494234327653	tune
+x039	你说好不好呢	ni shuo hao bu hao ne	6474864262842663	final
+x040	那就算了吧	na jiu suan le ba	6254878265322	final
+x041	啊真的吗	a zhen de ma	294363362	final
+x042	哦我知道了	o wo zhi dao le	69694432653	final
+x043	额怎么办	e zen me ban	393663226	tune
+x044	恶作剧	e zuo ju	398658	tune
+x045	饿死了	e si le	37453	final
+x046	啊好疼	a hao teng	24268364	tune
+x047	哦这样啊	o zhe yang a	694392642	final
+x048	额头上	e tou shang	386874264	final
+x049	阿谀奉承	e yu feng cheng	398336424364	final
+x050	哦对了	o dui le	638453	tune

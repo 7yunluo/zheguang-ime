@@ -1,0 +1,8 @@
+简繁互转表 han_t2s.tsv.gz / han_s2t.tsv.gz 的来源
+
+由 OpenCC ver.1.1.9 的 TSCharacters / TSPhrases（繁→简）与 STCharacters / STPhrases（简→繁）
+转换而来，每行「源<TAB>目标」，一对多时取 OpenCC 排在第一位的写法。
+
+OpenCC 1.1.9: https://github.com/BYVoid/OpenCC
+许可：Apache License 2.0
+生成脚本：dict/build_han_variants.py

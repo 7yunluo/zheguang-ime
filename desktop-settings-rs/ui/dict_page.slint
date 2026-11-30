@@ -1,0 +1,132 @@
+// SPDX-FileCopyrightText: 2026 7yunluo
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import { Theme } from "theme.slint";
+import { SectionCard, M3Button, Divider } from "widgets.slint";
+
+export component DictPage inherits VerticalLayout {
+    in property <string> dict-stats-text: "读取词库统计中…";
+
+    callback refresh-dict();
+    callback import-dict();
+    callback export-dict();
+    callback rime-import();
+    callback rime-export();
+
+    spacing: 18px;
+
+    SectionCard {
+        title: "当前词库";
+
+        HorizontalLayout {
+            spacing: 12px;
+            alignment: space-between;
+
+            Text {
+                horizontal-stretch: 1;
+                text: root.dict-stats-text;
+                color: Theme.on-surface;
+                font-size: 13.5px;
+                vertical-alignment: center;
+                wrap: word-wrap;
+            }
+
+            M3Button {
+                label: "刷新词库";
+                variant: "secondary";
+                min-width: 96px;
+                clicked => { root.refresh-dict(); }
+            }
+        }
+    }
+
+    SectionCard {
+        title: "操作";
+
+        VerticalLayout {
+            spacing: 10px;
+
+            HorizontalLayout {
+                spacing: 12px;
+                alignment: space-between;
+                Text {
+                    horizontal-stretch: 1;
+                    text: "导入词库…  (外部词表 / Rime 用户词典)";
+                    color: Theme.on-surface;
+                    font-size: 13.5px;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                }
+                M3Button {
+                    label: "执行导入";
+                    variant: "secondary";
+                    min-width: 98px;
+                    clicked => { root.import-dict(); }
+                }
+            }
+
+            Divider {}
+
+            HorizontalLayout {
+                spacing: 12px;
+                alignment: space-between;
+                Text {
+                    horizontal-stretch: 1;
+                    text: "导出词库…  (导出成「词 / 拼音 / 次数」)";
+                    color: Theme.on-surface;
+                    font-size: 13.5px;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                }
+                M3Button {
+                    label: "执行导出";
+                    variant: "secondary";
+                    min-width: 98px;
+                    clicked => { root.export-dict(); }
+                }
+            }
+
+            Divider {}
+
+            HorizontalLayout {
+                spacing: 12px;
+                alignment: space-between;
+                Text {
+                    horizontal-stretch: 1;
+                    text: "从 rime 收词  (合并打字学到的自造词)";
+                    color: Theme.on-surface;
+                    font-size: 13.5px;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                }
+                M3Button {
+                    label: "执行收词";
+                    variant: "secondary";
+                    min-width: 98px;
+                    clicked => { root.rime-import(); }
+                }
+            }
+
+            Divider {}
+
+            HorizontalLayout {
+                spacing: 12px;
+                alignment: space-between;
+                Text {
+                    horizontal-stretch: 1;
+                    text: "重建 rime 词表  (重写词表并触发部署)";
+                    color: Theme.on-surface;
+                    font-size: 13.5px;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                }
+                M3Button {
+                    label: "执行重建";
+                    variant: "primary";
+                    min-width: 98px;
+                    clicked => { root.rime-export(); }
+                }
+            }
+        }
+    }
+}

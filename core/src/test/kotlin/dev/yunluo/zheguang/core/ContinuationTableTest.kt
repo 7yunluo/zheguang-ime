@@ -1,0 +1,44 @@
+// SPDX-FileCopyrightText: 2026 7yunluo
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package dev.yunluo.zheguang.core
+
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+
+class ContinuationTableTest {
+
+    @Test
+    fun `资源随包可用`() {
+        assertTrue(ContinuationTable.available)
+    }
+
+    @Test
+    fun `上下文命中给带概率的候选`() {
+        val row = ContinuationTable.candidates("谢谢")
+        assertEquals("你", row.first().text)
+        // 概率按从高到低排
+        assertTrue(row.zipWithNext().all { (a, b) -> a.probability >= b.probability })
+        assertTrue(row.first().probability in 0f..1f)
+        assertEquals("也", ContinuationTable.candidates("我").first().text)
+    }
+
+    @Test
+    fun `条数受 limit 约束`() {
+        assertEquals(3, ContinuationTable.candidates("谢谢", limit = 3).size)
+    }
+
+    @Test
+    fun `查不到时返回空表`() {
+        assertTrue(ContinuationTable.candidates("").isEmpty())
+        assertTrue(ContinuationTable.candidates("zzzz").isEmpty())
+    }
+
+    @Test
+    fun `整词模式跳过一字回退`() {
+        // 「丶」在表里只有一字上下文那一行：普通查询能命中，整词模式不再回退到那里
+        assertEquals("东西", ContinuationTable.candidates("丶").first().text)
+        assertTrue(ContinuationTable.candidates("丶", wholeWordOnly = true).isEmpty())
+    }
+}

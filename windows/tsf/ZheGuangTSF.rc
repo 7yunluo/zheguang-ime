@@ -1,0 +1,3 @@
+#include "../common/zheguang_res.h"
+
+IDI_ZHEGUANG_APP ICON "../common/zheguang.ico"

@@ -1,0 +1,182 @@
+// SPDX-FileCopyrightText: 2026 7yunluo
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+export struct DayBarItem {
+    date-iso: string,
+    label: string,
+    committed: int,
+    ratio: float,
+    is-latest: bool,
+    selected: bool,
+}
+
+export struct HeatmapKeyItem {
+    key-name: string,
+    label: string,
+    weight: float,
+    bg: color,
+    fg: color,
+    selected: bool,
+    dimmed: bool,
+}
+
+export struct WordCloudItem {
+    word: string,
+    label: string,
+    highlight: bool,
+    selected: bool,
+    dimmed: bool,
+    font-px: length,
+}
+
+export struct CloudPlacedWord {
+    word: string,
+    x: length,
+    y: length,
+    width: length,
+    height: length,
+    font-px: length,
+    font-weight: int,
+    text-color: color,
+    selected: bool,
+    dimmed: bool,
+}
+
+export struct CalendarDayItem {
+    day-num: int,
+    date-iso: string,
+    label: string,
+    bg: color,
+    fg: color,
+    selected: bool,
+    is-today: bool,
+    clickable: bool,
+}
+
+export struct TypoRankItem {
+    typed-key: string,
+    intended-key: string,
+    count-text: string,
+    ratio: float,
+}
+
+export struct KeyRankItem {
+    rank: int,
+    key-name: string,
+    label: string,
+    count-text: string,
+    ratio: float,
+    selected: bool,
+}
+
+export struct WordRankItem {
+    rank: int,
+    word: string,
+    count-text: string,
+    ratio: float,
+    selected: bool,
+}
+
+export struct DeviceStatItem {
+    rank: int,
+    device-name: string,
+    device-id: string,
+    is-current: bool,
+    selected: bool,
+    speed-text: string,
+    speed-tier: string,
+    today-chars-text: string,
+    week-chars-text: string,
+    month-chars-text: string,
+    total-chars-text: string,
+    meta-text: string,
+    ratio: float,
+}
+
+export struct PresetCardItem {
+    id: string,
+    name: string,
+    bg: color,
+    pill-bg: color,
+    pill-fg: color,
+    accent: color,
+    selected: bool,
+}
+
+export struct ColorSwatchItem {
+    seed-hex: string,
+    uia-name: string,
+    swatch-color: color,
+    check-color: color,
+    selected: bool,
+}
+
+export struct FuzzyPillItem {
+    id: string,
+    label: string,
+    selected: bool,
+}
+
+export struct PhraseRowItem {
+    display: string,
+}
+
+export struct PagingChipItem {
+    raw: string,
+    label: string,
+}
+
+export struct PagingPresetItem {
+    prev-key: string,
+    next-key: string,
+    label: string,
+    active: bool,
+}
+
+export struct InstalledSkinItem {
+    id: string,
+    name: string,
+    author: string,
+    source-badge: string,
+    has-statusbar: bool,
+    selected: bool,
+    has-thumb: bool,
+    thumb: image,
+}
+
+export global Theme {
+    in-out property <bool> dark: false;
+
+    in-out property <color> primary: #455d97;
+    in-out property <color> on-primary: #ffffff;
+    in-out property <color> primary-container: #d8e2ff;
+    in-out property <color> on-primary-container: #001a41;
+    in-out property <color> secondary-container: #dbe2f9;
+    in-out property <color> on-secondary-container: #141b2c;
+
+    in-out property <color> surface: #fbfbfe;
+    in-out property <color> surface-container-lowest: #ffffff;
+    in-out property <color> surface-container-low: #f4f5fa;
+    in-out property <color> surface-container: #eeeff5;
+    in-out property <color> surface-container-high: #e8e9ef;
+    in-out property <color> surface-container-highest: #e2e3ea;
+
+    in-out property <color> on-surface: #191b23;
+    in-out property <color> on-surface-variant: #444653;
+    in-out property <color> outline: #747684;
+    in-out property <color> outline-variant: #c3c6d5;
+
+    in-out property <color> rail-bg: #ffffff;
+    in-out property <color> card-bg: #f4f5fa;
+    in-out property <color> error: #c62828;
+    in-out property <color> error-container: #ffdad6;
+    in-out property <color> on-error-container: #7f1d1d;
+
+    // Live candidate popup preview resolved tokens
+    in-out property <color> preview-backdrop: #ebedf9;
+    in-out property <color> preview-border: #c3c6d5;
+    in-out property <color> preview-preedit-fg: #191b23;
+    in-out property <color> preview-ctrl-fg: #444653;
+    in-out property <length> preview-board-radius: 14px;
+    in-out property <length> preview-pill-radius: 7px;
+}

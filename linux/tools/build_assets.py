@@ -1,0 +1,251 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 7yunluo
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""从 Android 侧 rime 资产生成 Linux 桌面用的配置包。
+
+差异只在方案层面：桌面版只保留四个拼音方案，去掉联想（predictor / predict.db），
+把菜单页压到 9 条（fcitx5 会把一整页候选全画出来），方案名换成「晢珖」。
+中英混输的表按方案各写一份，由插件部署前铺进 rime 用户目录。
+"""
+
+from __future__ import annotations
+
+import argparse
+import re
+import shutil
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+SRC = REPO / "engine-rime" / "src" / "main" / "assets" / "rime"
+
+DOUBLE_PINYIN = {"zheguang_flypy", "zheguang_ziranma", "zheguang_microsoft"}
+
+SCHEMAS = {
+    "zheguang_pinyin": "晢珖拼音",
+    "zheguang_flypy": "晢珖小鹤双拼",
+    "zheguang_ziranma": "晢珖自然码双拼",
+    "zheguang_microsoft": "晢珖微软双拼",
+}
+
+KEEP = [
+    "default.yaml",
+    "essay.txt",
+    "LICENSE.txt",
+    "zh-moqi.gram",
+    "zh-moqi.NOTICE.txt",
+    "zheguang_pinyin_26.dict.yaml",
+]
+KEEP_DIRS = ["opencc", "mixed"]
+SCHEMA_EXTRAS = {
+    "zheguang_pinyin_26.LICENSE.txt",
+    "zheguang_pinyin_26.NOTICE.md",
+}
+
+DEFAULT_YAML = """# Rime 全局配置（{title}）
+config_version: "1.0"
+
+# 部署时按此顺序登记方案，第一个为默认方案
+schema_list:
+{schema_list}
+
+menu:
+  page_size: 9
+"""
+
+
+def strip_predictor(text: str) -> str:
+    # 联想开关
+    text = re.sub(
+        r"\n  - name: prediction\n(?:    .*\n|      .*\n)*", "\n", text
+    )
+    # predictor 处理器与 predict_translator 翻译器
+    text = re.sub(r"\n    - predictor", "", text)
+    text = re.sub(r"\n    - predict_translator", "", text)
+    # 末尾的 predictor: 段
+    text = re.sub(r"\npredictor:\n(?:  .*\n|    .*\n)*", "\n", text)
+    return text
+
+
+def keep_mixed(text: str, dict_name: str) -> str:
+    """中英混输的两个翻译器留在方案里，混词表按方案分别指向自己那份。"""
+    return re.sub(
+        r"(?m)^mixed:\n(?:  .*\n)*",
+        "mixed:\n"
+        '  dictionary: ""\n'
+        f"  user_dict: mixed_{dict_name}\n"
+        "  db_class: stabledb\n"
+        "  enable_completion: false\n"
+        "  enable_sentence: false\n"
+        "  initial_quality: 0.5\n",
+        text,
+        count=1,
+    )
+
+
+def enable_learning(text: str, native_correction: bool = False) -> str:
+    """桌面端让系统 librime 自己学词，四个方案共用 zheguang_user，剥掉 Android 专属补丁键。"""
+    text = text.replace("  enable_user_dict: false", "  enable_user_dict: true")
+    text = re.sub(
+        r"(?m)^  (?:user_dict: user_words_script|memorize_user_dict: .*|user_phrase_blocks_sentence: .*|user_dict_sentence_credibility: .*)\n",
+        "",
+        text,
+    )
+    if not native_correction:
+        text = re.sub(
+            r"(?m)^  (?:enable_correction: .*|zg_smart_correction: .*|zg_double_pinyin: .*)\n",
+            "",
+            text,
+        )
+    return text.replace(
+        "translator:\n  dictionary: zheguang_pinyin_26",
+        "translator:\n  dictionary: zheguang_pinyin_26\n  user_dict: zheguang_user",
+    )
+
+
+def add_emoji_switch(text: str) -> str:
+    """桌面端把 emoji 候选默认打开（Android 由服务推 option，这里靠方案自带的开关）。"""
+    return text.replace(
+        "  - name: traditional\n",
+        "  - name: emoji\n    reset: 1\n    states: [无表情, 有表情]\n  - name: traditional\n",
+        1,
+    )
+
+
+TABLE_BLOCKS = {
+    # 块名: (user_dict 名, initial_quality)
+    "user_words": ("zheguang_synced", "6.0"),
+    "custom_phrase": ("custom_phrase", "5.0"),
+    "quick_phrase": ("quick_phrase", "5.5"),
+}
+
+
+def normalize_tables(text: str) -> str:
+    """把三个文本表块整块重写成统一的名字，四个方案共用同一批表。"""
+    for block, (dict_name, quality) in TABLE_BLOCKS.items():
+        pattern = rf"(?m)^{block}:\n(?:  .*\n)*"
+        sentence = "true" if block == "custom_phrase" else "false"
+        body = (
+            f"{block}:\n"
+            '  dictionary: ""\n'
+            f"  user_dict: {dict_name}\n"
+            "  db_class: stabledb\n"
+            "  enable_completion: false\n"
+            f"  enable_sentence: {sentence}\n"
+            f"  initial_quality: {quality}\n"
+        )
+        if re.search(rf"(?m)^{block}:", text):
+            text = re.sub(pattern, body, text, count=1)
+        else:
+            # 方案里没有这个块时补一份，否则 rime 会报 dictionary not specified
+            text = text.rstrip("\n") + "\n\n" + body
+    return text
+
+
+def add_quick_phrase_translator(text: str) -> str:
+    """快捷短语单独一张表：`zheguang-sync quick-phrase` 写到 user/quick_phrase.txt。"""
+    return text.replace(
+        "    - table_translator@custom_phrase\n",
+        "    - table_translator@custom_phrase\n    - table_translator@quick_phrase\n",
+        1,
+    )
+
+
+def strip_abbrev(text: str) -> str:
+    """双拼方案去掉简拼规则：双拼没有简拼这回事，留着会让候选里混进首字母缩写的结果。"""
+    return re.sub(r"(?m)^    - abbrev/.*\n", "", text)
+
+
+def rewrite_schema(
+    text: str, name: str, mixed_dict: str, native_correction: bool = False
+) -> str:
+    text = strip_predictor(text)
+    text = keep_mixed(text, mixed_dict)
+    text = enable_learning(text, native_correction=native_correction)
+    text = add_emoji_switch(text)
+    text = normalize_tables(text)
+    text = add_quick_phrase_translator(text)
+    text = re.sub(r"^(\s*)name: .*$", rf"\1name: {name}", text, count=1, flags=re.M)
+    text = re.sub(r"^(\s*page_size:) \d+$", r"\1 9", text, flags=re.M)
+    return text
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--out", default=str(REPO / "linux" / "build" / "rime"))
+    parser.add_argument(
+        "--target-os", choices=("linux", "windows", "macos"), default="linux"
+    )
+    parser.add_argument(
+        "--native-correction",
+        action="store_true",
+        help="保留 schema 中的 enable_correction / zg_smart_correction（仅用于已合入 02-smart-correction.patch 的桌面 librime）",
+    )
+    args = parser.parse_args()
+    out = Path(args.out)
+    if out.exists():
+        shutil.rmtree(out)
+    out.mkdir(parents=True)
+
+    for item in KEEP + sorted(SCHEMA_EXTRAS):
+        source = SRC / item
+        if source.exists():
+            shutil.copy(source, out / item)
+    for directory in KEEP_DIRS:
+        source = SRC / directory
+        if source.is_dir():
+            shutil.copytree(source, out / directory, copy_function=shutil.copy)
+
+    schema_list = []
+    for schema_id, name in SCHEMAS.items():
+        source = SRC / f"{schema_id}.schema.yaml"
+        mixed_dict = schema_id.removeprefix("zheguang_")
+        text = rewrite_schema(
+            source.read_text(encoding="utf-8"),
+            name,
+            mixed_dict,
+            native_correction=args.native_correction,
+        )
+        if schema_id in DOUBLE_PINYIN:
+            text = strip_abbrev(text)
+        (out / f"{schema_id}.schema.yaml").write_bytes(
+            text.replace("\r\n", "\n").encode("utf-8")
+        )
+        schema_list.append(f"  - schema: {schema_id}")
+
+    # 中英切换由插件自己处理，rime 的 ascii_composer 不要抢 Shift
+    (out / "default.custom.yaml").write_bytes(
+        (
+            "patch:\n"
+            "  ascii_composer:\n"
+            "    good_old_caps_lock: false\n"
+            "    switch_key:\n"
+            "      Shift_L: noop\n"
+            "      Shift_R: noop\n"
+            "      Control_L: noop\n"
+            "      Control_R: noop\n"
+            "      Caps_Lock: noop\n"
+            "      Eisu_toggle: noop\n"
+        ).encode("utf-8")
+    )
+
+    if args.target_os == "windows":
+        title = "晢珖 Windows 版"
+    elif args.target_os == "macos":
+        title = "晢珖 macOS 版"
+    else:
+        title = "晢珖 Linux 版"
+    (out / "default.yaml").write_bytes(
+        DEFAULT_YAML.format(title=title, schema_list="\n".join(schema_list))
+        .replace("\r\n", "\n")
+        .encode("utf-8")
+    )
+    print(f"生成 {out}")
+    for item in sorted(out.rglob("*")):
+        if item.is_file():
+            print(f"  {item.relative_to(out)}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

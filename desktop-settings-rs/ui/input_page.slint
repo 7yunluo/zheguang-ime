@@ -1,0 +1,886 @@
+// SPDX-FileCopyrightText: 2026 7yunluo
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import { Theme, FuzzyPillItem } from "theme.slint";
+import { SectionCard, M3SwitchRow, PillButton, M3Button, M3TextInput, Divider } from "widgets.slint";
+
+export component InputPage inherits VerticalLayout {
+    in property <bool> is-windows: true;
+    in property <bool> is-macos: false;
+    in property <bool> has-native-popup-skin: true;
+
+    // 1. Schema
+    in property <string> current-schema: "zheguang_pinyin";
+    callback select-schema(string);
+
+    // 1b. Language Model (Builtin Moqi vs optional Wanxiang LTS)
+    in property <string> grammar-active-id: "builtin";
+    in property <bool> grammar-wanxiang-installed: false;
+    in property <bool> grammar-wanxiang-partial: false;
+    in property <bool> grammar-downloading: false;
+    in property <bool> grammar-deleting: false;
+    in property <string> grammar-status-text: "未下载 · 约 373 MB";
+    in property <string> grammar-error-text: "";
+    in property <float> grammar-progress-ratio: 0.0;
+    callback select-grammar-model(string);
+    callback download-grammar-model();
+    callback pause-grammar-download();
+    callback delete-grammar-model();
+
+    // 2. Smart Correction
+    in property <bool> correction: true;
+    in property <bool> correction-neighbor: true;
+    in property <bool> correction-transposition: true;
+    in property <bool> correction-extra: true;
+    in property <bool> correction-omission: true;
+    in property <string> correction-strength: "careful";
+    callback toggle-correction();
+    callback toggle-correction-sub(int);
+    callback select-correction-strength(string);
+
+    // 4. Fuzzy Pinyin (Initials 3x2 + Finals 5x1 = symmetric zero-gap grid)
+    in property <bool> fuzzy-enabled: false;
+    in property <[FuzzyPillItem]> fuzzy-initial-row-0;
+    in property <[FuzzyPillItem]> fuzzy-initial-row-1;
+    in property <[FuzzyPillItem]> fuzzy-final-row;
+    callback toggle-fuzzy-enabled();
+    callback toggle-fuzzy-rule(string);
+
+    // 5. Behavior toggles
+    in property <bool> context-reorder: false;
+    in property <bool> rare-chars: false;
+    in property <bool> mixed-input: true;
+    in property <bool> capital-english-compose: true;
+    in property <bool> chinese-punct: true;
+    in property <bool> auto-pair: false;
+    in property <bool> show-pinyin: false;
+    in property <bool> embed-preedit: false;
+    in property <string> switch-behavior: "clear";
+    in property <bool> traditional: false;
+    in property <bool> emoji: true;
+    in property <bool> full-shape: false;
+    callback toggle-behavior(string);
+    callback select-switch-behavior(string);
+
+    // 6. Candidate
+    in-out property <string> page-size-text: "9";
+    in-out property <string> candidate-limit-text: "40";
+    callback step-page-size(int);
+    callback step-candidate-limit(int);
+
+    // 7. Blocked words
+    in-out property <string> blocked-input-text: "";
+    in property <[string]> blocked-words-row-0;
+    in property <[string]> blocked-words-row-1;
+    in property <[string]> blocked-words-row-2;
+    in property <[string]> blocked-words-row-3;
+    in property <bool> has-blocked-words: false;
+    callback add-blocked-word();
+    callback remove-blocked-word(string);
+
+    // 8. Desktop system & TSF
+    in property <bool> autostart-enabled: false;
+    in property <string> autostart-subtitle: "登录 Windows 时自动拉起 ZheGuangServer.exe";
+    in property <bool> show-tray-icon: true;
+    in property <string> desktop-status-text: "检测服务状态中…";
+    callback toggle-autostart();
+    callback toggle-show-tray-icon();
+    callback restart-server();
+    callback deploy-rime();
+    callback open-windows-lang();
+
+    // 9. Version & Update (Beta channel)
+    in property <string> app-version-text: "0.2.0-beta.1";
+    in property <string> update-channel-label: "测试版";
+    in property <string> update-channel-summary: "当前仅开放测试版通道，抢先体验最新功能与修复";
+    in property <string> update-state-kind: "idle";
+    in property <string> update-summary-text: "";
+    in property <string> update-badge-text: "";
+    in property <string> update-action-label: "检查更新";
+    in property <bool> update-auto-check: true;
+    callback update-primary-action();
+    callback toggle-update-auto-check();
+
+    spacing: 14px;
+
+    // 1. 输入方案
+    SectionCard {
+        title: "输入方案";
+
+        HorizontalLayout {
+            spacing: 8px;
+            for opt in [
+                { id: "zheguang_pinyin", label: "全拼" },
+                { id: "zheguang_flypy", label: "小鹤" },
+                { id: "zheguang_ziranma", label: "自然码" },
+                { id: "zheguang_microsoft", label: "微软" },
+            ]: PillButton {
+                horizontal-stretch: 1;
+                label: opt.label;
+                selected: root.current-schema == opt.id;
+                clicked => { root.select-schema(opt.id); }
+            }
+        }
+    }
+
+    // 1b. 语言模型
+    SectionCard {
+        title: "语言模型";
+
+        VerticalLayout {
+            spacing: 12px;
+
+            HorizontalLayout {
+                spacing: 12px;
+                alignment: space-between;
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 2px;
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+
+                        Text {
+                            text: "白霜 · 墨奇（内置）";
+                            color: Theme.on-surface;
+                            font-size: 13.5px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+
+                        if root.grammar-active-id == "builtin": Rectangle {
+                            height: 20px;
+                            border-radius: 10px;
+                            background: Theme.primary-container;
+
+                            HorizontalLayout {
+                                padding-left: 8px;
+                                padding-right: 8px;
+                                alignment: center;
+
+                                Text {
+                                    text: "使用中";
+                                    color: Theme.on-primary-container;
+                                    font-size: 11px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+
+                    Text {
+                        text: "7 MB · 随应用内置，轻量快速";
+                        color: Theme.on-surface-variant;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                    }
+                }
+
+                if root.grammar-active-id != "builtin": M3Button {
+                    label: "启用";
+                    variant: "secondary";
+                    min-width: 82px;
+                    enabled: !root.grammar-deleting;
+                    clicked => { root.select-grammar-model("builtin"); }
+                }
+            }
+
+            Divider {}
+
+            VerticalLayout {
+                spacing: 8px;
+
+                HorizontalLayout {
+                    spacing: 12px;
+                    alignment: space-between;
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        spacing: 2px;
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+
+                            Text {
+                                text: "万象 LTS 大模型";
+                                color: Theme.on-surface;
+                                font-size: 13.5px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+
+                            if root.grammar-active-id == "wanxiang_lts" && root.grammar-wanxiang-installed: Rectangle {
+                                height: 20px;
+                                border-radius: 10px;
+                                background: Theme.primary-container;
+
+                                HorizontalLayout {
+                                    padding-left: 8px;
+                                    padding-right: 8px;
+                                    alignment: center;
+
+                                    Text {
+                                        text: "使用中";
+                                        color: Theme.on-primary-container;
+                                        font-size: 11px;
+                                        font-weight: 600;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+
+                        Text {
+                            text: root.grammar-status-text;
+                            color: Theme.on-surface-variant;
+                            font-size: 12px;
+                            wrap: word-wrap;
+                        }
+
+                        if root.grammar-error-text != "": Text {
+                            text: root.grammar-error-text;
+                            color: Theme.error;
+                            font-size: 11.5px;
+                            wrap: word-wrap;
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: end;
+
+                        if root.grammar-downloading: M3Button {
+                            label: "暂停";
+                            variant: "secondary";
+                            min-width: 82px;
+                            clicked => { root.pause-grammar-download(); }
+                        }
+
+                        if !root.grammar-downloading && !root.grammar-wanxiang-installed: M3Button {
+                            label: root.grammar-wanxiang-partial ? "继续下载" : "下载";
+                            variant: "primary";
+                            min-width: 88px;
+                            enabled: !root.grammar-deleting;
+                            clicked => { root.download-grammar-model(); }
+                        }
+
+                        if !root.grammar-downloading && root.grammar-wanxiang-partial && !root.grammar-wanxiang-installed: M3Button {
+                            label: "清除";
+                            variant: "secondary";
+                            min-width: 72px;
+                            enabled: !root.grammar-deleting;
+                            clicked => { root.delete-grammar-model(); }
+                        }
+
+                        if !root.grammar-downloading && root.grammar-wanxiang-installed && root.grammar-active-id != "wanxiang_lts": M3Button {
+                            label: "启用";
+                            variant: "primary";
+                            min-width: 82px;
+                            enabled: !root.grammar-deleting;
+                            clicked => { root.select-grammar-model("wanxiang_lts"); }
+                        }
+
+                        if !root.grammar-downloading && root.grammar-wanxiang-installed: M3Button {
+                            label: root.grammar-deleting ? "删除中…" : "删除";
+                            variant: "destructive";
+                            min-width: 76px;
+                            enabled: !root.grammar-deleting;
+                            clicked => { root.delete-grammar-model(); }
+                        }
+                    }
+                }
+
+                if root.grammar-downloading || (root.grammar-wanxiang-partial && root.grammar-progress-ratio > 0.0): Rectangle {
+                    height: 6px;
+                    border-radius: 3px;
+                    background: Theme.surface-container-highest;
+                    clip: true;
+
+                    Rectangle {
+                        x: 0px;
+                        y: 0px;
+                        height: parent.height;
+                        width: parent.width * Math.max(0.0, Math.min(1.0, root.grammar-progress-ratio));
+                        border-radius: 3px;
+                        background: Theme.primary;
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. 模糊音 (声母 3x2 + 韵母 5x1，左右完全齐平对称)
+    SectionCard {
+        title: "模糊音";
+
+        M3SwitchRow {
+            title: "开启模糊音";
+            subtitle: "更改后自动生成补丁并在空闲时重新部署";
+            checked: root.fuzzy-enabled;
+            toggled => { root.toggle-fuzzy-enabled(); }
+        }
+
+        Divider {}
+
+        VerticalLayout {
+            spacing: 8px;
+
+            Text {
+                text: "声母";
+                color: Theme.on-surface-variant;
+                font-size: 11.5px;
+                font-weight: 600;
+            }
+
+            for row in [root.fuzzy-initial-row-0, root.fuzzy-initial-row-1]: HorizontalLayout {
+                spacing: 8px;
+                for f in row: PillButton {
+                    horizontal-stretch: 1;
+                    min-height: 32px;
+                    label: f.label;
+                    selected: f.selected;
+                    clicked => { root.toggle-fuzzy-rule(f.id); }
+                }
+            }
+
+            Text {
+                text: "韵母";
+                color: Theme.on-surface-variant;
+                font-size: 11.5px;
+                font-weight: 600;
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                for f in root.fuzzy-final-row: PillButton {
+                    horizontal-stretch: 1;
+                    min-height: 32px;
+                    label: f.label;
+                    selected: f.selected;
+                    clicked => { root.toggle-fuzzy-rule(f.id); }
+                }
+            }
+        }
+    }
+
+    // 4. 智能纠错
+    SectionCard {
+        title: "智能纠错";
+
+        M3SwitchRow {
+            title: "开启智能纠错";
+            subtitle: "对邻键、顺序、多键、漏键错误自动容错";
+            checked: root.correction;
+            toggled => { root.toggle-correction(); }
+        }
+
+        Divider {}
+
+        HorizontalLayout {
+            spacing: 8px;
+            PillButton {
+                horizontal-stretch: 1;
+                label: "邻键";
+                selected: root.correction-neighbor;
+                enabled: root.correction;
+                clicked => { root.toggle-correction-sub(0); }
+            }
+            PillButton {
+                horizontal-stretch: 1;
+                label: "顺序";
+                selected: root.correction-transposition;
+                enabled: root.correction;
+                clicked => { root.toggle-correction-sub(1); }
+            }
+            PillButton {
+                horizontal-stretch: 1;
+                label: "多键";
+                selected: root.correction-extra;
+                enabled: root.correction;
+                clicked => { root.toggle-correction-sub(2); }
+            }
+            PillButton {
+                horizontal-stretch: 1;
+                label: "漏键";
+                selected: root.correction-omission;
+                enabled: root.correction;
+                clicked => { root.toggle-correction-sub(3); }
+            }
+        }
+
+        Divider {}
+
+        VerticalLayout {
+            spacing: 8px;
+
+            Text {
+                text: "纠错强度";
+                color: Theme.on-surface-variant;
+                font-size: 11.5px;
+                font-weight: 600;
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                PillButton {
+                    horizontal-stretch: 1;
+                    label: "不抢第一";
+                    selected: root.correction-strength == "never";
+                    enabled: root.correction;
+                    clicked => { root.select-correction-strength("never"); }
+                }
+                PillButton {
+                    horizontal-stretch: 1;
+                    label: "保守";
+                    selected: root.correction-strength == "careful";
+                    enabled: root.correction;
+                    clicked => { root.select-correction-strength("careful"); }
+                }
+                PillButton {
+                    horizontal-stretch: 1;
+                    label: "标准";
+                    selected: root.correction-strength == "standard";
+                    enabled: root.correction;
+                    clicked => { root.select-correction-strength("standard"); }
+                }
+                PillButton {
+                    horizontal-stretch: 1;
+                    label: "积极";
+                    selected: root.correction-strength == "eager";
+                    enabled: root.correction;
+                    clicked => { root.select-correction-strength("eager"); }
+                }
+            }
+        }
+    }
+
+    // 5. 输入行为与候选
+    SectionCard {
+        title: "输入行为与候选";
+
+        VerticalLayout {
+            spacing: 4px;
+            M3SwitchRow {
+                title: "上下文重排候选词";
+                subtitle: "根据上文已输入内容重新调整候选词顺序，更改后自动重新部署";
+                checked: root.context-reorder;
+                toggled => { root.toggle-behavior("context_reorder"); }
+            }
+            Divider {}
+            M3SwitchRow {
+                title: "生僻字候选";
+                subtitle: "关闭时把生僻字后置";
+                checked: root.rare-chars;
+                toggled => { root.toggle-behavior("rare_chars"); }
+            }
+            Divider {}
+            M3SwitchRow {
+                title: "中英混输";
+                subtitle: "中文模式下可同时匹配常用英文词";
+                checked: root.mixed-input;
+                toggled => { root.toggle-behavior("mixed_input"); }
+            }
+            Divider {}
+            M3SwitchRow {
+                title: "首字母大写进入英文单词模式";
+                subtitle: "中文模式下按 Shift 输入大写字母时进入英文组字与候选补全；关闭后直接上屏";
+                checked: root.capital-english-compose;
+                toggled => { root.toggle-behavior("capital_english_compose"); }
+            }
+            Divider {}
+            M3SwitchRow {
+                title: "中文标点";
+                subtitle: "把逗号句号等标点映射为中文全角标点";
+                checked: root.chinese-punct;
+                toggled => { root.toggle-behavior("chinese_punct"); }
+            }
+            Divider {}
+            M3SwitchRow {
+                title: "成对标点自动补全";
+                subtitle: root.has-native-popup-skin
+                    ? "输入左引号或左括号时自动补右半并移入光标"
+                    : "打左半边自动补右半边";
+                checked: root.auto-pair;
+                toggled => { root.toggle-behavior("auto_pair"); }
+            }
+            Divider {}
+            M3SwitchRow {
+                title: "候选显示拼音";
+                subtitle: "在候选词旁显示对应拼音注释";
+                checked: root.show-pinyin;
+                toggled => { root.toggle-behavior("show_pinyin"); }
+            }
+            Divider {}
+            VerticalLayout {
+                spacing: 8px;
+                padding-top: 6px;
+                padding-bottom: 6px;
+
+                VerticalLayout {
+                    spacing: 2px;
+                    Text {
+                        text: "切换输入法时的行为";
+                        color: Theme.on-surface;
+                        font-size: 13.5px;
+                        font-weight: 500;
+                    }
+                    Text {
+                        text: "切走晢珖输入法时，如何处理还没上屏的组字内容";
+                        color: Theme.on-surface-variant;
+                        font-size: 11.5px;
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    for opt in [
+                        { id: "clear", label: "清空" },
+                        { id: "commit_raw", label: "提交原始" },
+                        { id: "commit_composing", label: "提交编辑中" },
+                        { id: "commit_preview", label: "提交预览" },
+                    ]: PillButton {
+                        horizontal-stretch: 1;
+                        label: opt.label;
+                        selected: root.switch-behavior == opt.id;
+                        clicked => { root.select-switch-behavior(opt.id); }
+                    }
+                }
+            }
+            Divider {}
+            M3SwitchRow {
+                title: "默认输出繁体";
+                subtitle: root.is-windows
+                    ? "可在托盘菜单中随时切换简繁"
+                    : (root.is-macos ? "可在右上角输入法菜单中随时切换简繁" : "可在状态栏菜单里随时切换简繁");
+                checked: root.traditional;
+                toggled => { root.toggle-behavior("traditional"); }
+            }
+            Divider {}
+            M3SwitchRow {
+                title: "Emoji 候选";
+                subtitle: "候选列表包含对应表情符号";
+                checked: root.emoji;
+                toggled => { root.toggle-behavior("emoji"); }
+            }
+            Divider {}
+            M3SwitchRow {
+                title: "全角模式";
+                subtitle: "英数字母与符号输出全角宽度";
+                checked: root.full-shape;
+                toggled => { root.toggle-behavior("full_shape"); }
+            }
+        }
+    }
+
+    // 6. 候选
+    SectionCard {
+        title: "候选";
+
+        HorizontalLayout {
+            alignment: space-between;
+            spacing: 10px;
+
+            Text {
+                text: "一次读取的候选条数 (10~200)";
+                color: Theme.on-surface;
+                font-size: 13.5px;
+                vertical-alignment: center;
+            }
+
+            HorizontalLayout {
+                spacing: 6px;
+                M3Button {
+                    label: "−";
+                    min-width: 34px;
+                    clicked => { root.step-candidate-limit(-10); }
+                }
+                M3TextInput {
+                    width: 64px;
+                    label: "一次读取的候选条数";
+                    centered: true;
+                    text <=> root.candidate-limit-text;
+                }
+                M3Button {
+                    label: "+";
+                    min-width: 34px;
+                    clicked => { root.step-candidate-limit(10); }
+                }
+            }
+        }
+    }
+
+    // 7. 已屏蔽的词
+    SectionCard {
+        title: "已屏蔽的词";
+
+        HorizontalLayout {
+            spacing: 8px;
+
+            M3TextInput {
+                horizontal-stretch: 1;
+                label: "要屏蔽的词";
+                placeholder: "输入要屏蔽的候选词…";
+                text <=> root.blocked-input-text;
+                accepted => { root.add-blocked-word(); }
+            }
+
+            M3Button {
+                label: "加入屏蔽";
+                variant: "secondary";
+                min-width: 96px;
+                clicked => { root.add-blocked-word(); }
+            }
+        }
+
+        if !root.has-blocked-words: Text {
+            text: "暂无已屏蔽的词";
+            color: Theme.on-surface-variant;
+            font-size: 12.5px;
+        }
+
+        if root.has-blocked-words: VerticalLayout {
+            spacing: 8px;
+            for row in [
+                root.blocked-words-row-0,
+                root.blocked-words-row-1,
+                root.blocked-words-row-2,
+                root.blocked-words-row-3,
+            ]: HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+
+                for w in row: M3Button {
+                    label: w + "  ×";
+                    variant: "secondary";
+                    min-height: 30px;
+                    clicked => { root.remove-blocked-word(w); }
+                }
+            }
+        }
+    }
+
+    // 8. 桌面系统与服务
+    SectionCard {
+        title: root.is-windows ? "桌面系统与服务" : "输入法与服务";
+
+        if root.is-windows: M3SwitchRow {
+            title: "开机自动启动后台服务";
+            subtitle: root.autostart-subtitle;
+            checked: root.autostart-enabled;
+            toggled => { root.toggle-autostart(); }
+        }
+
+        if root.is-windows: Divider {}
+
+        if root.is-windows: M3SwitchRow {
+            title: "显示系统托盘图标";
+            subtitle: "在任务栏右下角通知区域显示晢珖托盘图标与右键菜单";
+            checked: root.show-tray-icon;
+            toggled => { root.toggle-show-tray-icon(); }
+        }
+
+        if root.is-windows: Divider {}
+
+        Text {
+            text: root.desktop-status-text;
+            color: Theme.on-surface-variant;
+            font-size: 12.5px;
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+
+            M3Button {
+                horizontal-stretch: 1;
+                label: root.is-windows ? "重启后台服务" : (root.is-macos ? "重启输入法进程" : "重启 fcitx5");
+                variant: "secondary";
+                clicked => { root.restart-server(); }
+            }
+            M3Button {
+                horizontal-stretch: 1;
+                label: "立即部署 Rime";
+                variant: "secondary";
+                clicked => { root.deploy-rime(); }
+            }
+            M3Button {
+                horizontal-stretch: 1;
+                label: root.is-windows ? "Windows 语言设置" : (root.is-macos ? "macOS 键盘设置" : "fcitx5 配置");
+                variant: "outline";
+                clicked => { root.open-windows-lang(); }
+            }
+        }
+    }
+
+    // 9. 版本与更新（Windows 测试版更新通道 / Linux 只读版本信息）
+    if root.is-windows: SectionCard {
+        title: "版本与更新";
+
+        HorizontalLayout {
+            alignment: space-between;
+            spacing: 12px;
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 2px;
+
+                Text {
+                    text: "更新通道";
+                    color: Theme.on-surface;
+                    font-size: 13.5px;
+                    font-weight: 500;
+                }
+
+                Text {
+                    text: root.update-channel-summary;
+                    color: Theme.on-surface-variant;
+                    font-size: 11.5px;
+                    wrap: word-wrap;
+                }
+            }
+
+            PillButton {
+                min-width: 96px;
+                label: root.update-channel-label;
+                selected: true;
+            }
+        }
+
+        Divider {}
+
+        HorizontalLayout {
+            alignment: space-between;
+            spacing: 12px;
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 3px;
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+
+                    Text {
+                        text: "检查更新";
+                        color: Theme.on-surface;
+                        font-size: 13.5px;
+                        font-weight: 500;
+                        vertical-alignment: center;
+                    }
+
+                    if root.update-badge-text != "": Rectangle {
+                        height: 20px;
+                        border-radius: 10px;
+                        background: (root.update-state-kind == "available" || root.update-state-kind == "ready" || root.update-state-kind == "downloading")
+                            ? Theme.primary-container
+                            : (root.update-state-kind == "failed" ? Theme.error-container : Theme.surface-container-highest);
+
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            alignment: center;
+
+                            Text {
+                                text: root.update-badge-text;
+                                color: (root.update-state-kind == "available" || root.update-state-kind == "ready" || root.update-state-kind == "downloading")
+                                    ? Theme.on-primary-container
+                                    : (root.update-state-kind == "failed" ? Theme.error : Theme.on-surface-variant);
+                                font-size: 11px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+
+                Text {
+                    text: root.update-summary-text;
+                    color: Theme.on-surface-variant;
+                    font-size: 11.5px;
+                    wrap: word-wrap;
+                }
+            }
+
+            M3Button {
+                min-width: 104px;
+                label: root.update-action-label;
+                variant: (root.update-state-kind == "available" || root.update-state-kind == "ready") ? "primary" : "secondary";
+                enabled: root.update-state-kind != "checking";
+                clicked => { root.update-primary-action(); }
+            }
+        }
+
+        Divider {}
+
+        M3SwitchRow {
+            title: "启动时自动检查更新";
+            subtitle: "打开设置时自动检查测试版更新（每 6 小时检查一次）";
+            checked: root.update-auto-check;
+            toggled => { root.toggle-update-auto-check(); }
+        }
+
+        Divider {}
+
+        HorizontalLayout {
+            alignment: space-between;
+            spacing: 12px;
+
+            Text {
+                text: "当前版本";
+                color: Theme.on-surface;
+                font-size: 13.5px;
+                font-weight: 500;
+                vertical-alignment: center;
+            }
+
+            Text {
+                text: root.app-version-text;
+                color: Theme.on-surface-variant;
+                font-size: 12.5px;
+                vertical-alignment: center;
+            }
+        }
+    }
+
+    if !root.is-windows: SectionCard {
+        title: "关于晢珖";
+
+        HorizontalLayout {
+            alignment: space-between;
+            spacing: 12px;
+
+            Text {
+                text: "当前版本";
+                color: Theme.on-surface;
+                font-size: 13.5px;
+                font-weight: 500;
+                vertical-alignment: center;
+            }
+
+            Text {
+                text: root.app-version-text;
+                color: Theme.on-surface-variant;
+                font-size: 12.5px;
+                vertical-alignment: center;
+            }
+        }
+
+        Divider {}
+
+        Text {
+            text: root.is-macos
+                ? "macOS 端通过安装包（.dmg / .pkg）更新。"
+                : "Linux 端通过系统包管理器（AUR / PKGBUILD）或 linux/install.sh 更新。";
+            color: Theme.on-surface-variant;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+    }
+}

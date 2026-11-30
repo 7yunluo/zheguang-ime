@@ -1,0 +1,339 @@
+// SPDX-FileCopyrightText: 2026 7yunluo
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include "edit_session.h"
+#include "text_service.h"
+
+#include <new>
+
+namespace zg::tsf {
+
+namespace {
+
+bool isOtherModifierKeyOnly(WPARAM vk) {
+  return vk == VK_MENU || vk == VK_LMENU || vk == VK_RMENU ||
+         vk == VK_LWIN || vk == VK_RWIN || vk == VK_CAPITAL;
+}
+
+bool isShiftVirtualKey(WPARAM vk) {
+  return vk == VK_SHIFT || vk == VK_LSHIFT || vk == VK_RSHIFT;
+}
+
+bool isCtrlVirtualKey(WPARAM vk) {
+  return vk == VK_CONTROL || vk == VK_LCONTROL || vk == VK_RCONTROL;
+}
+
+WPARAM resolveTapModifierVk(WPARAM wParam, LPARAM lParam) {
+  if (wParam == VK_LSHIFT || wParam == VK_RSHIFT ||
+      wParam == VK_LCONTROL || wParam == VK_RCONTROL) {
+    return wParam;
+  }
+  if (wParam == VK_SHIFT) {
+    const UINT sc = static_cast<UINT>((lParam >> 16) & 0xFF);
+    if (sc != 0) {
+      const UINT ex = MapVirtualKeyW(sc, MAPVK_VSC_TO_VK_EX);
+      if (ex == VK_LSHIFT || ex == VK_RSHIFT) {
+        return static_cast<WPARAM>(ex);
+      }
+    }
+    return VK_SHIFT;
+  }
+  if (wParam == VK_CONTROL) {
+    if ((lParam & 0x01000000L) != 0) {
+      return VK_RCONTROL;
+    }
+    const UINT sc = static_cast<UINT>((lParam >> 16) & 0xFF);
+    if (sc != 0) {
+      return VK_LCONTROL;
+    }
+    return VK_CONTROL;
+  }
+  return 0;
+}
+
+uint16_t collectModifierFlags(bool isKeyUp, BYTE (&keyState)[256]) {
+  if (!GetKeyboardState(keyState)) {
+    for (int i = 0; i < 256; ++i) keyState[i] = 0;
+  }
+  auto isDown = [&](int vk) -> bool {
+    return ((GetKeyState(vk) & 0x8000) != 0) || ((keyState[vk] & 0x80) != 0);
+  };
+
+  const bool shift = isDown(VK_SHIFT) || isDown(VK_LSHIFT) || isDown(VK_RSHIFT);
+  const bool ctrl = isDown(VK_CONTROL) || isDown(VK_LCONTROL) || isDown(VK_RCONTROL);
+  const bool alt = isDown(VK_MENU) || isDown(VK_LMENU) || isDown(VK_RMENU);
+  const bool super = isDown(VK_LWIN) || isDown(VK_RWIN);
+  const bool caps = ((GetKeyState(VK_CAPITAL) & 1) != 0) || ((keyState[VK_CAPITAL] & 1) != 0);
+
+  if (shift) keyState[VK_SHIFT] |= 0x80;
+  if (ctrl) keyState[VK_CONTROL] |= 0x80;
+  if (alt) keyState[VK_MENU] |= 0x80;
+  if (caps) keyState[VK_CAPITAL] |= 0x01;
+
+  uint16_t mods = 0;
+  if (shift) mods |= zg::ipc::kModShift;
+  if (ctrl) mods |= zg::ipc::kModCtrl;
+  if (alt) mods |= zg::ipc::kModAlt;
+  if (super) mods |= zg::ipc::kModSuper;
+  if (caps) mods |= zg::ipc::kModCapsLock;
+  if (isKeyUp) mods |= zg::ipc::kModKeyUp;
+  return mods;
+}
+
+uint16_t translateAsciiChar(WPARAM wParam, LPARAM lParam, const BYTE (&keyState)[256]) {
+  wchar_t buf[8]{};
+  const UINT scanCode = static_cast<UINT>((lParam >> 16) & 0xFF);
+  // Bit 2 (4) avoids mutating kernel dead-key state on Windows 10 1607+
+  const int n = ToUnicode(static_cast<UINT>(wParam), scanCode, keyState, buf, 4, 4);
+  if (n == 1 && buf[0] >= 0x20 && buf[0] <= 0x7E) {
+    return static_cast<uint16_t>(buf[0]);
+  }
+  return 0;
+}
+
+}  // namespace
+
+IFACEMETHODIMP TextService::OnSetFocus(BOOL fForeground) {
+  cachedKey_ = {};
+  tapModVk_ = 0;
+  tapModAborted_ = false;
+  if (!fForeground) {
+    popupProxy_.hide();
+    if (ipc_.isConnected()) {
+      ipc_.sendFocus(false, {}, false);
+    }
+    return S_OK;
+  }
+  if (threadMgr_) {
+    ITfDocumentMgr* focusDim = nullptr;
+    if (SUCCEEDED(threadMgr_->GetFocus(&focusDim)) && focusDim) {
+      handleFocusDocument(focusDim);
+      focusDim->Release();
+    }
+  }
+  return S_OK;
+}
+
+IFACEMETHODIMP TextService::OnPreservedKey(ITfContext* /*pic*/, REFGUID /*rguid*/,
+                                           BOOL* pfEaten) {
+  if (pfEaten) *pfEaten = FALSE;
+  return S_OK;
+}
+
+HRESULT TextService::handleTestKey(ITfContext* pic, WPARAM wParam, LPARAM lParam,
+                                   bool isKeyUp, BOOL* pfEaten) {
+  if (!pfEaten) return E_INVALIDARG;
+  *pfEaten = FALSE;
+  cachedKey_ = {};
+
+  if (static_cast<ULONG_PTR>(GetMessageExtraInfo()) == kSyntheticCaretMoveTag) {
+    return S_OK;
+  }
+
+  const bool disabledNow = !pic || isContextDisabled(pic);
+  if (disabledNow) {
+    popupProxy_.hide();
+    if (!contextDisabled_ && ipc_.isConnected()) {
+      ipc_.sendFocus(false, {}, false);
+    }
+    contextDisabled_ = true;
+    return S_OK;
+  }
+  contextDisabled_ = false;
+
+  const WPARAM tapVk = resolveTapModifierVk(wParam, lParam);
+  const bool isTapMod = (tapVk != 0);
+  if (isKeyUp && !isTapMod) {
+    return S_OK;
+  }
+  if (isOtherModifierKeyOnly(wParam)) {
+    if (!isKeyUp) {
+      tapModAborted_ = true;
+    }
+    return S_OK;
+  }
+
+  BYTE keyState[256]{};
+  uint16_t mods = collectModifierFlags(isKeyUp, keyState);
+  const bool shift = (mods & zg::ipc::kModShift) != 0;
+  const bool ctrl = (mods & zg::ipc::kModCtrl) != 0;
+  const bool alt = (mods & zg::ipc::kModAlt) != 0;
+  const bool super = (mods & zg::ipc::kModSuper) != 0;
+  const bool hasShortcutMod = ctrl || alt || super;
+
+  // Track solo Shift / Ctrl tap locally: prevents Ctrl+Shift / Alt+Shift / Win+Shift / Shift+key
+  // from accidentally toggling Chinese/English AND avoids 2 IPC round-trips per modifier press.
+  bool isSoloTapEvent = false;
+  WPARAM recordedTapVk = 0;
+  if (isTapMod) {
+    const bool isTapShift = isShiftVirtualKey(tapVk);
+    const bool otherMods =
+        isTapShift ? (ctrl || alt || super) : (shift || alt || super);
+    if (!isKeyUp) {
+      if (otherMods) {
+        tapModAborted_ = true;
+      } else if (tapModVk_ == 0) {
+        tapModVk_ = tapVk;
+        tapModAborted_ = false;
+        tapModPressedAtMs_ = GetTickCount64();
+      } else if (tapModVk_ != tapVk) {
+        tapModAborted_ = true;
+      }
+      return S_OK;
+    }
+    const bool sameFamily =
+        (tapModVk_ != 0) &&
+        (isTapShift ? isShiftVirtualKey(tapModVk_) : isCtrlVirtualKey(tapModVk_));
+    const bool sideMatches =
+        sameFamily &&
+        (tapModVk_ == tapVk ||
+         tapModVk_ == (isTapShift ? VK_SHIFT : VK_CONTROL) ||
+         tapVk == (isTapShift ? VK_SHIFT : VK_CONTROL));
+    const bool soloTap = sideMatches && !tapModAborted_ && !otherMods &&
+                         (GetTickCount64() - tapModPressedAtMs_) <= 500;
+    recordedTapVk =
+        (tapVk != VK_SHIFT && tapVk != VK_CONTROL) ? tapVk : tapModVk_;
+    tapModVk_ = 0;
+    tapModAborted_ = false;
+    if (!soloTap) {
+      return S_OK;
+    }
+    isSoloTapEvent = true;
+    mods |= isTapShift ? zg::ipc::kModShiftTap : zg::ipc::kModCtrlTap;
+  } else if (!isKeyUp) {
+    tapModAborted_ = true;
+  }
+
+  // Modifier combinations only need to be checked when the server is already connected
+  // (e.g. for ascii_mode_shortcut, traditional_shortcut, Ctrl+Delete/1..9, Ctrl+Backspace demote);
+  // never stall or read surrounding text.
+  if (!isSoloTapEvent && hasShortcutMod && (isKeyUp || isTapMod || !ipc_.isConnected())) {
+    return S_OK;
+  }
+
+  const uint16_t wireVk = isSoloTapEvent ? static_cast<uint16_t>(recordedTapVk)
+                                         : static_cast<uint16_t>(wParam);
+  zg::ipc::WireKeyEvent ev;
+  ev.vkCode = wireVk;
+  ev.mods = mods;
+  if (!isTapMod && !hasShortcutMod && !isKeyUp) {
+    ev.charCode = translateAsciiChar(wParam, lParam, keyState);
+  } else {
+    ev.charCode = 0;
+  }
+
+  if (!isKeyUp && !isTapMod && !hasShortcutMod) {
+    // Only ASCII punctuation needs surrounding text (decimal dot, ellipsis, closing-pair skip).
+    const bool needSurrounding =
+        ev.charCode >= 0x21 && ev.charCode <= 0x7E &&
+        !((ev.charCode >= 'a' && ev.charCode <= 'z') ||
+          (ev.charCode >= 'A' && ev.charCode <= 'Z') ||
+          (ev.charCode >= '0' && ev.charCode <= '9'));
+    ReadContextSession::Result ctxInfo;
+    auto* readSession =
+        new (std::nothrow) ReadContextSession(this, pic, &ctxInfo, needSurrounding);
+    if (readSession) {
+      HRESULT hrSession = S_OK;
+      pic->RequestEditSession(clientId_, readSession, TF_ES_SYNC | TF_ES_READ,
+                              &hrSession);
+      readSession->Release();
+    }
+    ev.caret = ctxInfo.caret;
+    ev.surroundingBeforeUTF8 = std::move(ctxInfo.surroundingBeforeUTF8);
+    ev.surroundingAfterUTF8 = std::move(ctxInfo.surroundingAfterUTF8);
+    ev.hasSelection = ctxInfo.hasSelection ? 1 : 0;
+  }
+
+  const bool wasClientPopup = clientPopup_;
+  updateHostBand(pic);
+  if (clientPopup_ != wasClientPopup && ipc_.isConnected()) {
+    ipc_.sendFocus(true, ev.caret, clientPopup_);
+  }
+
+  zg::ipc::KeyEventResponse resp{};
+  if (!ipc_.sendKeyEvent(ev, resp)) {
+    return S_OK;
+  }
+
+  if (clientPopup_) {
+    if (resp.showPopup != 0) {
+      syncClientPopup();
+    } else {
+      popupProxy_.hide();
+    }
+  }
+
+  const bool nextAscii = (resp.asciiMode != 0);
+  if (nextAscii != asciiMode_) {
+    syncAsciiState(nextAscii, /*updateCompartments=*/true);
+  }
+
+  if (resp.eaten != 0) {
+    cachedKey_.valid = true;
+    cachedKey_.isKeyUp = isKeyUp;
+    cachedKey_.wParam = wParam;
+    cachedKey_.lParam = lParam;
+    cachedKey_.resp = std::move(resp);
+    *pfEaten = TRUE;
+  }
+  return S_OK;
+}
+
+HRESULT TextService::handleKey(ITfContext* pic, WPARAM wParam, LPARAM lParam,
+                               bool isKeyUp, BOOL* pfEaten) {
+  if (!pfEaten) return E_INVALIDARG;
+  *pfEaten = FALSE;
+
+  if (!pic) {
+    cachedKey_ = {};
+    return S_OK;
+  }
+
+  // msctf.dll zeroes bits 0..15 (repeat count) and may alter transition bits in OnKeyDown/OnKeyUp
+  // compared to OnTestKeyDown/OnTestKeyUp; compare scan code + extended bit (bits 16..24).
+  constexpr LPARAM kScanExtMask = 0x01FF0000L;
+  if (cachedKey_.valid && cachedKey_.isKeyUp == isKeyUp &&
+      cachedKey_.wParam == wParam &&
+      ((cachedKey_.lParam ^ lParam) & kScanExtMask) == 0) {
+    const zg::ipc::KeyEventResponse resp = std::move(cachedKey_.resp);
+    cachedKey_ = {};
+    *pfEaten = (resp.eaten != 0) ? TRUE : FALSE;
+    if (*pfEaten) {
+      applyResponse(pic, resp, /*asyncFallback=*/false);
+    }
+    return S_OK;
+  }
+
+  // Fallback when a host calls OnKeyDown/OnKeyUp without OnTestKeyDown/OnTestKeyUp
+  BOOL testEaten = FALSE;
+  handleTestKey(pic, wParam, lParam, isKeyUp, &testEaten);
+  if (testEaten && cachedKey_.valid) {
+    const zg::ipc::KeyEventResponse resp = std::move(cachedKey_.resp);
+    cachedKey_ = {};
+    *pfEaten = TRUE;
+    applyResponse(pic, resp, /*asyncFallback=*/false);
+  }
+  return S_OK;
+}
+
+IFACEMETHODIMP TextService::OnTestKeyDown(ITfContext* pic, WPARAM wParam, LPARAM lParam,
+                                          BOOL* pfEaten) {
+  return handleTestKey(pic, wParam, lParam, /*isKeyUp=*/false, pfEaten);
+}
+
+IFACEMETHODIMP TextService::OnTestKeyUp(ITfContext* pic, WPARAM wParam, LPARAM lParam,
+                                        BOOL* pfEaten) {
+  return handleTestKey(pic, wParam, lParam, /*isKeyUp=*/true, pfEaten);
+}
+
+IFACEMETHODIMP TextService::OnKeyDown(ITfContext* pic, WPARAM wParam, LPARAM lParam,
+                                      BOOL* pfEaten) {
+  return handleKey(pic, wParam, lParam, /*isKeyUp=*/false, pfEaten);
+}
+
+IFACEMETHODIMP TextService::OnKeyUp(ITfContext* pic, WPARAM wParam, LPARAM lParam,
+                                    BOOL* pfEaten) {
+  return handleKey(pic, wParam, lParam, /*isKeyUp=*/true, pfEaten);
+}
+
+}  // namespace zg::tsf

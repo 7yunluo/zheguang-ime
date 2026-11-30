@@ -1,0 +1,27 @@
+白霜拼音语法模型（zh-moqi.gram）来源与许可
+================================================================
+
+本文件是折光输入法随包的 librime-octagram 语法模型：
+engine-rime/src/main/assets/rime/zh-moqi.gram
+
+数据来源
+--------
+上游项目：gaboolic / rime-frost（白霜拼音）
+  https://github.com/gaboolic/rime-frost
+上游文件：zh-moqi.gram
+  文件大小：7,339,052 字节（1,106,402 条键，覆盖 2–7 字搭配与 $ 句尾键）
+  SHA-256：7b9a593ce9f58bd538048cef11f825c3cd86307030552726d58785dd87d98ae9
+  上游提交：d57f35b3（2026-04-25）
+
+许可
+----
+GNU General Public License v3.0（GPL-3.0）
+  许可证全文副本见仓库根目录 LICENSE 及 dict/frost.LICENSE。
+
+改动说明
+--------
+本文件是上游原文件的逐字节副本，未作修改。
+
+署名
+----
+数据来自白霜拼音（gaboolic/rime-frost），依照 GNU GPL-3.0 使用。

@@ -1,0 +1,30 @@
+{
+  "generator": "dict/build_predict.py",
+  "params": {
+    "corpus_limit": 1000000000,
+    "corpus_min_count": 5,
+    "corpus_weight": 1.0,
+    "dict_weight": 0.5,
+    "max_contexts": 0,
+    "max_per_key": 12,
+    "min_total": 0,
+    "min_weight": 500,
+    "score_mode": "per-key-max"
+  },
+  "purpose": "上屏后联想（下一词预测），不参与组字解码",
+  "score": "per-key-max：weight = round(1000 * Σ_s w_s · count_s / max_s)；probability：分母换成该前缀在本路的出现总数",
+  "source": {
+    "corpus": "https://huggingface.co/datasets/silver/lccc/resolve/main/lccc_base_train.jsonl.gz",
+    "corpus_license": "dict/lccc.LICENSE",
+    "dictionary": "engine-rime/src/main/assets/rime/zheguang_pinyin.dict.yaml",
+    "librime": "1.17.0",
+    "librime_predict": "920bd41ebf6f9bf6855d14fbe80212e54e749791"
+  },
+  "table": {
+    "bytes": 2907948,
+    "context_totals": 35775,
+    "prefixes": 55928,
+    "rows": 230134,
+    "sha256": "0f042fbd1467df0208a655ca661b9a4b1e19f52df5121c3b1188dec1fa080531"
+  }
+}

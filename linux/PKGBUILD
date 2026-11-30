@@ -1,0 +1,67 @@
+# SPDX-FileCopyrightText: 2026 7yunluo
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# 从本地源码树构建晢珖的 fcitx5 插件（AUR 用）。
+# 用法：把仓库放进本目录（或改 _srcdir），makepkg -si
+pkgname=zheguang-fcitx5
+pkgver=0.5.2
+pkgrel=1
+pkgdesc='晢珖输入法：fcitx5 拼音输入插件（librime 后端）'
+arch=('x86_64' 'aarch64')
+url='https://github.com/7yunluo/zheguang-ime'
+license=('GPL-3.0-only')
+depends=('fcitx5' 'librime' 'zlib')
+makedepends=('cmake' 'ninja' 'extra-cmake-modules' 'python' 'cargo')
+options=('!lto')
+_srcdir="${_srcdir:-$PWD/../..}"
+
+build() {
+  cmake -S "$_srcdir/linux" -B build -G Ninja \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX=/usr \
+    -DCMAKE_INSTALL_LIBDIR=/usr/lib
+  cmake --build build
+  python3 "$_srcdir/linux/tools/build_assets.py" --out "$srcdir/rime"
+  cargo build --release --manifest-path "$_srcdir/desktop-sync-rs/Cargo.toml"
+  cargo build --release --manifest-path "$_srcdir/desktop-settings-rs/Cargo.toml"
+}
+
+package() {
+  install -Dm755 build/libzheguang.so "$pkgdir/usr/lib/fcitx5/libzheguang.so"
+  install -Dm644 build/zheguang.conf "$pkgdir/usr/share/fcitx5/addon/zheguang.conf"
+  install -Dm644 "$_srcdir/linux/config/zheguang-im.conf" \
+    "$pkgdir/usr/share/fcitx5/inputmethod/zheguang.conf"
+  install -Dm755 build/zheguang-cli "$pkgdir/usr/bin/zheguang-cli"
+  install -Dm755 "$_srcdir/desktop-sync-rs/target/release/zheguang-sync" \
+    "$pkgdir/usr/bin/zheguang-sync"
+  install -Dm755 "$_srcdir/desktop-settings-rs/target/release/zheguang-settings" \
+    "$pkgdir/usr/bin/zheguang-settings"
+  install -Dm644 "$_srcdir/linux/gui/dev.yunluo.zheguang.Settings.desktop" \
+    "$pkgdir/usr/share/applications/dev.yunluo.zheguang.Settings.desktop"
+  for sz in 16 22 24 32 48 64 128 256; do
+    install -Dm644 "$_srcdir/linux/gui/icons/${sz}.png" \
+      "$pkgdir/usr/share/icons/hicolor/${sz}x${sz}/apps/dev.yunluo.zheguang.Settings.png"
+    install -Dm644 "$_srcdir/linux/gui/icons/${sz}.png" \
+      "$pkgdir/usr/share/icons/hicolor/${sz}x${sz}/apps/org.fcitx.Fcitx5.fcitx-zheguang.png"
+    ln -sf org.fcitx.Fcitx5.fcitx-zheguang.png \
+      "$pkgdir/usr/share/icons/hicolor/${sz}x${sz}/apps/fcitx-zheguang.png"
+  done
+
+  install -d "$pkgdir/usr/share/zheguang/rime" "$pkgdir/usr/share/zheguang/data"
+  cp -a "$srcdir/rime/." "$pkgdir/usr/share/zheguang/rime/"
+  install -m644 "$_srcdir/core/src/main/resources/han_t2s.tsv.gz" \
+    "$_srcdir/core/src/main/resources/han_s2t.tsv.gz" \
+    "$pkgdir/usr/share/zheguang/data/"
+  install -m644 "$_srcdir/engine/src/main/resources/rare_chars.tsv.gz" \
+    "$_srcdir/engine/src/main/resources/common_chars.txt" \
+    "$pkgdir/usr/share/zheguang/data/"
+  install -m644 "$_srcdir/core/src/main/resources/symbol_names.tsv" \
+    "$pkgdir/usr/share/zheguang/data/"
+
+  install -Dm644 "$_srcdir/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 "$_srcdir/engine-rime/src/main/assets/rime/zh-moqi.NOTICE.txt" \
+    "$pkgdir/usr/share/licenses/$pkgname/zh-moqi.NOTICE.txt"
+}
+
+# 装完要做的一次性部署（放到用户目录，不需要 root）
+#   zheguang-cli deploy

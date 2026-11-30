@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 应用内更新下载的安装包放在 cacheDir/updates，交给系统安装程序时要过 FileProvider -->
+<!-- 导出的诊断日志放在 cacheDir/diagnostics，分享出去时同样走 FileProvider -->
+<paths>
+    <cache-path name="updates" path="updates/" />
+    <cache-path name="diagnostics" path="diagnostics/" />
+</paths>

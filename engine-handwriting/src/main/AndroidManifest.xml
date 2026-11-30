@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <application>
+        <!-- 手写推理跑在独立的 :inference 进程，主进程只通过 AIDL 调用 -->
+        <service
+            android:name=".HandwritingService"
+            android:exported="false"
+            android:process=":inference" />
+    </application>
+
+</manifest>

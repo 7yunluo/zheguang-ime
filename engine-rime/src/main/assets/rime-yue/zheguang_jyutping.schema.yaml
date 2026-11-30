@@ -1,0 +1,113 @@
+# 粤拼方案（词库来自 rime-cantonese 的 jyut6ping3，CC-BY-4.0）
+schema:
+  schema_id: zheguang_jyutping
+  name: 折光粤拼
+  version: "1.0"
+  author: 折光输入法
+  description: 粤语拼音（香港语言学学会粤拼方案）
+
+switches:
+  - name: ascii_mode
+    reset: 0
+    states: [粤, 英]
+  - name: full_shape
+    reset: 0
+    states: [半角, 全角]
+  - name: ascii_punct
+    reset: 0
+    states: [。，, ．，]
+  - name: prediction
+    reset: 0
+    states: [关闭联想, 开启联想]
+  # 词库本身是繁体，打开 simplify 转简体
+  - name: simplify
+    reset: 0
+    states: [繁體, 简体]
+
+engine:
+  processors:
+    - ascii_composer
+    - predictor
+    - speller
+    - selector
+    - navigator
+    - express_editor
+  segmentors:
+    - ascii_segmentor
+    - matcher
+    - abc_segmentor
+    - fallback_segmentor
+  translators:
+    # 联想候选：只在上屏后的预测段里出词
+    - predict_translator
+    - script_translator
+  filters:
+    - simplifier@simplified
+    - uniquifier
+
+speller:
+  alphabet: zyxwvutsrqponmlkjihgfedcba
+  delimiter: " '"
+  algebra:
+    # 容错拼法：教院式与常见误打
+    - derive/^([aeiou])/q$1/
+    - derive/^jy?([aeiou])/y$1/
+    - derive/^jyu/ju/
+    - derive/yu(?!ng|k)/y/
+    - derive/(g|k)u(?!ng|k)/$1wu/
+    - derive/eoi(?=\d)/eoy/
+    - derive/eo/oe/
+    - derive/oe/eo/
+    - derive/aa(?=\d)/a/
+    # 不声调也能打
+    - derive/\d//
+    # 首字母简拼
+    - abbrev/^([a-z]).+$/$1/
+    # 声调键：1 v / 2 x / 3 q / 4 vv / 5 xx / 6 qq
+    - xform/1/v/
+    - xform/4/vv/
+    - xform/2/x/
+    - xform/5/xx/
+    - xform/3/q/
+    - xform/6/qq/
+
+translator:
+  dictionary: zheguang_jyutping
+  prism: zheguang_jyutping
+  enable_completion: true
+  enable_sentence: true
+  # rime 自己的用户词典不启用：选词学习走 App 侧 cantonese_learned.tsv，
+  # 开着它时的预测段与 predictor 打架（实测联想恒为空）
+  enable_user_dict: false
+  initial_quality: 1.0
+  # 候选注释里显示的拼写提示音节数上限
+  spelling_hints: 9
+  # 单音节候选也要给出拼写提示，供部分选字换算消耗的按键数
+  always_show_comments: true
+  max_sentences: 4
+  max_homophones: 8
+  # 输入码里的声调键在气泡与注释里显示成数字
+  preedit_format:
+    - xform/([aeiouymngptk])vv/${1}4/
+    - xform/([aeiouymngptk])xx/${1}5/
+    - xform/([aeiouymngptk])qq/${1}6/
+    - xform/([aeiouymngptk])v/${1}1/
+    - xform/([aeiouymngptk])x/${1}2/
+    - xform/([aeiouymngptk])q/${1}3/
+
+# 简繁：词库是繁体，打开 simplify 转简体
+simplified:
+  option_name: simplify
+  opencc_config: t2s.json
+  inherit_comment: true
+
+# 联想：上屏后按 predict_yue.db 里的词对猜下一个词（由 dict/build_predict.py 从词库切分生成）
+predictor:
+  db: predict_yue.db
+  # 一次最多给几个联想候选
+  max_candidates: 8
+  # 连续联想几次，选中一个联想词后还能接着联想
+  max_iterations: 3
+
+menu:
+  page_size: 300

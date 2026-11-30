@@ -1,0 +1,622 @@
+// SPDX-FileCopyrightText: 2026 7yunluo
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include "edit_session.h"
+#include "text_service.h"
+#include "tsf_guids.h"
+
+#include <algorithm>
+#include <vector>
+
+namespace zg::tsf {
+
+std::wstring utf8ToWide(const std::string& utf8) {
+  if (utf8.empty()) return {};
+  const int n = MultiByteToWideChar(CP_UTF8, 0, utf8.data(),
+                                    static_cast<int>(utf8.size()), nullptr, 0);
+  if (n <= 0) return {};
+  std::wstring out(static_cast<size_t>(n), L'\0');
+  MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()),
+                      out.data(), n);
+  return out;
+}
+
+std::string wideToUtf8(const std::wstring& wide) {
+  if (wide.empty()) return {};
+  const int n = WideCharToMultiByte(CP_UTF8, 0, wide.data(),
+                                    static_cast<int>(wide.size()), nullptr, 0,
+                                    nullptr, nullptr);
+  if (n <= 0) return {};
+  std::string out(static_cast<size_t>(n), '\0');
+  WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()),
+                      out.data(), n, nullptr, nullptr);
+  return out;
+}
+
+LONG utf8ByteOffsetToUtf16Index(const std::string& utf8, uint32_t byteOffset) {
+  const size_t clamped = std::min<size_t>(byteOffset, utf8.size());
+  if (clamped == 0) return 0;
+  const int n = MultiByteToWideChar(CP_UTF8, 0, utf8.data(),
+                                    static_cast<int>(clamped), nullptr, 0);
+  return n > 0 ? static_cast<LONG>(n) : 0;
+}
+
+namespace {
+
+std::wstring readRangeText(TfEditCookie ec, ITfRange* range, ULONG maxChars) {
+  if (!range || maxChars == 0) return {};
+  std::wstring out;
+  out.reserve(maxChars);
+  wchar_t buf[32]{};
+  while (out.size() < maxChars) {
+    const ULONG want = std::min<ULONG>(
+        static_cast<ULONG>(std::size(buf)),
+        static_cast<ULONG>(maxChars - out.size()));
+    ULONG got = 0;
+    const HRESULT hr = range->GetText(ec, TF_TF_MOVESTART, buf, want, &got);
+    if (FAILED(hr) || got == 0) break;
+    out.append(buf, got);
+  }
+  return out;
+}
+
+bool isRectZero(const RECT& rc) {
+  return rc.left == 0 && rc.top == 0 && rc.right == 0 && rc.bottom == 0;
+}
+
+HWND getEditHwnd(ITfContext* context) {
+  auto isEditClass = [](HWND h) -> bool {
+    if (!h) return false;
+    wchar_t cls[64]{};
+    return GetClassNameW(h, cls, 64) > 0 && _wcsicmp(cls, L"Edit") == 0;
+  };
+  if (context) {
+    ITfContextView* view = nullptr;
+    HWND hwnd = nullptr;
+    if (SUCCEEDED(context->GetActiveView(&view)) && view) {
+      view->GetWnd(&hwnd);
+      view->Release();
+    }
+    if (isEditClass(hwnd)) {
+      return hwnd;
+    }
+  }
+  HWND focusHwnd = GetFocus();
+  if (isEditClass(focusHwnd)) {
+    return focusHwnd;
+  }
+  return nullptr;
+}
+
+void sendSyntheticCaretMove(int32_t cursorBackSteps) {
+  if (cursorBackSteps == 0) return;
+  const WORD vk = (cursorBackSteps > 0) ? VK_LEFT : VK_RIGHT;
+  const int count = std::min<int>(std::abs(cursorBackSteps), 16);
+  const bool lShiftDown = (GetAsyncKeyState(VK_LSHIFT) & 0x8000) != 0;
+  const bool rShiftDown = (GetAsyncKeyState(VK_RSHIFT) & 0x8000) != 0;
+
+  auto pushKey = [](std::vector<INPUT>& out, WORD keyVk, DWORD extraFlags) {
+    INPUT inp{};
+    inp.type = INPUT_KEYBOARD;
+    inp.ki.wVk = keyVk;
+    inp.ki.wScan = static_cast<WORD>(MapVirtualKeyW(keyVk, MAPVK_VK_TO_VSC));
+    inp.ki.dwFlags = extraFlags;
+    inp.ki.dwExtraInfo = kSyntheticCaretMoveTag;
+    out.push_back(inp);
+  };
+
+  std::vector<INPUT> inputs;
+  inputs.reserve(static_cast<size_t>(count) * 2 + 4);
+  // Temporarily release held Shift (e.g. Shift+9 '(' or Shift+' '"') so VK_LEFT
+  // moves the caret instead of selecting the closing punctuation.
+  if (lShiftDown) pushKey(inputs, VK_LSHIFT, KEYEVENTF_KEYUP);
+  if (rShiftDown) pushKey(inputs, VK_RSHIFT, KEYEVENTF_KEYUP);
+  for (int i = 0; i < count; ++i) {
+    pushKey(inputs, vk, KEYEVENTF_EXTENDEDKEY);
+    pushKey(inputs, vk, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP);
+  }
+  if (lShiftDown) pushKey(inputs, VK_LSHIFT, 0);
+  if (rShiftDown) pushKey(inputs, VK_RSHIFT, 0);
+
+  SendInput(static_cast<UINT>(inputs.size()), inputs.data(), sizeof(INPUT));
+}
+
+}  // namespace
+
+ReadContextSession::ReadContextSession(TextService* service, ITfContext* context,
+                                       Result* outResult, bool needSurrounding)
+    : service_(service),
+      context_(context),
+      outResult_(outResult),
+      needSurrounding_(needSurrounding) {
+  dllAddRef();
+  if (service_) service_->AddRef();
+  if (context_) context_->AddRef();
+}
+
+ReadContextSession::~ReadContextSession() {
+  if (context_) context_->Release();
+  if (service_) service_->Release();
+  dllRelease();
+}
+
+IFACEMETHODIMP ReadContextSession::QueryInterface(REFIID riid, void** ppvObj) {
+  if (!ppvObj) return E_INVALIDARG;
+  *ppvObj = nullptr;
+  if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_ITfEditSession)) {
+    *ppvObj = static_cast<ITfEditSession*>(this);
+    AddRef();
+    return S_OK;
+  }
+  return E_NOINTERFACE;
+}
+
+IFACEMETHODIMP_(ULONG) ReadContextSession::AddRef() {
+  return static_cast<ULONG>(refCount_.fetch_add(1, std::memory_order_relaxed) + 1);
+}
+
+IFACEMETHODIMP_(ULONG) ReadContextSession::Release() {
+  const long next = refCount_.fetch_sub(1, std::memory_order_acq_rel) - 1;
+  if (next == 0) delete this;
+  return static_cast<ULONG>(next);
+}
+
+IFACEMETHODIMP ReadContextSession::DoEditSession(TfEditCookie ec) {
+  if (!context_ || !outResult_) return E_FAIL;
+
+  TF_SELECTION sel{};
+  ULONG fetched = 0;
+  if (FAILED(context_->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &sel, &fetched)) ||
+      fetched == 0 || !sel.range) {
+    return S_OK;
+  }
+
+  BOOL isEmpty = TRUE;
+  if (SUCCEEDED(sel.range->IsEmpty(ec, &isEmpty))) {
+    outResult_->hasSelection = (isEmpty == FALSE);
+  }
+
+  ITfRange* compRange = nullptr;
+  if (service_ && service_->composition()) {
+    service_->composition()->GetRange(&compRange);
+  }
+
+  if (needSurrounding_) {
+    // Surrounding before caret (or before active composition start)
+    ITfRange* beforeAnchor = nullptr;
+    if (SUCCEEDED((compRange ? compRange : sel.range)->Clone(&beforeAnchor)) &&
+        beforeAnchor) {
+      if (SUCCEEDED(beforeAnchor->Collapse(ec, TF_ANCHOR_START))) {
+        LONG shifted = 0;
+        if (SUCCEEDED(beforeAnchor->ShiftStart(ec, -16, &shifted, nullptr)) &&
+            shifted < 0) {
+          outResult_->surroundingBeforeUTF8 =
+              wideToUtf8(readRangeText(ec, beforeAnchor, 16));
+        }
+      }
+      beforeAnchor->Release();
+    }
+
+    // Surrounding after caret (or after active composition end)
+    ITfRange* afterAnchor = nullptr;
+    if (SUCCEEDED((compRange ? compRange : sel.range)->Clone(&afterAnchor)) &&
+        afterAnchor) {
+      if (SUCCEEDED(afterAnchor->Collapse(ec, TF_ANCHOR_END))) {
+        LONG shifted = 0;
+        if (SUCCEEDED(afterAnchor->ShiftEnd(ec, 16, &shifted, nullptr)) &&
+            shifted > 0) {
+          outResult_->surroundingAfterUTF8 =
+              wideToUtf8(readRangeText(ec, afterAnchor, 16));
+        }
+      }
+      afterAnchor->Release();
+    }
+
+    // Win32 EDIT's built-in msctf wrapper does not reliably support ShiftStart/ShiftEnd;
+    // read ONLY the current line around caret via EM_GETLINE (never copy the whole document).
+    if (outResult_->surroundingBeforeUTF8.empty() ||
+        outResult_->surroundingAfterUTF8.empty()) {
+      if (HWND editHwnd = getEditHwnd(context_)) {
+        DWORD selStart = 0;
+        DWORD selEnd = 0;
+        SendMessageW(editHwnd, EM_GETSEL, reinterpret_cast<WPARAM>(&selStart),
+                     reinterpret_cast<LPARAM>(&selEnd));
+        outResult_->hasSelection = (selStart != selEnd);
+        const LRESULT lineIdx = SendMessageW(editHwnd, EM_LINEFROMCHAR, selStart, 0);
+        const LRESULT lineCharStart =
+            (lineIdx >= 0) ? SendMessageW(editHwnd, EM_LINEINDEX, lineIdx, 0) : -1;
+        const LRESULT lineLen =
+            (lineCharStart >= 0)
+                ? SendMessageW(editHwnd, EM_LINELENGTH, lineCharStart, 0)
+                : -1;
+        if (lineIdx >= 0 && lineCharStart >= 0 && lineLen > 0 && lineLen <= 16384) {
+          std::wstring line(static_cast<size_t>(lineLen) + 2, L'\0');
+          *reinterpret_cast<WORD*>(line.data()) =
+              static_cast<WORD>(std::min<LRESULT>(lineLen + 1, 32767));
+          const LRESULT copied = SendMessageW(
+              editHwnd, EM_GETLINE, static_cast<WPARAM>(lineIdx),
+              reinterpret_cast<LPARAM>(line.data()));
+          if (copied > 0) {
+            line.resize(static_cast<size_t>(copied));
+            const size_t rel0 =
+                (selStart >= static_cast<DWORD>(lineCharStart))
+                    ? std::min<size_t>(selStart - static_cast<DWORD>(lineCharStart),
+                                       line.size())
+                    : 0;
+            const size_t rel1 =
+                (selEnd >= static_cast<DWORD>(lineCharStart))
+                    ? std::min<size_t>(selEnd - static_cast<DWORD>(lineCharStart),
+                                       line.size())
+                    : line.size();
+            if (outResult_->surroundingBeforeUTF8.empty() && rel0 > 0) {
+              const size_t from = (rel0 > 16) ? (rel0 - 16) : 0;
+              outResult_->surroundingBeforeUTF8 =
+                  wideToUtf8(line.substr(from, rel0 - from));
+            }
+            if (outResult_->surroundingAfterUTF8.empty() && rel1 < line.size()) {
+              const size_t cnt = std::min<size_t>(16, line.size() - rel1);
+              outResult_->surroundingAfterUTF8 = wideToUtf8(line.substr(rel1, cnt));
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // Caret screen rect via ITfContextView::GetTextExt
+  RECT rc{};
+  BOOL clipped = FALSE;
+  ITfContextView* view = nullptr;
+  if (SUCCEEDED(context_->GetActiveView(&view)) && view) {
+    HRESULT extHr = view->GetTextExt(ec, sel.range, &rc, &clipped);
+    if ((FAILED(extHr) || isRectZero(rc)) && compRange) {
+      extHr = view->GetTextExt(ec, compRange, &rc, &clipped);
+    }
+    (void)extHr;
+    view->Release();
+  }
+
+  if (isRectZero(rc)) {
+    GUITHREADINFO gti{};
+    gti.cbSize = sizeof(gti);
+    if (GetGUIThreadInfo(GetCurrentThreadId(), &gti) && gti.hwndCaret) {
+      RECT caretRc = gti.rcCaret;
+      MapWindowPoints(gti.hwndCaret, nullptr, reinterpret_cast<LPPOINT>(&caretRc), 2);
+      if (!isRectZero(caretRc)) {
+        rc = caretRc;
+      }
+    }
+  }
+
+  if (!isRectZero(rc) && rc.bottom <= rc.top) {
+    rc.bottom = rc.top + 20;
+  }
+
+  outResult_->caret.left = rc.left;
+  outResult_->caret.top = rc.top;
+  outResult_->caret.right = rc.right;
+  outResult_->caret.bottom = rc.bottom;
+  outResult_->ok = true;
+
+  if (compRange) compRange->Release();
+  sel.range->Release();
+  return S_OK;
+}
+
+ApplyResponseSession::ApplyResponseSession(TextService* service, ITfContext* context,
+                                           std::string commitTextUTF8,
+                                           int32_t cursorBackSteps,
+                                           std::string preeditUTF8,
+                                           uint32_t preeditCaretBytes)
+    : service_(service),
+      context_(context),
+      commitTextUTF8_(std::move(commitTextUTF8)),
+      cursorBackSteps_(cursorBackSteps),
+      preeditUTF8_(std::move(preeditUTF8)),
+      preeditCaretBytes_(preeditCaretBytes) {
+  dllAddRef();
+  if (service_) service_->AddRef();
+  if (context_) context_->AddRef();
+}
+
+ApplyResponseSession::~ApplyResponseSession() {
+  if (context_) context_->Release();
+  if (service_) service_->Release();
+  dllRelease();
+}
+
+IFACEMETHODIMP ApplyResponseSession::QueryInterface(REFIID riid, void** ppvObj) {
+  if (!ppvObj) return E_INVALIDARG;
+  *ppvObj = nullptr;
+  if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_ITfEditSession)) {
+    *ppvObj = static_cast<ITfEditSession*>(this);
+    AddRef();
+    return S_OK;
+  }
+  return E_NOINTERFACE;
+}
+
+IFACEMETHODIMP_(ULONG) ApplyResponseSession::AddRef() {
+  return static_cast<ULONG>(refCount_.fetch_add(1, std::memory_order_relaxed) + 1);
+}
+
+IFACEMETHODIMP_(ULONG) ApplyResponseSession::Release() {
+  const long next = refCount_.fetch_sub(1, std::memory_order_acq_rel) - 1;
+  if (next == 0) delete this;
+  return static_cast<ULONG>(next);
+}
+
+void ApplyResponseSession::applyDisplayAttr(TfEditCookie ec, ITfRange* range) {
+  if (!context_ || !range || !service_ || service_->displayAttrAtom() == TF_INVALID_GUIDATOM) {
+    return;
+  }
+  ITfProperty* prop = nullptr;
+  if (SUCCEEDED(context_->GetProperty(GUID_PROP_ATTRIBUTE, &prop)) && prop) {
+    VARIANT var{};
+    VariantInit(&var);
+    var.vt = VT_I4;
+    var.lVal = static_cast<LONG>(service_->displayAttrAtom());
+    prop->SetValue(ec, range, &var);
+    prop->Release();
+  }
+}
+
+void ApplyResponseSession::clearDisplayAttr(TfEditCookie ec, ITfRange* range) {
+  if (!context_ || !range) return;
+  ITfProperty* prop = nullptr;
+  if (SUCCEEDED(context_->GetProperty(GUID_PROP_ATTRIBUTE, &prop)) && prop) {
+    prop->Clear(ec, range);
+    prop->Release();
+  }
+}
+
+IFACEMETHODIMP ApplyResponseSession::DoEditSession(TfEditCookie ec) {
+  if (!service_ || !context_) return E_FAIL;
+
+  HWND editHwnd = getEditHwnd(context_);
+  DWORD preStart = 0;
+  DWORD preEnd = 0;
+  if (editHwnd) {
+    SendMessageW(editHwnd, EM_GETSEL, reinterpret_cast<WPARAM>(&preStart),
+                 reinterpret_cast<LPARAM>(&preEnd));
+  }
+  const bool hadComp = (service_->composition() != nullptr);
+  size_t commitUtf16Len = 0;
+  bool caretAdjusted = false;
+
+  // 1. Commit text (closing any existing composition first)
+  if (!commitTextUTF8_.empty()) {
+    const std::wstring wCommit = utf8ToWide(commitTextUTF8_);
+    commitUtf16Len = wCommit.size();
+    if (ITfComposition* comp = service_->composition()) {
+      ITfRange* compRange = nullptr;
+      if (SUCCEEDED(comp->GetRange(&compRange)) && compRange) {
+        clearDisplayAttr(ec, compRange);
+        compRange->SetText(ec, 0, wCommit.c_str(), static_cast<LONG>(wCommit.size()));
+        compRange->Collapse(ec, TF_ANCHOR_END);
+        TF_SELECTION sel{};
+        sel.range = compRange;
+        sel.style.ase = TF_AE_NONE;
+        sel.style.fInterimChar = FALSE;
+        context_->SetSelection(ec, 1, &sel);
+        compRange->Release();
+      }
+      comp->EndComposition(ec);
+      service_->clearCompositionPtr();
+    } else {
+      bool handledEllipsis = false;
+      if (commitTextUTF8_ == "\xE2\x80\xA6") {
+        TF_SELECTION curSel{};
+        ULONG fetched = 0;
+        if (SUCCEEDED(context_->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &curSel,
+                                             &fetched)) &&
+            fetched > 0 && curSel.range) {
+          ITfRange* probe = nullptr;
+          if (SUCCEEDED(curSel.range->Clone(&probe)) && probe) {
+            probe->Collapse(ec, TF_ANCHOR_START);
+            LONG shifted = 0;
+            if (SUCCEEDED(probe->ShiftStart(ec, -2, &shifted, nullptr)) &&
+                shifted == -2) {
+              ITfRange* readCopy = nullptr;
+              if (SUCCEEDED(probe->Clone(&readCopy)) && readCopy) {
+                const std::wstring prev2 = readRangeText(ec, readCopy, 2);
+                readCopy->Release();
+                if (prev2 == L"\u3002\u3002" || prev2 == L".\u3002" ||
+                    prev2 == L"..") {
+                  probe->SetText(ec, 0, wCommit.c_str(),
+                                 static_cast<LONG>(wCommit.size()));
+                  probe->Collapse(ec, TF_ANCHOR_END);
+                  TF_SELECTION sel{};
+                  sel.range = probe;
+                  sel.style.ase = TF_AE_NONE;
+                  sel.style.fInterimChar = FALSE;
+                  context_->SetSelection(ec, 1, &sel);
+                  handledEllipsis = true;
+                }
+              }
+            }
+            probe->Release();
+          }
+          curSel.range->Release();
+        }
+      }
+
+      if (!handledEllipsis && commitTextUTF8_ == "\xE2\x80\xA6" && editHwnd) {
+        if (preStart == preEnd && preStart >= 2) {
+          const LRESULT lineIdx = SendMessageW(editHwnd, EM_LINEFROMCHAR, preStart, 0);
+          const LRESULT lineCharStart =
+              (lineIdx >= 0) ? SendMessageW(editHwnd, EM_LINEINDEX, lineIdx, 0) : -1;
+          const LRESULT lineLen =
+              (lineCharStart >= 0) ? SendMessageW(editHwnd, EM_LINELENGTH, lineCharStart, 0) : -1;
+          if (lineIdx >= 0 && lineCharStart >= 0 && lineLen >= 2 && lineLen <= 16384 &&
+              preStart >= static_cast<DWORD>(lineCharStart) + 2) {
+            std::wstring line(static_cast<size_t>(lineLen) + 2, L'\0');
+            *reinterpret_cast<WORD*>(line.data()) =
+                static_cast<WORD>(std::min<LRESULT>(lineLen + 1, 32767));
+            const LRESULT copied = SendMessageW(
+                editHwnd, EM_GETLINE, static_cast<WPARAM>(lineIdx),
+                reinterpret_cast<LPARAM>(line.data()));
+            const size_t rel = static_cast<size_t>(preStart - static_cast<DWORD>(lineCharStart));
+            if (copied >= static_cast<LRESULT>(rel) && rel >= 2) {
+              const std::wstring prev2 = line.substr(rel - 2, 2);
+              if (prev2 == L"\u3002\u3002" || prev2 == L".\u3002" || prev2 == L"..") {
+                SendMessageW(editHwnd, EM_SETSEL, preStart - 2, preStart);
+                SendMessageW(editHwnd, EM_REPLACESEL, TRUE,
+                             reinterpret_cast<LPARAM>(L"\u2026"));
+                handledEllipsis = true;
+              }
+            }
+          }
+        }
+      }
+
+      bool handledEditWithCaret = false;
+      if (!handledEllipsis && editHwnd && cursorBackSteps_ != 0) {
+        SendMessageW(editHwnd, EM_REPLACESEL, TRUE,
+                     reinterpret_cast<LPARAM>(wCommit.c_str()));
+        const LONG basePos =
+            static_cast<LONG>(preStart) + static_cast<LONG>(wCommit.size());
+        const LONG target = std::max<LONG>(0, basePos - cursorBackSteps_);
+        SendMessageW(editHwnd, EM_SETSEL, static_cast<WPARAM>(target),
+                     static_cast<LPARAM>(target));
+        handledEditWithCaret = true;
+        caretAdjusted = true;
+      }
+
+      if (!handledEllipsis && !handledEditWithCaret) {
+        ITfRange* outRange = nullptr;
+        ITfInsertAtSelection* insertAtSel = nullptr;
+        if (SUCCEEDED(context_->QueryInterface(IID_PPV_ARGS(&insertAtSel))) &&
+            insertAtSel) {
+          insertAtSel->InsertTextAtSelection(
+              ec, 0, wCommit.c_str(), static_cast<LONG>(wCommit.size()), &outRange);
+          insertAtSel->Release();
+        }
+        if (!outRange) {
+          TF_SELECTION curSel{};
+          ULONG fetched = 0;
+          if (SUCCEEDED(context_->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &curSel,
+                                               &fetched)) &&
+              fetched > 0 && curSel.range) {
+            curSel.range->SetText(ec, 0, wCommit.c_str(),
+                                  static_cast<LONG>(wCommit.size()));
+            outRange = curSel.range;
+          }
+        }
+        if (outRange) {
+          outRange->Collapse(ec, TF_ANCHOR_END);
+          TF_SELECTION sel{};
+          sel.range = outRange;
+          sel.style.ase = TF_AE_NONE;
+          sel.style.fInterimChar = FALSE;
+          context_->SetSelection(ec, 1, &sel);
+          outRange->Release();
+        }
+      }
+    }
+  }
+
+  // 2. Signed UTF-16 caret adjustment (MUST run even if commitTextUTF8 is empty, e.g. T2-F11-04)
+  if (cursorBackSteps_ != 0 && !caretAdjusted) {
+    if (editHwnd) {
+      if (!hadComp && commitTextUTF8_.empty()) {
+        const LONG target = std::max<LONG>(0, static_cast<LONG>(preStart) - cursorBackSteps_);
+        SendMessageW(editHwnd, EM_SETSEL, static_cast<WPARAM>(target),
+                     static_cast<LPARAM>(target));
+      } else if (hadComp) {
+        DWORD postStart = 0;
+        DWORD postEnd = 0;
+        SendMessageW(editHwnd, EM_GETSEL, reinterpret_cast<WPARAM>(&postStart),
+                     reinterpret_cast<LPARAM>(&postEnd));
+        LONG basePos = static_cast<LONG>(postEnd);
+        if (postStart == preStart && commitUtf16Len > 0) {
+          basePos = static_cast<LONG>(preStart) + static_cast<LONG>(commitUtf16Len);
+        }
+        const LONG target = std::max<LONG>(0, basePos - cursorBackSteps_);
+        PostMessageW(editHwnd, EM_SETSEL, static_cast<WPARAM>(target),
+                     static_cast<LPARAM>(target));
+      }
+      caretAdjusted = true;
+    } else {
+      // RichEdit (Win11 Notepad / WordPad), Chromium/Edge, Electron, VS Code, QQ/WeChat
+      // frequently ignore ITfContext::SetSelection inside the same DoEditSession after
+      // InsertTextAtSelection/EndComposition (leaving the caret after the closing pair).
+      // Because step 1 always leaves the caret deterministically at TF_ANCHOR_END, a
+      // tagged synthetic Left/Right arrow reliably places the caret inside （|） everywhere.
+      sendSyntheticCaretMove(cursorBackSteps_);
+      caretAdjusted = true;
+    }
+  }
+
+  // 3. Inline preedit update or termination
+  if (!preeditUTF8_.empty()) {
+    const std::wstring wPreedit = utf8ToWide(preeditUTF8_);
+    if (!service_->composition()) {
+      TF_SELECTION sel{};
+      ULONG fetched = 0;
+      if (SUCCEEDED(context_->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &sel,
+                                           &fetched)) &&
+          fetched > 0 && sel.range) {
+        ITfContextComposition* ctxComp = nullptr;
+        if (SUCCEEDED(context_->QueryInterface(IID_PPV_ARGS(&ctxComp))) &&
+            ctxComp) {
+          ITfComposition* newComp = nullptr;
+          if (SUCCEEDED(ctxComp->StartComposition(
+                  ec, sel.range, service_->compositionSink(), &newComp)) &&
+              newComp) {
+            service_->setComposition(newComp);
+          }
+          ctxComp->Release();
+        }
+        sel.range->Release();
+      }
+    }
+
+    if (ITfComposition* comp = service_->composition()) {
+      ITfRange* compRange = nullptr;
+      if (SUCCEEDED(comp->GetRange(&compRange)) && compRange) {
+        compRange->SetText(ec, 0, wPreedit.c_str(),
+                           static_cast<LONG>(wPreedit.size()));
+        applyDisplayAttr(ec, compRange);
+
+        ITfRange* caretRange = nullptr;
+        if (SUCCEEDED(compRange->Clone(&caretRange)) && caretRange) {
+          caretRange->Collapse(ec, TF_ANCHOR_START);
+          const LONG caretU16 =
+              utf8ByteOffsetToUtf16Index(preeditUTF8_, preeditCaretBytes_);
+          if (caretU16 > 0) {
+            LONG shifted = 0;
+            caretRange->ShiftEnd(ec, caretU16, &shifted, nullptr);
+            caretRange->Collapse(ec, TF_ANCHOR_END);
+          }
+          TF_SELECTION sel{};
+          sel.range = caretRange;
+          sel.style.ase = TF_AE_NONE;
+          sel.style.fInterimChar = FALSE;
+          context_->SetSelection(ec, 1, &sel);
+          caretRange->Release();
+        }
+        compRange->Release();
+      }
+    }
+  } else if (ITfComposition* comp = service_->composition()) {
+    ITfRange* compRange = nullptr;
+    if (SUCCEEDED(comp->GetRange(&compRange)) && compRange) {
+      clearDisplayAttr(ec, compRange);
+      compRange->SetText(ec, 0, L"", 0);
+      compRange->Collapse(ec, TF_ANCHOR_START);
+      TF_SELECTION sel{};
+      sel.range = compRange;
+      sel.style.ase = TF_AE_NONE;
+      sel.style.fInterimChar = FALSE;
+      context_->SetSelection(ec, 1, &sel);
+      compRange->Release();
+    }
+    comp->EndComposition(ec);
+    service_->clearCompositionPtr();
+  }
+
+  return S_OK;
+}
+
+}  // namespace zg::tsf

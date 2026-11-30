@@ -1,0 +1,132 @@
+// SPDX-FileCopyrightText: 2026 7yunluo
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import { Theme, PhraseRowItem } from "theme.slint";
+import { SectionCard, M3Button, M3TextInput, Divider } from "widgets.slint";
+
+export component PhrasesPage inherits VerticalLayout {
+    in-out property <string> draft-label: "";
+    in-out property <string> draft-content: "";
+    in property <[PhraseRowItem]> phrases;
+
+    callback add-phrase();
+    callback remove-phrase(int);
+    callback apply-phrases();
+
+    spacing: 18px;
+
+    SectionCard {
+        title: "添加短语";
+
+        HorizontalLayout {
+            spacing: 10px;
+            Text {
+                width: 112px;
+                text: "名称 (缩写拼音)";
+                color: Theme.on-surface-variant;
+                font-size: 13px;
+                vertical-alignment: center;
+            }
+            M3TextInput {
+                horizontal-stretch: 1;
+                label: "名称";
+                placeholder: "例如 yx（留空则自动生成）";
+                text <=> root.draft-label;
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 10px;
+            Text {
+                width: 112px;
+                text: "内容 (上屏文本)";
+                color: Theme.on-surface-variant;
+                font-size: 13px;
+                vertical-alignment: center;
+            }
+            M3TextInput {
+                horizontal-stretch: 1;
+                label: "内容";
+                placeholder: "例如 test@example.com";
+                text <=> root.draft-content;
+                accepted => { root.add-phrase(); }
+            }
+        }
+
+        HorizontalLayout {
+            alignment: end;
+            M3Button {
+                label: "添加";
+                variant: "primary";
+                min-width: 96px;
+                clicked => { root.add-phrase(); }
+            }
+        }
+    }
+
+    SectionCard {
+        title: "已保存的短语";
+
+        if root.phrases.length == 0: Text {
+            text: "暂无快捷短语。在上方填写「名称」和「内容」后点「添加」。";
+            color: Theme.on-surface-variant;
+            font-size: 12.5px;
+            wrap: word-wrap;
+        }
+
+        if root.phrases.length > 0: VerticalLayout {
+            spacing: 8px;
+
+            for item[idx] in root.phrases: VerticalLayout {
+                spacing: 8px;
+
+                if idx > 0: Divider {}
+
+                HorizontalLayout {
+                    spacing: 10px;
+                    alignment: space-between;
+
+                    Text {
+                        horizontal-stretch: 1;
+                        text: item.display;
+                        color: Theme.on-surface;
+                        font-size: 13.5px;
+                        vertical-alignment: center;
+                        wrap: word-wrap;
+                    }
+
+                    M3Button {
+                        label: "删除";
+                        variant: "destructive";
+                        min-width: 72px;
+                        min-height: 30px;
+                        clicked => { root.remove-phrase(idx); }
+                    }
+                }
+            }
+        }
+    }
+
+    SectionCard {
+        HorizontalLayout {
+            spacing: 12px;
+            alignment: space-between;
+
+            Text {
+                horizontal-stretch: 1;
+                text: "写入 phrases.tsv 并生成 quick_phrase.txt 供输入法使用";
+                color: Theme.on-surface-variant;
+                font-size: 12.5px;
+                vertical-alignment: center;
+                wrap: word-wrap;
+            }
+
+            M3Button {
+                label: "应用短语";
+                variant: "primary";
+                min-width: 128px;
+                clicked => { root.apply-phrases(); }
+            }
+        }
+    }
+}

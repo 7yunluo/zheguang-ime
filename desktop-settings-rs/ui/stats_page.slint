@@ -1,0 +1,2109 @@
+// SPDX-FileCopyrightText: 2026 7yunluo
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import {
+    Theme,
+    DayBarItem,
+    HeatmapKeyItem,
+    WordCloudItem,
+    CloudPlacedWord,
+    CalendarDayItem,
+    TypoRankItem,
+    KeyRankItem,
+    WordRankItem,
+    DeviceStatItem,
+} from "theme.slint";
+import { SectionCard, M3SwitchRow, M3Button, M3TextInput, Divider } from "widgets.slint";
+
+component WordCloudCanvas inherits Rectangle {
+    in property <[CloudPlacedWord]> items;
+    in property <length> cloud-width: 620px;
+    in property <length> cloud-height: 210px;
+    in property <bool> interactive: false;
+    in property <string> empty-text: "多打几个词，这里会拼出你的输入画像";
+    callback word-clicked(string);
+    callback canvas-clicked();
+
+    height: root.items.length > 0 ? root.cloud-height : 120px;
+    border-radius: 12px;
+    background: (!root.interactive && bg-ta.has-hover)
+        ? Theme.on-surface.with-alpha(0.03)
+        : transparent;
+    clip: true;
+
+    bg-ta := TouchArea {
+        mouse-cursor: root.interactive ? default : pointer;
+        clicked => {
+            if (!root.interactive) {
+                root.canvas-clicked();
+            }
+        }
+    }
+
+    if root.items.length == 0: Text {
+        width: 100%;
+        height: 100%;
+        text: root.empty-text;
+        color: Theme.on-surface-variant;
+        font-size: 13px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        wrap: word-wrap;
+    }
+
+    if root.items.length > 0: Rectangle {
+        x: (parent.width - root.cloud-width) / 2;
+        y: 0px;
+        width: root.cloud-width;
+        height: root.cloud-height;
+        background: transparent;
+
+        for item in root.items: Rectangle {
+            x: item.x;
+            y: item.y;
+            width: item.width;
+            height: item.height;
+            border-radius: 7px;
+            background: item.selected
+                ? Theme.primary.with-alpha(0.16)
+                : (root.interactive && w-ta.has-hover
+                    ? Theme.on-surface.with-alpha(0.06)
+                    : transparent);
+            opacity: item.dimmed ? 0.28 : 1.0;
+
+            animate opacity { duration: 140ms; }
+            animate background { duration: 100ms; }
+
+            Text {
+                width: 100%;
+                height: 100%;
+                text: item.word;
+                color: item.selected ? Theme.primary : item.text-color;
+                font-size: item.font-px;
+                font-weight: item.font-weight;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+
+            w-ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    if (root.interactive) {
+                        root.word-clicked(item.word);
+                    } else {
+                        root.canvas-clicked();
+                    }
+                }
+            }
+        }
+    }
+}
+
+component SubpageActionLink inherits Rectangle {
+    in property <string> label;
+    callback clicked();
+
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+
+    height: 28px;
+    border-radius: 14px;
+    background: ta.pressed
+        ? Theme.primary.with-alpha(0.18)
+        : (ta.has-hover ? Theme.primary.with-alpha(0.10) : transparent);
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        alignment: center;
+
+        Text {
+            text: root.label;
+            color: Theme.primary;
+            font-size: 12.5px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component RangeSegmentedBar inherits Rectangle {
+    in property <int> selected-days: 1;
+    callback select-range(int);
+
+    height: 32px;
+    border-radius: 16px;
+    background: Theme.surface-container-highest;
+
+    HorizontalLayout {
+        padding: 3px;
+        spacing: 2px;
+
+        for item in [
+            { label: "今天", days: 1 },
+            { label: "近 7 天", days: 7 },
+            { label: "近 30 天", days: 30 },
+        ]: Rectangle {
+            accessible-role: button;
+            accessible-label: item.label;
+            accessible-action-default => { root.select-range(item.days); }
+            min-width: 64px;
+            height: 26px;
+            border-radius: 13px;
+            background: root.selected-days == item.days
+                ? Theme.primary
+                : (seg-ta.has-hover ? Theme.on-surface.with-alpha(0.06) : transparent);
+
+            animate background { duration: 120ms; }
+
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 10px;
+                alignment: center;
+
+                Text {
+                    text: item.label;
+                    color: root.selected-days == item.days ? Theme.on-primary : Theme.on-surface-variant;
+                    font-size: 12px;
+                    font-weight: root.selected-days == item.days ? 600 : 500;
+                    vertical-alignment: center;
+                }
+            }
+
+            seg-ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.select-range(item.days); }
+            }
+        }
+    }
+}
+
+component HeatmapGrid inherits VerticalLayout {
+    in property <[HeatmapKeyItem]> row-0;
+    in property <[HeatmapKeyItem]> row-1;
+    in property <[HeatmapKeyItem]> row-2;
+    in property <[HeatmapKeyItem]> row-3;
+    in property <length> key-height: 34px;
+    in property <bool> interactive: false;
+
+    callback key-clicked(string);
+    callback grid-clicked();
+
+    spacing: 5px;
+
+    HorizontalLayout {
+        spacing: 5px;
+        for k in root.row-0: Rectangle {
+            horizontal-stretch: k.weight;
+            height: root.key-height;
+            border-radius: 7px;
+            background: k.dimmed ? k.bg.with-alpha(0.45) : k.bg;
+            border-width: k.selected ? 2px : 0px;
+            border-color: Theme.primary;
+            Text {
+                text: k.label;
+                color: k.dimmed ? k.fg.with-alpha(0.55) : k.fg;
+                font-size: 12px;
+                font-weight: k.selected ? 700 : 500;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    if (root.interactive) {
+                        root.key-clicked(k.key-name);
+                    } else {
+                        root.grid-clicked();
+                    }
+                }
+            }
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: 20px;
+        padding-right: 20px;
+        spacing: 5px;
+        for k in root.row-1: Rectangle {
+            horizontal-stretch: k.weight;
+            height: root.key-height;
+            border-radius: 7px;
+            background: k.dimmed ? k.bg.with-alpha(0.45) : k.bg;
+            border-width: k.selected ? 2px : 0px;
+            border-color: Theme.primary;
+            Text {
+                text: k.label;
+                color: k.dimmed ? k.fg.with-alpha(0.55) : k.fg;
+                font-size: 12px;
+                font-weight: k.selected ? 700 : 500;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    if (root.interactive) {
+                        root.key-clicked(k.key-name);
+                    } else {
+                        root.grid-clicked();
+                    }
+                }
+            }
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 5px;
+        for k in root.row-2: Rectangle {
+            horizontal-stretch: k.weight;
+            height: root.key-height;
+            border-radius: 7px;
+            background: k.dimmed ? k.bg.with-alpha(0.45) : k.bg;
+            border-width: k.selected ? 2px : 0px;
+            border-color: Theme.primary;
+            Text {
+                text: k.label;
+                color: k.dimmed ? k.fg.with-alpha(0.55) : k.fg;
+                font-size: 12px;
+                font-weight: k.selected ? 700 : 500;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    if (root.interactive) {
+                        root.key-clicked(k.key-name);
+                    } else {
+                        root.grid-clicked();
+                    }
+                }
+            }
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 5px;
+        for k in root.row-3: Rectangle {
+            horizontal-stretch: k.weight;
+            height: root.key-height;
+            border-radius: 7px;
+            background: k.dimmed ? k.bg.with-alpha(0.45) : k.bg;
+            border-width: k.selected ? 2px : 0px;
+            border-color: Theme.primary;
+            Text {
+                text: k.label;
+                color: k.dimmed ? k.fg.with-alpha(0.55) : k.fg;
+                font-size: 12px;
+                font-weight: k.selected ? 700 : 500;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    if (root.interactive) {
+                        root.key-clicked(k.key-name);
+                    } else {
+                        root.grid-clicked();
+                    }
+                }
+            }
+        }
+    }
+}
+
+component MetricDetailRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> value;
+
+    height: 34px;
+    alignment: space-between;
+
+    Text {
+        text: root.label;
+        color: Theme.on-surface-variant;
+        font-size: 13.5px;
+        vertical-alignment: center;
+    }
+
+    Text {
+        text: root.value;
+        color: Theme.on-surface;
+        font-size: 14px;
+        font-weight: 600;
+        vertical-alignment: center;
+    }
+}
+
+export component StatsPage inherits VerticalLayout {
+    // Active subpage: "overview" | "today" | "analysis" | "words"
+    in property <string> subpage: "overview";
+
+    // Device profile & user avatar (overview top card)
+    in property <string> device-display-name: "";
+    in property <string> device-default-name: "";
+    in property <string> device-initial: "晢";
+    in property <bool> device-is-custom: false;
+    in-out property <bool> editing-device-name: false;
+    in-out property <string> draft-device-name: "";
+    in property <bool> has-user-avatar: false;
+    in property <image> user-avatar;
+
+    // Per-device typing stats (shown only when device-stats.length > 1)
+    in property <[DeviceStatItem]> device-stats;
+    in property <string> device-overview-summary: "";
+    in property <string> selected-device-name: "";
+    in property <string> selected-device-id: "";
+    in property <bool> selected-device-is-current: false;
+    in property <string> pending-delete-device-name: "";
+    in property <string> selected-device-speed: "0 字/分";
+    in property <string> selected-device-tier: "微光";
+    in property <string> selected-device-day-label: "今日字数";
+    in property <string> selected-device-day-chars: "0 字";
+    in property <string> selected-device-week-chars: "0 字";
+    in property <string> selected-device-month-chars: "0 字";
+    in property <string> selected-device-total-chars: "0 字";
+    in property <string> selected-device-time: "0 秒";
+    in property <string> selected-device-keys: "0 次";
+    in property <string> selected-device-active: "0 天";
+
+    // Level hero (overview)
+    in property <string> level-uia-label: "输入等级 Lv.1 拾光 · 累计 0 字";
+    in property <int> level-number: 1;
+    in property <string> level-title: "拾光";
+    in property <int> total-chars: 0;
+    in property <float> level-progress: 0.0;
+    in property <string> level-nums-text: "0/800";
+    in property <string> level-hint-text: "再打 800 字升到「初笔」";
+    in property <int> today-chars: 0;
+
+    // Toggles (overview)
+    in property <bool> typing-today-enabled: true;
+    in property <bool> typing-analysis-enabled: true;
+    in property <bool> typing-words-enabled: true;
+
+    // Overview metrics & 7-day bars
+    in property <string> metric-cpm: "0";
+    in property <string> metric-today: "0";
+    in property <string> metric-keys: "0";
+    in property <string> metric-del-pct: "0%";
+    in property <[DayBarItem]> recent-7-days;
+
+    // Overview keyboard heatmap 4 rows & typos
+    in property <[HeatmapKeyItem]> heat-row-0;
+    in property <[HeatmapKeyItem]> heat-row-1;
+    in property <[HeatmapKeyItem]> heat-row-2;
+    in property <[HeatmapKeyItem]> heat-row-3;
+    in property <string> typos-text: "常见改错：暂无";
+
+    // Overview Archimedean spiral word cloud
+    in property <[CloudPlacedWord]> overview-cloud-items;
+    in property <length> overview-cloud-width: 620px;
+    in property <length> overview-cloud-height: 210px;
+    in property <string> overview-top-word-text: "";
+    in property <bool> has-top-words: false;
+
+    // --- Subpage 1: 每日详情 (today) ---
+    in property <string> detail-date-title: "今天";
+    in property <bool> detail-can-prev-day: false;
+    in property <bool> detail-can-next-day: false;
+    in property <bool> calendar-open: false;
+    in property <string> calendar-month-title: "";
+    in property <[CalendarDayItem]> cal-row-0;
+    in property <[CalendarDayItem]> cal-row-1;
+    in property <[CalendarDayItem]> cal-row-2;
+    in property <[CalendarDayItem]> cal-row-3;
+    in property <[CalendarDayItem]> cal-row-4;
+    in property <[CalendarDayItem]> cal-row-5;
+
+    in property <string> detail-speed-text: "0 字/分";
+    in property <string> detail-speed-tier: "微光";
+    in property <string> detail-speed-hint: "";
+    in property <float> detail-speed-fill: 0.0;
+    in property <string> detail-chars-text: "0 字";
+    in property <string> detail-time-text: "0 秒";
+    in property <string> detail-keys-text: "0 次";
+    in property <string> detail-deletes-text: "0 次";
+    in property <string> detail-avg-commit-text: "—";
+    in property <bool> detail-has-words: false;
+    in property <[WordCloudItem]> detail-words-row-0;
+    in property <[WordCloudItem]> detail-words-row-1;
+    in property <[WordCloudItem]> detail-words-row-2;
+    in property <[DayBarItem]> detail-week-bars;
+    in property <string> detail-week-summary: "7 天共输入 0 字，日均 0 字";
+
+    // --- Subpage 2: 输入分析 (analysis) ---
+    in property <int> analysis-range-days: 1;
+    in property <[HeatmapKeyItem]> analysis-heat-row-0;
+    in property <[HeatmapKeyItem]> analysis-heat-row-1;
+    in property <[HeatmapKeyItem]> analysis-heat-row-2;
+    in property <[HeatmapKeyItem]> analysis-heat-row-3;
+    in property <string> analysis-key-info: "";
+    in property <[TypoRankItem]> analysis-typos;
+    in property <[KeyRankItem]> analysis-key-ranks;
+
+    // --- Subpage 3: 输入词可视化 (words) ---
+    in property <int> words-range-days: 1;
+    in property <bool> words-has-data: false;
+    in property <string> words-info-text: "";
+    in property <[CloudPlacedWord]> words-cloud-items;
+    in property <length> words-cloud-width: 620px;
+    in property <length> words-cloud-height: 220px;
+    in property <[WordRankItem]> words-ranks;
+
+    // Callbacks
+    callback toggle-typing-today();
+    callback toggle-typing-analysis();
+    callback toggle-typing-words();
+    callback open-subpage(string);
+    callback step-detail-day(int);
+    callback select-detail-date(string);
+    callback toggle-calendar();
+    callback step-calendar-month(int);
+    callback select-analysis-range(int);
+    callback select-analysis-key(string);
+    callback select-words-range(int);
+    callback select-words-item(string);
+    callback pick-user-avatar();
+    callback clear-user-avatar();
+    callback start-edit-device-name();
+    callback save-device-name(string);
+    callback reset-device-name();
+    callback cancel-edit-device-name();
+    callback select-device-stat(string);
+    callback request-delete-device(string, string);
+    callback confirm-delete-device();
+    callback cancel-delete-device();
+
+    spacing: 16px;
+
+    // ================= OVERVIEW =================
+    if root.subpage == "overview": VerticalLayout {
+        spacing: 16px;
+
+        // 0. 当前设备与用户头像（位于输入统计页首行）
+        SectionCard {
+            HorizontalLayout {
+                spacing: 14px;
+                alignment: stretch;
+
+                // Avatar circle (click to set/change avatar)
+                Rectangle {
+                    width: 52px;
+                    height: 52px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 26px;
+                    background: @linear-gradient(135deg, Theme.primary 0%, Theme.primary-container 100%);
+                    border-width: avatar-ta.has-hover ? 2px : 1px;
+                    border-color: avatar-ta.has-hover ? Theme.primary : Theme.outline-variant.with-alpha(0.6);
+                    clip: true;
+
+                    accessible-role: button;
+                    accessible-label: "设置用户头像";
+                    accessible-action-default => { root.pick-user-avatar(); }
+
+                    if root.has-user-avatar: Image {
+                        width: 100%;
+                        height: 100%;
+                        source: root.user-avatar;
+                        image-fit: cover;
+                    }
+
+                    if !root.has-user-avatar: Text {
+                        width: 100%;
+                        height: 100%;
+                        text: root.device-initial;
+                        color: Theme.on-primary;
+                        font-size: 20px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+
+                    // Hover overlay prompt
+                    if avatar-ta.has-hover: Rectangle {
+                        width: 100%;
+                        height: 100%;
+                        background: #000000.with-alpha(0.38);
+
+                        Text {
+                            width: 100%;
+                            height: 100%;
+                            text: "换头像";
+                            color: #ffffff;
+                            font-size: 11px;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    avatar-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.pick-user-avatar(); }
+                    }
+                }
+
+                if !root.editing-device-name: VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    spacing: 4px;
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+
+                        Text {
+                            text: root.device-display-name;
+                            color: Theme.on-surface;
+                            font-size: 16.5px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+
+                        Rectangle {
+                            height: 20px;
+                            y: (parent.height - self.height) / 2;
+                            border-radius: 10px;
+                            background: Theme.primary-container;
+
+                            HorizontalLayout {
+                                padding-left: 8px;
+                                padding-right: 8px;
+                                alignment: center;
+
+                                Text {
+                                    text: "当前设备";
+                                    color: Theme.on-primary-container;
+                                    font-size: 11px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+
+                    Text {
+                        text: root.device-is-custom
+                            ? ("默认型号：" + root.device-default-name + " · 用于云同步、剪贴板同步与按设备统计")
+                            : "默认读取主板/OEM型号 · 点击头像可更换，用于云同步与按设备统计";
+                        color: Theme.on-surface-variant;
+                        font-size: 12px;
+                        overflow: elide;
+                    }
+                }
+
+                if !root.editing-device-name: HorizontalLayout {
+                    spacing: 8px;
+                    alignment: end;
+
+                    if root.has-user-avatar: M3Button {
+                        label: "重置头像";
+                        variant: "secondary";
+                        min-height: 30px;
+                        min-width: 78px;
+                        clicked => { root.clear-user-avatar(); }
+                    }
+
+                    M3Button {
+                        label: "设备命名";
+                        variant: "secondary";
+                        min-height: 30px;
+                        min-width: 82px;
+                        clicked => { root.start-edit-device-name(); }
+                    }
+                }
+
+                if root.editing-device-name: VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 8px;
+
+                    HorizontalLayout {
+                        spacing: 8px;
+
+                        M3TextInput {
+                            horizontal-stretch: 1;
+                            label: "设备名称（留空恢复 " + root.device-default-name + "）";
+                            text <=> root.draft-device-name;
+                        }
+
+                        M3Button {
+                            label: "保存";
+                            variant: "primary";
+                            min-height: 32px;
+                            min-width: 68px;
+                            clicked => { root.save-device-name(root.draft-device-name); }
+                        }
+
+                        M3Button {
+                            label: "默认型号";
+                            variant: "secondary";
+                            min-height: 32px;
+                            min-width: 80px;
+                            clicked => { root.reset-device-name(); }
+                        }
+
+                        M3Button {
+                            label: "取消";
+                            variant: "secondary";
+                            min-height: 32px;
+                            min-width: 64px;
+                            clicked => { root.cancel-edit-device-name(); }
+                        }
+                    }
+
+                    Text {
+                        text: "默认设备型号：" + root.device-default-name + "（改名后本机已记录的按设备统计会自动归入新名字）";
+                        color: Theme.on-surface-variant;
+                        font-size: 11.5px;
+                    }
+                }
+            }
+        }
+
+        // 1. 输入等级
+        SectionCard {
+            title: "输入等级";
+
+            Rectangle {
+                accessible-role: text;
+                accessible-label: root.level-uia-label;
+
+                HorizontalLayout {
+                    spacing: 16px;
+
+                    Rectangle {
+                        width: 60px;
+                        height: 60px;
+                        border-radius: 30px;
+                        background: @linear-gradient(135deg, Theme.primary 0%, Theme.primary.with-alpha(0.6) 100%);
+
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: -2px;
+
+                            Text {
+                                text: "LV";
+                                color: Theme.on-primary.with-alpha(0.8);
+                                font-size: 10.5px;
+                                font-weight: 700;
+                                horizontal-alignment: center;
+                            }
+
+                            Text {
+                                text: root.level-number;
+                                color: Theme.on-primary;
+                                font-size: 21px;
+                                font-weight: 700;
+                                horizontal-alignment: center;
+                            }
+                        }
+                    }
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        spacing: 6px;
+
+                        HorizontalLayout {
+                            alignment: space-between;
+
+                            Text {
+                                text: root.level-title + "  Lv." + root.level-number;
+                                color: Theme.on-surface;
+                                font-size: 19px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                            }
+
+                            Text {
+                                text: "累计 " + root.total-chars + " 字";
+                                color: Theme.on-surface-variant;
+                                font-size: 12.5px;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 10px;
+                            alignment: stretch;
+
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                height: 8px;
+                                y: (parent.height - self.height) / 2;
+                                border-radius: 4px;
+                                background: Theme.surface-container-highest;
+                                clip: true;
+
+                                Rectangle {
+                                    x: 0;
+                                    y: 0;
+                                    height: parent.height;
+                                    width: root.level-progress > 0 ? max(8px, parent.width * root.level-progress) : 0px;
+                                    border-radius: 4px;
+                                    background: Theme.primary;
+
+                                    animate width { duration: 220ms; easing: ease-out; }
+                                }
+                            }
+
+                            Text {
+                                text: root.level-nums-text;
+                                color: Theme.on-surface-variant;
+                                font-size: 12px;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        HorizontalLayout {
+                            alignment: space-between;
+
+                            Text {
+                                text: root.level-hint-text;
+                                color: Theme.on-surface-variant;
+                                font-size: 12px;
+                            }
+
+                            if root.today-chars > 0: Text {
+                                text: "今日 +" + root.today-chars + " 字";
+                                color: Theme.primary;
+                                font-size: 12px;
+                                font-weight: 600;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. 今日输入
+        SectionCard {
+            HorizontalLayout {
+                alignment: space-between;
+
+                Text {
+                    text: "今日输入";
+                    color: Theme.primary;
+                    font-size: 13.5px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+
+                SubpageActionLink {
+                    label: "每日详情 →";
+                    clicked => { root.open-subpage("today"); }
+                }
+            }
+
+            M3SwitchRow {
+                title: "记录今日输入";
+                subtitle: "字数、速度、按键数与退格率";
+                checked: root.typing-today-enabled;
+                toggled => { root.toggle-typing-today(); }
+            }
+
+            Divider {}
+
+            Rectangle {
+                border-radius: 10px;
+                background: today-click.has-hover ? Theme.on-surface.with-alpha(0.03) : transparent;
+
+                VerticalLayout {
+                    spacing: 6px;
+                    padding-top: 4px;
+                    padding-bottom: 4px;
+
+                    HorizontalLayout {
+                        spacing: 8px;
+
+                        for m in [
+                            { val: root.metric-cpm, lbl: "字/分", accent: true },
+                            { val: root.metric-today, lbl: "今日字数", accent: false },
+                            { val: root.metric-keys, lbl: "按键数", accent: false },
+                            { val: root.metric-del-pct, lbl: "退格率", accent: false },
+                        ]: VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 2px;
+
+                            Text {
+                                text: m.val;
+                                color: m.accent ? Theme.primary : Theme.on-surface;
+                                font-size: 22px;
+                                font-weight: 700;
+                                horizontal-alignment: center;
+                            }
+
+                            Text {
+                                text: m.lbl;
+                                color: Theme.on-surface-variant;
+                                font-size: 12px;
+                                horizontal-alignment: center;
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        height: 98px;
+                        spacing: 8px;
+                        padding-top: 6px;
+
+                        for bar in root.recent-7-days: VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 4px;
+
+                            Rectangle {
+                                height: 70px;
+
+                                Rectangle {
+                                    width: min(30px, parent.width * 0.56);
+                                    height: max(5px, parent.height * bar.ratio);
+                                    x: (parent.width - self.width) / 2;
+                                    y: parent.height - self.height;
+                                    border-radius: 5px;
+                                    background: bar.is-latest ? Theme.primary : Theme.primary-container;
+
+                                    animate height { duration: 220ms; easing: ease-out; }
+                                }
+                            }
+
+                            Text {
+                                text: bar.label;
+                                color: Theme.on-surface-variant;
+                                font-size: 11px;
+                                horizontal-alignment: center;
+                            }
+                        }
+                    }
+                }
+
+                today-click := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.open-subpage("today"); }
+                }
+            }
+
+            if root.device-stats.length > 1: Divider {}
+
+            if root.device-stats.length > 1: Rectangle {
+                height: 42px;
+                border-radius: 10px;
+                background: dev-entry-ta.has-hover ? Theme.on-surface.with-alpha(0.04) : transparent;
+
+                HorizontalLayout {
+                    padding-left: 6px;
+                    padding-right: 6px;
+                    alignment: space-between;
+
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 2px;
+
+                        Text {
+                            text: "按设备统计";
+                            color: Theme.on-surface;
+                            font-size: 13.5px;
+                            font-weight: 600;
+                        }
+
+                        Text {
+                            text: root.device-overview-summary;
+                            color: Theme.on-surface-variant;
+                            font-size: 11.5px;
+                            overflow: elide;
+                        }
+                    }
+
+                    Text {
+                        text: "各设备速度与字数 →";
+                        color: Theme.primary;
+                        font-size: 12.5px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                }
+
+                dev-entry-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.open-subpage("today"); }
+                }
+            }
+        }
+
+        // 3. 输入分析 (Keyboard Heatmap)
+        SectionCard {
+            HorizontalLayout {
+                alignment: space-between;
+
+                Text {
+                    text: "输入分析";
+                    color: Theme.primary;
+                    font-size: 13.5px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+
+                SubpageActionLink {
+                    label: "按键分析 →";
+                    clicked => { root.open-subpage("analysis"); }
+                }
+            }
+
+            M3SwitchRow {
+                title: "记录输入分析";
+                subtitle: "物理键盘按键热力与常见改错";
+                checked: root.typing-analysis-enabled;
+                toggled => { root.toggle-typing-analysis(); }
+            }
+
+            Divider {}
+
+            HeatmapGrid {
+                row-0: root.heat-row-0;
+                row-1: root.heat-row-1;
+                row-2: root.heat-row-2;
+                row-3: root.heat-row-3;
+                key-height: 32px;
+                interactive: false;
+                grid-clicked => { root.open-subpage("analysis"); }
+            }
+
+            Text {
+                text: root.typos-text;
+                color: Theme.on-surface-variant;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+        }
+
+        // 4. 输入词可视化
+        SectionCard {
+            HorizontalLayout {
+                alignment: space-between;
+
+                Text {
+                    text: "输入词可视化";
+                    color: Theme.primary;
+                    font-size: 13.5px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+
+                SubpageActionLink {
+                    label: "词云与排行 →";
+                    clicked => { root.open-subpage("words"); }
+                }
+            }
+
+            M3SwitchRow {
+                title: "记录输入词";
+                subtitle: "统计常用输入词频分布";
+                checked: root.typing-words-enabled;
+                toggled => { root.toggle-typing-words(); }
+            }
+
+            Divider {}
+
+            WordCloudCanvas {
+                items: root.overview-cloud-items;
+                cloud-width: root.overview-cloud-width;
+                cloud-height: root.overview-cloud-height;
+                interactive: false;
+                empty-text: "多打几个词，这里会拼出你的输入画像";
+                canvas-clicked => { root.open-subpage("words"); }
+            }
+
+            if root.has-top-words: HorizontalLayout {
+                alignment: space-between;
+                spacing: 8px;
+
+                Text {
+                    text: "词频越高字号越大";
+                    color: Theme.on-surface-variant;
+                    font-size: 12px;
+                }
+
+                Text {
+                    text: root.overview-top-word-text;
+                    color: Theme.on-surface-variant;
+                    font-size: 12px;
+                }
+            }
+        }
+    }
+
+    // ================= SUBPAGE 1: 每日详情 =================
+    if root.subpage == "today": VerticalLayout {
+        spacing: 16px;
+
+        // Top nav bar
+        HorizontalLayout {
+            spacing: 12px;
+            alignment: start;
+
+            M3Button {
+                label: "← 返回统计";
+                variant: "secondary";
+                min-height: 32px;
+                min-width: 98px;
+                clicked => { root.open-subpage("overview"); }
+            }
+
+            Text {
+                text: "每日详情";
+                color: Theme.on-surface;
+                font-size: 17px;
+                font-weight: 700;
+                vertical-alignment: center;
+            }
+        }
+
+        // 日期选择 + 可展开月历
+        SectionCard {
+            title: "日期选择";
+
+            HorizontalLayout {
+                spacing: 8px;
+
+                M3Button {
+                    label: "‹ 前一天";
+                    variant: "secondary";
+                    min-height: 32px;
+                    min-width: 88px;
+                    enabled: root.detail-can-prev-day;
+                    clicked => { root.step-detail-day(-1); }
+                }
+
+                Rectangle {
+                    horizontal-stretch: 1;
+                    height: 32px;
+                    border-radius: 16px;
+                    background: cal-toggle.pressed
+                        ? Theme.surface-container-highest
+                        : (cal-toggle.has-hover ? Theme.surface-container-high : Theme.surface-container);
+
+                    HorizontalLayout {
+                        alignment: center;
+                        spacing: 6px;
+
+                        Text {
+                            text: root.detail-date-title + (root.calendar-open ? "  · 收起月历" : "  · 展开月历");
+                            color: Theme.on-surface;
+                            font-size: 13px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    cal-toggle := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.toggle-calendar(); }
+                    }
+                }
+
+                M3Button {
+                    label: "后一天 ›";
+                    variant: "secondary";
+                    min-height: 32px;
+                    min-width: 88px;
+                    enabled: root.detail-can-next-day;
+                    clicked => { root.step-detail-day(1); }
+                }
+            }
+
+            if root.calendar-open: VerticalLayout {
+                spacing: 8px;
+                padding-top: 6px;
+
+                Divider {}
+
+                HorizontalLayout {
+                    alignment: space-between;
+
+                    M3Button {
+                        label: "‹ 上月";
+                        variant: "secondary";
+                        min-height: 28px;
+                        min-width: 72px;
+                        clicked => { root.step-calendar-month(-1); }
+                    }
+
+                    Text {
+                        text: root.calendar-month-title;
+                        color: Theme.on-surface;
+                        font-size: 13.5px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+
+                    M3Button {
+                        label: "下月 ›";
+                        variant: "secondary";
+                        min-height: 28px;
+                        min-width: 72px;
+                        clicked => { root.step-calendar-month(1); }
+                    }
+                }
+
+                // Weekday headers
+                HorizontalLayout {
+                    spacing: 4px;
+                    for wd in ["一", "二", "三", "四", "五", "六", "日"]: Text {
+                        horizontal-stretch: 1;
+                        text: wd;
+                        color: Theme.on-surface-variant;
+                        font-size: 11.5px;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                    }
+                }
+
+                for cal-row in [
+                    root.cal-row-0,
+                    root.cal-row-1,
+                    root.cal-row-2,
+                    root.cal-row-3,
+                    root.cal-row-4,
+                    root.cal-row-5,
+                ]: HorizontalLayout {
+                    spacing: 4px;
+                    for cell in cal-row: Rectangle {
+                        horizontal-stretch: 1;
+                        height: 32px;
+                        border-radius: 8px;
+                        background: cell.day-num == 0 ? transparent : cell.bg;
+                        border-width: cell.selected ? 2px : (cell.is-today ? 1px : 0px);
+                        border-color: Theme.primary;
+
+                        if cell.day-num > 0: Text {
+                            text: cell.label;
+                            color: cell.fg;
+                            font-size: 12px;
+                            font-weight: (cell.selected || cell.is-today) ? 700 : 500;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+
+                        if cell.clickable: TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.select-detail-date(cell.date-iso); }
+                        }
+                    }
+                }
+
+                Text {
+                    text: "有记录的日期按当天输入字数高亮，点击即可切换";
+                    color: Theme.on-surface-variant;
+                    font-size: 11.5px;
+                }
+            }
+        }
+
+        // 输入速度卡片
+        SectionCard {
+            title: "输入速度";
+
+            HorizontalLayout {
+                alignment: space-between;
+                spacing: 12px;
+
+                VerticalLayout {
+                    spacing: 4px;
+                    horizontal-stretch: 1;
+
+                    Text {
+                        text: root.detail-speed-text;
+                        color: Theme.primary;
+                        font-size: 28px;
+                        font-weight: 700;
+                    }
+
+                    Text {
+                        text: root.detail-speed-hint;
+                        color: Theme.on-surface-variant;
+                        font-size: 12.5px;
+                        wrap: word-wrap;
+                    }
+                }
+
+                Rectangle {
+                    height: 32px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 16px;
+                    background: Theme.primary-container;
+
+                    HorizontalLayout {
+                        padding-left: 14px;
+                        padding-right: 14px;
+                        alignment: center;
+
+                        Text {
+                            text: root.detail-speed-tier;
+                            color: Theme.on-primary-container;
+                            font-size: 13px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+
+            // Speed tier visual gauge bar
+            Rectangle {
+                height: 10px;
+                border-radius: 5px;
+                background: Theme.surface-container-highest;
+                clip: true;
+
+                Rectangle {
+                    x: 0;
+                    y: 0;
+                    height: parent.height;
+                    width: root.detail-speed-fill > 0 ? max(10px, parent.width * root.detail-speed-fill) : 0px;
+                    border-radius: 5px;
+                    background: @linear-gradient(90deg, Theme.primary.with-alpha(0.55) 0%, Theme.primary 100%);
+
+                    animate width { duration: 220ms; easing: ease-out; }
+                }
+            }
+
+            HorizontalLayout {
+                alignment: space-between;
+                for tier-name in ["微光", "流萤 20", "清风 40", "疾电 60", "光速 90+"]: Text {
+                    text: tier-name;
+                    color: Theme.on-surface-variant;
+                    font-size: 11px;
+                }
+            }
+        }
+
+        // 当天数据明细
+        SectionCard {
+            title: "当天数据";
+
+            MetricDetailRow { label: "输入字数"; value: root.detail-chars-text; }
+            Divider {}
+            MetricDetailRow { label: "输入时长"; value: root.detail-time-text; }
+            Divider {}
+            MetricDetailRow { label: "按键次数"; value: root.detail-keys-text; }
+            Divider {}
+            MetricDetailRow { label: "退格次数"; value: root.detail-deletes-text; }
+            Divider {}
+            MetricDetailRow { label: "平均每次上屏"; value: root.detail-avg-commit-text; }
+
+            Text {
+                text: "速度只算按键之间的有效时长，停手超过 2 秒的部分不计";
+                color: Theme.on-surface-variant;
+                font-size: 11.5px;
+            }
+        }
+
+        // 当天常用词
+        SectionCard {
+            title: "当天常用词";
+
+            if !root.detail-has-words: Text {
+                text: "这一天还没有记录到常用词。";
+                color: Theme.on-surface-variant;
+                font-size: 13px;
+            }
+
+            if root.detail-has-words: VerticalLayout {
+                spacing: 8px;
+                for row in [root.detail-words-row-0, root.detail-words-row-1, root.detail-words-row-2]: HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+
+                    for item in row: Rectangle {
+                        height: 28px;
+                        border-radius: 14px;
+                        background: item.highlight ? Theme.primary-container : Theme.surface-container-highest;
+
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            alignment: center;
+
+                            Text {
+                                text: item.label;
+                                color: item.highlight ? Theme.on-primary-container : Theme.on-surface;
+                                font-size: 12.5px;
+                                font-weight: item.highlight ? 700 : 500;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 近 7 天柱状图（可点击切日期）
+        SectionCard {
+            title: "近 7 天（点击柱状图切换日期）";
+
+            HorizontalLayout {
+                height: 118px;
+                spacing: 8px;
+                padding-top: 4px;
+
+                for bar in root.detail-week-bars: Rectangle {
+                    horizontal-stretch: 1;
+                    border-radius: 8px;
+                    background: bar-ta.has-hover ? Theme.on-surface.with-alpha(0.05) : transparent;
+
+                    VerticalLayout {
+                        spacing: 4px;
+                        padding-top: 2px;
+                        padding-bottom: 2px;
+
+                        Text {
+                            height: 16px;
+                            text: bar.committed > 0 ? bar.committed : "";
+                            color: bar.selected ? Theme.primary : Theme.on-surface-variant;
+                            font-size: 10.5px;
+                            font-weight: bar.selected ? 700 : 400;
+                            horizontal-alignment: center;
+                        }
+
+                        Rectangle {
+                            height: 74px;
+
+                            Rectangle {
+                                width: min(32px, parent.width * 0.56);
+                                height: max(5px, parent.height * bar.ratio);
+                                x: (parent.width - self.width) / 2;
+                                y: parent.height - self.height;
+                                border-radius: 5px;
+                                background: bar.selected ? Theme.primary : Theme.primary-container;
+
+                                animate height { duration: 220ms; easing: ease-out; }
+                            }
+                        }
+
+                        Text {
+                            text: bar.label;
+                            color: bar.selected ? Theme.primary : Theme.on-surface-variant;
+                            font-size: 11px;
+                            font-weight: bar.selected ? 700 : 400;
+                            horizontal-alignment: center;
+                        }
+                    }
+
+                    bar-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.select-detail-date(bar.date-iso); }
+                    }
+                }
+            }
+
+            Text {
+                text: root.detail-week-summary;
+                color: Theme.on-surface-variant;
+                font-size: 12px;
+            }
+        }
+
+        // 按设备统计（仅当有多台设备即 device-stats.length > 1 时显示）
+        if root.device-stats.length > 1: SectionCard {
+            title: "按设备统计";
+
+            Text {
+                text: "已汇总 " + root.device-stats.length + " 台设备的输入数据，点击设备可查看该设备最近的打字速度与输入字数";
+                color: Theme.on-surface-variant;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+
+            VerticalLayout {
+                spacing: 6px;
+
+                for item in root.device-stats: Rectangle {
+                    height: 52px;
+                    border-radius: 10px;
+                    background: item.selected
+                        ? Theme.primary-container.with-alpha(0.55)
+                        : (dev-row-ta.has-hover ? Theme.on-surface.with-alpha(0.04) : Theme.surface-container);
+                    border-width: item.selected ? 1.5px : 0px;
+                    border-color: Theme.primary;
+
+                    dev-row-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.select-device-stat(item.device-id != "" ? item.device-id : item.device-name); }
+                    }
+
+                    VerticalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        padding-top: 7px;
+                        padding-bottom: 7px;
+                        spacing: 5px;
+                        alignment: center;
+
+                        HorizontalLayout {
+                            alignment: space-between;
+                            spacing: 8px;
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+
+                                Text {
+                                    width: 18px;
+                                    text: item.rank;
+                                    color: item.rank <= 3 ? Theme.primary : Theme.on-surface-variant;
+                                    font-size: 12.5px;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                }
+
+                                Text {
+                                    text: item.device-name;
+                                    color: item.selected ? Theme.primary : Theme.on-surface;
+                                    font-size: 13.5px;
+                                    font-weight: (item.selected || item.is-current) ? 700 : 600;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+
+                                if item.is-current: Rectangle {
+                                    height: 18px;
+                                    y: (parent.height - self.height) / 2;
+                                    border-radius: 9px;
+                                    background: Theme.primary;
+
+                                    HorizontalLayout {
+                                        padding-left: 7px;
+                                        padding-right: 7px;
+                                        alignment: center;
+
+                                        Text {
+                                            text: "本机";
+                                            color: Theme.on-primary;
+                                            font-size: 10.5px;
+                                            font-weight: 600;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 10px;
+                                alignment: end;
+
+                                Text {
+                                    text: item.speed-text + " · " + item.speed-tier;
+                                    color: Theme.primary;
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                }
+
+                                Text {
+                                    text: item.today-chars-text + " · " + item.total-chars-text;
+                                    color: Theme.on-surface-variant;
+                                    font-size: 12px;
+                                    vertical-alignment: center;
+                                }
+
+                                if !item.is-current: Rectangle {
+                                    height: 22px;
+                                    y: (parent.height - self.height) / 2;
+                                    border-radius: 6px;
+                                    background: del-row-ta.has-hover
+                                        ? Theme.error-container
+                                        : Theme.error-container.with-alpha(0.65);
+
+                                    HorizontalLayout {
+                                        padding-left: 8px;
+                                        padding-right: 8px;
+                                        alignment: center;
+
+                                        Text {
+                                            text: "删除";
+                                            color: Theme.on-error-container;
+                                            font-size: 11px;
+                                            font-weight: 600;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+
+                                    del-row-ta := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.request-delete-device(item.device-name, item.device-id); }
+                                    }
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            height: 6px;
+                            border-radius: 3px;
+                            background: Theme.surface-container-highest;
+                            clip: true;
+
+                            Rectangle {
+                                x: 0;
+                                y: 0;
+                                height: parent.height;
+                                width: max(6px, parent.width * item.ratio);
+                                border-radius: 3px;
+                                background: item.selected ? Theme.primary : Theme.primary.with-alpha(0.65);
+                            }
+                        }
+                    }
+                }
+            }
+
+            if root.pending-delete-device-name != "": Rectangle {
+                border-radius: 10px;
+                background: Theme.error-container.with-alpha(0.45);
+                border-width: 1px;
+                border-color: Theme.error.with-alpha(0.45);
+
+                VerticalLayout {
+                    padding: 12px;
+                    spacing: 8px;
+
+                    Text {
+                        text: "确认删除设备「" + root.pending-delete-device-name + "」的统计记录？仅从按设备统计中移除该设备，不影响你的总输入字数与输入等级。";
+                        color: Theme.on-surface;
+                        font-size: 12.5px;
+                        wrap: word-wrap;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: end;
+
+                        M3Button {
+                            label: "取消";
+                            variant: "secondary";
+                            min-height: 28px;
+                            min-width: 66px;
+                            clicked => { root.cancel-delete-device(); }
+                        }
+
+                        M3Button {
+                            label: "确认删除";
+                            variant: "destructive";
+                            min-height: 28px;
+                            min-width: 82px;
+                            clicked => { root.confirm-delete-device(); }
+                        }
+                    }
+                }
+            }
+
+            Divider {}
+
+            // 选中设备的速度与字数详情
+            Rectangle {
+                border-radius: 12px;
+                background: Theme.surface-container;
+
+                VerticalLayout {
+                    padding: 14px;
+                    spacing: 10px;
+
+                    HorizontalLayout {
+                        alignment: space-between;
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+
+                            Text {
+                                text: root.selected-device-name;
+                                color: Theme.on-surface;
+                                font-size: 15px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                            }
+
+                            if root.selected-device-is-current: Text {
+                                text: "（当前设备）";
+                                color: Theme.primary;
+                                font-size: 12px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: end;
+
+                            Rectangle {
+                                height: 24px;
+                                y: (parent.height - self.height) / 2;
+                                border-radius: 12px;
+                                background: Theme.primary-container;
+
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+                                    alignment: center;
+
+                                    Text {
+                                        text: root.selected-device-speed + " · " + root.selected-device-tier;
+                                        color: Theme.on-primary-container;
+                                        font-size: 12px;
+                                        font-weight: 700;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+
+                            if !root.selected-device-is-current: M3Button {
+                                label: "删除设备";
+                                variant: "destructive";
+                                min-height: 26px;
+                                min-width: 76px;
+                                clicked => { root.request-delete-device(root.selected-device-name, root.selected-device-id); }
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+
+                        for tile in [
+                            { val: root.selected-device-speed, lbl: "最近速度", accent: true },
+                            { val: root.selected-device-day-chars, lbl: root.selected-device-day-label, accent: false },
+                            { val: root.selected-device-week-chars, lbl: "近 7 天", accent: false },
+                            { val: root.selected-device-month-chars, lbl: "近 30 天", accent: false },
+                        ]: Rectangle {
+                            horizontal-stretch: 1;
+                            height: 54px;
+                            border-radius: 8px;
+                            background: Theme.surface-container-highest;
+
+                            VerticalLayout {
+                                alignment: center;
+                                spacing: 2px;
+
+                                Text {
+                                    text: tile.val;
+                                    color: tile.accent ? Theme.primary : Theme.on-surface;
+                                    font-size: 15px;
+                                    font-weight: 700;
+                                    horizontal-alignment: center;
+                                }
+
+                                Text {
+                                    text: tile.lbl;
+                                    color: Theme.on-surface-variant;
+                                    font-size: 11px;
+                                    horizontal-alignment: center;
+                                }
+                            }
+                        }
+                    }
+
+                    MetricDetailRow { label: "该设备累计输入"; value: root.selected-device-total-chars; }
+                    Divider {}
+                    MetricDetailRow { label: "该设备有效时长"; value: root.selected-device-time; }
+                    Divider {}
+                    MetricDetailRow { label: "按键与退格"; value: root.selected-device-keys; }
+                    Divider {}
+                    MetricDetailRow { label: "活跃天数"; value: root.selected-device-active; }
+                }
+            }
+        }
+    }
+
+    // ================= SUBPAGE 2: 输入分析 =================
+    if root.subpage == "analysis": VerticalLayout {
+        spacing: 16px;
+
+        // Top nav bar + range selector
+        HorizontalLayout {
+            alignment: space-between;
+            spacing: 12px;
+
+            HorizontalLayout {
+                spacing: 12px;
+                alignment: start;
+
+                M3Button {
+                    label: "← 返回统计";
+                    variant: "secondary";
+                    min-height: 32px;
+                    min-width: 98px;
+                    clicked => { root.open-subpage("overview"); }
+                }
+
+                Text {
+                    text: "输入分析";
+                    color: Theme.on-surface;
+                    font-size: 17px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+            }
+
+            RangeSegmentedBar {
+                selected-days: root.analysis-range-days;
+                select-range(d) => { root.select-analysis-range(d); }
+            }
+        }
+
+        // 交互式按键热力图
+        SectionCard {
+            title: "按键热力图";
+
+            Text {
+                text: "点击热力图或下方排行里的键只看这个键，再点一次取消";
+                color: Theme.on-surface-variant;
+                font-size: 12px;
+            }
+
+            HeatmapGrid {
+                row-0: root.analysis-heat-row-0;
+                row-1: root.analysis-heat-row-1;
+                row-2: root.analysis-heat-row-2;
+                row-3: root.analysis-heat-row-3;
+                key-height: 38px;
+                interactive: true;
+                key-clicked(k) => { root.select-analysis-key(k); }
+            }
+
+            Text {
+                text: root.analysis-key-info;
+                color: Theme.on-surface;
+                font-size: 13px;
+                font-weight: 500;
+                wrap: word-wrap;
+            }
+        }
+
+        // 常见改错
+        SectionCard {
+            title: "常见改错";
+
+            Text {
+                text: "按一个字母键、退格删掉、再按另一个键，记一次改错";
+                color: Theme.on-surface-variant;
+                font-size: 12px;
+            }
+
+            if root.analysis-typos.length == 0: Text {
+                text: "当前范围内没有改错记录。";
+                color: Theme.on-surface-variant;
+                font-size: 13px;
+            }
+
+            for item in root.analysis-typos: HorizontalLayout {
+                height: 32px;
+                spacing: 10px;
+                alignment: stretch;
+
+                Rectangle {
+                    width: 28px;
+                    height: 26px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 6px;
+                    background: Theme.error-container;
+
+                    Text {
+                        text: item.typed-key;
+                        color: Theme.on-error-container;
+                        font-size: 12px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+
+                Text {
+                    text: "→";
+                    color: Theme.on-surface-variant;
+                    font-size: 13px;
+                    vertical-alignment: center;
+                }
+
+                Rectangle {
+                    width: 28px;
+                    height: 26px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 6px;
+                    background: Theme.primary-container;
+
+                    Text {
+                        text: item.intended-key;
+                        color: Theme.on-primary-container;
+                        font-size: 12px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+
+                Rectangle {
+                    horizontal-stretch: 1;
+                    height: 8px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 4px;
+                    background: Theme.surface-container-highest;
+                    clip: true;
+
+                    Rectangle {
+                        x: 0;
+                        y: 0;
+                        height: parent.height;
+                        width: max(6px, parent.width * item.ratio);
+                        border-radius: 4px;
+                        background: Theme.error.with-alpha(0.75);
+                    }
+                }
+
+                Text {
+                    width: 68px;
+                    text: item.count-text;
+                    color: Theme.on-surface-variant;
+                    font-size: 12.5px;
+                    horizontal-alignment: right;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        // 按键排行
+        SectionCard {
+            title: "按键排行";
+
+            if root.analysis-key-ranks.length == 0: Text {
+                text: "当前范围内还没有按键统计。";
+                color: Theme.on-surface-variant;
+                font-size: 13px;
+            }
+
+            for item in root.analysis-key-ranks: Rectangle {
+                height: 34px;
+                border-radius: 8px;
+                background: item.selected
+                    ? Theme.primary-container.with-alpha(0.55)
+                    : (kr-ta.has-hover ? Theme.on-surface.with-alpha(0.04) : transparent);
+
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    spacing: 10px;
+
+                    Text {
+                        width: 24px;
+                        text: item.rank;
+                        color: item.rank <= 3 ? Theme.primary : Theme.on-surface-variant;
+                        font-size: 12.5px;
+                        font-weight: item.rank <= 3 ? 700 : 500;
+                        vertical-alignment: center;
+                    }
+
+                    Rectangle {
+                        min-width: 36px;
+                        height: 24px;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 6px;
+                        background: item.selected ? Theme.primary : Theme.surface-container-highest;
+
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            alignment: center;
+
+                            Text {
+                                text: item.label;
+                                color: item.selected ? Theme.on-primary : Theme.on-surface;
+                                font-size: 12px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        height: 8px;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 4px;
+                        background: Theme.surface-container-highest;
+                        clip: true;
+
+                        Rectangle {
+                            x: 0;
+                            y: 0;
+                            height: parent.height;
+                            width: max(6px, parent.width * item.ratio);
+                            border-radius: 4px;
+                            background: Theme.primary;
+                        }
+                    }
+
+                    Text {
+                        width: 96px;
+                        text: item.count-text;
+                        color: Theme.on-surface-variant;
+                        font-size: 12px;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+                    }
+                }
+
+                kr-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.select-analysis-key(item.key-name); }
+                }
+            }
+        }
+    }
+
+    // ================= SUBPAGE 3: 输入词可视化 =================
+    if root.subpage == "words": VerticalLayout {
+        spacing: 16px;
+
+        // Top nav bar + range selector
+        HorizontalLayout {
+            alignment: space-between;
+            spacing: 12px;
+
+            HorizontalLayout {
+                spacing: 12px;
+                alignment: start;
+
+                M3Button {
+                    label: "← 返回统计";
+                    variant: "secondary";
+                    min-height: 32px;
+                    min-width: 98px;
+                    clicked => { root.open-subpage("overview"); }
+                }
+
+                Text {
+                    text: "输入词可视化";
+                    color: Theme.on-surface;
+                    font-size: 17px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+            }
+
+            RangeSegmentedBar {
+                selected-days: root.words-range-days;
+                select-range(d) => { root.select-words-range(d); }
+            }
+        }
+
+        // 词云
+        SectionCard {
+            title: "词云";
+
+            Text {
+                text: "只统计选词上屏的词；点击词云或排行里的词只看这个词，再点一次取消";
+                color: Theme.on-surface-variant;
+                font-size: 12px;
+            }
+
+            WordCloudCanvas {
+                items: root.words-cloud-items;
+                cloud-width: root.words-cloud-width;
+                cloud-height: root.words-cloud-height;
+                interactive: true;
+                empty-text: "当前范围内还没有记录到输入词，多打几个词这里会拼出你的输入画像";
+                word-clicked(w) => { root.select-words-item(w); }
+            }
+
+            Text {
+                text: root.words-info-text;
+                color: Theme.on-surface;
+                font-size: 13px;
+                font-weight: 500;
+                wrap: word-wrap;
+            }
+        }
+
+        // 高频词排行
+        SectionCard {
+            title: "高频词排行";
+
+            if root.words-ranks.length == 0: Text {
+                text: "当前范围内还没有高频词记录。";
+                color: Theme.on-surface-variant;
+                font-size: 13px;
+            }
+
+            for item in root.words-ranks: Rectangle {
+                height: 34px;
+                border-radius: 8px;
+                background: item.selected
+                    ? Theme.primary-container.with-alpha(0.55)
+                    : (wr-ta.has-hover ? Theme.on-surface.with-alpha(0.04) : transparent);
+
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    spacing: 10px;
+
+                    Text {
+                        width: 24px;
+                        text: item.rank;
+                        color: item.rank <= 3 ? Theme.primary : Theme.on-surface-variant;
+                        font-size: 12.5px;
+                        font-weight: item.rank <= 3 ? 700 : 500;
+                        vertical-alignment: center;
+                    }
+
+                    Text {
+                        min-width: 72px;
+                        text: item.word;
+                        color: item.selected ? Theme.primary : Theme.on-surface;
+                        font-size: 13.5px;
+                        font-weight: (item.selected || item.rank <= 3) ? 700 : 500;
+                        vertical-alignment: center;
+                    }
+
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        height: 8px;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 4px;
+                        background: Theme.surface-container-highest;
+                        clip: true;
+
+                        Rectangle {
+                            x: 0;
+                            y: 0;
+                            height: parent.height;
+                            width: max(6px, parent.width * item.ratio);
+                            border-radius: 4px;
+                            background: Theme.primary;
+                        }
+                    }
+
+                    Text {
+                        width: 96px;
+                        text: item.count-text;
+                        color: Theme.on-surface-variant;
+                        font-size: 12px;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+                    }
+                }
+
+                wr-ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.select-words-item(item.word); }
+                }
+            }
+        }
+    }
+}

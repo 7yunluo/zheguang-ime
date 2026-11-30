@@ -1,0 +1,21 @@
+services:
+  zheguang-sync:
+    build: .
+    container_name: zheguang-sync
+    restart: unless-stopped
+    ports:
+      # 默认仅绑定本机回环地址，公网入口请通过 Caddy / Nginx 反向代理提供 HTTPS。
+      - "127.0.0.1:8787:8787"
+    volumes:
+      - ./data:/data
+    environment:
+      ZG_SYNC_DATA: /data
+      ZG_SYNC_MAX_BACKUP_BYTES: "67108864"
+      ZG_SYNC_MAX_MANUAL_BACKUPS: "100"
+      ZG_SYNC_TRUST_PROXY: "1"
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8787/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s

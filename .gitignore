@@ -1,0 +1,45 @@
+.gradle/
+build/
+local.properties
+*.iml
+.idea/
+.kotlin/
+captures/
+.externalNativeBuild/
+.cxx/
+dist/
+
+__pycache__/
+
+# 评测跑出来的事件与分数不进版本库
+/eval/runs/
+
+# 根目录的本地调试产物：日志、临时截图、临时 jar
+*.log
+log_*.txt
+/q2.png
+/reflect.jar
+
+# rime 在本目录部署留下的工作目录
+/zheguang_pinyin/
+
+# 网页创意工坊
+workshop/node_modules/
+
+# 云端同步服务的数据目录（SQLite 与密文备份）
+/sync-server/data/
+
+# Rust 构建产物
+/desktop-settings-rs/target/
+/desktop-sync-rs/target/
+
+# 本地私有配置与发布注入层（不上传公开库）
+/private/
+/keystore.properties
+
+# 本地杂项与各端大体积安装包
+._*
+.DS_Store
+nul
+/linux/*.pkg.tar.zst
+/macos/dist/

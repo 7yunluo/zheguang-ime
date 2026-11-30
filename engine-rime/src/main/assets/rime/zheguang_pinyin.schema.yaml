@@ -1,0 +1,165 @@
+# Rime 拼音方案
+schema:
+  schema_id: zheguang_pinyin
+  name: 折光拼音
+  version: "1.0"
+  author: 折光输入法
+  description: 全拼输入方案
+
+switches:
+  - name: ascii_mode
+    reset: 0
+    states: [中文, 西文]
+  - name: full_shape
+    reset: 0
+    states: [半角, 全角]
+  - name: ascii_punct
+    reset: 0
+    states: [。，, ．，]
+  - name: prediction
+    reset: 0
+    states: [关闭联想, 开启联想]
+  - name: traditional
+    reset: 0
+    states: [简体, 繁体]
+
+engine:
+  processors:
+    - ascii_composer
+    - predictor
+    - speller
+    - selector
+    - navigator
+    - express_editor
+  segmentors:
+    - ascii_segmentor
+    - matcher
+    - abc_segmentor
+    - fallback_segmentor
+  translators:
+    # 联想候选：只在上屏后的预测段里出词
+    - predict_translator
+    - script_translator
+    - table_translator@custom_phrase
+    # 用户词（手动词 + 学习词）：写进 rime 用户词典，改一条只写一条记录
+    - table_translator@user_words
+    # 中英混输：英文单词与含字母的词（表由 RimeMixedTable 按方案生成）
+    - table_translator@mixed_en
+    - table_translator@mixed
+  filters:
+    - simplifier@emoji
+    - simplifier@traditional
+    - uniquifier
+
+speller:
+  alphabet: zyxwvutsrqponmlkjihgfedcba
+  delimiter: " '"
+  algebra:
+    - erase/^xx$/
+    # 「n」「m」本身就是音节（嗯 / 呒），留着会让单键 n / m 只出这两个字，
+    # 去掉之后 n / m 走下面的简拼展开，跟 b / w / s 一样出整族候选
+    - erase/^n$/
+    - erase/^m$/
+    # j/q/x/y 后的 ü 兼收 u、v 两种写法（ju/jv、jue/jve、juan/jvan、jun/jvn）
+    - derive/^([jqxy])u/$1v/
+    # 简拼：音节取首字母
+    - abbrev/^([a-z]).+$/$1/
+    # 简拼：zh/ch/sh 取双字母
+    - abbrev/^([zcs]h).+$/$1/
+
+# 语法模型：白霜自带的多字搭配表（zh-moqi.gram，GPL-3.0），给跨词候选路径与句尾打分
+grammar:
+  language: zh-moqi
+  collocation_max_length: 5
+  collocation_min_length: 3
+  collocation_penalty: -9
+  non_collocation_penalty: -4
+  weak_collocation_penalty: -24
+  rear_penalty: -14
+
+translator:
+  dictionary: zheguang_pinyin_26
+  prism: zheguang_pinyin
+  enable_completion: true
+  enable_sentence: true
+  enable_correction: true
+  zg_smart_correction: true
+  # 组句只读外部同步进来的 user_words_script，不自己往里乱写、也不拦截整句生成
+  enable_user_dict: true
+  user_dict: user_words_script
+  memorize_user_dict: false
+  user_phrase_blocks_sentence: false
+  user_dict_sentence_credibility: -3.0
+  initial_quality: 1.0
+  # 用上文（已上屏内容）给候选重新打分
+  contextual_suggestions: false
+  # 候选注释里显示的拼写提示音节数上限
+  spelling_hints: 9
+  # 单音节候选也要给出拼写提示，供部分选字换算消耗的按键数
+  always_show_comments: true
+  # 整句候选个数上限
+  max_sentences: 4
+  # 组句时每个音节段参与的同音词个数
+  max_homophones: 8
+
+menu:
+  # 一次取回足够多的候选，供输入法自己渲染候选栏与全部候选面板
+  # 一次取回足够多的候选，输入法自己分页展示（候选栏 + 全部候选面板）
+  page_size: 300
+
+custom_phrase:
+  dictionary: ""
+  user_dict: custom_phrase
+  db_class: stabledb
+  enable_completion: false
+  enable_sentence: true
+  initial_quality: 5.0
+
+# 用户词（手动词 + 学习词）：rime 用户词典，由输入法按码增量写入
+user_words:
+  dictionary: ""
+  user_dict: user_words
+  db_class: userdb
+  enable_user_dict: true
+  enable_completion: false
+  enable_sentence: false
+  # 压过静态短语表（5.0）与词库候选，用户自己的词排前面
+  initial_quality: 6.0
+
+# 中英混输：英文单词与中英混词（表由 RimeMixedTable 写进 user 目录，不用编译词典）
+mixed_en:
+  dictionary: ""
+  user_dict: mixed_en
+  db_class: stabledb
+  # 补全行由写表时按前缀生成，这里只要整码
+  enable_completion: false
+  enable_sentence: false
+  initial_quality: 0.5
+
+mixed:
+  dictionary: ""
+  user_dict: mixed_pinyin
+  db_class: stabledb
+  enable_completion: false
+  enable_sentence: false
+  initial_quality: 0.5
+
+# Emoji：候选词在 opencc/emoji.txt 里就补一个表情候选（数据来自雾凇拼音，GPL-3.0）
+emoji:
+  option_name: emoji
+  opencc_config: emoji.json
+  inherit_comment: false
+
+# 简繁切换：候选与联想经 OpenCC 转成繁体
+traditional:
+  option_name: traditional
+  opencc_config: s2t.json
+  inherit_comment: true
+
+# 联想：上屏后按 predict.db 里的词对猜下一个词（数据由 dict/build_predict.py 生成）
+predictor:
+  db: predict.db
+  # 一次最多给几个联想候选
+  max_candidates: 8
+  # 连续联想几次，选中一个联想词后还能接着联想
+  max_iterations: 3

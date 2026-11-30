@@ -1,0 +1,1299 @@
+diff --git a/src/rime/algo/spelling.h b/src/rime/algo/spelling.h
+index 5242f6d..2abbd17 100644
+--- a/src/rime/algo/spelling.h
++++ b/src/rime/algo/spelling.h
+@@ -27,6 +27,9 @@ struct SpellingProperties {
+   double credibility = 0.0;
+   string tips;
+   bool is_correction = false;
++  bool zg_doubled = false;
++  bool zg_extra = false;
++  bool zg_no_sentence = false;
+ 
+   // 疊加運算規則, 將運算規則產生的屬性應用到當前拼寫上
+   void Compose(const SpellingProperties& delta);
+diff --git a/src/rime/algo/syllabifier.cc b/src/rime/algo/syllabifier.cc
+index b7ed6b7..8bc62ea 100644
+--- a/src/rime/algo/syllabifier.cc
++++ b/src/rime/algo/syllabifier.cc
+@@ -7,6 +7,7 @@
+ //
+ #include <algorithm>
+ #include <queue>
++#include <string_view>
+ #include <boost/range/adaptor/reversed.hpp>
+ #include <rime/algo/syllabifier.h>
+ #include <rime/dict/corrector.h>
+@@ -33,6 +34,11 @@ int Syllabifier::BuildSyllableGraph(const string& input,
+   if (input.empty())
+     return 0;
+ 
++  if (corrector_) {
++    corrector_->RefreshState();
++  }
++  const bool corr_active = corrector_ && corrector_->IsActive();
++
+   size_t farthest = 0;
+   VertexQueue queue;
+   queue.push(Vertex{0, kNormalSpelling});  // start
+@@ -65,15 +71,83 @@ int Syllabifier::BuildSyllableGraph(const string& input,
+     // see where we can go by advancing a syllable
+     vector<Prism::Match> matches;
+     set<SyllableId> exact_match_syllables;
++    set<std::pair<SyllableId, size_t>> doubled;
++    set<std::pair<SyllableId, size_t>> extra_edges;
++    set<std::pair<SyllableId, size_t>> no_sentence_edges;
+     auto current_input = input.substr(begin_pos);
+     prism.CommonPrefixSearch(current_input, &matches);
+-    if (corrector_) {
++    if (corr_active && !corrector_->IsDoublePinyin()) {
++      // Doubled letter typed once at syllable boundary (chengong -> cheng'gong, jinian -> jin'nian).
++      if (corrector_->AllowsOmission()) {
++        const size_t typed = matches.size();
++        for (size_t i = 0; i < typed; ++i) {
++          const size_t length = matches[i].length;
++          if (length == 0 || length >= current_input.length()) continue;
++          const char next = current_input[length];
++          if (next != 'n' && !(next == 'g' && current_input[length - 1] == 'n')) continue;
++          SyllableId spelled;
++          if (prism.GetValue(string{current_input.substr(0, length)} + next, &spelled)) {
++            matches.push_back({spelled, length});
++            doubled.insert({spelled, length});
++          }
++        }
++      }
++      // Extra letter inside a syllable (woomen -> women, zhonng -> zhong, zhpng -> zhong).
++      // Never drops a trailing letter (k < last where last = min(len, 7) - 1 and f.length > k)
++      // and never overrides an already-valid typed syllable length.
++      if (corrector_->AllowsExtra() && current_input.length() >= 3) {
++        set<size_t> typed_spans;
++        for (const auto& m : matches) typed_spans.insert(m.length);
++        const size_t last = (std::min)(current_input.length(), size_t{7}) - 1;
++        for (size_t k = 1; k < last; ++k) {
++          if (k >= 2 && current_input[k] == current_input[k - 1]) continue;
++          if (!corrector_->IsExtraKeyPress(current_input[k], current_input[k - 1], current_input[k + 1]))
++            continue;
++          string shortened = current_input.substr(0, k) + current_input.substr(k + 1);
++          vector<Prism::Match> found;
++          prism.CommonPrefixSearch(shortened, &found);
++          for (const auto& f : found) {
++            const size_t length = f.length + 1;
++            if (f.length <= k || typed_spans.count(length) || doubled.count({f.value, length}))
++              continue;
++            matches.push_back({f.value, length});
++            doubled.insert({f.value, length});
++            extra_edges.insert({f.value, length});
++            const bool same_key =
++                (current_input[k] == current_input[k - 1] || current_input[k] == current_input[k + 1]);
++            bool final_particle = false;
++            SyllableId alone;
++            if (same_key && begin_pos + length == input.length() && k + 2 == length &&
++                current_input[k] == current_input[k + 1] &&
++                prism.GetValue(string(1, current_input[k]), &alone)) {
++              for (auto accessor = prism.QuerySpelling(alone); !accessor.exhausted(); accessor.Next()) {
++                const auto props = accessor.properties();
++                if (props.type == kNormalSpelling && !props.is_correction) {
++                  final_particle = true;
++                  break;
++                }
++              }
++            }
++            if (!same_key || final_particle) {
++              no_sentence_edges.insert({f.value, length});
++            }
++          }
++        }
++      }
++    }
++    if (corr_active) {
+       for (auto& m : matches) {
+-        exact_match_syllables.insert(m.value);
++        if (!doubled.count({m.value, m.length})) {
++          exact_match_syllables.insert(m.value);
++        }
+       }
+       Corrections corrections;
+-      corrector_->ToleranceSearch(prism, current_input, &corrections, 5);
++      if ((matches.empty() || !corrector_->CorrectsOnlyUnreadable()) &&
++          (current_input.length() <= 32 || !ReadsInFull(prism, current_input))) {
++        corrector_->ToleranceSearch(prism, current_input, &corrections, 1);
++      }
+       for (const auto& m : corrections) {
++        if (m.second.length <= 1) continue;
+         for (auto accessor = prism.QuerySpelling(m.first);
+              !accessor.exhausted(); accessor.Next()) {
+           auto props = accessor.properties();
+@@ -83,6 +157,23 @@ int Syllabifier::BuildSyllableGraph(const string& input,
+           }
+         }
+       }
++      // Final g left off at end of input (yijin -> yijing, xiwan -> xiwang).
++      if (!corrector_->IsDoublePinyin() && corrector_->AllowsOmission() &&
++          current_input.length() >= 2 && current_input.back() == 'n' &&
++          std::any_of(matches.begin(), matches.end(),
++                      [&](const Prism::Match& m) { return m.length == current_input.length(); })) {
++        SyllableId spelled;
++        if (prism.GetValue(current_input + 'g', &spelled) &&
++            !exact_match_syllables.count(spelled)) {
++          for (auto accessor = prism.QuerySpelling(spelled); !accessor.exhausted(); accessor.Next()) {
++            auto props = accessor.properties();
++            if (props.type == kNormalSpelling && !props.is_correction) {
++              matches.push_back({spelled, current_input.length()});
++              break;
++            }
++          }
++        }
++      }
+     }
+ 
+     size_t leading_gap = begin_pos - current_pos;
+@@ -114,14 +205,22 @@ int Syllabifier::BuildSyllableGraph(const string& input,
+             props.end_pos = end_pos;
+             // add a syllable with properties to the edge's
+             // spelling-to-syllable map
+-            if (corrector_ && exact_match_syllables.find(m.value) ==
+-                                  exact_match_syllables.end()) {
++            if (corr_active && (exact_match_syllables.find(m.value) ==
++                                    exact_match_syllables.end() ||
++                                doubled.count({m.value, m.length}))) {
+               props.is_correction = true;
+               props.credibility = kCorrectionCredibility;
++              props.zg_doubled = doubled.count({m.value, m.length}) > 0;
++              props.zg_extra = extra_edges.count({m.value, m.length}) > 0;
++              props.zg_no_sentence = no_sentence_edges.count({m.value, m.length}) > 0;
+             }
+             auto it = spellings.find(syllable_id);
+             if (it == spellings.end()) {
+               spellings.insert({syllable_id, props});
++            } else if (doubled.count({m.value, m.length})) {
++              if (it->second.type > kNormalSpelling) {
++                it->second = props;
++              }
+             } else {
+               it->second.type = (std::min)(it->second.type, props.type);
+             }
+@@ -201,6 +300,10 @@ int Syllabifier::BuildSyllableGraph(const string& input,
+     good.insert(i);
+   }
+ 
++  if (corr_active && !corrector_->IsDoublePinyin()) {
++    MarkStrayInitials(input, graph, farthest);
++  }
++
+   if (enable_completion_ && farthest < input.length()) {
+     DLOG(INFO) << "completion enabled";
+     const size_t kExpandSearchLimit = 512;
+@@ -304,4 +407,75 @@ void Syllabifier::EnableCorrection(Corrector* corrector) {
+   corrector_ = corrector;
+ }
+ 
++bool Syllabifier::ReadsInFull(Prism& prism, const string& input) {
++  constexpr size_t kWindow = 8;
++  const string head = input.substr(0, kWindow + 6);
++  vector<bool> reached(head.length() + 1, false);
++  reached[0] = true;
++  for (size_t pos = 0; pos < kWindow && pos < head.length(); ++pos) {
++    if (!reached[pos]) continue;
++    vector<Prism::Match> matches;
++    prism.CommonPrefixSearch(head.substr(pos), &matches);
++    for (const auto& m : matches) {
++      for (auto accessor = prism.QuerySpelling(m.value);
++           !accessor.exhausted(); accessor.Next()) {
++        const auto props = accessor.properties();
++        if (props.type <= kFuzzySpelling && !props.is_correction) {
++          if (pos + m.length >= kWindow) return true;
++          reached[pos + m.length] = true;
++          break;
++        }
++      }
++    }
++  }
++  return false;
++}
++
++void Syllabifier::MarkStrayInitials(const string& /*input*/,
++                                      SyllableGraph* graph,
++                                      size_t farthest) {
++  if (farthest == 0) return;
++  auto full = [&](const SpellingMap& spellings, bool corrections) {
++    for (const auto& s : spellings) {
++      if ((corrections || !s.second.is_correction) &&
++          s.second.type <= kFuzzySpelling && !s.second.zg_no_sentence) {
++        return true;
++      }
++    }
++    return false;
++  };
++  auto reaches_end = [&](bool corrections) {
++    set<size_t> reached{0};
++    for (const auto& from : graph->edges) {
++      if (!reached.count(from.first)) continue;
++      for (const auto& to : from.second) {
++        if (!corrections) {
++          if (to.first == farthest || full(to.second, false)) {
++            reached.insert(to.first);
++          }
++        } else {
++          const bool exact_full = full(to.second, false);
++          const bool corr_full = (to.first - from.first >= 3) && full(to.second, true);
++          if (exact_full || corr_full) {
++            reached.insert(to.first);
++          }
++        }
++      }
++    }
++    return reached.count(farthest) > 0;
++  };
++  if (reaches_end(false) || !reaches_end(true)) return;
++  for (auto& from : graph->edges) {
++    for (auto& to : from.second) {
++      if (to.first >= farthest) continue;
++      for (auto& s : to.second) {
++        if (s.second.type == kAbbreviation && !s.second.is_correction) {
++          s.second.credibility += kCorrectionCredibility;
++          graph->zg_stray_initials = true;
++        }
++      }
++    }
++  }
++}
++
+ }  // namespace rime
+diff --git a/src/rime/algo/syllabifier.h b/src/rime/algo/syllabifier.h
+index 1167e29..7cd343a 100644
+--- a/src/rime/algo/syllabifier.h
++++ b/src/rime/algo/syllabifier.h
+@@ -39,6 +39,7 @@ using SpellingIndices = map<size_t, SpellingIndex>;
+ struct SyllableGraph {
+   size_t input_length = 0;
+   size_t interpreted_length = 0;
++  bool zg_stray_initials = false;
+   VertexMap vertices;
+   EdgeMap edges;
+   SpellingIndices indices;
+@@ -62,6 +63,10 @@ class Syllabifier {
+  protected:
+   void CheckOverlappedSpellings(SyllableGraph* graph, size_t start, size_t end);
+   void Transpose(SyllableGraph* graph);
++  static bool ReadsInFull(Prism& prism, const string& input);
++  void MarkStrayInitials(const string& input,
++                         SyllableGraph* graph,
++                         size_t farthest);
+ 
+   string delimiters_;
+   bool enable_completion_ = false;
+diff --git a/src/rime/dict/corrector.cc b/src/rime/dict/corrector.cc
+index 85cac5c..9f103ff 100644
+--- a/src/rime/dict/corrector.cc
++++ b/src/rime/dict/corrector.cc
+@@ -9,6 +9,9 @@
+ #include <algorithm>
+ #include <numeric>
+ #include <queue>
++#include <sstream>
++#include <rime/context.h>
++#include <rime/engine.h>
+ #include <rime/schema.h>
+ #include <rime/service.h>
+ #include <rime/ticket.h>
+@@ -243,12 +246,100 @@ bool EditDistanceCorrector::Build(const Syllabary& syllabary,
+ EditDistanceCorrector::EditDistanceCorrector(const path& file_path)
+     : Prism(file_path) {}
+ 
++void NearSearchCorrector::RefreshState() {
++  if (!engine_ || !engine_->context()) return;
++  Context* ctx = engine_->context();
++  const string geometry = ctx->get_property("zg_neighbors");
++  if (geometry != geometry_) {
++    geometry_ = geometry;
++    neighbors_.clear();
++    unreadable_only_ = geometry_.compare(0, 2, "~|") == 0;
++    const string body = unreadable_only_ ? geometry_.substr(2) : geometry_;
++    std::istringstream entries(body);
++    string entry;
++    while (std::getline(entries, entry, '|')) {
++      auto valid_key = [](char c) { return c > ' ' && c <= '~' && c != '|'; };
++      if (entry.size() < 2 || entry[1] != ':' || !valid_key(entry[0])) continue;
++      auto& set = neighbors_[entry[0]];
++      for (size_t i = 2; i < entry.size() && set.size() < 6; ++i) {
++        if (valid_key(entry[i]) && entry[i] != entry[0]) {
++          set.insert(entry[i]);
++        }
++      }
++    }
++  }
++  const string flags = ctx->get_property("zg_typo_flags");
++  if (flags != flags_) {
++    flags_ = flags;
++    if (flags_.empty()) {
++      allow_neighbor_ = true;
++      allow_transposition_ = true;
++      allow_extra_ = true;
++      allow_omission_ = true;
++    } else {
++      allow_neighbor_ = flags_.find('n') != string::npos;
++      allow_transposition_ = flags_.find('t') != string::npos;
++      allow_extra_ = flags_.find('e') != string::npos;
++      allow_omission_ = flags_.find('o') != string::npos;
++    }
++  }
++  const string lead = ctx->get_property("zg_typo_lead");
++  if (lead != lead_) {
++    lead_ = lead;
++    if (lead_ == "never") {
++      never_lead_ = true;
++      lead_bias_ = 99.0;
++    } else if (lead_ == "standard") {
++      never_lead_ = false;
++      lead_bias_ = 0.0;
++    } else if (lead_ == "eager") {
++      never_lead_ = false;
++      lead_bias_ = -1.6;
++    } else {
++      never_lead_ = false;
++      lead_bias_ = 0.7;
++    }
++  }
++}
++
++bool NearSearchCorrector::IsActive() const {
++  if (!engine_) return true;
++  if (neighbors_.empty()) return false;
++  if (double_pinyin_) return allow_neighbor_;
++  return allow_neighbor_ || allow_transposition_ || allow_extra_ || allow_omission_;
++}
++
++bool NearSearchCorrector::IsExtraKeyPress(char typed, char before, char after) const {
++  if (!IsActive() || !allow_extra_ || double_pinyin_ || unreadable_only_) return false;
++  if (typed == before || typed == after) return true;
++  auto it = neighbors_.find(typed);
++  return it != neighbors_.end() && (it->second.count(before) || it->second.count(after));
++}
++
+ void NearSearchCorrector::ToleranceSearch(const Prism& prism,
+-                                          const string& key,
++                                          const string& whole_key,
+                                           Corrections* results,
+                                           size_t threshold) {
+-  if (key.empty())
++  if (whole_key.empty())
+     return;
++  if (engine_) {
++    RefreshState();
++    if (!IsActive()) return;
++    threshold = (std::min)(threshold, size_t{1});
++    if (!allow_neighbor_ && !AllowsTransposition()) return;
++  }
++
++  const string key = (engine_ && whole_key.size() > 32)
++                         ? whole_key.substr(0, 16)
++                         : whole_key;
++  const auto& adjacent = engine_ ? neighbors_ : keyboard_map;
++  const hash_set<char> empty;
++  auto near = [&](char c) -> const hash_set<char>& {
++    if (engine_ && !allow_neighbor_) return empty;
++    auto it = adjacent.find(c);
++    return it == adjacent.end() ? empty : it->second;
++  };
++  string input = key;
+ 
+   using record = struct {
+     size_t node_pos;
+@@ -258,17 +349,45 @@ void NearSearchCorrector::ToleranceSearch(const Prism& prism,
+   };
+ 
+   std::queue<record> queue;
++  auto transpose = [&](size_t node, size_t point, size_t distance) {
++    if (!AllowsTransposition() || distance >= threshold || point + 1 >= key.size() ||
++        key[point] == key[point + 1]) {
++      return;
++    }
++    // Only swap when typed letters stop spelling anything within 3 keys;
++    // avoids corrupting valid spellings like zhong/xian.
++    size_t typed_node = node, typed_point = point;
++    bool typed_fails = false;
++    for (size_t end = point + 1; end <= (std::min)(key.size(), point + 3); ++end) {
++      if (prism.trie().traverse(key.c_str(), typed_node, typed_point, end) == -2) {
++        typed_fails = true;
++        break;
++      }
++    }
++    if (!typed_fails) return;
++    const char swapped[2] = {key[point + 1], key[point]};
++    size_t at = 0;
++    if (prism.trie().traverse(swapped, node, at, 1) == -2) return;
++    auto val = prism.trie().traverse(swapped, node, at, 2);
++    point += 2;
++    if (val >= 0) results->Alter(val, {distance + 1, val, point});
++    if (val != -2 && point < key.size()) {
++      queue.push({node, point, distance + 1, key[point]});
++    }
++  };
++
+   queue.push({0, 0, 0, key[0]});
+-  for (auto subst : keyboard_map[key[0]]) {
++  for (auto subst : (threshold > 0 ? near(key[0]) : empty)) {
+     queue.push({0, 0, 1, subst});
+   }
++  if (threshold > 0) transpose(0, 0, 0);
+   for (; !queue.empty(); queue.pop()) {
+     auto& rec = queue.front();
+     char ch = rec.ch;
+-    char& exchange(const_cast<char*>(key.c_str())[rec.idx]);
++    char& exchange(input[rec.idx]);
+     std::swap(ch, exchange);
+     auto val =
+-        prism.trie().traverse(key.c_str(), rec.node_pos, rec.idx, rec.idx + 1);
++        prism.trie().traverse(input.c_str(), rec.node_pos, rec.idx, rec.idx + 1);
+     std::swap(ch, exchange);
+ 
+     if (val == -2)
+@@ -279,9 +398,10 @@ void NearSearchCorrector::ToleranceSearch(const Prism& prism,
+     if (rec.idx < key.size()) {
+       queue.push({rec.node_pos, rec.idx, rec.distance, key[rec.idx]});
+       if (rec.distance < threshold) {
+-        for (auto subst : keyboard_map[key[rec.idx]]) {
++        for (auto subst : near(key[rec.idx])) {
+           queue.push({rec.node_pos, rec.idx, rec.distance + 1, subst});
+         }
++        transpose(rec.node_pos, rec.idx, rec.distance);
+       }
+     }
+   }
+@@ -299,6 +419,14 @@ CorrectorComponent::CorrectorComponent()
+           {"corrector", "", ".correction.bin"})) {}
+ 
+ Corrector* CorrectorComponent::Create(const Ticket& ticket) noexcept {
++  bool zg_smart = false;
++  if (ticket.schema && ticket.engine && ticket.schema->config() &&
++      ticket.schema->config()->GetBool(ticket.name_space + "/zg_smart_correction", &zg_smart) &&
++      zg_smart) {
++    bool double_pinyin = false;
++    ticket.schema->config()->GetBool(ticket.name_space + "/zg_double_pinyin", &double_pinyin);
++    return new NearSearchCorrector(ticket.engine, double_pinyin);
++  }
+   // Don't use edit distance based correction for now.
+ #if 0
+   if (!ticket.schema) return nullptr;
+diff --git a/src/rime/dict/corrector.h b/src/rime/dict/corrector.h
+index f363419..b408e75 100644
+--- a/src/rime/dict/corrector.h
++++ b/src/rime/dict/corrector.h
+@@ -17,6 +17,7 @@
+ 
+ namespace rime {
+ struct Ticket;
++class Engine;
+ 
+ class SymDeleteCollector {
+  public:
+@@ -60,6 +61,19 @@ class Corrector : public Class<Corrector, const Ticket&> {
+                                         const string& key,
+                                         corrector::Corrections* results,
+                                         size_t tolerance) = 0;
++  virtual void RefreshState() {}
++  virtual bool IsActive() const { return true; }
++  virtual bool CorrectsOnlyUnreadable() const { return false; }
++  virtual bool AllowsNeighbor() const { return true; }
++  virtual bool AllowsTransposition() const { return false; }
++  virtual bool AllowsExtra() const { return false; }
++  virtual bool AllowsOmission() const { return false; }
++  virtual bool IsDoublePinyin() const { return false; }
++  virtual bool IsExtraKeyPress(char /*typed*/, char /*before*/, char /*after*/) const {
++    return false;
++  }
++  virtual double LeadBias() const { return 0.0; }
++  virtual bool NeverLead() const { return false; }
+ };
+ 
+ class CorrectorComponent : public Corrector::Component {
+@@ -114,12 +128,39 @@ class EditDistanceCorrector : public Corrector, public Prism {
+ 
+ class RIME_DLL NearSearchCorrector : public Corrector {
+  public:
+-  NearSearchCorrector() = default;
++  explicit NearSearchCorrector(Engine* engine = nullptr, bool double_pinyin = false)
++      : engine_(engine), double_pinyin_(double_pinyin) {}
+   ~NearSearchCorrector() override = default;
+   void ToleranceSearch(const Prism& prism,
+                        const string& key,
+                        corrector::Corrections* results,
+                        size_t tolerance) override;
++  void RefreshState() override;
++  bool IsActive() const override;
++  bool CorrectsOnlyUnreadable() const override { return unreadable_only_; }
++  bool AllowsNeighbor() const override { return allow_neighbor_; }
++  bool AllowsTransposition() const override { return allow_transposition_ && !double_pinyin_; }
++  bool AllowsExtra() const override { return allow_extra_ && !double_pinyin_; }
++  bool AllowsOmission() const override { return allow_omission_ && !double_pinyin_; }
++  bool IsDoublePinyin() const override { return double_pinyin_; }
++  bool IsExtraKeyPress(char typed, char before, char after) const override;
++  double LeadBias() const override { return lead_bias_; }
++  bool NeverLead() const override { return never_lead_; }
++
++ private:
++  Engine* engine_ = nullptr;
++  bool double_pinyin_ = false;
++  string geometry_;
++  string flags_;
++  string lead_;
++  hash_map<char, hash_set<char>> neighbors_;
++  bool unreadable_only_ = false;
++  bool allow_neighbor_ = true;
++  bool allow_transposition_ = true;
++  bool allow_extra_ = true;
++  bool allow_omission_ = true;
++  double lead_bias_ = 0.7;
++  bool never_lead_ = false;
+ };
+ 
+ template <class... Cs>
+diff --git a/src/rime/gear/script_translator.cc b/src/rime/gear/script_translator.cc
+index 98db960..0ba897e 100644
+--- a/src/rime/gear/script_translator.cc
++++ b/src/rime/gear/script_translator.cc
+@@ -57,17 +57,19 @@ static bool syllabify_dfs(SyllabifyTask* task,
+   auto z = task->graph.edges.find(current_pos);
+   if (z == task->graph.edges.end())
+     return false;
+-  // favor longer spellings
+-  for (const auto& y : boost::adaptors::reverse(z->second)) {
+-    size_t end_vertex_pos = y.first;
+-    if (end_vertex_pos > task->target_pos)
+-      continue;
+-    auto x = y.second.find(syllable_id);
+-    if (x != y.second.end()) {
+-      task->push(task, depth, current_pos, end_vertex_pos);
+-      if (syllabify_dfs(task, depth + 1, end_vertex_pos))
+-        return true;
+-      task->pop(task, depth);
++  // favor non-correction spellings first, then longer spellings
++  for (bool allow_corr : {false, true}) {
++    for (const auto& y : boost::adaptors::reverse(z->second)) {
++      size_t end_vertex_pos = y.first;
++      if (end_vertex_pos > task->target_pos)
++        continue;
++      auto x = y.second.find(syllable_id);
++      if (x != y.second.end() && x->second.is_correction == allow_corr) {
++        task->push(task, depth, current_pos, end_vertex_pos);
++        if (syllabify_dfs(task, depth + 1, end_vertex_pos))
++          return true;
++        task->pop(task, depth);
++      }
+     }
+   }
+   return false;
+@@ -97,6 +99,18 @@ class ScriptSyllabifier : public PhraseSyllabifier {
+   string GetPreeditString(const Phrase& cand) const;
+   string GetOriginalSpelling(const Phrase& cand) const;
+   bool IsCorrection(const Code& code, size_t code_length) const;
++  int CorrectionCount(const Code& code,
++                      size_t target_pos,
++                      size_t start_pos = 0) const;
++  bool UsesNoSentence(const Code& code,
++                      size_t target_pos,
++                      size_t start_pos = 0) const;
++  bool UsesExtra(const Code& code,
++                 size_t target_pos,
++                 size_t start_pos = 0) const;
++  bool UsesAbbreviation(const Code& code,
++                        size_t target_pos,
++                        size_t start_pos = 0) const;
+ 
+   const SyllableGraph& syllable_graph() const { return syllable_graph_; }
+ 
+@@ -119,6 +133,7 @@ class ScriptTranslation : public Translation {
+                     int max_sentences,
+                     double sentence_cutoff_threshold)
+       : translator_(translator),
++        corrector_(corrector),
+         poet_(poet),
+         start_(start),
+         end_of_input_(end_of_input),
+@@ -137,10 +152,17 @@ class ScriptTranslation : public Translation {
+   bool CheckEmpty();
+   bool IsNormalSpelling() const;
+   bool PrepareCandidate();
++  bool PrepareRawCandidate();
++  void AdvanceRaw();
++  void FillHead(size_t consumed);
++  void ApplyCorrectionPolicy(size_t consumed);
+   template <class QueryResult>
+   void EnrollEntries(map<int, DictEntryList>& entries_by_end_pos,
+                      const an<QueryResult>& query_result,
+-                     bool separate_budget = false);
++                     bool separate_budget = false,
++                     size_t start_pos = 0,
++                     bool for_sentence = false,
++                     bool allow_correction = true);
+   WordGraph PrepareForMakingSentence(Dictionary* dict,
+                                      UserDictionary* user_dict);
+   an<Sentence> MakeSentence(Dictionary* dict, UserDictionary* user_dict);
+@@ -148,6 +170,7 @@ class ScriptTranslation : public Translation {
+                                     UserDictionary* user_dict);
+ 
+   ScriptTranslator* translator_;
++  Corrector* corrector_;
+   Poet* poet_;
+   size_t start_;
+   size_t end_of_input_;
+@@ -156,11 +179,13 @@ class ScriptTranslation : public Translation {
+   an<DictEntryCollector> phrase_;
+   an<UserDictEntryCollector> user_phrase_;
+   deque<an<Sentence>> sentences_;
++  deque<an<Phrase>> head_;
+ 
+   an<Phrase> candidate_ = nullptr;
+   size_t candidate_index_ = 0;
+   enum CandidateSource {
+     kUninitialized,
++    kHead,
+     kUserPhrase,
+     kSysPhrase,
+     kSentence,
+@@ -170,7 +195,7 @@ class ScriptTranslation : public Translation {
+   DictEntryCollector::reverse_iterator phrase_iter_;
+   UserDictEntryCollector::reverse_iterator user_phrase_iter_;
+ 
+-  const size_t max_corrections_ = 4;
++  const size_t max_corrections_ = 6;
+   size_t correction_count_ = 0;
+   int max_sentences_ = 1;
+   double sentence_cutoff_threshold_ = 0.1;
+@@ -376,16 +401,20 @@ size_t ScriptSyllabifier::BuildSyllableGraph(Prism& prism) {
+ 
+ bool ScriptSyllabifier::IsCorrection(const Code& code,
+                                      size_t code_length) const {
++  return CorrectionCount(code, code_length, 0) > 0;
++}
++
++int ScriptSyllabifier::CorrectionCount(const Code& code,
++                                       size_t target_pos,
++                                       size_t start_pos) const {
+   vector<bool> path_attributes;
+   path_attributes.reserve(8);
+ 
+   SyllabifyTask task{
+-      code, syllable_graph_, code_length,
+-      // push
++      code, syllable_graph_, target_pos,
+       [&](SyllabifyTask* task, size_t depth, size_t current_pos,
+           size_t next_pos) {
+         auto id = task->code[depth];
+-
+         auto start_iter = syllable_graph_.edges.find(current_pos);
+         if (start_iter != syllable_graph_.edges.end()) {
+           auto end_iter = start_iter->second.find(next_pos);
+@@ -397,16 +426,124 @@ bool ScriptSyllabifier::IsCorrection(const Code& code,
+             }
+           }
+         }
+-        // edge not found
+         path_attributes.push_back(false);
+       },
+-      // pop
+-      [&](SyllabifyTask* task, size_t depth) { path_attributes.pop_back(); }};
++      [&](SyllabifyTask* /*task*/, size_t /*depth*/) {
++        path_attributes.pop_back();
++      }};
+ 
+-  if (syllabify_dfs(&task, 0, 0)) {
++  int count = 0;
++  if (syllabify_dfs(&task, 0, start_pos)) {
+     for (bool is_correction : path_attributes) {
+-      if (is_correction)
+-        return true;
++      if (is_correction) ++count;
++    }
++  }
++  return count;
++}
++
++bool ScriptSyllabifier::UsesNoSentence(const Code& code,
++                                       size_t target_pos,
++                                       size_t start_pos) const {
++  vector<bool> path_attributes;
++  path_attributes.reserve(8);
++
++  SyllabifyTask task{
++      code, syllable_graph_, target_pos,
++      [&](SyllabifyTask* task, size_t depth, size_t current_pos,
++          size_t next_pos) {
++        auto id = task->code[depth];
++        auto start_iter = syllable_graph_.edges.find(current_pos);
++        if (start_iter != syllable_graph_.edges.end()) {
++          auto end_iter = start_iter->second.find(next_pos);
++          if (end_iter != start_iter->second.end()) {
++            auto prop_iter = end_iter->second.find(id);
++            if (prop_iter != end_iter->second.end()) {
++              path_attributes.push_back(prop_iter->second.zg_no_sentence);
++              return;
++            }
++          }
++        }
++        path_attributes.push_back(false);
++      },
++      [&](SyllabifyTask* /*task*/, size_t /*depth*/) {
++        path_attributes.pop_back();
++      }};
++
++  if (syllabify_dfs(&task, 0, start_pos)) {
++    for (bool v : path_attributes) {
++      if (v) return true;
++    }
++  }
++  return false;
++}
++
++bool ScriptSyllabifier::UsesExtra(const Code& code,
++                                  size_t target_pos,
++                                  size_t start_pos) const {
++  vector<bool> path_attributes;
++  path_attributes.reserve(8);
++
++  SyllabifyTask task{
++      code, syllable_graph_, target_pos,
++      [&](SyllabifyTask* task, size_t depth, size_t current_pos,
++          size_t next_pos) {
++        auto id = task->code[depth];
++        auto start_iter = syllable_graph_.edges.find(current_pos);
++        if (start_iter != syllable_graph_.edges.end()) {
++          auto end_iter = start_iter->second.find(next_pos);
++          if (end_iter != start_iter->second.end()) {
++            auto prop_iter = end_iter->second.find(id);
++            if (prop_iter != end_iter->second.end()) {
++              path_attributes.push_back(prop_iter->second.zg_extra);
++              return;
++            }
++          }
++        }
++        path_attributes.push_back(false);
++      },
++      [&](SyllabifyTask* /*task*/, size_t /*depth*/) {
++        path_attributes.pop_back();
++      }};
++
++  if (syllabify_dfs(&task, 0, start_pos)) {
++    for (bool v : path_attributes) {
++      if (v) return true;
++    }
++  }
++  return false;
++}
++
++bool ScriptSyllabifier::UsesAbbreviation(const Code& code,
++                                         size_t target_pos,
++                                         size_t start_pos) const {
++  vector<bool> path_attributes;
++  path_attributes.reserve(8);
++
++  SyllabifyTask task{
++      code, syllable_graph_, target_pos,
++      [&](SyllabifyTask* task, size_t depth, size_t current_pos,
++          size_t next_pos) {
++        auto id = task->code[depth];
++        auto start_iter = syllable_graph_.edges.find(current_pos);
++        if (start_iter != syllable_graph_.edges.end()) {
++          auto end_iter = start_iter->second.find(next_pos);
++          if (end_iter != start_iter->second.end()) {
++            auto prop_iter = end_iter->second.find(id);
++            if (prop_iter != end_iter->second.end()) {
++              path_attributes.push_back(prop_iter->second.type >= kAbbreviation);
++              return;
++            }
++          }
++        }
++        path_attributes.push_back(false);
++      },
++      [&](SyllabifyTask* /*task*/, size_t /*depth*/) {
++        path_attributes.pop_back();
++      }};
++
++  if (syllabify_dfs(&task, 0, start_pos)) {
++    for (bool v : path_attributes) {
++      if (v) return true;
+     }
+   }
+   return false;
+@@ -512,9 +649,230 @@ bool ScriptTranslation::Evaluate(Dictionary* dict, UserDictionary* user_dict) {
+     }
+   }
+ 
++  if (CheckEmpty()) return false;
++  if (corrector_ && corrector_->IsActive()) {
++    FillHead(consumed);
++  }
+   return !CheckEmpty();
+ }
+ 
++void ScriptTranslation::AdvanceRaw() {
++  switch (candidate_source_) {
++    case kUninitialized:
++    case kHead:
++      break;
++    case kSentence:
++      if (!sentences_.empty())
++        sentences_.pop_front();
++      break;
++    case kUserPhrase: {
++      UserDictEntryIterator& uter(user_phrase_iter_->second);
++      if (!uter.Next()) {
++        ++user_phrase_iter_;
++      }
++    } break;
++    case kSysPhrase: {
++      DictEntryIterator& iter(phrase_iter_->second);
++      if (!iter.Next()) {
++        ++phrase_iter_;
++      }
++    } break;
++  }
++  candidate_.reset();
++  candidate_source_ = kUninitialized;
++}
++
++void ScriptTranslation::FillHead(size_t consumed) {
++  hash_map<string, size_t> seen;
++  size_t live_count = 0;
++  while (live_count < 24 && PrepareRawCandidate()) {
++    auto cand = candidate_;
++    auto it = seen.find(cand->text());
++    if (it != seen.end()) {
++      auto& existing = head_[it->second];
++      if (As<Sentence>(existing) && !As<Sentence>(cand) &&
++          cand->end() == existing->end()) {
++        existing.reset();
++        it->second = head_.size();
++        head_.push_back(cand);
++      }
++      AdvanceRaw();
++      continue;
++    }
++    const bool is_corr =
++        syllabifier_->CorrectionCount(cand->code(), cand->end() - start_) > 0;
++    if (is_corr && ++correction_count_ > max_corrections_) {
++      AdvanceRaw();
++      continue;
++    }
++    seen.emplace(cand->text(), head_.size());
++    head_.push_back(cand);
++    ++live_count;
++    AdvanceRaw();
++  }
++  head_.erase(std::remove(head_.begin(), head_.end(), nullptr), head_.end());
++  candidate_.reset();
++  candidate_source_ = kUninitialized;
++  ApplyCorrectionPolicy(consumed);
++}
++
++void ScriptTranslation::ApplyCorrectionPolicy(size_t consumed) {
++  if (head_.empty() || !corrector_ || !corrector_->IsActive()) return;
++  const size_t full_end = start_ + consumed;
++  auto corr_of = [&](const an<Phrase>& p) {
++    return syllabifier_->CorrectionCount(p->code(), p->end() - start_);
++  };
++
++  // Single-syllable guard: if a non-correction single-syllable candidate covers the full input,
++  // never let any correction candidate lead typed full-input candidates.
++  bool has_single_syllable = false;
++  for (const auto& p : head_) {
++    if (p->end() == full_end && p->code().size() == 1 && corr_of(p) == 0) {
++      has_single_syllable = true;
++      break;
++    }
++  }
++  if (has_single_syllable) {
++    deque<an<Phrase>> typed_full;
++    deque<an<Phrase>> corrected_cands;
++    deque<an<Phrase>> rest;
++    for (const auto& p : head_) {
++      if (corr_of(p) > 0) {
++        corrected_cands.push_back(p);
++      } else if (p->end() == full_end) {
++        typed_full.push_back(p);
++      } else {
++        rest.push_back(p);
++      }
++    }
++    if (!typed_full.empty() && !corrected_cands.empty()) {
++      const double floor_weight = typed_full.back()->weight();
++      for (auto& p : corrected_cands) {
++        p->set_weight((std::min)(p->weight(), floor_weight - 50.0));
++      }
++      head_.clear();
++      head_.insert(head_.end(), typed_full.begin(), typed_full.end());
++      head_.insert(head_.end(), corrected_cands.begin(), corrected_cands.end());
++      head_.insert(head_.end(), rest.begin(), rest.end());
++    }
++    return;
++  }
++
++  // Exact whole-word restoration guard: if a non-correction, non-abbreviation whole-word phrase
++  // covers the full input, drop non-correction fallback sentences (e.g. yijin -> 一斤 vs 一+进).
++  bool has_exact_whole_word = false;
++  for (const auto& p : head_) {
++    if (p->end() == full_end && !As<Sentence>(p) &&
++        p->type() != "completion" && corr_of(p) == 0 &&
++        !syllabifier_->UsesAbbreviation(p->code(), p->end() - start_)) {
++      has_exact_whole_word = true;
++      break;
++    }
++  }
++  if (has_exact_whole_word) {
++    head_.erase(
++        std::remove_if(head_.begin(), head_.end(),
++                       [&](const an<Phrase>& p) {
++                         return As<Sentence>(p) && corr_of(p) == 0;
++                       }),
++        head_.end());
++    if (head_.empty()) return;
++  }
++
++  // Find the first non-correction, non-completion candidate covering the full input.
++  size_t typed_idx = head_.size();
++  for (size_t i = 0; i < head_.size(); ++i) {
++    const auto& p = head_[i];
++    if (p->end() == full_end && p->type() != "completion" && corr_of(p) == 0) {
++      typed_idx = i;
++      break;
++    }
++  }
++
++  const int lead_corr = corr_of(head_[0]);
++  if (lead_corr > 0 && typed_idx < head_.size()) {
++    const auto& typed = head_[typed_idx];
++    const bool uses_extra =
++        syllabifier_->UsesExtra(head_[0]->code(), head_[0]->end() - start_);
++    const bool uses_no_sentence =
++        syllabifier_->UsesNoSentence(head_[0]->code(), head_[0]->end() - start_);
++    const bool uses_abbrev =
++        syllabifier_->UsesAbbreviation(head_[0]->code(), head_[0]->end() - start_);
++    const bool typed_abbrev =
++        syllabifier_->UsesAbbreviation(typed->code(), typed->end() - start_);
++    const bool all_corrected =
++        head_[0]->code().size() >= 2 &&
++        static_cast<size_t>(lead_corr) >= head_[0]->code().size();
++    const bool stray = syllabifier_->syllable_graph().zg_stray_initials;
++    bool allow = false;
++    if (!corrector_->NeverLead() &&
++        !(uses_extra && (!typed_abbrev || uses_no_sentence)) &&
++        !uses_abbrev && !all_corrected && typed->type() != "user_phrase") {
++      if (stray) {
++        allow = true;
++      } else if (!As<Sentence>(head_[0]) && !As<Sentence>(typed)) {
++        allow = head_[0]->weight() >= typed->weight() + corrector_->LeadBias();
++      } else if (typed_abbrev) {
++        allow = head_[0]->weight() >= typed->weight() + corrector_->LeadBias();
++      }
++    }
++    if (!allow) {
++      const double typed_w = typed->weight();
++      const double penalty_clamp = corrector_->NeverLead() ? 50.0 : 1e-3;
++      for (size_t i = 0; i < typed_idx; ++i) {
++        if (corr_of(head_[i]) > 0) {
++          head_[i]->set_weight((std::min)(head_[i]->weight(), typed_w - penalty_clamp));
++        }
++      }
++      std::rotate(head_.begin(), head_.begin() + typed_idx,
++                  head_.begin() + typed_idx + 1);
++    }
++  } else if (lead_corr == 0 && !corrector_->NeverLead() &&
++             head_[0]->type() != "user_phrase" &&
++             head_[0]->type() != "completion" &&
++             head_[0]->end() == full_end &&
++             (!As<Sentence>(head_[0])
++                  ? (head_[0]->code().size() >= 2 &&
++                     !syllabifier_->UsesAbbreviation(head_[0]->code(), head_[0]->end() - start_))
++                  : syllabifier_->UsesAbbreviation(head_[0]->code(), head_[0]->end() - start_))) {
++    // Allow an exceptionally common corrected whole word (e.g. fandu->单独, yijin->已经,
++    // nihap->你好) to lead a rarer typed word or abbreviation-heavy sentence when threshold holds.
++    const bool head_abbrev =
++        syllabifier_->UsesAbbreviation(head_[0]->code(), head_[0]->end() - start_);
++    size_t best_idx = 0;
++    double best_weight = 0.0;
++    const size_t scan_limit = (std::min)(size_t{6}, head_.size());
++    for (size_t i = 1; i < scan_limit; ++i) {
++      const auto& p = head_[i];
++      if (As<Sentence>(p) || p->type() == "user_phrase" || p->type() == "completion" ||
++          p->end() != full_end) {
++        continue;
++      }
++      const int c = corr_of(p);
++      if (c == 0 || (p->code().size() >= 2 && static_cast<size_t>(c) >= p->code().size())) {
++        continue;
++      }
++      const bool p_extra = syllabifier_->UsesExtra(p->code(), p->end() - start_);
++      const bool p_no_sentence =
++          syllabifier_->UsesNoSentence(p->code(), p->end() - start_);
++      if (syllabifier_->UsesAbbreviation(p->code(), p->end() - start_) ||
++          (p_extra && (!head_abbrev || p_no_sentence))) {
++        continue;
++      }
++      if (!best_idx || p->weight() > best_weight) {
++        best_idx = i;
++        best_weight = p->weight();
++      }
++    }
++    if (best_idx > 0 &&
++        best_weight >= head_[0]->weight() + corrector_->LeadBias()) {
++      head_[best_idx]->set_weight((std::max)(best_weight, head_[0]->weight() + 1e-3));
++      std::rotate(head_.begin(), head_.begin() + best_idx,
++                  head_.begin() + best_idx + 1);
++    }
++  }
++}
++
+ bool ScriptTranslation::Next() {
+   do {
+     if (exhausted())
+@@ -522,25 +880,10 @@ bool ScriptTranslation::Next() {
+     if (candidate_source_ == kUninitialized) {
+       PrepareCandidate();  // to determine candidate_source_
+     }
+-    switch (candidate_source_) {
+-      case kUninitialized:
+-        break;
+-      case kSentence:
+-        if (!sentences_.empty())
+-          sentences_.pop_front();
+-        break;
+-      case kUserPhrase: {
+-        UserDictEntryIterator& uter(user_phrase_iter_->second);
+-        if (!uter.Next()) {
+-          ++user_phrase_iter_;
+-        }
+-      } break;
+-      case kSysPhrase: {
+-        DictEntryIterator& iter(phrase_iter_->second);
+-        if (!iter.Next()) {
+-          ++phrase_iter_;
+-        }
+-      } break;
++    if (candidate_source_ == kHead) {
++      if (!head_.empty()) head_.pop_front();
++    } else {
++      AdvanceRaw();
+     }
+     candidate_.reset();
+     candidate_source_ = kUninitialized;
+@@ -552,6 +895,7 @@ bool ScriptTranslation::Next() {
+       }
+     }
+   } while (enable_correction_ &&
++           candidate_source_ != kHead &&
+            syllabifier_->IsCorrection(candidate_->code(),
+                                       candidate_->end() - start_) &&
+            // limit the number of correction candidates
+@@ -577,6 +921,16 @@ an<Candidate> ScriptTranslation::Peek() {
+       candidate_->set_comment(/*quote_left + */ spelling /* + quote_right*/);
+     }
+   }
++  if (corrector_ && corrector_->IsActive() &&
++      syllabifier_->CorrectionCount(candidate_->code(),
++                                    candidate_->end() - start_) > 0) {
++    string comment = candidate_->comment();
++    if (comment.find('\x02') == string::npos) {
++      comment += '\x02';
++      comment += std::to_string(candidate_->end() - start_);
++      candidate_->set_comment(comment);
++    }
++  }
+   candidate_->set_syllabifier(syllabifier_);
+   return candidate_;
+ }
+@@ -595,12 +949,28 @@ inline static bool prefer_user_phrase(
+ }
+ 
+ bool ScriptTranslation::PrepareCandidate() {
+-iter_incremented:
+   if (exhausted()) {
+     candidate_source_ = kUninitialized;
+     candidate_ = nullptr;
+     return false;
+   }
++  if (!head_.empty()) {
++    candidate_source_ = kHead;
++    candidate_ = head_.front();
++    return true;
++  }
++  return PrepareRawCandidate();
++}
++
++bool ScriptTranslation::PrepareRawCandidate() {
++iter_incremented:
++  if (sentences_.empty() &&
++      (!phrase_ || phrase_iter_ == phrase_->rend()) &&
++      (!user_phrase_ || user_phrase_iter_ == user_phrase_->rend())) {
++    candidate_source_ = kUninitialized;
++    candidate_ = nullptr;
++    return false;
++  }
+   if (!sentences_.empty()) {
+     candidate_source_ = kSentence;
+     candidate_ = sentences_[0];
+@@ -679,7 +1049,8 @@ iter_incremented:
+ }
+ 
+ bool ScriptTranslation::CheckEmpty() {
+-  set_exhausted((!phrase_ || phrase_iter_ == phrase_->rend()) &&
++  set_exhausted(head_.empty() && sentences_.empty() &&
++                (!phrase_ || phrase_iter_ == phrase_->rend()) &&
+                 (!user_phrase_ || user_phrase_iter_ == user_phrase_->rend()));
+   return exhausted();
+ }
+@@ -688,17 +1059,60 @@ template <class QueryResult>
+ void ScriptTranslation::EnrollEntries(
+     map<int, DictEntryList>& entries_by_end_pos,
+     const an<QueryResult>& query_result,
+-    bool separate_budget) {
++    bool separate_budget,
++    size_t start_pos,
++    bool for_sentence,
++    bool allow_correction) {
+   if (query_result) {
+     for (auto& y : *query_result) {
+       DictEntryList& homophones = entries_by_end_pos[y.first];
+-      size_t count = separate_budget ? 0 : homophones.size();
+-      while (count < translator_->max_homophones() &&
+-             !y.second.exhausted()) {
+-        homophones.push_back(y.second.Peek());
+-        ++count;
+-        if (!y.second.Next())
+-          break;
++      if (for_sentence && corrector_ && corrector_->IsActive()) {
++        const size_t limit = translator_->max_homophones();
++        const size_t scan_cap = limit * 8;
++        size_t exact_count = 0;
++        size_t corr_count = 0;
++        if (!separate_budget) {
++          for (const auto& existing : homophones) {
++            if (syllabifier_->CorrectionCount(existing->code, y.first, start_pos) > 0) {
++              ++corr_count;
++            } else {
++              ++exact_count;
++            }
++          }
++        }
++        size_t scanned = 0;
++        while ((exact_count < limit || (allow_correction && corr_count < limit)) &&
++               scanned < scan_cap &&
++               !y.second.exhausted()) {
++          ++scanned;
++          auto entry = y.second.Peek();
++          if (!syllabifier_->UsesNoSentence(entry->code, y.first, start_pos)) {
++            const bool is_corr =
++                syllabifier_->CorrectionCount(entry->code, y.first, start_pos) > 0;
++            if (is_corr) {
++              if (allow_correction && corr_count < limit) {
++                homophones.push_back(entry);
++                ++corr_count;
++              }
++            } else {
++              if (exact_count < limit) {
++                homophones.push_back(entry);
++                ++exact_count;
++              }
++            }
++          }
++          if (!y.second.Next())
++            break;
++        }
++      } else {
++        size_t count = separate_budget ? 0 : homophones.size();
++        while (count < translator_->max_homophones() &&
++               !y.second.exhausted()) {
++          homophones.push_back(y.second.Peek());
++          ++count;
++          if (!y.second.Next())
++            break;
++        }
+       }
+     }
+   }
+@@ -714,24 +1128,27 @@ WordGraph ScriptTranslation::PrepareForMakingSentence(
+     auto& same_start_pos = graph[x.first];
+     if (!translator_->user_phrase_blocks_sentence()) {
+       EnrollEntries(same_start_pos, dict->Lookup(syllable_graph, x.first,
+-                                                 &translator_->blacklist()));
++                                                 &translator_->blacklist()),
++                    false, x.first, true, true);
+       if (user_dict) {
+         EnrollEntries(same_start_pos,
+                       user_dict->Lookup(
+                           syllable_graph, x.first,
+                           kMaxSyllablesForUserPhraseQuery, 0,
+                           translator_->user_dict_sentence_credibility()),
+-                      true);
++                      true, x.first, true, false);
+       }
+     } else {
+       if (user_dict) {
+         EnrollEntries(same_start_pos,
+                       user_dict->Lookup(syllable_graph, x.first,
+-                                        kMaxSyllablesForUserPhraseQuery));
++                                        kMaxSyllablesForUserPhraseQuery),
++                      false, x.first, true, false);
+       }
+       // merge lookup results
+       EnrollEntries(same_start_pos, dict->Lookup(syllable_graph, x.first,
+-                                                 &translator_->blacklist()));
++                                                 &translator_->blacklist()),
++                    false, x.first, true, true);
+     }
+   }
+   return graph;
+@@ -750,6 +1167,54 @@ deque<an<Sentence>> ScriptTranslation::MakeSentences(
+     sentence->Offset(start_);
+     sentence->set_syllabifier(syllabifier_);
+   }
++  if (corrector_ && corrector_->IsActive() && !sentences.empty() &&
++      syllabifier_->CorrectionCount(sentences.front()->code(),
++                                    sentences.front()->end() - start_) > 0) {
++    WordGraph exact_graph;
++    for (const auto& sv : graph) {
++      for (const auto& ev : sv.second) {
++        DictEntryList kept;
++        for (const auto& entry : ev.second) {
++          if (syllabifier_->CorrectionCount(entry->code, ev.first, sv.first) == 0) {
++            kept.push_back(entry);
++          }
++        }
++        if (!kept.empty()) {
++          exact_graph[sv.first][ev.first] = std::move(kept);
++        }
++      }
++    }
++    if (auto exact = poet_->MakeSentence(exact_graph, syllable_graph.interpreted_length,
++                                         translator_->GetPrecedingText(start_))) {
++      exact->Offset(start_);
++      exact->set_syllabifier(syllabifier_);
++      const bool stray = syllable_graph.zg_stray_initials;
++      const bool corr_uses_extra =
++          syllabifier_->UsesExtra(sentences.front()->code(),
++                                  sentences.front()->end() - start_);
++      const bool corr_uses_abbrev =
++          syllabifier_->UsesAbbreviation(sentences.front()->code(),
++                                         sentences.front()->end() - start_);
++      const bool exact_abbrev =
++          syllabifier_->UsesAbbreviation(exact->code(), exact->end() - start_);
++      const bool allow_lead =
++          !corrector_->NeverLead() &&
++          !corr_uses_extra &&
++          !corr_uses_abbrev &&
++          (stray ||
++           (exact_abbrev &&
++            sentences.front()->weight() >= exact->weight() + corrector_->LeadBias()));
++      if (!allow_lead) {
++        const string exact_text = exact->text();
++        auto dup = std::find_if(sentences.begin(), sentences.end(),
++                                [&](const an<Sentence>& s) { return s->text() == exact_text; });
++        if (dup != sentences.end()) {
++          sentences.erase(dup);
++        }
++        sentences.push_front(exact);
++      }
++    }
++  }
+   return sentences;
+ }
+ 

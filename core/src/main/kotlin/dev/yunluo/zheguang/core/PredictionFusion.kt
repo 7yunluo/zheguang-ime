@@ -1,0 +1,315 @@
+// SPDX-FileCopyrightText: 2026 7yunluo
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package dev.yunluo.zheguang.core
+
+/**
+ * 中文联想的整链路：几路上文各查一遍表，各路信号按自己的最高分归一后加权相加。
+ *
+ * 服务层与评测工装走的是同一个入口，量到的顺序才和用户看到的一致。
+ */
+object PredictionFusion {
+
+    /** 自学习词对那一层：服务传 `ChineseAssociation`，评测传自己的夹具。 */
+    interface Personal {
+        /** 这个上文一共被记过多少次。 */
+        fun observations(context: String): Int
+
+        /** 这个上文后面接过的词与次数。 */
+        fun candidateScores(context: String): List<Pair<String, Int>>
+    }
+
+    /** 权重、条数与消融开关。 */
+    class Config(
+        val personalWeight: Double = 0.6,
+        val rimeWeight: Double = 0.8,
+        val continuationWeight: Double = 2.0,
+        val staticWeight: Double = 0.45,
+        val confidenceEvents: Int = 4,
+        val limit: Int = 8,
+        val continuationLimit: Int = 12,
+        /** 只回退到 1 个字的连续表行时最多取几条（0 表示不另外限制）。 */
+        val singleCharLimit: Int = 4,
+        /** 旧口径：各路取最大值、只用第一个上文。只用来量收益，不跟着改。 */
+        val maxFusion: Boolean = false,
+        /**
+         * 几路上文并进同一路一起查。默认关掉：本会话那串、上一个词、输入框里的那段互相包含，
+         * 并成一路只是重复计数，实测比「按次序取第一个查得到词的」低 0.5 个点。
+         */
+        val allContexts: Boolean = false,
+        /** 每路上文各算一路信号、按 [contextDecay] 逐路降权；关掉时把几路上文并进同一路。 */
+        val perContextSignals: Boolean = false,
+        val contextDecay: Double = 1.0,
+        /** 联想行里不带出单字虚词（的 / 就 / 都…）：用户不会点它们，占了位置还不如留空。 */
+        val dropFunctionWords: Boolean = false,
+        val usePersonal: Boolean = true,
+        val useRime: Boolean = true,
+        val useContinuation: Boolean = true,
+        val useStatic: Boolean = true,
+    )
+
+    /**
+     * 融合出一行联想候选。
+     *
+     * @param contexts 能当上文的几串文字，长的在前（本会话刚打的、上一个词、输入框里的）
+     * @param rime rime 预测段给的候选，按引擎原序
+     * @param personal 自学习词对，null 表示没有这一路
+     * @param wholeWord 上屏的是整词：连续表跳过 1 字回退，只接下一个词
+     * @param display 词面从词库口径换成显示口径（繁体模式要换回字形）
+     * @param adjust 本机曝光/点击给出的调整系数，返回 0 表示这条不再出（null 表示不调）
+     */
+    fun merge(
+        contexts: List<String>,
+        rime: List<String>,
+        personal: Personal?,
+        wholeWord: Boolean,
+        display: (String) -> String = { it },
+        adjust: ((String) -> Double)? = null,
+        config: Config = Config(),
+    ): List<String> {
+        val usable = contexts.filter { it.isNotEmpty() }
+        if (config.maxFusion) return mergeMax(usable, rime, personal, wholeWord, display, config)
+        if (config.perContextSignals) {
+            return mergePerContext(usable, rime, personal, wholeWord, display, config, adjust)
+        }
+        if (!config.allContexts) {
+            // 几路上文互相包含，并进同一路只会重复计数：按次序取第一个查得到词的
+            val personal = usable.firstNotNullOfOrNull { personalSignal(listOf(it), personal, display, config, 1.0) }
+            val continuation = usable.firstNotNullOfOrNull {
+                continuationSignal(listOf(it), wholeWord, display, config, 1.0)
+            }
+            return limitSingleCharContext(
+                rank(
+                    listOfNotNull(
+                        personal,
+                        rimeSignal(rime, config),
+                        continuation,
+                        staticSignal(usable, display, config, 1.0),
+                    ),
+                    config,
+                    adjust,
+                ),
+                usable,
+                config,
+            )
+        }
+        return limitSingleCharContext(
+            rank(
+                listOfNotNull(
+                    personalSignal(usable, personal, display, config, 1.0),
+                    rimeSignal(rime, config),
+                    continuationSignal(usable, wholeWord, display, config, 1.0),
+                    staticSignal(usable, display, config, 1.0),
+                ),
+                config,
+                adjust,
+            ),
+            usable,
+            config,
+        )
+    }
+
+    /** 每路上文单独一路信号、按出现次序逐路降权：靠得越近的上文越可信。 */
+    private fun mergePerContext(
+        contexts: List<String>,
+        rime: List<String>,
+        personal: Personal?,
+        wholeWord: Boolean,
+        display: (String) -> String,
+        config: Config,
+        adjust: ((String) -> Double)? = null,
+    ): List<String> {
+        val signals = ArrayList<PredictionRanker.Signal>(contexts.size * 2 + 1)
+        for ((index, context) in contexts.withIndex()) {
+            val decay = config.contextDecay.pow(index)
+            personalSignal(listOf(context), personal, display, config, decay)?.let(signals::add)
+        }
+        rimeSignal(rime, config)?.let(signals::add)
+        for ((index, context) in contexts.withIndex()) {
+            val decay = config.contextDecay.pow(index)
+            continuationSignal(listOf(context), wholeWord, display, config, decay)?.let(signals::add)
+            staticSignal(listOf(context), display, config, decay)?.let(signals::add)
+        }
+        return rank(signals, config, adjust)
+    }
+
+    /** 单字上文（光标前只有一个字）多半只能靠 1 字回退行，整行噪声大，最后只留几条。 */
+    private fun limitSingleCharContext(ranked: List<String>, contexts: List<String>, config: Config): List<String> {
+        if (config.singleCharLimit <= 0) return ranked
+        if (contexts.firstOrNull()?.length != 1) return ranked
+        return if (ranked.size > config.singleCharLimit) ranked.take(config.singleCharLimit) else ranked
+    }
+
+    /** 排序；开了虚词过滤时先把单字虚词从各路里剔掉，好让后面的词顶上来。 */
+    private fun rank(
+        signals: List<PredictionRanker.Signal>,
+        config: Config,
+        adjust: ((String) -> Double)? = null,
+    ): List<String> {
+        var kept = if (config.dropFunctionWords) {
+            signals.map { signal ->
+                PredictionRanker.Signal(
+                    signal.weight,
+                    signal.entries.filterNot { it.first.length == 1 && it.first[0] in FUNCTION_WORDS },
+                )
+            }
+        } else {
+            signals
+        }
+        if (adjust != null) {
+            kept = kept.map { signal ->
+                PredictionRanker.Signal(
+                    signal.weight,
+                    signal.entries.mapNotNull { (word, score) ->
+                        val factor = adjust(word)
+                        if (factor <= 0.0) null else word to score * factor
+                    },
+                )
+            }
+        }
+        return PredictionRanker.rank(kept, config.limit)
+    }
+
+    /** 自学习那一路：几个上文各查一遍，同一个词取最高的那次。 */
+    private fun personalSignal(
+        contexts: List<String>,
+        personal: Personal?,
+        display: (String) -> String,
+        config: Config,
+        weight: Double,
+    ): PredictionRanker.Signal? {
+        if (personal == null || !config.usePersonal || contexts.isEmpty() || weight <= 0.0) return null
+        val entries = LinkedHashMap<String, Double>()
+        var confidence = 0.0
+        for (context in contexts) {
+            val total = personal.observations(context)
+            if (total <= 0) continue
+            confidence = maxOf(confidence, minOf(1.0, total / config.confidenceEvents.toDouble()))
+            for ((word, count) in personal.candidateScores(context)) {
+                val text = display(word)
+                val score = count.toDouble() / total
+                if (score > (entries[text] ?: 0.0)) entries[text] = score
+            }
+        }
+        if (entries.isEmpty()) return null
+        return PredictionRanker.Signal(
+            config.personalWeight * confidence * weight,
+            entries.map { it.key to it.value },
+        )
+    }
+
+    /** rime 预测段那一路：按引擎名次折算。 */
+    private fun rimeSignal(rime: List<String>, config: Config): PredictionRanker.Signal? {
+        if (!config.useRime || rime.isEmpty()) return null
+        return PredictionRanker.Signal(config.rimeWeight, rime.mapIndexed { index, word -> word to 0.5.pow(index) })
+    }
+
+    /** 连续表那一路：按末尾几个字的条件概率。 */
+    private fun continuationSignal(
+        contexts: List<String>,
+        wholeWord: Boolean,
+        display: (String) -> String,
+        config: Config,
+        weight: Double,
+    ): PredictionRanker.Signal? {
+        if (contexts.isEmpty() || weight <= 0.0) return null
+        val entries = LinkedHashMap<String, Double>()
+        if (config.useContinuation && ContinuationTable.available) {
+            for (context in contexts) {
+                ContinuationTable.candidates(
+                    HanVariant.toSimplified(context),
+                    config.continuationLimit,
+                    wholeWord,
+                    config.singleCharLimit,
+                ).forEach { word ->
+                        val text = display(word.text)
+                        val score = word.probability.toDouble()
+                        if (score > (entries[text] ?: 0.0)) entries[text] = score
+                    }
+            }
+            if (entries.isNotEmpty()) {
+                return PredictionRanker.Signal(
+                    config.continuationWeight * weight,
+                    entries.map { it.key to it.value },
+                )
+            }
+        }
+        return null
+    }
+
+    /**
+     * 静态表那一路：老词表按名次给的 top-3 常用搭配。
+     *
+     * 它和连续表是**并行**的两路，不是「连续表没结果才用」：连续表每个上下文只留 6 条、
+     * 首选概率低于 0.03 的整行丢掉，「早上 → 好」这种就被剪没了，只能靠这一路兜回来。
+     */
+    private fun staticSignal(
+        contexts: List<String>,
+        display: (String) -> String,
+        config: Config,
+        weight: Double,
+    ): PredictionRanker.Signal? {
+        if (!config.useStatic || contexts.isEmpty() || weight <= 0.0) return null
+        val entries = LinkedHashMap<String, Double>()
+        // 静态表是简体，繁体模式下的上文先归一再去查，命中的词再换回繁体
+        AssociationTable.candidates(HanVariant.toSimplified(contexts.first())).forEachIndexed { index, word ->
+            val text = display(word)
+            val score = 0.5.pow(index)
+            if (score > (entries[text] ?: 0.0)) entries[text] = score
+        }
+        if (entries.isEmpty()) return null
+        return PredictionRanker.Signal(config.staticWeight * weight, entries.map { it.key to it.value })
+    }
+
+    /** 单字虚词：当「下一个词」猜出来没有点击价值，只是占位置。 */
+    private const val FUNCTION_WORDS = "的了着过是在有和就不都也还只很太更最我你他她它这那哪谁吗呢吧啊呀哦嗯个些么地得之而"
+
+    /** 2026-11 之前的融法：各路算各自的分，同一条词取最大值，且只看第一个上文。 */
+    private fun mergeMax(
+        contexts: List<String>,
+        rime: List<String>,
+        personal: Personal?,
+        wholeWord: Boolean,
+        display: (String) -> String,
+        config: Config,
+    ): List<String> {
+        val scores = LinkedHashMap<String, Double>()
+        fun add(word: String, score: Double) {
+            if (word.isEmpty()) return
+            scores[word] = maxOf(scores[word] ?: 0.0, score)
+        }
+        if (config.usePersonal && personal != null) {
+            for (context in contexts) {
+                val total = personal.observations(context)
+                if (total <= 0) continue
+                val confidence = minOf(1.0, total / config.confidenceEvents.toDouble())
+                for ((word, count) in personal.candidateScores(context)) {
+                    add(display(word), config.personalWeight * confidence * count / total)
+                }
+                break
+            }
+        }
+        if (config.useRime) {
+            rime.forEachIndexed { index, word -> add(word, config.rimeWeight * 0.5.pow(index)) }
+        }
+        val continuation = contexts.firstOrNull().orEmpty()
+        if (config.useContinuation && continuation.isNotEmpty() && ContinuationTable.available) {
+            ContinuationTable.candidates(
+                HanVariant.toSimplified(continuation),
+                config.continuationLimit,
+                wholeWord,
+            ).forEach { word ->
+                add(display(word.text), config.continuationWeight * word.probability)
+            }
+        } else if (config.useStatic) {
+            for (context in contexts) {
+                AssociationTable.candidates(HanVariant.toSimplified(context)).forEachIndexed { index, word ->
+                    add(display(word), config.staticWeight * 0.5.pow(index))
+                }
+            }
+        }
+        return scores.entries.sortedByDescending { it.value }.take(config.limit).map { it.key }
+    }
+
+    private fun Double.pow(exponent: Int): Double = Math.pow(this, exponent.toDouble())
+}

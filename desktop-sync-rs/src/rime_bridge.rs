@@ -1,0 +1,292 @@
+// SPDX-FileCopyrightText: 2026 7yunluo
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use crate::error::Result;
+use crate::paths;
+use crate::rime_tables::{self, RimeRow};
+use crate::rime_userdb::{self, DbFile};
+use crate::sync_merge;
+use crate::user_dict_repo::UserDictRepository;
+use crate::user_words;
+
+pub const PHRASE_FILE: &str = "custom_phrase.txt";
+pub const USER_WORDS_FILE: &str = "zheguang_synced.txt";
+pub const QUICK_PHRASE_FILE: &str = "quick_phrase.txt";
+
+const USER_DB_SUFFIX: &str = ".userdb";
+
+pub fn user_db_dirs() -> Vec<PathBuf> {
+    let root = paths::user_dir();
+    let Ok(entries) = fs::read_dir(&root) else {
+        return Vec::new();
+    };
+    let mut dirs: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_dir()
+                && p.file_name()
+                    .and_then(|n| n.to_str())
+                    .map(|n| n.ends_with(USER_DB_SUFFIX))
+                    .unwrap_or(false)
+        })
+        .collect();
+    dirs.sort();
+    dirs
+}
+
+pub fn import_from_rime(repo: &UserDictRepository, out: &mut dyn FnMut(&str)) -> Result<usize> {
+    let dirs = user_db_dirs();
+    if dirs.is_empty() {
+        out(&format!(
+            "没有找到 rime 用户词典目录：{}/zheguang_user{}",
+            paths::user_dir().display(),
+            USER_DB_SUFFIX
+        ));
+        return Ok(0);
+    }
+    let mut entries = Vec::new();
+    for dir in dirs {
+        let mut db_paths = Vec::new();
+        collect_db_files(&dir, &mut db_paths);
+        db_paths.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
+        let mut files = Vec::new();
+        for p in db_paths {
+            if let (Some(name), Ok(bytes)) = (p.file_name().and_then(|n| n.to_str()), fs::read(&p))
+            {
+                files.push(DbFile {
+                    name: name.to_string(),
+                    bytes,
+                });
+            }
+        }
+        if !files.is_empty() {
+            entries.extend(rime_userdb::entries_from_files(&files));
+        }
+    }
+    if entries.is_empty() {
+        out("rime 用户词典里没有可导入的中文词");
+        return Ok(0);
+    }
+    let mut current_learned = repo.learned_entries();
+    current_learned.sort_by(user_words::cmp_entry);
+    let merged = sync_merge::merge_entries(&[], &current_learned, &entries);
+    if merged == current_learned {
+        out(&format!("rime 用户词典里的词都已收录（{} 条）", entries.len()));
+        return Ok(0);
+    }
+    repo.save_learned_entries(&merged)?;
+    let added = merged.len().saturating_sub(current_learned.len());
+    out(&format!(
+        "rime 用户词典并入学习词 {} 条（新增 {} 条）",
+        merged.len(),
+        added
+    ));
+    Ok(added)
+}
+
+fn collect_db_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(rd) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in rd.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            collect_db_files(&p, out);
+        } else if p.is_file() {
+            if let Some(ext) = p.extension().and_then(|e| e.to_str()) {
+                let lower = ext.to_ascii_lowercase();
+                if matches!(lower.as_str(), "ldb" | "sst" | "log") {
+                    out.push(p);
+                }
+            }
+        }
+    }
+}
+
+pub fn export(repo: &UserDictRepository, out: &mut dyn FnMut(&str)) -> Result<usize> {
+    let entries = repo.user_entries();
+    let resolved = rime_tables::resolve(&entries);
+    let quick_path = paths::user_dir().join(QUICK_PHRASE_FILE);
+    if resolved.words.is_empty() && !quick_path.is_file() {
+        out("用户词库里没有能写进 rime 表的词");
+        return Ok(0);
+    }
+    paths::ensure_dir(&paths::user_dir())?;
+    let quick_rows = quick_phrase_rows();
+    let mut phrase_rows = rime_tables::phrase_rows(&resolved.words);
+    phrase_rows.extend(quick_rows.iter().cloned());
+    let user_rows = rime_tables::user_rows(&resolved.words);
+
+    let phrase_path = paths::user_dir().join(PHRASE_FILE);
+    let user_words_path = paths::user_dir().join(USER_WORDS_FILE);
+    paths::write_text(
+        &phrase_path,
+        &rime_tables::format_table("custom_phrase", &phrase_rows),
+        false,
+    )?;
+    paths::write_text(
+        &user_words_path,
+        &rime_tables::format_table("zheguang_synced", &user_rows),
+        false,
+    )?;
+    out(&format!(
+        "已写 {}（{} 行，其中快捷短语 {} 行）与 {}（{} 行）",
+        phrase_path.display(),
+        phrase_rows.len(),
+        quick_rows.len(),
+        user_words_path.display(),
+        user_rows.len()
+    ));
+    if resolved.skipped > 0 {
+        out(&format!("有 {} 条推不出拼音，已跳过", resolved.skipped));
+    }
+    Ok(phrase_rows.len() + user_rows.len())
+}
+
+fn quick_phrase_rows() -> Vec<RimeRow> {
+    let file = paths::user_dir().join(QUICK_PHRASE_FILE);
+    let Ok(content) = fs::read_to_string(&file) else {
+        return Vec::new();
+    };
+    let mut rows = Vec::new();
+    for line in content.lines() {
+        if line.trim().is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let fields: Vec<&str> = line.split('\t').collect();
+        if fields.len() < 3 {
+            continue;
+        }
+        let Ok(weight) = fields[2].trim().parse::<i32>() else {
+            continue;
+        };
+        rows.push(RimeRow {
+            word: fields[0].to_string(),
+            code: fields[1].to_string(),
+            weight,
+        });
+    }
+    rows
+}
+
+pub fn resolve_cli_path(cli_path: &str) -> String {
+    if !paths::IS_WINDOWS {
+        if paths::IS_MACOS && !cli_path.contains('/') && !cli_path.contains('\\') {
+            let mut search_dirs: Vec<PathBuf> = Vec::new();
+            if let Ok(exe) = env::current_exe() {
+                if let Some(parent) = exe.parent() {
+                    search_dirs.push(parent.to_path_buf());
+                }
+            }
+            if let Ok(home) = env::var("HOME") {
+                if !home.trim().is_empty() {
+                    search_dirs.push(
+                        PathBuf::from(home)
+                            .join("Library/Input Methods/ZheGuang.app/Contents/MacOS"),
+                    );
+                }
+            }
+            search_dirs.push(PathBuf::from(
+                "/Library/Input Methods/ZheGuang.app/Contents/MacOS",
+            ));
+            for dir in search_dirs {
+                let cand = dir.join(cli_path);
+                if cand.is_file() {
+                    return cand.to_string_lossy().into_owned();
+                }
+            }
+        }
+        return cli_path.to_string();
+    }
+    if cli_path.contains('/') || cli_path.contains('\\') {
+        return cli_path.to_string();
+    }
+    let names: Vec<String> = if cli_path.to_ascii_lowercase().ends_with(".exe") {
+        vec![cli_path.to_string()]
+    } else {
+        vec![format!("{}.exe", cli_path), cli_path.to_string()]
+    };
+    let mut search_dirs: Vec<PathBuf> = Vec::new();
+    if let Ok(exe) = env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            search_dirs.push(parent.to_path_buf());
+        }
+    }
+    if let Ok(pf) = env::var("ProgramFiles") {
+        if !pf.trim().is_empty() {
+            search_dirs.push(PathBuf::from(pf).join("ZheGuang"));
+        }
+    }
+    for dir in search_dirs {
+        for name in &names {
+            let cand = dir.join(name);
+            if cand.is_file() {
+                return cand.to_string_lossy().into_owned();
+            }
+        }
+    }
+    cli_path.to_string()
+}
+
+pub fn deploy(cli_path: &str, out: &mut dyn FnMut(&str)) -> bool {
+    let resolved = resolve_cli_path(cli_path);
+    match Command::new(&resolved)
+        .arg("deploy")
+        .stdout(Stdio::inherit())
+        .stderr(Stdio::inherit())
+        .status()
+    {
+        Ok(status) if status.success() => {
+            out(&format!("已调用 `{} deploy`", resolved));
+            true
+        }
+        Ok(status) => {
+            let code = status
+                .code()
+                .map(|c| format!("退出码 {}", c))
+                .unwrap_or_else(|| "异常终止".to_string());
+            out(&format!(
+                "没跑成 `{} deploy`（{}），稍后手动部署一次",
+                resolved, code
+            ));
+            false
+        }
+        Err(e) => {
+            out(&format!(
+                "没跑成 `{} deploy`（{}），稍后手动部署一次",
+                resolved, e
+            ));
+            false
+        }
+    }
+}
+
+pub fn read_shared(name: &str) -> Option<String> {
+    let file = paths::shared_dir().join(name);
+    if !file.is_file() {
+        return None;
+    }
+    fs::read_to_string(&file).ok()
+}
+
+pub fn write_patch(name: &str, content: Option<&str>) -> Result<()> {
+    let file = paths::user_dir().join(name);
+    match content {
+        None => {
+            if file.exists() {
+                let _ = fs::remove_file(&file);
+            }
+        }
+        Some(text) => {
+            paths::ensure_dir(&paths::user_dir())?;
+            paths::write_text(&file, text, false)?;
+        }
+    }
+    Ok(())
+}

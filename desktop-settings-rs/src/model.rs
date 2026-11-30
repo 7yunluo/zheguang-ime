@@ -1,0 +1,1522 @@
+// SPDX-FileCopyrightText: 2026 7yunluo
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// 1:1 Rust port of windows/settings/settings_model.{h,cpp}.
+
+use crate::fuzzy::{normalize_fuzzy_ids, ordered_fuzzy_csv};
+use crate::paths::{read_text_file, write_file_atomically};
+use crate::shortcut::{
+    normalize_ascii_mode_shortcut, normalize_delete_candidate_shortcut,
+    normalize_paging_shortcut_list, normalize_shortcut,
+};
+use crate::skin_settings::{
+    format_optional_argb, normalize_number_format, normalize_orientation, normalize_show_controls,
+    normalize_skin_mode, normalize_skin_preset, normalize_statusbar_mode, normalize_window_mode,
+    parse_skin_config_content, SkinConfig,
+};
+use chrono::{Local, TimeZone};
+use std::collections::{BTreeSet, HashSet};
+use std::fs;
+use std::path::Path;
+
+pub const DEFAULT_CLOUD_URL: &str = env!("ZG_DEFAULT_CLOUD_URL");
+pub const CLOUD_BRAND: &str = env!("ZG_CLOUD_BRAND");
+pub const DEFAULT_WEBDAV_PATH: &str = "zheguang";
+pub const DEFAULT_SYNC_TIMEOUT_SEC: i32 = 60;
+
+pub fn has_fixed_cloud() -> bool {
+    !DEFAULT_CLOUD_URL.is_empty()
+}
+
+pub fn cloud_brand_label() -> &'static str {
+    if CLOUD_BRAND.is_empty() {
+        "自建云同步"
+    } else {
+        CLOUD_BRAND
+    }
+}
+
+pub fn cloud_mode_pill_label() -> String {
+    if has_fixed_cloud() {
+        format!("云端（{}）", cloud_brand_label())
+    } else {
+        "自建云同步".to_string()
+    }
+}
+#[cfg(windows)]
+pub const DEFAULT_CLI_PATH: &str = "zheguang-cli.exe";
+#[cfg(not(windows))]
+pub const DEFAULT_CLI_PATH: &str = "zheguang-cli";
+
+pub fn normalize_switch_behavior(raw: &str) -> &'static str {
+    match raw.trim() {
+        "clear" => "clear",
+        "commit_raw" => "commit_raw",
+        "commit_composing" => "commit_composing",
+        "commit_preview" => "commit_preview",
+        _ => "clear",
+    }
+}
+
+pub fn normalize_grammar_model_id(raw: &str) -> &'static str {
+    match raw.trim() {
+        "wanxiang_lts" => "wanxiang_lts",
+        _ => "builtin",
+    }
+}
+
+pub fn is_default_cli_placeholder(path: &str) -> bool {
+    let p = path.trim();
+    p.is_empty() || p == "zheguang-cli" || p == "zheguang-cli.exe"
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CoreInputSettings {
+    pub schema: String,
+    pub last_double_schema: String,
+    pub correction: bool,
+    pub neighbor: bool,
+    pub transposition: bool,
+    pub extra: bool,
+    pub omission: bool,
+    pub correction_strength: String,
+    pub rare_chars: bool,
+    pub mixed_input: bool,
+    pub context_reorder: bool,
+    pub capital_english_compose: bool,
+    pub chinese_punct: bool,
+    pub auto_pair: bool,
+    pub show_pinyin: bool,
+    pub embed_preedit: bool,
+    pub switch_behavior: String,
+    pub traditional: bool,
+    pub emoji: bool,
+    pub full_shape: bool,
+    pub blocked_words: Vec<String>,
+    pub delete_candidate_shortcut: String,
+    pub traditional_shortcut: String,
+    pub ascii_mode_shortcut: String,
+    pub full_shape_shortcut: String,
+    pub chinese_punct_shortcut: String,
+    pub page_prev_shortcuts: String,
+    pub page_next_shortcuts: String,
+    pub fuzzy_enabled: bool,
+    pub fuzzy_rules: BTreeSet<String>,
+    pub grammar_model: String,
+    pub grammar_model_revision: i64,
+    pub page_size: i32,
+    pub candidate_limit: i32,
+    pub typing_today_enabled: bool,
+    pub typing_analysis_enabled: bool,
+    pub typing_words_enabled: bool,
+    pub device_name: String,
+    pub show_tray_icon: bool,
+    pub update_channel: String,
+    pub update_auto_check: bool,
+}
+
+impl Default for CoreInputSettings {
+    fn default() -> Self {
+        Self {
+            schema: "zheguang_pinyin".into(),
+            last_double_schema: "zheguang_flypy".into(),
+            correction: true,
+            neighbor: true,
+            transposition: true,
+            extra: true,
+            omission: true,
+            correction_strength: "careful".into(),
+            rare_chars: false,
+            mixed_input: true,
+            context_reorder: false,
+            capital_english_compose: true,
+            chinese_punct: true,
+            auto_pair: cfg!(any(windows, target_os = "macos")),
+            show_pinyin: false,
+            embed_preedit: false,
+            switch_behavior: "clear".into(),
+            traditional: false,
+            emoji: true,
+            full_shape: false,
+            blocked_words: Vec::new(),
+            delete_candidate_shortcut: "Ctrl+Delete".into(),
+            traditional_shortcut: "none".into(),
+            ascii_mode_shortcut: "Shift".into(),
+            full_shape_shortcut: "none".into(),
+            chinese_punct_shortcut: "Ctrl+Period".into(),
+            page_prev_shortcuts: "Minus".into(),
+            page_next_shortcuts: "Equal".into(),
+            fuzzy_enabled: false,
+            fuzzy_rules: BTreeSet::new(),
+            grammar_model: "builtin".into(),
+            grammar_model_revision: 0,
+            page_size: 9,
+            candidate_limit: 40,
+            typing_today_enabled: true,
+            typing_analysis_enabled: true,
+            typing_words_enabled: true,
+            device_name: String::new(),
+            show_tray_icon: true,
+            update_channel: "beta".into(),
+            update_auto_check: true,
+        }
+    }
+}
+
+pub fn sanitize_device_name(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|c| {
+            if c == '\t' || c == '\r' || c == '\n' || c.is_control() {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.chars().count() > 48 {
+        trimmed.chars().take(48).collect::<String>().trim().to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+pub fn effective_device_name(core: &CoreInputSettings) -> String {
+    let custom = sanitize_device_name(&core.device_name);
+    if !custom.is_empty() {
+        custom
+    } else {
+        crate::paths::default_hardware_device_name()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct AppSettingsState {
+    pub core: CoreInputSettings,
+    pub skin: SkinConfig,
+    pub extras: Vec<(String, String)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyncConfState {
+    pub mode: String, // "cloud" | "webdav" | "none"
+    pub auto_sync: bool,
+    pub clipboard: bool,
+    pub webdav_url: String,
+    pub webdav_user: String,
+    pub webdav_path: String,
+    pub webdav_password: String,
+    pub cloud_url: String,
+    pub cloud_user: String,
+    pub cloud_password: String,
+    pub timeout_seconds: i32,
+    pub cli_path: String,
+    pub extras: Vec<(String, String)>,
+}
+
+impl Default for SyncConfState {
+    fn default() -> Self {
+        Self {
+            mode: "none".into(),
+            auto_sync: true,
+            clipboard: false,
+            webdav_url: String::new(),
+            webdav_user: String::new(),
+            webdav_path: DEFAULT_WEBDAV_PATH.into(),
+            webdav_password: String::new(),
+            cloud_url: DEFAULT_CLOUD_URL.into(),
+            cloud_user: String::new(),
+            cloud_password: String::new(),
+            timeout_seconds: DEFAULT_SYNC_TIMEOUT_SEC,
+            cli_path: DEFAULT_CLI_PATH.into(),
+            extras: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuickPhraseItem {
+    pub label: String,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SyncStateSummary {
+    pub has_state: bool,
+    pub last_sync_at: String,
+    pub last_result: String,
+    pub last_device: String,
+    pub last_clipboard_device: String,
+    pub last_clipboard_at: String,
+    pub mode: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct UserDictSummary {
+    pub manual_words: i32,
+    pub learned_words: i32,
+    pub extra_dict_files: i32,
+    pub extra_dict_words: i32,
+}
+
+impl UserDictSummary {
+    pub fn total_words(&self) -> i32 {
+        self.manual_words + self.learned_words + self.extra_dict_words
+    }
+}
+
+pub fn clamp_page_size(value: i32) -> i32 {
+    if value <= 0 {
+        1
+    } else {
+        value.clamp(1, 9)
+    }
+}
+
+pub fn clamp_candidate_limit(value: i32) -> i32 {
+    value.clamp(10, 200)
+}
+
+pub fn normalize_blocked_words(raw: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for item in raw {
+        let w = item.trim();
+        if w.is_empty() {
+            continue;
+        }
+        if seen.insert(w.to_string()) {
+            out.push(w.to_string());
+        }
+    }
+    out
+}
+
+pub fn split_blocked_words(csv: &str) -> Vec<String> {
+    let parts: Vec<String> = csv.split(',').map(|s| s.to_string()).collect();
+    normalize_blocked_words(&parts)
+}
+
+pub fn format_skin_seed_hex(argb: u32) -> String {
+    format!("0x{:08X}", (argb & 0x00FF_FFFF) | 0xFF00_0000)
+}
+
+fn parse_bool_loose(raw: &str, fallback: bool) -> bool {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "true" | "1" | "yes" | "on" => true,
+        "false" | "0" | "no" | "off" => false,
+        _ => fallback,
+    }
+}
+
+fn bool_str(v: bool) -> &'static str {
+    if v { "true" } else { "false" }
+}
+
+pub fn normalize_correction_strength(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "never" => "never",
+        "careful" => "careful",
+        "standard" => "standard",
+        "eager" => "eager",
+        _ => "careful",
+    }
+}
+
+fn is_core_settings_key(key: &str) -> bool {
+    matches!(
+        key,
+        "schema"
+            | "last_double_schema"
+            | "correction"
+            | "correction_neighbor"
+            | "correction_transposition"
+            | "correction_extra"
+            | "correction_omission"
+            | "correction_strength"
+            | "rare_chars"
+            | "mixed_input"
+            | "context_reorder"
+            | "capital_english_compose"
+            | "chinese_punct"
+            | "auto_pair"
+            | "show_pinyin"
+            | "embed_preedit"
+            | "switch_behavior"
+            | "traditional"
+            | "emoji"
+            | "full_shape"
+            | "blocked_words"
+            | "delete_candidate_shortcut"
+            | "traditional_shortcut"
+            | "ascii_mode_shortcut"
+            | "full_shape_shortcut"
+            | "chinese_punct_shortcut"
+            | "page_prev_shortcuts"
+            | "page_next_shortcuts"
+            | "fuzzy_enabled"
+            | "fuzzy_rules"
+            | "grammar_model"
+            | "grammar_model_revision"
+            | "page_size"
+            | "candidate_limit"
+            | "typing_today_enabled"
+            | "typing_analysis_enabled"
+            | "typing_words_enabled"
+            | "device_name"
+            | "show_tray_icon"
+            | "update_channel"
+            | "update_auto_check"
+            | "skin_mode"
+            | "skin_preset"
+            | "skin_seed"
+            | "skin_follow_accent"
+            | "skin_first_pill_only"
+            | "skin_package"
+            | "skin_orientation"
+            | "skin_window_mode"
+            | "skin_font_ch"
+            | "skin_font_en"
+            | "skin_font_size"
+            | "skin_scale_pct"
+            | "skin_opacity_pct"
+            | "skin_board_radius"
+            | "skin_pill_radius"
+            | "skin_border_width_x10"
+            | "skin_candidate_gap"
+            | "skin_number_format"
+            | "skin_show_controls"
+            | "skin_color_bg"
+            | "skin_color_border"
+            | "skin_color_pinyin"
+            | "skin_color_first"
+            | "skin_color_candidate"
+            | "skin_color_number"
+            | "skin_color_comment"
+            | "skin_color_pill"
+            | "skin_statusbar_mode"
+            | "skin_statusbar_x"
+            | "skin_statusbar_y"
+            | "skin_statusbar_opacity_pct"
+            | "skin_revision"
+            | "linux_skin_enabled"
+            | "linux_resolved_number_format"
+    )
+}
+
+fn is_known_sync_key(key: &str) -> bool {
+    matches!(
+        key,
+        "mode"
+            | "auto"
+            | "clipboard"
+            | "webdav_url"
+            | "webdav_user"
+            | "webdav_path"
+            | "webdav_password"
+            | "cloud_url"
+            | "cloud_user"
+            | "cloud_password"
+            | "timeout_seconds"
+            | "cli_path"
+    )
+}
+
+pub fn parse_app_settings_content(content: &str) -> AppSettingsState {
+    let mut state = AppSettingsState::default();
+    state.skin = parse_skin_config_content(content);
+    if content.is_empty() {
+        return state;
+    }
+    for raw_line in content.split('\n') {
+        let text = raw_line.strip_suffix('\r').unwrap_or(raw_line).trim();
+        if text.is_empty() || text.starts_with('#') {
+            continue;
+        }
+        let Some((k, v)) = text.split_once('=') else {
+            continue;
+        };
+        let key = k.trim();
+        let value = v.trim();
+        if key.is_empty() {
+            continue;
+        }
+        match key {
+            "schema" => {
+                if matches!(
+                    value,
+                    "zheguang_pinyin"
+                        | "zheguang_flypy"
+                        | "zheguang_ziranma"
+                        | "zheguang_microsoft"
+                ) {
+                    state.core.schema = value.to_string();
+                }
+                if matches!(
+                    value,
+                    "zheguang_flypy" | "zheguang_ziranma" | "zheguang_microsoft"
+                ) {
+                    state.core.last_double_schema = value.to_string();
+                }
+            }
+            "last_double_schema" => {
+                if matches!(
+                    value,
+                    "zheguang_flypy" | "zheguang_ziranma" | "zheguang_microsoft"
+                ) {
+                    state.core.last_double_schema = value.to_string();
+                }
+            }
+            "correction" => state.core.correction = parse_bool_loose(value, state.core.correction),
+            "correction_neighbor" => {
+                state.core.neighbor = parse_bool_loose(value, state.core.neighbor)
+            }
+            "correction_transposition" => {
+                state.core.transposition = parse_bool_loose(value, state.core.transposition)
+            }
+            "correction_extra" => state.core.extra = parse_bool_loose(value, state.core.extra),
+            "correction_omission" => {
+                state.core.omission = parse_bool_loose(value, state.core.omission)
+            }
+            "correction_strength" => {
+                state.core.correction_strength =
+                    normalize_correction_strength(value).to_string();
+            }
+            "rare_chars" => state.core.rare_chars = parse_bool_loose(value, state.core.rare_chars),
+            "mixed_input" => {
+                state.core.mixed_input = parse_bool_loose(value, state.core.mixed_input)
+            }
+            "context_reorder" => {
+                state.core.context_reorder = parse_bool_loose(value, state.core.context_reorder)
+            }
+            "capital_english_compose" => {
+                state.core.capital_english_compose =
+                    parse_bool_loose(value, state.core.capital_english_compose)
+            }
+            "chinese_punct" => {
+                state.core.chinese_punct = parse_bool_loose(value, state.core.chinese_punct)
+            }
+            "auto_pair" => state.core.auto_pair = parse_bool_loose(value, state.core.auto_pair),
+            "show_pinyin" => {
+                state.core.show_pinyin = parse_bool_loose(value, state.core.show_pinyin)
+            }
+            "embed_preedit" => {
+                state.core.embed_preedit = parse_bool_loose(value, state.core.embed_preedit)
+            }
+            "switch_behavior" => {
+                state.core.switch_behavior = normalize_switch_behavior(value).to_string();
+            }
+            "traditional" => {
+                state.core.traditional = parse_bool_loose(value, state.core.traditional)
+            }
+            "emoji" => state.core.emoji = parse_bool_loose(value, state.core.emoji),
+            "full_shape" => state.core.full_shape = parse_bool_loose(value, state.core.full_shape),
+            "blocked_words" => state.core.blocked_words = split_blocked_words(value),
+            "delete_candidate_shortcut" => {
+                state.core.delete_candidate_shortcut = normalize_delete_candidate_shortcut(value);
+            }
+            "traditional_shortcut" => state.core.traditional_shortcut = normalize_shortcut(value),
+            "ascii_mode_shortcut" => {
+                state.core.ascii_mode_shortcut = normalize_ascii_mode_shortcut(value)
+            }
+            "full_shape_shortcut" => state.core.full_shape_shortcut = normalize_shortcut(value),
+            "chinese_punct_shortcut" => {
+                state.core.chinese_punct_shortcut = normalize_shortcut(value)
+            }
+            "page_prev_shortcuts" => {
+                state.core.page_prev_shortcuts = normalize_paging_shortcut_list(value)
+            }
+            "page_next_shortcuts" => {
+                state.core.page_next_shortcuts = normalize_paging_shortcut_list(value)
+            }
+            "fuzzy_enabled" => {
+                state.core.fuzzy_enabled = parse_bool_loose(value, state.core.fuzzy_enabled)
+            }
+            "fuzzy_rules" => {
+                let raw: BTreeSet<String> = value
+                    .split(',')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                state.core.fuzzy_rules = normalize_fuzzy_ids(&raw);
+            }
+            "grammar_model" => {
+                state.core.grammar_model = normalize_grammar_model_id(value).to_string();
+            }
+            "grammar_model_revision" => {
+                state.core.grammar_model_revision = value.parse().unwrap_or(0);
+            }
+            "page_size" => state.core.page_size = clamp_page_size(value.parse().unwrap_or(0)),
+            "candidate_limit" => {
+                state.core.candidate_limit = clamp_candidate_limit(value.parse().unwrap_or(0))
+            }
+            "typing_today_enabled" => {
+                state.core.typing_today_enabled =
+                    parse_bool_loose(value, state.core.typing_today_enabled)
+            }
+            "typing_analysis_enabled" => {
+                state.core.typing_analysis_enabled =
+                    parse_bool_loose(value, state.core.typing_analysis_enabled)
+            }
+            "typing_words_enabled" => {
+                state.core.typing_words_enabled =
+                    parse_bool_loose(value, state.core.typing_words_enabled)
+            }
+            "device_name" => {
+                state.core.device_name = sanitize_device_name(value);
+            }
+            "show_tray_icon" => {
+                state.core.show_tray_icon =
+                    parse_bool_loose(value, state.core.show_tray_icon)
+            }
+            "update_channel" => {
+                // Currently Windows only exposes the beta channel.
+                let normalized = value.trim().to_ascii_lowercase();
+                state.core.update_channel = if normalized == "beta" {
+                    "beta".to_string()
+                } else {
+                    "beta".to_string()
+                };
+            }
+            "update_auto_check" => {
+                state.core.update_auto_check =
+                    parse_bool_loose(value, state.core.update_auto_check)
+            }
+            _ if !is_core_settings_key(&key.to_ascii_lowercase()) => {
+                if let Some(entry) = state.extras.iter_mut().find(|(ek, _)| ek == key) {
+                    entry.1 = value.to_string();
+                } else {
+                    state.extras.push((key.to_string(), value.to_string()));
+                }
+            }
+            _ => {}
+        }
+    }
+    state
+}
+
+pub fn serialize_app_settings(input: &AppSettingsState) -> String {
+    let mut state = input.clone();
+    state.core.page_size = clamp_page_size(state.core.page_size);
+    state.core.candidate_limit = clamp_candidate_limit(state.core.candidate_limit);
+    state.core.blocked_words = normalize_blocked_words(&state.core.blocked_words);
+    state.core.fuzzy_rules = normalize_fuzzy_ids(&state.core.fuzzy_rules);
+    if matches!(
+        state.core.schema.as_str(),
+        "zheguang_flypy" | "zheguang_ziranma" | "zheguang_microsoft"
+    ) {
+        state.core.last_double_schema = state.core.schema.clone();
+    }
+
+    let mut out = String::new();
+    out.push_str(&format!("schema={}\n", state.core.schema));
+    out.push_str(&format!("last_double_schema={}\n", state.core.last_double_schema));
+    out.push_str(&format!("correction={}\n", bool_str(state.core.correction)));
+    out.push_str(&format!("correction_neighbor={}\n", bool_str(state.core.neighbor)));
+    out.push_str(&format!(
+        "correction_transposition={}\n",
+        bool_str(state.core.transposition)
+    ));
+    out.push_str(&format!("correction_extra={}\n", bool_str(state.core.extra)));
+    out.push_str(&format!("correction_omission={}\n", bool_str(state.core.omission)));
+    out.push_str(&format!(
+        "correction_strength={}\n",
+        normalize_correction_strength(&state.core.correction_strength)
+    ));
+    out.push_str(&format!("rare_chars={}\n", bool_str(state.core.rare_chars)));
+    out.push_str(&format!("mixed_input={}\n", bool_str(state.core.mixed_input)));
+    out.push_str(&format!(
+        "context_reorder={}\n",
+        bool_str(state.core.context_reorder)
+    ));
+    out.push_str(&format!(
+        "capital_english_compose={}\n",
+        bool_str(state.core.capital_english_compose)
+    ));
+    out.push_str(&format!("chinese_punct={}\n", bool_str(state.core.chinese_punct)));
+    out.push_str(&format!("auto_pair={}\n", bool_str(state.core.auto_pair)));
+    out.push_str(&format!("show_pinyin={}\n", bool_str(state.core.show_pinyin)));
+    out.push_str(&format!("embed_preedit={}\n", bool_str(state.core.embed_preedit)));
+    out.push_str(&format!(
+        "switch_behavior={}\n",
+        normalize_switch_behavior(&state.core.switch_behavior)
+    ));
+    out.push_str(&format!("traditional={}\n", bool_str(state.core.traditional)));
+    out.push_str(&format!("emoji={}\n", bool_str(state.core.emoji)));
+    out.push_str(&format!("full_shape={}\n", bool_str(state.core.full_shape)));
+    out.push_str(&format!("blocked_words={}\n", state.core.blocked_words.join(",")));
+    out.push_str(&format!(
+        "delete_candidate_shortcut={}\n",
+        normalize_delete_candidate_shortcut(&state.core.delete_candidate_shortcut)
+    ));
+    out.push_str(&format!(
+        "traditional_shortcut={}\n",
+        normalize_shortcut(&state.core.traditional_shortcut)
+    ));
+    out.push_str(&format!(
+        "ascii_mode_shortcut={}\n",
+        normalize_ascii_mode_shortcut(&state.core.ascii_mode_shortcut)
+    ));
+    out.push_str(&format!(
+        "full_shape_shortcut={}\n",
+        normalize_shortcut(&state.core.full_shape_shortcut)
+    ));
+    out.push_str(&format!(
+        "chinese_punct_shortcut={}\n",
+        normalize_shortcut(&state.core.chinese_punct_shortcut)
+    ));
+    out.push_str(&format!(
+        "page_prev_shortcuts={}\n",
+        normalize_paging_shortcut_list(&state.core.page_prev_shortcuts)
+    ));
+    out.push_str(&format!(
+        "page_next_shortcuts={}\n",
+        normalize_paging_shortcut_list(&state.core.page_next_shortcuts)
+    ));
+    out.push_str(&format!("fuzzy_enabled={}\n", bool_str(state.core.fuzzy_enabled)));
+    out.push_str(&format!("fuzzy_rules={}\n", ordered_fuzzy_csv(&state.core.fuzzy_rules)));
+    out.push_str(&format!(
+        "grammar_model={}\n",
+        normalize_grammar_model_id(&state.core.grammar_model)
+    ));
+    out.push_str(&format!(
+        "grammar_model_revision={}\n",
+        state.core.grammar_model_revision
+    ));
+    out.push_str(&format!("page_size={}\n", state.core.page_size));
+    out.push_str(&format!("candidate_limit={}\n", state.core.candidate_limit));
+    out.push_str(&format!(
+        "typing_today_enabled={}\n",
+        bool_str(state.core.typing_today_enabled)
+    ));
+    out.push_str(&format!(
+        "typing_analysis_enabled={}\n",
+        bool_str(state.core.typing_analysis_enabled)
+    ));
+    out.push_str(&format!(
+        "typing_words_enabled={}\n",
+        bool_str(state.core.typing_words_enabled)
+    ));
+    out.push_str(&format!(
+        "device_name={}\n",
+        sanitize_device_name(&state.core.device_name)
+    ));
+    out.push_str(&format!(
+        "show_tray_icon={}\n",
+        bool_str(state.core.show_tray_icon)
+    ));
+    out.push_str(&format!(
+        "update_channel={}\n",
+        if state.core.update_channel == "beta" {
+            "beta"
+        } else {
+            "beta"
+        }
+    ));
+    out.push_str(&format!(
+        "update_auto_check={}\n",
+        bool_str(state.core.update_auto_check)
+    ));
+    out.push_str(&format!("skin_mode={}\n", normalize_skin_mode(&state.skin.mode)));
+    out.push_str(&format!(
+        "skin_preset={}\n",
+        normalize_skin_preset(&state.skin.preset)
+    ));
+    out.push_str(&format!("skin_seed={}\n", format_skin_seed_hex(state.skin.seed)));
+    out.push_str(&format!(
+        "skin_follow_accent={}\n",
+        bool_str(state.skin.follow_accent)
+    ));
+    out.push_str(&format!(
+        "skin_first_pill_only={}\n",
+        bool_str(state.skin.first_pill_only)
+    ));
+    out.push_str(&format!("skin_package={}\n", state.skin.package.trim()));
+    out.push_str(&format!(
+        "skin_orientation={}\n",
+        normalize_orientation(&state.skin.orientation)
+    ));
+    out.push_str(&format!(
+        "skin_window_mode={}\n",
+        normalize_window_mode(&state.skin.window_mode)
+    ));
+    if !state.skin.font_ch.trim().is_empty() {
+        out.push_str(&format!("skin_font_ch={}\n", state.skin.font_ch.trim()));
+    }
+    if !state.skin.font_en.trim().is_empty() {
+        out.push_str(&format!("skin_font_en={}\n", state.skin.font_en.trim()));
+    }
+    if state.skin.font_size > 0 {
+        out.push_str(&format!(
+            "skin_font_size={}\n",
+            state.skin.font_size.clamp(10, 36)
+        ));
+    }
+    if state.skin.scale_pct != 100 {
+        out.push_str(&format!(
+            "skin_scale_pct={}\n",
+            state.skin.scale_pct.clamp(50, 150)
+        ));
+    }
+    if state.skin.opacity_pct != 100 {
+        out.push_str(&format!(
+            "skin_opacity_pct={}\n",
+            state.skin.opacity_pct.clamp(40, 100)
+        ));
+    }
+    if state.skin.board_radius >= 0 {
+        out.push_str(&format!(
+            "skin_board_radius={}\n",
+            state.skin.board_radius.clamp(0, 28)
+        ));
+    }
+    if state.skin.pill_radius >= 0 {
+        out.push_str(&format!(
+            "skin_pill_radius={}\n",
+            state.skin.pill_radius.clamp(0, 20)
+        ));
+    }
+    if state.skin.border_width_x10 >= 0 {
+        out.push_str(&format!(
+            "skin_border_width_x10={}\n",
+            state.skin.border_width_x10.clamp(0, 40)
+        ));
+    }
+    if state.skin.candidate_gap >= 0 {
+        out.push_str(&format!(
+            "skin_candidate_gap={}\n",
+            state.skin.candidate_gap.clamp(0, 32)
+        ));
+    }
+    let nf = normalize_number_format(&state.skin.number_format);
+    if nf != "auto" {
+        out.push_str(&format!("skin_number_format={nf}\n"));
+    }
+    let sc = normalize_show_controls(&state.skin.show_controls);
+    if sc != "auto" {
+        out.push_str(&format!("skin_show_controls={sc}\n"));
+    }
+    for (k, v) in [
+        ("skin_color_bg", state.skin.color_bg),
+        ("skin_color_border", state.skin.color_border),
+        ("skin_color_pinyin", state.skin.color_pinyin),
+        ("skin_color_first", state.skin.color_first),
+        ("skin_color_candidate", state.skin.color_candidate),
+        ("skin_color_number", state.skin.color_number),
+        ("skin_color_comment", state.skin.color_comment),
+        ("skin_color_pill", state.skin.color_pill),
+    ] {
+        if v != 0 {
+            out.push_str(&format!("{k}={}\n", format_optional_argb(v)));
+        }
+    }
+    out.push_str(&format!(
+        "skin_statusbar_mode={}\n",
+        normalize_statusbar_mode(&state.skin.statusbar_mode)
+    ));
+    if state.skin.has_saved_statusbar_pos() {
+        out.push_str(&format!("skin_statusbar_x={}\n", state.skin.statusbar_x));
+        out.push_str(&format!("skin_statusbar_y={}\n", state.skin.statusbar_y));
+    }
+    if state.skin.statusbar_opacity_pct != 100 {
+        out.push_str(&format!(
+            "skin_statusbar_opacity_pct={}\n",
+            state.skin.statusbar_opacity_pct.clamp(50, 100)
+        ));
+    }
+    if state.skin.revision > 0 {
+        out.push_str(&format!("skin_revision={}\n", state.skin.revision));
+    }
+    out.push_str(&format!(
+        "linux_skin_enabled={}\n",
+        bool_str(state.skin.linux_enabled)
+    ));
+    let resolved_nf = normalize_number_format(&state.skin.linux_resolved_number_format);
+    if resolved_nf != "auto" {
+        out.push_str(&format!("linux_resolved_number_format={resolved_nf}\n"));
+    }
+
+    for (k, v) in &state.extras {
+        if !k.is_empty() {
+            out.push_str(&format!("{k}={v}\n"));
+        }
+    }
+    out
+}
+
+pub fn load_app_settings_from_file(path: &Path) -> AppSettingsState {
+    parse_app_settings_content(&read_text_file(path))
+}
+
+pub fn save_app_settings_to_file(path: &Path, state: &AppSettingsState) -> bool {
+    write_file_atomically(path, &serialize_app_settings(state))
+}
+
+pub fn normalize_sync_mode(raw: &str) -> String {
+    let m = raw.trim().to_ascii_lowercase();
+    if m == "cloud" || m == "webdav" {
+        m
+    } else {
+        "none".to_string()
+    }
+}
+
+pub fn is_cloud_logged_in(cfg: &SyncConfState) -> bool {
+    !cfg.cloud_url.trim().is_empty()
+        && !cfg.cloud_user.trim().is_empty()
+        && !cfg.cloud_password.is_empty()
+}
+
+pub fn parse_sync_conf_content(content: &str) -> SyncConfState {
+    let mut cfg = SyncConfState::default();
+    if content.is_empty() {
+        return cfg;
+    }
+    for raw_line in content.split('\n') {
+        let text = raw_line.strip_suffix('\r').unwrap_or(raw_line).trim();
+        if text.is_empty() || text.starts_with('#') {
+            continue;
+        }
+        let Some((k, v)) = text.split_once('=') else {
+            continue;
+        };
+        let key = k.trim();
+        let val = v.trim();
+        match key {
+            "mode" => cfg.mode = normalize_sync_mode(val),
+            "auto" => cfg.auto_sync = parse_bool_loose(val, cfg.auto_sync),
+            "clipboard" => cfg.clipboard = parse_bool_loose(val, cfg.clipboard),
+            "webdav_url" => cfg.webdav_url = val.to_string(),
+            "webdav_user" => cfg.webdav_user = val.to_string(),
+            "webdav_path" => {
+                cfg.webdav_path = if val.is_empty() {
+                    DEFAULT_WEBDAV_PATH.into()
+                } else {
+                    val.to_string()
+                }
+            }
+            "webdav_password" => cfg.webdav_password = val.to_string(),
+            "cloud_url" => {
+                cfg.cloud_url = if val.is_empty() {
+                    DEFAULT_CLOUD_URL.into()
+                } else {
+                    val.to_string()
+                }
+            }
+            "cloud_user" => cfg.cloud_user = val.to_string(),
+            "cloud_password" => cfg.cloud_password = val.to_string(),
+            "timeout_seconds" => {
+                if let Ok(t) = val.parse::<i32>() {
+                    if t > 0 {
+                        cfg.timeout_seconds = t;
+                    }
+                }
+            }
+            "cli_path" => {
+                if !val.is_empty() {
+                    cfg.cli_path = val.to_string();
+                }
+            }
+            _ if !key.is_empty() && !is_known_sync_key(key) => {
+                cfg.extras.push((key.to_string(), val.to_string()));
+            }
+            _ => {}
+        }
+    }
+    cfg
+}
+
+pub fn serialize_sync_conf(cfg: &SyncConfState) -> String {
+    let mut out = String::new();
+    out.push_str("# 晢珖桌面端同步配置\n");
+    out.push_str(&format!("mode={}\n", normalize_sync_mode(&cfg.mode)));
+    out.push_str(&format!("auto={}\n", bool_str(cfg.auto_sync)));
+    out.push_str(&format!("clipboard={}\n", bool_str(cfg.clipboard)));
+    out.push_str(&format!("webdav_url={}\n", cfg.webdav_url));
+    out.push_str(&format!("webdav_user={}\n", cfg.webdav_user));
+    out.push_str(&format!(
+        "webdav_path={}\n",
+        if cfg.webdav_path.is_empty() {
+            DEFAULT_WEBDAV_PATH
+        } else {
+            &cfg.webdav_path
+        }
+    ));
+    out.push_str(&format!("webdav_password={}\n", cfg.webdav_password));
+    out.push_str(&format!(
+        "cloud_url={}\n",
+        if cfg.cloud_url.is_empty() {
+            DEFAULT_CLOUD_URL
+        } else {
+            &cfg.cloud_url
+        }
+    ));
+    out.push_str(&format!("cloud_user={}\n", cfg.cloud_user));
+    out.push_str(&format!("cloud_password={}\n", cfg.cloud_password));
+    out.push_str(&format!(
+        "timeout_seconds={}\n",
+        if cfg.timeout_seconds > 0 {
+            cfg.timeout_seconds
+        } else {
+            DEFAULT_SYNC_TIMEOUT_SEC
+        }
+    ));
+    out.push_str(&format!(
+        "cli_path={}\n",
+        if cfg.cli_path.is_empty() {
+            DEFAULT_CLI_PATH
+        } else {
+            &cfg.cli_path
+        }
+    ));
+    for (k, v) in &cfg.extras {
+        if !k.is_empty() {
+            out.push_str(&format!("{k}={v}\n"));
+        }
+    }
+    out
+}
+
+pub fn prepare_sync_conf_for_sync_now(cfg: &mut SyncConfState, resolved_cli_path: &str) {
+    cfg.mode = normalize_sync_mode(&cfg.mode);
+    if cfg.mode == "none" {
+        if !cfg.cloud_user.trim().is_empty() || !cfg.cloud_password.trim().is_empty() {
+            cfg.mode = "cloud".into();
+        } else if !cfg.webdav_url.trim().is_empty() && !cfg.webdav_user.trim().is_empty() {
+            cfg.mode = "webdav".into();
+        }
+    }
+    if is_default_cli_placeholder(&cfg.cli_path) && !resolved_cli_path.is_empty() {
+        cfg.cli_path = resolved_cli_path.to_string();
+    }
+}
+
+pub fn load_sync_conf_from_file(path: &Path) -> SyncConfState {
+    parse_sync_conf_content(&read_text_file(path))
+}
+
+pub fn save_sync_conf_to_file(path: &Path, cfg: &SyncConfState) -> bool {
+    write_file_atomically(path, &serialize_sync_conf(cfg))
+}
+
+pub fn parse_phrases_tsv(content: &str) -> Vec<QuickPhraseItem> {
+    let mut items = Vec::new();
+    for raw_line in content.split('\n') {
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        if line.trim().is_empty() {
+            continue;
+        }
+        let Some((lhs, rhs)) = line.split_once('\t') else {
+            continue;
+        };
+        let label = lhs.trim().to_string();
+        let content = rhs.trim().to_string();
+        if content.is_empty() {
+            continue;
+        }
+        items.push(QuickPhraseItem { label, content });
+    }
+    items
+}
+
+pub fn serialize_phrases_tsv(items: &[QuickPhraseItem]) -> String {
+    let mut out = String::new();
+    for item in items {
+        let content = item.content.trim();
+        if content.is_empty() {
+            continue;
+        }
+        let label: String = item
+            .label
+            .trim()
+            .chars()
+            .map(|c| if matches!(c, '\t' | '\r' | '\n') { ' ' } else { c })
+            .collect();
+        let clean_content: String = content
+            .chars()
+            .map(|c| if matches!(c, '\t' | '\r' | '\n') { ' ' } else { c })
+            .collect();
+        out.push_str(&format!("{label}\t{clean_content}\n"));
+    }
+    out
+}
+
+pub fn load_phrases_from_file(path: &Path) -> Vec<QuickPhraseItem> {
+    parse_phrases_tsv(&read_text_file(path))
+}
+
+pub fn save_phrases_to_file(path: &Path, items: &[QuickPhraseItem]) -> bool {
+    write_file_atomically(path, &serialize_phrases_tsv(items))
+}
+
+pub fn write_empty_quick_phrase_table(table_path: &Path) -> bool {
+    write_file_atomically(table_path, "# Rime table\n#@db_name\tquick_phrase\n")
+}
+
+fn format_epoch_millis_local(millis: i64) -> String {
+    if millis <= 0 {
+        return String::new();
+    }
+    let secs = millis / 1000;
+    match Local.timestamp_opt(secs, 0).single() {
+        Some(dt) => dt.format("%Y-%m-%d %H:%M").to_string(),
+        None => String::new(),
+    }
+}
+
+pub fn load_sync_state_summary(state_file_path: &Path) -> SyncStateSummary {
+    let mut summary = SyncStateSummary::default();
+    let content = read_text_file(state_file_path);
+    if content.is_empty() {
+        return summary;
+    }
+    for raw_line in content.split('\n') {
+        let text = raw_line.strip_suffix('\r').unwrap_or(raw_line).trim();
+        if text.is_empty() || text.starts_with('#') {
+            continue;
+        }
+        let Some((k, v)) = text.split_once('=') else {
+            continue;
+        };
+        let key = k.trim();
+        let val = v.trim();
+        match key {
+            "lastAt" => {
+                if let Ok(ms) = val.parse::<i64>() {
+                    if ms > 0 {
+                        summary.last_sync_at = format_epoch_millis_local(ms);
+                    }
+                }
+            }
+            "lastSyncAt" | "last_sync_at" | "timestamp" => summary.last_sync_at = val.to_string(),
+            "lastResult" | "result" | "status" => summary.last_result = val.to_string(),
+            "lastDevice" | "last_device" => summary.last_device = val.to_string(),
+            "mode" => summary.mode = val.to_string(),
+            _ => {}
+        }
+    }
+    if let Some(parent) = state_file_path.parent() {
+        let clip_file = parent.join("clipboard.properties");
+        let clip_content = read_text_file(&clip_file);
+        for raw_line in clip_content.split('\n') {
+            let text = raw_line.strip_suffix('\r').unwrap_or(raw_line).trim();
+            if text.is_empty() || text.starts_with('#') {
+                continue;
+            }
+            let Some((k, v)) = text.split_once('=') else {
+                continue;
+            };
+            match k.trim() {
+                "last_cloud_device" => summary.last_clipboard_device = v.trim().to_string(),
+                "last_cloud_time" => {
+                    if let Ok(ms) = v.trim().parse::<i64>() {
+                        if ms > 0 {
+                            summary.last_clipboard_at = format_epoch_millis_local(ms);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    summary.has_state = !summary.last_sync_at.is_empty()
+        || !summary.last_result.is_empty()
+        || !summary.last_clipboard_device.is_empty();
+    summary
+}
+
+fn count_non_comment_lines(path: &Path) -> i32 {
+    let data = read_text_file(path);
+    if data.is_empty() {
+        return 0;
+    }
+    data.split('\n')
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .count() as i32
+}
+
+pub fn load_user_dict_summary(home_dir: &Path) -> UserDictSummary {
+    let mut out = UserDictSummary::default();
+    let dict_dir = home_dir.join("data").join("userdict");
+    out.manual_words = count_non_comment_lines(&dict_dir.join("user_words.txt"));
+    out.learned_words = count_non_comment_lines(&dict_dir.join("learned.txt"));
+
+    let extra_dir = dict_dir.join("dicts");
+    if let Ok(entries) = fs::read_dir(&extra_dir) {
+        for entry in entries.flatten() {
+            if entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
+                out.extra_dict_files += 1;
+                out.extra_dict_words += count_non_comment_lines(&entry.path());
+            }
+        }
+    }
+    out
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn fnv1a64(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 14695981039346656037;
+    for &b in bytes {
+        h ^= b as u64;
+        h = h.wrapping_mul(1099511628211);
+    }
+    h
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn build_settings_mutex_name(home_dir: &Path) -> String {
+    let canonical = fs::canonicalize(home_dir).unwrap_or_else(|_| home_dir.to_path_buf());
+    let mut norm = canonical.to_string_lossy().to_ascii_lowercase();
+    while norm.ends_with('\\') || norm.ends_with('/') {
+        norm.pop();
+    }
+    format!("Local\\ZheGuangSettings_{:016x}", fnv1a64(norm.as_bytes()))
+}
+
+pub fn first_meaningful_line(raw: &str) -> String {
+    for line in raw.split('\n') {
+        let mut t = line.trim();
+        if !t.is_empty() {
+            if let Some(rest) = t.strip_prefix("出错了：") {
+                t = rest.trim();
+            }
+            if !t.is_empty() {
+                return t.to_string();
+            }
+        }
+    }
+    String::new()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::typing_stats::{clear_stats_dir, load_stats_snapshot};
+    use std::path::PathBuf;
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(tag: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "zg_settings_rs_{tag}_{}",
+                std::process::id()
+            ));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn clamping_and_blocked_words_dedup() {
+        assert_eq!(clamp_page_size(0), 1);
+        assert_eq!(clamp_page_size(-5), 1);
+        assert_eq!(clamp_page_size(99), 9);
+        assert_eq!(clamp_page_size(5), 5);
+
+        assert_eq!(clamp_candidate_limit(5), 10);
+        assert_eq!(clamp_candidate_limit(-1), 10);
+        assert_eq!(clamp_candidate_limit(40), 40);
+        assert_eq!(clamp_candidate_limit(999), 200);
+
+        let words = split_blocked_words(" 屏蔽词 , 屏蔽词,   , 测试词 , 屏蔽词 ");
+        assert_eq!(words, vec!["屏蔽词", "测试词"]);
+    }
+
+    #[test]
+    fn app_settings_roundtrip_preserves_skin_and_extras() {
+        let raw = "\
+schema=zheguang_flypy\n\
+embed_preedit=true\n\
+page_size=99\n\
+candidate_limit=5\n\
+blocked_words=屏蔽词,屏蔽词,   \n\
+fuzzy_enabled=true\n\
+fuzzy_rules=zh_z,sh_s,unknown_rule\n\
+traditional_shortcut=ctrl+alt+t\n\
+show_tray_icon=false\n\
+update_channel=beta\n\
+update_auto_check=false\n\
+skin_mode=dark\n\
+skin_preset=sakura\n\
+skin_seed=0xFFEC407A\n\
+skin_follow_accent=true\n\
+skin_first_pill_only=true\n\
+custom_plugin_flag=hello_world\n";
+
+        let parsed = parse_app_settings_content(raw);
+        assert_eq!(parsed.core.schema, "zheguang_flypy");
+        assert_eq!(parsed.core.last_double_schema, "zheguang_flypy");
+        assert!(parsed.core.embed_preedit);
+        assert_eq!(parsed.core.page_size, 9);
+        assert_eq!(parsed.core.candidate_limit, 10);
+        assert_eq!(parsed.core.blocked_words, vec!["屏蔽词"]);
+        assert!(parsed.core.fuzzy_enabled);
+        assert_eq!(parsed.core.fuzzy_rules.len(), 2);
+        assert!(parsed.core.fuzzy_rules.contains("zh_z"));
+        assert!(parsed.core.fuzzy_rules.contains("sh_s"));
+        assert_eq!(parsed.core.traditional_shortcut, "Ctrl+Alt+T");
+        assert!(!parsed.core.show_tray_icon);
+        assert_eq!(parsed.core.update_channel, "beta");
+        assert!(!parsed.core.update_auto_check);
+        assert_eq!(parsed.skin.mode, "dark");
+        assert_eq!(parsed.skin.preset, "sakura");
+        assert_eq!(parsed.skin.seed, 0xFFEC_407A);
+        assert!(parsed.skin.follow_accent);
+        assert!(parsed.skin.first_pill_only);
+        assert_eq!(
+            parsed.extras,
+            vec![("custom_plugin_flag".to_string(), "hello_world".to_string())]
+        );
+
+        let serialized = serialize_app_settings(&parsed);
+        let reparsed = parse_app_settings_content(&serialized);
+        assert_eq!(reparsed, parsed);
+    }
+
+    #[test]
+    fn missing_settings_returns_defaults() {
+        let tmp = TempDir::new("missing_conf");
+        let s = load_app_settings_from_file(&tmp.0.join("does_not_exist.conf"));
+        assert_eq!(s.core.schema, "zheguang_pinyin");
+        assert!(!s.core.embed_preedit);
+        assert!(s.core.correction);
+        assert_eq!(s.core.correction_strength, "careful");
+        assert!(s.core.mixed_input);
+        assert!(s.core.chinese_punct);
+        assert!(s.core.emoji);
+        assert_eq!(s.core.page_size, 9);
+        assert_eq!(s.core.candidate_limit, 40);
+        assert_eq!(s.core.delete_candidate_shortcut, "Ctrl+Delete");
+        assert_eq!(s.core.traditional_shortcut, "none");
+        assert_eq!(s.core.ascii_mode_shortcut, "Shift");
+        assert_eq!(s.core.full_shape_shortcut, "none");
+        assert!(s.core.show_tray_icon);
+        assert_eq!(s.core.update_channel, "beta");
+        assert!(s.core.update_auto_check);
+        assert_eq!(s.skin.mode, "system");
+        assert_eq!(s.skin.preset, "default");
+        assert!(!s.skin.first_pill_only);
+    }
+
+    #[test]
+    fn sync_conf_auto_mode_and_roundtrip() {
+        let mut empty = parse_sync_conf_content("");
+        assert_eq!(empty.mode, "none");
+        assert_eq!(empty.cloud_url, DEFAULT_CLOUD_URL);
+        assert!(empty.auto_sync);
+        assert!(!empty.clipboard);
+
+        empty.cloud_url = "https://sync.example.com/zheguang-sync".into();
+        empty.cloud_user = "gui_user".into();
+        empty.cloud_password = "gui_pw".into();
+        prepare_sync_conf_for_sync_now(&mut empty, r"C:\ZheGuang\zheguang-cli.exe");
+        assert_eq!(empty.mode, "cloud");
+        assert_eq!(empty.cli_path, r"C:\ZheGuang\zheguang-cli.exe");
+
+        let text = serialize_sync_conf(&empty);
+        let reloaded = parse_sync_conf_content(&text);
+        assert_eq!(reloaded.mode, "cloud");
+        assert_eq!(reloaded.cloud_url, "https://sync.example.com/zheguang-sync");
+        assert_eq!(reloaded.cloud_user, "gui_user");
+        assert_eq!(reloaded.cloud_password, "gui_pw");
+        assert_eq!(reloaded.cli_path, r"C:\ZheGuang\zheguang-cli.exe");
+        assert!(is_cloud_logged_in(&reloaded));
+
+        let mut logged_out = reloaded;
+        logged_out.cloud_password.clear();
+        assert!(!is_cloud_logged_in(&logged_out));
+
+        let tmp = TempDir::new("sync_state");
+        let st_file = tmp.0.join("state.properties");
+        assert!(write_file_atomically(
+            &st_file,
+            "lastAt=1763890000000\nlastResult=已是最新\nbaseTarget=cloud|u\n"
+        ));
+        let st = load_sync_state_summary(&st_file);
+        assert!(st.has_state);
+        assert_eq!(st.last_sync_at.len(), 16);
+        assert_eq!(st.last_result, "已是最新");
+    }
+
+    #[test]
+    fn correction_strength_roundtrips_and_normalizes() {
+        assert_eq!(normalize_correction_strength("NEVER"), "never");
+        assert_eq!(normalize_correction_strength("standard"), "standard");
+        assert_eq!(normalize_correction_strength("Eager"), "eager");
+        assert_eq!(normalize_correction_strength("unknown"), "careful");
+
+        let parsed = parse_app_settings_content("correction_strength=eager\n");
+        assert_eq!(parsed.core.correction_strength, "eager");
+        let serialized = serialize_app_settings(&parsed);
+        assert!(serialized.contains("correction_strength=eager\n"));
+        assert_eq!(parse_app_settings_content(&serialized).core.correction_strength, "eager");
+    }
+
+    #[test]
+    fn phrases_tsv_roundtrip() {
+        let items = vec![
+            QuickPhraseItem { label: "yx".into(), content: "test@example.com".into() },
+            QuickPhraseItem { label: "dz".into(), content: "北京市海淀区".into() },
+            QuickPhraseItem { label: "empty_content".into(), content: "   ".into() },
+        ];
+        let tsv = serialize_phrases_tsv(&items);
+        let parsed = parse_phrases_tsv(&tsv);
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].label, "yx");
+        assert_eq!(parsed[0].content, "test@example.com");
+        assert_eq!(parsed[1].label, "dz");
+        assert_eq!(parsed[1].content, "北京市海淀区");
+    }
+
+    #[test]
+    fn stats_snapshot_and_clear() {
+        let tmp = TempDir::new("stats");
+        let stats_dir = tmp.0.join("typing_stats");
+        fs::create_dir_all(&stats_dir).unwrap();
+        assert!(write_file_atomically(
+            &stats_dir.join("2026-11-17.txt"),
+            "committed\t800\nkeystrokes\t1400\ntypingMs\t60000\ndeletes\t25\ncommits\t240\n\
+             key\tN\t220\nword\t你好\t18\n"
+        ));
+
+        let snap = load_stats_snapshot(&stats_dir, "2026-11-18");
+        assert_eq!(snap.total_chars, 800);
+        assert_eq!(snap.level.number, 2);
+        assert_eq!(snap.level.title, "初笔");
+        assert_eq!(snap.aggregated.word_counts.get("你好"), Some(&18));
+
+        clear_stats_dir(&stats_dir);
+        let after = load_stats_snapshot(&stats_dir, "2026-11-18");
+        assert_eq!(after.total_chars, 0);
+        assert_eq!(after.level.number, 1);
+        assert_eq!(after.level.title, "拾光");
+    }
+
+    #[test]
+    fn single_instance_mutex_names_normalize_case_and_slashes() {
+        let a = build_settings_mutex_name(Path::new(r"C:\Users\Dev\AppData\Roaming\ZheGuang"));
+        let b = build_settings_mutex_name(Path::new(r"c:\users\dev\appdata\roaming\zheguang\"));
+        let c = build_settings_mutex_name(Path::new(r"C:\Temp\OtherEnv"));
+        assert_eq!(a, b);
+        assert_ne!(a, c);
+    }
+
+    #[test]
+    fn switch_behavior_normalize_and_roundtrip() {
+        assert_eq!(normalize_switch_behavior("clear"), "clear");
+        assert_eq!(normalize_switch_behavior("commit_raw"), "commit_raw");
+        assert_eq!(normalize_switch_behavior("commit_composing"), "commit_composing");
+        assert_eq!(normalize_switch_behavior("commit_preview"), "commit_preview");
+        assert_eq!(normalize_switch_behavior("bogus"), "clear");
+
+        let parsed = parse_app_settings_content("switch_behavior=commit_preview\n");
+        assert_eq!(parsed.core.switch_behavior, "commit_preview");
+        let serialized = serialize_app_settings(&parsed);
+        assert!(serialized.contains("switch_behavior=commit_preview\n"));
+        assert_eq!(parse_app_settings_content(&serialized).core.switch_behavior, "commit_preview");
+    }
+
+    #[test]
+    fn grammar_model_normalize_and_roundtrip() {
+        assert_eq!(normalize_grammar_model_id("builtin"), "builtin");
+        assert_eq!(normalize_grammar_model_id("wanxiang_lts"), "wanxiang_lts");
+        assert_eq!(normalize_grammar_model_id("unknown"), "builtin");
+
+        let parsed =
+            parse_app_settings_content("grammar_model=wanxiang_lts\ngrammar_model_revision=7\n");
+        assert_eq!(parsed.core.grammar_model, "wanxiang_lts");
+        assert_eq!(parsed.core.grammar_model_revision, 7);
+        let serialized = serialize_app_settings(&parsed);
+        assert!(serialized.contains("grammar_model=wanxiang_lts\n"));
+        assert!(serialized.contains("grammar_model_revision=7\n"));
+        let reloaded = parse_app_settings_content(&serialized);
+        assert_eq!(reloaded.core.grammar_model, "wanxiang_lts");
+        assert_eq!(reloaded.core.grammar_model_revision, 7);
+
+        let fallback = parse_app_settings_content("grammar_model=bogus\n");
+        assert_eq!(fallback.core.grammar_model, "builtin");
+    }
+
+    #[test]
+    fn context_reorder_defaults_false_and_roundtrips() {
+        let def = AppSettingsState::default();
+        assert!(!def.core.context_reorder);
+
+        let parsed = parse_app_settings_content("context_reorder=1\n");
+        assert!(parsed.core.context_reorder);
+        let serialized = serialize_app_settings(&parsed);
+        assert!(serialized.contains("context_reorder=true\n"));
+        assert!(parse_app_settings_content(&serialized).core.context_reorder);
+
+        let off = parse_app_settings_content("context_reorder=0\n");
+        assert!(!off.core.context_reorder);
+        let off_serialized = serialize_app_settings(&off);
+        assert!(off_serialized.contains("context_reorder=false\n"));
+        assert!(!parse_app_settings_content(&off_serialized).core.context_reorder);
+    }
+
+    #[test]
+    fn ascii_mode_shortcut_roundtrip() {
+        for (raw, expected) in [
+            ("Shift_R", "Shift_R"),
+            ("lctrl", "Ctrl_L"),
+            ("ctrl+space", "Ctrl+Space"),
+            ("none", "none"),
+        ] {
+            let parsed = parse_app_settings_content(&format!("ascii_mode_shortcut={raw}\n"));
+            assert_eq!(parsed.core.ascii_mode_shortcut, expected);
+            let serialized = serialize_app_settings(&parsed);
+            assert!(serialized.contains(&format!("ascii_mode_shortcut={expected}\n")));
+            assert_eq!(
+                parse_app_settings_content(&serialized).core.ascii_mode_shortcut,
+                expected
+            );
+        }
+
+        let fs_parsed = parse_app_settings_content(
+            "delete_candidate_shortcut=ctrl_delete\nfull_shape_shortcut=shift+space\n",
+        );
+        assert_eq!(fs_parsed.core.delete_candidate_shortcut, "Ctrl+Delete");
+        assert_eq!(fs_parsed.core.full_shape_shortcut, "Shift+Space");
+        let fs_ser = serialize_app_settings(&fs_parsed);
+        assert!(fs_ser.contains("delete_candidate_shortcut=Ctrl+Delete\n"));
+        assert!(fs_ser.contains("full_shape_shortcut=Shift+Space\n"));
+    }
+
+    #[test]
+    fn paging_and_chinese_punct_shortcuts_roundtrip() {
+        let def = AppSettingsState::default();
+        assert_eq!(def.core.chinese_punct_shortcut, "Ctrl+Period");
+        assert_eq!(def.core.page_prev_shortcuts, "Minus");
+        assert_eq!(def.core.page_next_shortcuts, "Equal");
+
+        let parsed = parse_app_settings_content(
+            "chinese_punct_shortcut=ctrl+.\npage_prev_shortcuts=minus,comma,pgup,Minus\npage_next_shortcuts=equal,period,pgdn\n",
+        );
+        assert_eq!(parsed.core.chinese_punct_shortcut, "Ctrl+Period");
+        assert_eq!(parsed.core.page_prev_shortcuts, "Minus,Comma,PageUp");
+        assert_eq!(parsed.core.page_next_shortcuts, "Equal,Period,PageDown");
+
+        let serialized = serialize_app_settings(&parsed);
+        assert!(serialized.contains("chinese_punct_shortcut=Ctrl+Period\n"));
+        assert!(serialized.contains("page_prev_shortcuts=Minus,Comma,PageUp\n"));
+        assert!(serialized.contains("page_next_shortcuts=Equal,Period,PageDown\n"));
+
+        let cleared = parse_app_settings_content(
+            "chinese_punct_shortcut=none\npage_prev_shortcuts=off\npage_next_shortcuts=\n",
+        );
+        assert_eq!(cleared.core.chinese_punct_shortcut, "none");
+        assert_eq!(cleared.core.page_prev_shortcuts, "none");
+        assert_eq!(cleared.core.page_next_shortcuts, "none");
+    }
+}

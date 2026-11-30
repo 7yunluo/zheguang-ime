@@ -1,0 +1,1150 @@
+// SPDX-FileCopyrightText: 2026 7yunluo
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include "core/user_words.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <set>
+#include <string>
+#include <string_view>
+#include <utility>
+
+#include "core/correction_gate.h"
+#include "core/fuzzy.h"
+#include "core/paths.h"
+#include "core/shape.h"
+#include "core/syllable.h"
+#include "core/text.h"
+#include "core/wordset.h"
+
+namespace zg {
+namespace {
+
+/** 最近学习加分与时间窗口。 */
+constexpr int kRecentBonus = 3;
+constexpr int64_t kRecentWindowMs = 30LL * 60 * 1000;
+/** 目录时间戳检查的最小间隔，避免每次按键高频 stat 磁盘。 */
+constexpr int64_t kStampCheckIntervalMs = 1500;
+
+int64_t nowMs() {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(
+             std::chrono::steady_clock::now().time_since_epoch())
+      .count();
+}
+
+/** 双拼方案 id（全拼以外的那三个）。 */
+bool isDoubleSchema(const std::string &schemaId) {
+  return schemaId == "zheguang_flypy" || schemaId == "zheguang_ziranma" ||
+         schemaId == "zheguang_microsoft";
+}
+
+/** 拼音按分隔符切成音节；词库里存的就是「音节 音节」。 */
+std::vector<std::string> splitPinyin(const std::string &pinyin) {
+  std::vector<std::string> syllables;
+  std::string current;
+  for (char c : pinyin) {
+    if (c == ' ' || c == '\t' || c == '\'') {
+      if (!current.empty()) {
+        syllables.push_back(current);
+        current.clear();
+      }
+      continue;
+    }
+    if (c >= 'A' && c <= 'Z') {
+      current.push_back(static_cast<char>(c - 'A' + 'a'));
+      continue;
+    }
+    if (c >= 'a' && c <= 'z') {
+      current.push_back(c);
+    }
+  }
+  if (!current.empty()) {
+    syllables.push_back(current);
+  }
+  for (std::string &s : syllables) {
+    s = canonicalFullPinyin(s);
+  }
+  return syllables;
+}
+
+/** 双拼码：逐音节按方案编码后连写；有音节编不出来就整条算失败。 */
+std::string doubleCode(const std::vector<std::string> &syllables,
+                       const std::string &schemaId) {
+  std::string code;
+  for (const std::string &syllable : syllables) {
+    const std::string part = encodeDoublePinyin(syllable, schemaId);
+    if (part.empty()) {
+      return {};
+    }
+    code += part;
+  }
+  return code;
+}
+
+/** 输入串转成查码用的形状：小写，去掉分隔符与空格。 */
+std::string codeFromInput(const std::string &input) {
+  std::string code;
+  code.reserve(input.size());
+  for (char c : input) {
+    if (c >= 'A' && c <= 'Z') {
+      code.push_back(static_cast<char>(c - 'A' + 'a'));
+    } else if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == ';') {
+      code.push_back(c);
+    }
+  }
+  return code;
+}
+
+/** 读一份 `词<TAB>拼音<TAB>次数` 文本；没有第三列时按一次算。 */
+template <typename OnRow>
+void readEntriesFileFast(const std::filesystem::path &file, OnRow &&onRow) {
+  std::ifstream in(file, std::ios::binary | std::ios::ate);
+  if (!in) {
+    return;
+  }
+  const std::streamoff size = in.tellg();
+  if (size <= 0) {
+    return;
+  }
+  std::string data(static_cast<size_t>(size), '\0');
+  in.seekg(0, std::ios::beg);
+  if (!in.read(data.data(), size)) {
+    return;
+  }
+  size_t pos = 0;
+  const size_t n = data.size();
+  while (pos < n) {
+    size_t end = data.find('\n', pos);
+    if (end == std::string::npos) {
+      end = n;
+    }
+    std::string_view line(data.data() + pos, end - pos);
+    pos = end + 1;
+    if (!line.empty() && line.back() == '\r') {
+      line.remove_suffix(1);
+    }
+    if (line.empty() || line[0] == '#') {
+      continue;
+    }
+    const size_t first = line.find('\t');
+    if (first == std::string_view::npos) {
+      continue;
+    }
+    const size_t second = line.find('\t', first + 1);
+    const std::string_view word = line.substr(0, first);
+    const std::string_view pinyin =
+        (second == std::string_view::npos)
+            ? line.substr(first + 1)
+            : line.substr(first + 1, second - first - 1);
+    if (word.empty() || pinyin.empty()) {
+      continue;
+    }
+    int count = 1;
+    if (second != std::string_view::npos && second + 1 < line.size()) {
+      int parsed = 0;
+      size_t k = second + 1;
+      while (k < line.size() && (line[k] == ' ' || line[k] == '\t')) {
+        ++k;
+      }
+      bool neg = false;
+      if (k < line.size() && line[k] == '-') {
+        neg = true;
+        ++k;
+      }
+      while (k < line.size() && line[k] >= '0' && line[k] <= '9') {
+        if (parsed < 100000000) {
+          parsed = parsed * 10 + (line[k] - '0');
+        }
+        ++k;
+      }
+      if (!neg && parsed > 0) {
+        count = parsed;
+      }
+    }
+    onRow(word, pinyin, count);
+  }
+}
+
+constexpr size_t kMaxFuzzySyllables = 3;
+constexpr size_t kMaxFuzzyCodes = 64;
+
+struct InitialRulePair {
+  const char *ruleId;
+  const char *left;
+  const char *right;
+};
+
+const InitialRulePair kFullInitialPairs[] = {
+    {"zh_z", "zh", "z"}, {"ch_c", "ch", "c"}, {"sh_s", "sh", "s"},
+    {"n_l", "n", "l"},   {"f_h", "f", "h"},   {"r_l", "r", "l"},
+};
+
+const InitialRulePair kDoubleInitialPairs[] = {
+    {"zh_z", "v", "z"}, {"ch_c", "i", "c"}, {"sh_s", "u", "s"},
+    {"n_l", "n", "l"},  {"f_h", "f", "h"},  {"r_l", "r", "l"},
+};
+
+void appendUniqueCode(std::vector<std::string> *out, const std::string &code) {
+  if (code.empty()) return;
+  for (const std::string &existing : *out) {
+    if (existing == code) return;
+  }
+  out->push_back(code);
+}
+
+std::vector<std::string> initialVariants(const std::string &initial,
+                                         const std::set<std::string> &active,
+                                         bool doublePinyin) {
+  std::vector<std::string> variants;
+  variants.push_back(initial);
+  const auto &pairs = doublePinyin ? kDoubleInitialPairs : kFullInitialPairs;
+  for (const InitialRulePair &pair : pairs) {
+    if (active.count(pair.ruleId) == 0) continue;
+    if (initial == pair.left) appendUniqueCode(&variants, pair.right);
+    if (initial == pair.right) appendUniqueCode(&variants, pair.left);
+  }
+  return variants;
+}
+
+std::vector<std::string> fuzzySyllableVariants(
+    const std::string &syllable, const std::set<std::string> &active) {
+  std::vector<std::string> variants;
+  variants.push_back(syllable);
+  for (const std::string &alt : fuzzyAlternativeReadings(syllable, active)) {
+    if (isValidSyllable(alt)) appendUniqueCode(&variants, alt);
+  }
+  return variants;
+}
+
+void combineCodeVariants(const std::vector<std::vector<std::string>> &parts,
+                         std::vector<std::string> *out) {
+  std::vector<std::string> acc = {""};
+  for (const auto &variants : parts) {
+    if (variants.empty()) continue;
+    if (acc.size() * variants.size() > kMaxFuzzyCodes) {
+      const std::string &keep = variants.front();
+      for (std::string &prefix : acc) {
+        prefix += keep;
+      }
+      continue;
+    }
+    std::vector<std::string> next;
+    next.reserve(acc.size() * variants.size());
+    for (const std::string &prefix : acc) {
+      for (const std::string &part : variants) {
+        next.push_back(prefix + part);
+      }
+    }
+    acc = std::move(next);
+  }
+  for (const std::string &item : acc) {
+    if (out->size() >= kMaxFuzzyCodes) break;
+    appendUniqueCode(out, item);
+  }
+}
+
+void expandFullFuzzyCodes(const std::string &code,
+                          const std::set<std::string> &active,
+                          std::vector<std::string> *out) {
+  const auto segmentations = fullPinyinSegmentations(code, 4);
+  if (!segmentations.empty()) {
+    for (const auto &seg : segmentations) {
+      if (seg.size() > kMaxFuzzySyllables) continue;
+      std::vector<std::vector<std::string>> parts;
+      parts.reserve(seg.size());
+      for (const std::string &syllable : seg) {
+        parts.push_back(fuzzySyllableVariants(syllable, active));
+      }
+      combineCodeVariants(parts, out);
+    }
+    return;
+  }
+  const auto split = splitFullPinyin(code);
+  if (split.size() < 2 || split.size() - 1 > kMaxFuzzySyllables) return;
+  const std::string &tail = split.back();
+  if (tail.size() > 2 || !isPinyinInitial(tail)) return;
+  for (size_t i = 0; i + 1 < split.size(); ++i) {
+    if (!isValidSyllable(split[i])) return;
+  }
+  std::vector<std::vector<std::string>> parts;
+  parts.reserve(split.size());
+  for (size_t i = 0; i + 1 < split.size(); ++i) {
+    parts.push_back(fuzzySyllableVariants(split[i], active));
+  }
+  parts.push_back(initialVariants(tail, active, false));
+  combineCodeVariants(parts, out);
+}
+
+void expandDoubleFuzzyCodes(const std::string &code, const std::string &schemaId,
+                            const std::set<std::string> &active,
+                            std::vector<std::string> *out) {
+  const size_t pairs = code.size() / 2;
+  const bool hasTail = code.size() % 2 == 1;
+  if (pairs == 0 || pairs > kMaxFuzzySyllables) return;
+  std::vector<std::vector<std::string>> parts;
+  parts.reserve(pairs + (hasTail ? 1 : 0));
+  for (size_t i = 0; i < pairs; ++i) {
+    const std::string pair = code.substr(i * 2, 2);
+    std::vector<std::string> variants;
+    variants.push_back(pair);
+    for (const std::string &syllable : doublePinyinSyllablesOf(pair, schemaId)) {
+      for (const std::string &alt : fuzzyAlternativeReadings(syllable, active)) {
+        if (!isValidSyllable(alt)) continue;
+        const std::string encoded = encodeDoublePinyin(alt, schemaId);
+        if (encoded.size() == 2) appendUniqueCode(&variants, encoded);
+      }
+    }
+    parts.push_back(std::move(variants));
+  }
+  if (hasTail) {
+    parts.push_back(initialVariants(code.substr(code.size() - 1), active, true));
+  }
+  combineCodeVariants(parts, out);
+}
+
+std::vector<std::string> fuzzyPriorityCodes(const std::string &code,
+                                            const std::string &schemaId,
+                                            const std::set<std::string> &fuzzyIds) {
+  if (code.empty()) return {};
+  const std::set<std::string> active = normalizeFuzzyIds(fuzzyIds);
+  if (active.empty()) return {code};
+  std::vector<std::string> out;
+  out.push_back(code);
+  if (isDoubleSchema(schemaId)) {
+    expandDoubleFuzzyCodes(code, schemaId, active, &out);
+  } else {
+    expandFullFuzzyCodes(code, active, &out);
+  }
+  return out;
+}
+
+std::string fileStamp(const std::filesystem::path &path) {
+  std::error_code error;
+  const auto size = std::filesystem::file_size(path, error);
+  if (error) {
+    return "-";
+  }
+  const auto mtime = std::filesystem::last_write_time(path, error);
+  const auto ticks =
+      error ? 0 : static_cast<long long>(mtime.time_since_epoch().count());
+  return std::to_string(size) + "@" + std::to_string(ticks);
+}
+
+std::string dirStamp(const std::string &dir) {
+  if (dir.empty()) {
+    return {};
+  }
+  const std::filesystem::path root = utf8Path(dir);
+  return fileStamp(root / "user_words.txt") + "|" +
+         fileStamp(root / "learned.txt") + "|" +
+         fileStamp(root / "dicts.tsv");
+}
+
+bool isValidCandidateWord(const Candidate &item) {
+  if (item.text.empty() || isEmoji(item.text)) {
+    return false;
+  }
+  for (const std::string &ch : utf8Split(item.text)) {
+    if (isLatinAlpha(utf8Codepoint(ch))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+std::string utf8Slice(const std::vector<std::string> &chars, size_t begin,
+                      size_t end) {
+  std::string out;
+  for (size_t i = begin; i < end && i < chars.size(); ++i) {
+    out += chars[i];
+  }
+  return out;
+}
+
+std::vector<std::filesystem::path> userDictFiles(
+    const std::filesystem::path &root) {
+  namespace fs = std::filesystem;
+  std::vector<fs::path> files;
+  files.push_back(root / "user_words.txt");
+  files.push_back(root / "learned.txt");
+  // 只收导入的用户词库（source = user）；下载的分类词库不该置顶
+  std::set<std::string> userDictIds;
+  bool hasManifest = false;
+  {
+    std::ifstream manifest(root / "dicts.tsv");
+    if (manifest) {
+      hasManifest = true;
+      std::string line;
+      while (std::getline(manifest, line)) {
+        if (!line.empty() && line.back() == '\r') {
+          line.pop_back();
+        }
+        const std::vector<std::string> fields = split(line, '\t');
+        if (fields.size() >= 5 && fields[4] == "user") {
+          userDictIds.insert(fields[0]);
+        }
+      }
+    }
+  }
+  std::error_code error;
+  const fs::path dicts = root / "dicts";
+  if (fs::is_directory(dicts, error)) {
+    for (const fs::directory_entry &entry : fs::directory_iterator(dicts, error)) {
+      if (!entry.is_regular_file(error) || entry.path().extension() != ".txt") {
+        continue;
+      }
+      const std::string id = pathToUtf8(entry.path().stem());
+      // 没有清单文件时按老样子全读
+      if (hasManifest && userDictIds.count(id) == 0) {
+        continue;
+      }
+      files.push_back(entry.path());
+    }
+  }
+  return files;
+}
+
+bool removeWordFromFile(const std::filesystem::path &file,
+                        const std::string &word) {
+  std::ifstream in(file, std::ios::binary);
+  if (!in) {
+    return false;
+  }
+  std::vector<std::string> kept;
+  bool changed = false;
+  std::string line;
+  while (std::getline(in, line)) {
+    std::string trimmed = line;
+    if (!trimmed.empty() && trimmed.back() == '\r') {
+      trimmed.pop_back();
+    }
+    if (!trimmed.empty() && trimmed[0] != '#') {
+      const size_t tab = trimmed.find('\t');
+      if (tab != std::string::npos && trimmed.substr(0, tab) == word) {
+        changed = true;
+        continue;
+      }
+    }
+    kept.push_back(std::move(line));
+  }
+  in.close();
+  if (!changed) {
+    return false;
+  }
+  std::ofstream out(file, std::ios::binary | std::ios::trunc);
+  if (!out) {
+    return false;
+  }
+  for (const std::string &item : kept) {
+    out << item << '\n';
+  }
+  out.flush();
+  return true;
+}
+
+}  // namespace
+
+UserWords &UserWords::instance() {
+  static UserWords words;
+  return words;
+}
+
+void UserWords::reset() {
+  entries_.clear();
+  entryByKey_.clear();
+  wordRefCount_.clear();
+  index_.clear();
+  recentlyLearned_.clear();
+  dir_.clear();
+  stamp_.clear();
+  lastStampCheckMs_ = 0;
+  indexedSchema_.clear();
+  loaded_ = false;
+  indexReady_ = false;
+}
+
+void UserWords::load(const std::string &dir) {
+  if (loaded_ && dir == dir_) {
+    reloadIfChanged(/*force=*/true);
+    return;
+  }
+  if (dir_ != dir) {
+    recentlyLearned_.clear();
+  }
+  dir_ = dir;
+  loadFromDir(dir);
+}
+
+void UserWords::prepareIndex(const std::string &schemaId) {
+  if (!loaded_ || schemaId.empty()) {
+    return;
+  }
+  if (!indexReady_ || indexedSchema_ != schemaId) {
+    buildIndex(schemaId);
+  }
+}
+
+void UserWords::reloadIfChanged(bool force) {
+  if (dir_.empty()) {
+    return;
+  }
+  const int64_t now = nowMs();
+  if (!force && lastStampCheckMs_ != 0 &&
+      now >= lastStampCheckMs_ &&
+      (now - lastStampCheckMs_) < kStampCheckIntervalMs) {
+    return;
+  }
+  lastStampCheckMs_ = now;
+  const std::string current = dirStamp(dir_);
+  if (current == stamp_) {
+    return;
+  }
+  loadFromDir(dir_);
+}
+
+void UserWords::loadFromDir(const std::string &dir) {
+  entries_.clear();
+  entryByKey_.clear();
+  wordRefCount_.clear();
+  index_.clear();
+  indexedSchema_.clear();
+  indexReady_ = false;
+  loaded_ = true;
+  stamp_ = dirStamp(dir);
+  lastStampCheckMs_ = nowMs();
+  namespace fs = std::filesystem;
+  const fs::path root = utf8Path(dir);
+  const std::vector<fs::path> files = userDictFiles(root);
+
+  uintmax_t totalBytes = 0;
+  std::error_code szEc;
+  for (const fs::path &file : files) {
+    const auto sz = fs::file_size(file, szEc);
+    if (!szEc) {
+      totalBytes += sz;
+    }
+    szEc.clear();
+  }
+  const size_t estRows = std::max<size_t>(64, static_cast<size_t>(totalBytes / 24));
+  entries_.reserve(estRows);
+  entryByKey_.reserve(estRows);
+  wordRefCount_.reserve(estRows);
+
+  std::string keyBuf;
+  keyBuf.reserve(64);
+  for (const fs::path &file : files) {
+    readEntriesFileFast(file, [&](std::string_view word, std::string_view pinyin, int count) {
+      keyBuf.clear();
+      keyBuf.append(word.data(), word.size());
+      keyBuf.push_back('\t');
+      keyBuf.append(pinyin.data(), pinyin.size());
+      const auto found = entryByKey_.find(keyBuf);
+      if (found != entryByKey_.end()) {
+        entries_[found->second].count = std::max(entries_[found->second].count, count);
+        return;
+      }
+      const auto slot = static_cast<uint32_t>(entries_.size());
+      entryByKey_.emplace(keyBuf, slot);
+      std::string wordStr(word.data(), word.size());
+      if (count > 0) {
+        ++wordRefCount_[wordStr];
+      }
+      entries_.push_back(Entry{std::move(wordStr), std::string(pinyin.data(), pinyin.size()),
+                               count, static_cast<int>(slot)});
+    });
+  }
+}
+
+bool UserWords::contains(const std::string &word) const {
+  if (word.empty()) {
+    return false;
+  }
+  const auto it = wordRefCount_.find(word);
+  return it != wordRefCount_.end() && it->second > 0;
+}
+
+void UserWords::upsert(const std::string &word, const std::string &pinyin,
+                       int count, bool persist) {
+  if (word.empty() || pinyin.empty() || count <= 0) {
+    return;
+  }
+  loaded_ = true;
+  int finalCount = count;
+  const std::string key = word + '\t' + pinyin;
+  const auto found = entryByKey_.find(key);
+  if (found != entryByKey_.end()) {
+    Entry &entry = entries_[found->second];
+    const bool wasPositive = entry.count > 0;
+    entry.count = std::max(entry.count, count);
+    finalCount = entry.count;
+    if (!wasPositive && entry.count > 0) {
+      ++wordRefCount_[word];
+    }
+    // 已有条目只更新 count，槽位不变，无需重建或改动码索引
+  } else {
+    const auto slot = static_cast<uint32_t>(entries_.size());
+    entries_.push_back(Entry{word, pinyin, count, static_cast<int>(slot)});
+    entryByKey_.emplace(key, slot);
+    ++wordRefCount_[word];
+    // 增量写入当前方案索引，避免每次上屏新词触发全表重建
+    if (indexReady_ && !indexedSchema_.empty()) {
+      indexEntry(slot, indexedSchema_);
+    }
+  }
+  if (persist && !dir_.empty()) {
+    const std::filesystem::path learnedPath =
+        utf8Path(dir_) / "learned.txt";
+    std::error_code ec;
+    std::filesystem::create_directories(learnedPath.parent_path(), ec);
+    std::ofstream out(learnedPath, std::ios::binary | std::ios::app);
+    if (out) {
+      out << word << '\t' << pinyin << '\t' << finalCount << '\n';
+      out.flush();
+    }
+    stamp_ = dirStamp(dir_);
+    lastStampCheckMs_ = nowMs();
+  }
+}
+
+bool UserWords::learn(const std::string &word, const std::string &code,
+                      const std::string &schemaId, bool wasFirstSlot,
+                      bool persist) {
+  const size_t charLen = utf8Length(word);
+  if (charLen == 0 || hanCount(word) != static_cast<int>(charLen)) {
+    return false;
+  }
+  reloadIfChanged();
+  if (charLen == 1 && wasFirstSlot && !contains(word)) {
+    return false;
+  }
+  const std::string clean = codeFromInput(code);
+  if (clean.empty()) {
+    return false;
+  }
+  std::string pinyin;
+  if (charLen == 1) {
+    if (isDoubleSchema(schemaId)) {
+      if (clean.size() != 2) {
+        return false;
+      }
+      const auto syls = doublePinyinSyllablesOf(clean, schemaId);
+      if (syls.empty()) {
+        return false;
+      }
+      for (const std::string &s : syls) {
+        if (WordSet::instance().hasReading(word, s)) {
+          pinyin = s;
+          break;
+        }
+      }
+      if (pinyin.empty()) {
+        pinyin = syls.front();
+      }
+    } else {
+      if (!isValidSyllable(clean)) {
+        return false;
+      }
+      pinyin = clean;
+    }
+  } else {
+    if (isDoubleSchema(schemaId)) {
+      if (clean.size() != charLen * 2) {
+        return false;
+      }
+      const auto chars = utf8Split(word);
+      std::vector<std::string> resolved;
+      resolved.reserve(charLen);
+      for (size_t i = 0; i < charLen; ++i) {
+        const auto syls =
+            doublePinyinSyllablesOf(clean.substr(i * 2, 2), schemaId);
+        if (syls.empty()) {
+          return false;
+        }
+        std::string chosen;
+        for (const std::string &s : syls) {
+          if (WordSet::instance().hasReading(chars[i], s)) {
+            chosen = s;
+            break;
+          }
+        }
+        resolved.push_back(chosen.empty() ? syls.front() : chosen);
+      }
+      for (size_t i = 0; i < resolved.size(); ++i) {
+        if (i > 0) pinyin += ' ';
+        pinyin += resolved[i];
+      }
+    } else {
+      const auto syls = splitFullPinyin(clean);
+      if (syls.size() != charLen) {
+        return false;
+      }
+      for (const std::string &s : syls) {
+        if (!isValidSyllable(s)) {
+          return false;
+        }
+      }
+      for (size_t i = 0; i < syls.size(); ++i) {
+        if (i > 0) pinyin += ' ';
+        pinyin += syls[i];
+      }
+    }
+  }
+  return recordLearning(word, pinyin, wasFirstSlot, persist);
+}
+
+bool UserWords::learnPinyin(const std::string &word, const std::string &pinyin,
+                            bool wasFirstSlot, bool persist) {
+  const size_t charLen = utf8Length(word);
+  if (charLen == 0 || hanCount(word) != static_cast<int>(charLen)) {
+    return false;
+  }
+  reloadIfChanged();
+  if (charLen == 1 && wasFirstSlot && !contains(word)) {
+    return false;
+  }
+  const std::vector<std::string> syllables = splitPinyin(pinyin);
+  if (syllables.size() != charLen) {
+    return false;
+  }
+  std::string normalized;
+  for (size_t i = 0; i < syllables.size(); ++i) {
+    if (!isValidSyllable(syllables[i])) {
+      return false;
+    }
+    if (i > 0) normalized.push_back(' ');
+    normalized += syllables[i];
+  }
+  return recordLearning(word, normalized, wasFirstSlot, persist);
+}
+
+bool UserWords::recordLearning(const std::string &word,
+                               const std::string &pinyin,
+                               bool wasFirstSlot, bool persist) {
+  const size_t charLen = utf8Length(word);
+  if (charLen == 0 || pinyin.empty()) {
+    return false;
+  }
+  if (charLen == 1 && wasFirstSlot && !contains(word)) {
+    return false;
+  }
+  int currentCount = 0;
+  const auto found = entryByKey_.find(word + '\t' + pinyin);
+  if (found != entryByKey_.end()) {
+    currentCount = entries_[found->second].count;
+  }
+  // 主动选非首选单字时至少记到 2 次，立即可参与整句组词
+  const int nextCount =
+      (charLen == 1 && currentCount == 0) ? 2 : (currentCount + 1);
+  upsert(word, pinyin, nextCount, persist);
+  recentlyLearned_[word] = nowMs();
+  return true;
+}
+
+int UserWords::scoreOf(const Entry &entry, int64_t now) const {
+  const auto found = recentlyLearned_.find(entry.word);
+  if (found == recentlyLearned_.end()) {
+    return entry.count;
+  }
+  if (now < found->second || now - found->second > kRecentWindowMs) {
+    return entry.count;
+  }
+  return entry.count + kRecentBonus;
+}
+
+void UserWords::remove(const std::string &word, bool persist) {
+  if (word.empty()) {
+    return;
+  }
+  recentlyLearned_.erase(word);
+  entries_.erase(
+      std::remove_if(entries_.begin(), entries_.end(),
+                     [&word](const Entry &e) { return e.word == word; }),
+      entries_.end());
+  entryByKey_.clear();
+  wordRefCount_.clear();
+  entryByKey_.reserve(entries_.size());
+  wordRefCount_.reserve(entries_.size());
+  for (size_t i = 0; i < entries_.size(); ++i) {
+    entryByKey_.emplace(entries_[i].word + '\t' + entries_[i].pinyin,
+                        static_cast<uint32_t>(i));
+    if (entries_[i].count > 0) {
+      ++wordRefCount_[entries_[i].word];
+    }
+  }
+  indexReady_ = false;
+  if (persist && !dir_.empty()) {
+    bool anyChanged = false;
+    for (const std::filesystem::path &file : userDictFiles(utf8Path(dir_))) {
+      if (removeWordFromFile(file, word)) {
+        anyChanged = true;
+      }
+    }
+    if (anyChanged) {
+      stamp_ = dirStamp(dir_);
+      lastStampCheckMs_ = nowMs();
+    }
+  }
+}
+
+void UserWords::indexEntry(uint32_t slot, const std::string &schemaId) {
+  const bool doublePinyin = isDoubleSchema(schemaId);
+  const std::vector<std::string> syllables = splitPinyin(entries_[slot].pinyin);
+  if (syllables.empty()) {
+    return;
+  }
+  const bool valid = std::all_of(
+      syllables.begin(), syllables.end(),
+      [](const std::string &s) { return isValidSyllable(s); });
+  std::string code;
+  if (doublePinyin) {
+    code = doubleCode(syllables, schemaId);
+  } else {
+    for (const std::string &syllable : syllables) {
+      code += syllable;
+    }
+  }
+  if (code.empty()) {
+    return;
+  }
+  index_[code].push_back(slot);
+  if (syllables.size() < 2 || !valid) {
+    return;
+  }
+  if (doublePinyin) {
+    if (code.size() == syllables.size() * 2) {
+      index_[code.substr(0, code.size() - 1)].push_back(slot);
+    }
+    return;
+  }
+  const std::string initial = syllableInitial(syllables.back());
+  if (initial.empty()) {
+    return;
+  }
+  std::string prefix;
+  for (size_t k = 0; k + 1 < syllables.size(); ++k) {
+    prefix += syllables[k];
+  }
+  const char head = initial[0];
+  const bool mayFormSyllable = head == 'n' || head == 'g' || head == 'r';
+  const std::string first = prefix + initial.substr(0, 1);
+  if (first != code && (!mayFormSyllable || !strictSplits(first))) {
+    index_[first].push_back(slot);
+  }
+  if (initial.size() > 1) {
+    const std::string whole = prefix + initial;
+    if (whole != code && whole != first) {
+      index_[whole].push_back(slot);
+    }
+  }
+}
+
+void UserWords::buildIndex(const std::string &schemaId) {
+  index_.clear();
+  index_.reserve(entries_.size() * 2);
+  indexedSchema_ = schemaId;
+  indexReady_ = true;
+  for (size_t i = 0; i < entries_.size(); ++i) {
+    indexEntry(static_cast<uint32_t>(i), schemaId);
+  }
+}
+
+std::vector<std::string> UserWords::priorityFor(
+    const std::string &input, const std::string &schemaId,
+    const std::set<std::string> &fuzzyIds) {
+  reloadIfChanged();
+  return priorityForNoReload(input, schemaId, fuzzyIds);
+}
+
+std::vector<std::string> UserWords::priorityForNoReload(
+    const std::string &input, const std::string &schemaId,
+    const std::set<std::string> &fuzzyIds) {
+  if (!loaded_ || schemaId.empty()) {
+    return {};
+  }
+  if (!indexReady_ || indexedSchema_ != schemaId) {
+    buildIndex(schemaId);
+  }
+  const std::string rawCode = codeFromInput(input);
+  const std::string code =
+      isDoubleSchema(schemaId) ? rawCode : canonicalFullPinyin(rawCode);
+  if (code.empty()) {
+    return {};
+  }
+  const std::vector<std::string> codes =
+      fuzzyPriorityCodes(code, schemaId, fuzzyIds);
+  std::vector<uint32_t> bucket;
+  std::set<std::string> exactWords;
+  for (size_t i = 0; i < codes.size(); ++i) {
+    const auto found = index_.find(codes[i]);
+    if (found == index_.end()) continue;
+    for (const uint32_t slot : found->second) {
+      bucket.push_back(slot);
+      if (i == 0) exactWords.insert(entries_[slot].word);
+    }
+  }
+  if (bucket.empty()) {
+    return {};
+  }
+  const int64_t now = nowMs();
+  std::sort(bucket.begin(), bucket.end(),
+            [this, &exactWords, now](uint32_t left, uint32_t right) {
+              const Entry &a = entries_[left];
+              const Entry &b = entries_[right];
+              const int scoreA = scoreOf(a, now);
+              const int scoreB = scoreOf(b, now);
+              if (scoreA != scoreB) {
+                return scoreA > scoreB;
+              }
+              if (a.count != b.count) {
+                return a.count > b.count;
+              }
+              const bool exactA = exactWords.count(a.word) > 0;
+              const bool exactB = exactWords.count(b.word) > 0;
+              if (exactA != exactB) {
+                return exactA;
+              }
+              return a.order < b.order;
+            });
+  std::vector<std::string> result;
+  result.reserve(bucket.size());
+  std::set<std::string> shown;
+  for (const uint32_t index : bucket) {
+    if (shown.insert(entries_[index].word).second) {
+      result.push_back(entries_[index].word);
+    }
+  }
+  return result;
+}
+
+std::pair<std::string, int> UserWords::topSingleCharFor(
+    const std::string &code, const std::string &schemaId,
+    const std::set<std::string> &fuzzyIds) {
+  const std::string lookupCode =
+      isDoubleSchema(schemaId) ? code : canonicalFullPinyin(code);
+  const std::vector<std::string> codes =
+      fuzzyPriorityCodes(lookupCode, schemaId, fuzzyIds);
+  std::string bestWord;
+  int bestCount = 0;
+  bool bestExact = false;
+  int bestOrder = 0;
+  for (size_t i = 0; i < codes.size(); ++i) {
+    const auto found = index_.find(codes[i]);
+    if (found == index_.end()) continue;
+    const bool exact = (i == 0);
+    for (const uint32_t slot : found->second) {
+      const Entry &entry = entries_[slot];
+      if (utf8Length(entry.word) != 1 ||
+          splitPinyin(entry.pinyin).size() != 1) {
+        continue;
+      }
+      if (bestWord.empty() || entry.count > bestCount ||
+          (entry.count == bestCount && exact && !bestExact) ||
+          (entry.count == bestCount && exact == bestExact &&
+           entry.order < bestOrder)) {
+        bestWord = entry.word;
+        bestCount = entry.count;
+        bestExact = exact;
+        bestOrder = entry.order;
+      }
+    }
+  }
+  return {bestWord, bestCount};
+}
+
+std::vector<std::string> UserWords::sentenceWordsFor(
+    const std::string &input, const std::string &schemaId,
+    const std::set<std::string> &fuzzyIds, const Candidates &raw,
+    const std::function<Candidates(const std::string &)> &probe) {
+  reloadIfChanged();
+  if (!loaded_ || schemaId.empty()) {
+    return {};
+  }
+  if (!indexReady_ || indexedSchema_ != schemaId) {
+    buildIndex(schemaId);
+  }
+  const std::string rawCode = codeFromInput(input);
+  const std::string code =
+      isDoubleSchema(schemaId) ? rawCode : canonicalFullPinyin(rawCode);
+  if (code.empty()) {
+    return {};
+  }
+  std::vector<std::string> segs;
+  if (isDoubleSchema(schemaId)) {
+    if (code.size() < 4 || code.size() % 2 != 0) {
+      return {};
+    }
+    segs.reserve(code.size() / 2);
+    for (size_t i = 0; i < code.size(); i += 2) {
+      segs.push_back(code.substr(i, 2));
+    }
+  } else {
+    segs = splitFullPinyin(code);
+    if (segs.size() < 2) {
+      return {};
+    }
+    for (const std::string &s : segs) {
+      if (!isValidSyllable(s)) {
+        return {};
+      }
+    }
+  }
+  const size_t n = segs.size();
+  std::string firstFull;
+  for (const Candidate &item : raw) {
+    if (isValidCandidateWord(item) && utf8Length(item.text) == n) {
+      firstFull = item.text;
+      break;
+    }
+  }
+  // 系统词典已有与整串等长的现成词（如「疫苗」「一秒」「中国」）时，不拿拼句盖掉它
+  if (!firstFull.empty() && WordSet::instance().contains(firstFull)) {
+    return {};
+  }
+  const std::vector<std::string> firstFullChars = utf8Split(firstFull);
+
+  const auto joinSegs = [&segs](size_t begin, size_t end) {
+    std::string out;
+    for (size_t i = begin; i < end && i < segs.size(); ++i) {
+      out += segs[i];
+    }
+    return out;
+  };
+
+  const auto topUserPhrase = [this, &schemaId, &fuzzyIds](
+                                 const std::string &spanCode,
+                                 size_t expectedLen) -> std::string {
+    for (const std::string &word :
+         priorityForNoReload(spanCode, schemaId, fuzzyIds)) {
+      if (utf8Length(word) == expectedLen) {
+        return word;
+      }
+    }
+    return {};
+  };
+
+  // 用户词库里已经有整串等长的现成词时，直接走整词置顶，不再额外拆字拼句
+  if (!topUserPhrase(code, n).empty()) {
+    return {};
+  }
+
+  const auto resolveSpan = [&](size_t begin, size_t end) -> std::string {
+    const size_t len = end - begin;
+    if (len == 0 || len >= n) {
+      return {};
+    }
+    const std::string spanCode = joinSegs(begin, end);
+    if (len >= 2) {
+      const std::string userWord = topUserPhrase(spanCode, len);
+      if (!userWord.empty()) {
+        return userWord;
+      }
+    }
+    if (begin == 0) {
+      for (const Candidate &item : raw) {
+        if (isValidCandidateWord(item) && utf8Length(item.text) == len) {
+          return item.text;
+        }
+      }
+    }
+    if (probe) {
+      for (const Candidate &item : probe(spanCode)) {
+        if (isValidCandidateWord(item) && utf8Length(item.text) == len) {
+          return item.text;
+        }
+      }
+    }
+    if (firstFullChars.size() == n) {
+      return utf8Slice(firstFullChars, begin, end);
+    }
+    return {};
+  };
+
+  // 判断首选整句末尾的字是否已绑定在多字词内（如「我们去吃饭」里的「吃饭」）
+  bool tailBoundInDict = false;
+  if (firstFullChars.size() == n) {
+    for (size_t start = 0; start + 2 <= n; ++start) {
+      const std::string suffix = utf8Slice(firstFullChars, start, n);
+      if (WordSet::instance().contains(suffix) || contains(suffix)) {
+        tailBoundInDict = true;
+        break;
+      }
+    }
+  }
+
+  std::vector<std::string> results;
+  if (!tailBoundInDict) {
+    const auto [userTail, userCount] =
+        topSingleCharFor(segs[n - 1], schemaId, fuzzyIds);
+    const std::string sysTail =
+        firstFullChars.size() == n ? firstFullChars[n - 1] : std::string();
+    const int sysWeight =
+        sysTail.empty() ? 0 : WordSet::instance().weightOf(sysTail);
+    const bool strongEnough = WordSet::instance().loaded()
+                                  ? (userCount >= 1 && userCount * 5000 > sysWeight)
+                                  : (userCount >= 2);
+    if (!userTail.empty() && strongEnough) {
+      const std::string headWord = resolveSpan(0, n - 1);
+      if (!headWord.empty() && utf8Length(headWord) == n - 1) {
+        appendUniqueCode(&results, headWord + userTail);
+      }
+    }
+  }
+
+  if (n >= 3) {
+    // 句尾命中词典外多音节用户词（如「我不认识李织烟」里的「李织烟」）
+    for (size_t splitAt = 1; splitAt + 2 <= n; ++splitAt) {
+      const size_t suffixLen = n - splitAt;
+      const std::string userSuffix =
+          topUserPhrase(joinSegs(splitAt, n), suffixLen);
+      if (userSuffix.empty() || WordSet::instance().contains(userSuffix)) {
+        continue;
+      }
+      const std::string headWord = resolveSpan(0, splitAt);
+      if (!headWord.empty() && utf8Length(headWord) == splitAt) {
+        appendUniqueCode(&results, headWord + userSuffix);
+      }
+    }
+    // 句首命中多音节用户词（如「不对喵 / 不对秒」里的「不对」，或「李织烟说的」）
+    for (size_t prefixLen = n - 1; prefixLen >= 2; --prefixLen) {
+      const std::string userPrefix =
+          topUserPhrase(joinSegs(0, prefixLen), prefixLen);
+      if (userPrefix.empty()) {
+        continue;
+      }
+      const size_t rem = n - prefixLen;
+      if (rem == 1) {
+        if (!tailBoundInDict && firstFullChars.size() == n) {
+          appendUniqueCode(&results, userPrefix + firstFullChars[n - 1]);
+        }
+      } else if (!WordSet::instance().contains(userPrefix)) {
+        const std::string tailWord = resolveSpan(prefixLen, n);
+        if (!tailWord.empty() && utf8Length(tailWord) == rem) {
+          appendUniqueCode(&results, userPrefix + tailWord);
+        }
+      }
+    }
+    // 句中命中词典外多音节用户词
+    for (size_t begin = 1; begin + 2 < n; ++begin) {
+      for (size_t end = n - 1; end >= begin + 2; --end) {
+        const std::string userMid =
+            topUserPhrase(joinSegs(begin, end), end - begin);
+        if (userMid.empty() || WordSet::instance().contains(userMid)) {
+          continue;
+        }
+        const std::string headWord = resolveSpan(0, begin);
+        const std::string tailWord = resolveSpan(end, n);
+        if (!headWord.empty() && utf8Length(headWord) == begin &&
+            !tailWord.empty() && utf8Length(tailWord) == n - end) {
+          appendUniqueCode(&results, headWord + userMid + tailWord);
+        }
+      }
+    }
+  }
+  return results;
+}
+
+}  // namespace zg

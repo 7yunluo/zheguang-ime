@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=晢珖设置
+Name[zh_CN]=晢珖设置
+GenericName=输入法设置
+Comment=输入方案、词库、同步与快捷短语
+Comment[zh_CN]=输入方案、词库、同步与快捷短语
+Exec=zheguang-settings
+Icon=dev.yunluo.zheguang.Settings
+StartupWMClass=dev.yunluo.zheguang.Settings
+Terminal=false
+Categories=Settings;Utility;
+Keywords=ime;input;pinyin;zheguang;

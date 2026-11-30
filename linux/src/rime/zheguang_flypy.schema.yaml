@@ -1,0 +1,197 @@
+# Rime 小鹤双拼方案
+schema:
+  schema_id: zheguang_flypy
+  name: 晢珖小鹤双拼
+  version: "1.0"
+  author: 折光输入法
+  description: 小鹤双拼输入方案，共用全拼词库
+
+switches:
+  - name: ascii_mode
+    reset: 0
+    states: [中文, 西文]
+  - name: full_shape
+    reset: 0
+    states: [半角, 全角]
+  - name: ascii_punct
+    reset: 0
+    states: [。，, ．，]
+  - name: emoji
+    reset: 1
+    states: [无表情, 有表情]
+  - name: traditional
+    reset: 0
+    states: [简体, 繁体]
+
+engine:
+  processors:
+    - ascii_composer
+    - speller
+    - selector
+    - navigator
+    - express_editor
+  segmentors:
+    - ascii_segmentor
+    - matcher
+    - abc_segmentor
+    - fallback_segmentor
+  translators:
+    # 联想候选：只在上屏后的预测段里出词
+    - script_translator
+    - table_translator@custom_phrase
+    - table_translator@quick_phrase
+    # 用户词（手动词 + 学习词）：写进 rime 用户词典，改一条只写一条记录
+    - table_translator@user_words
+    # 中英混输：英文单词与含字母的词（表由 RimeMixedTable 按方案生成）
+    - table_translator@mixed_en
+    - table_translator@mixed
+  filters:
+    - simplifier@emoji
+    - simplifier@traditional
+    - uniquifier
+
+speller:
+  alphabet: zyxwvutsrqponmlkjihgfedcba
+  delimiter: " '"
+  # 把全拼音节改写成小鹤双拼编码
+  algebra:
+    - erase/^xx$/
+    # 「n」「m」是音节（嗯 / 呒），留着会让单键 n / m 只出这两个字，删掉走简拼展开
+    - erase/^n$/
+    - erase/^m$/
+    # j/q/x/y 后的 ü 兼收 u、v 两种写法
+    - derive/^([jqxy])u$/$1v/
+    # 声母键位：zh→v ch→i sh→u
+    - xform/^zh/V/
+    - xform/^ch/I/
+    - xform/^sh/U/
+    # 零声母音节
+    - xform/^a$/AA/
+    - xform/^o$/OO/
+    - xform/^e$/EE/
+    - xform/^ang$/AH/
+    - xform/^eng$/EG/
+    # 韵母键位：iang/uang→l iong/ong→s uai/ing→k uan→r iao→n ian→m ang→h eng→g üe→t
+    - xform/(.)iang$/$1L/
+    - xform/(.)iong$/$1S/
+    - xform/(.)uang$/$1L/
+    - xform/(.)ang$/$1H/
+    - xform/(.)eng$/$1G/
+    - xform/(.)ian$/$1M/
+    - xform/(.)iao$/$1N/
+    - xform/(.)ing$/$1K/
+    - xform/(.)ong$/$1S/
+    - xform/(.)uai$/$1K/
+    - xform/(.)uan$/$1R/
+    # 韵母键位：ai→d ei→w ao→c ou→z an→j en→f ia/ua→x ie→p iu→q in→b uo→o ui→v un→y ü→v
+    - xform/(.)ai$/$1D/
+    - xform/(.)an$/$1J/
+    - xform/(.)ao$/$1C/
+    - xform/(.)ei$/$1W/
+    - xform/(.)en$/$1F/
+    - xform/(.)ia$/$1X/
+    - xform/(.)ie$/$1P/
+    - xform/(.)in$/$1B/
+    - xform/(.)iu$/$1Q/
+    - xform/(.)ou$/$1Z/
+    - xform/(.)ua$/$1X/
+    # ue 与 üe 两种写法都收（词库里 lve/nve 用的是 v）
+    - xform/(.)[uv]e$/$1T/
+    - xform/(.)ui$/$1V/
+    - xform/(.)un$/$1Y/
+    - xform/(.)uo$/$1O/
+    - xform/(.)v$/$1V/
+    # 上面的键位用大写占位，最后统一转小写
+    - xlit/ABCDEFGHIJKLMNOPQRSTUVWXYZ/abcdefghijklmnopqrstuvwxyz/
+
+# 语法模型：白霜自带的多字搭配表（zh-moqi.gram，GPL-3.0），给跨词候选路径与句尾打分
+grammar:
+  language: zh-moqi
+  collocation_max_length: 5
+  collocation_min_length: 3
+  collocation_penalty: -9
+  non_collocation_penalty: -4
+  weak_collocation_penalty: -24
+  rear_penalty: -14
+
+translator:
+  dictionary: zheguang_pinyin_26
+  user_dict: zheguang_user
+  prism: zheguang_flypy
+  enable_completion: true
+  enable_sentence: true
+  # 组句只读外部同步进来的 user_words_script，不自己往里乱写、也不拦截整句生成
+  enable_user_dict: true
+  initial_quality: 1.0
+  # 用上文（已上屏内容）给候选重新打分
+  contextual_suggestions: false
+  # 候选注释里显示的拼写提示音节数上限
+  spelling_hints: 9
+  # 单音节候选也要给出拼写提示，供部分选字换算消耗的按键数
+  always_show_comments: true
+  # 整句候选个数上限
+  max_sentences: 3
+  # 组句时每个音节段参与的同音词个数
+  max_homophones: 4
+
+menu:
+  # 一次取回足够多的候选，供输入法自己渲染候选栏与全部候选面板
+  # 一次取回足够多的候选，输入法自己分页展示（候选栏 + 全部候选面板）
+  page_size: 9
+
+custom_phrase:
+  dictionary: ""
+  user_dict: custom_phrase
+  db_class: stabledb
+  enable_completion: false
+  enable_sentence: true
+  initial_quality: 5.0
+
+# 用户词（手动词 + 学习词）：rime 用户词典，由输入法按码增量写入
+user_words:
+  dictionary: ""
+  user_dict: zheguang_synced
+  db_class: stabledb
+  enable_completion: false
+  enable_sentence: false
+  initial_quality: 6.0
+
+# 中英混输：英文单词与中英混词（表由 RimeMixedTable 写进 user 目录，不用编译词典）
+mixed_en:
+  dictionary: ""
+  user_dict: mixed_en
+  db_class: stabledb
+  # 补全行由写表时按前缀生成，这里只要整码
+  enable_completion: false
+  enable_sentence: false
+  initial_quality: 0.5
+
+mixed:
+  dictionary: ""
+  user_dict: mixed_flypy
+  db_class: stabledb
+  enable_completion: false
+  enable_sentence: false
+  initial_quality: 0.5
+
+# Emoji：候选词在 opencc/emoji.txt 里就补一个表情候选（数据来自雾凇拼音，GPL-3.0）
+emoji:
+  option_name: emoji
+  opencc_config: emoji.json
+  inherit_comment: false
+
+# 简繁切换：候选与联想经 OpenCC 转成繁体
+traditional:
+  option_name: traditional
+  opencc_config: s2t.json
+  inherit_comment: true
+
+# 联想：上屏后按 predict.db 里的词对猜下一个词（数据由 dict/build_predict.py 生成）
+
+quick_phrase:
+  dictionary: ""
+  user_dict: quick_phrase
+  db_class: stabledb
+  enable_completion: false
+  enable_sentence: false
+  initial_quality: 5.5

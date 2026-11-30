@@ -1,0 +1,15 @@
+FrequencyWords 英文词频表（en_50k），取自 hermitdave/FrequencyWords。
+`engine/src/main/resources/english_words.txt` 由 `dict/build_english_words.py` 生成
+（统一小写、只留 a-z、丢掉「a」「i」以外的单字母词）。
+
+https://github.com/hermitdave/FrequencyWords
+
+上游对这份数据的许可是「代码 MIT、内容 CC BY-SA 4.0」；我们随包的是内容（词频），
+所以按 CC BY-SA 4.0 使用：
+
+    FrequencyWords — Copyright (c) 2016 Hermit Dave
+    Licensed under Creative Commons Attribution-ShareAlike 4.0 International
+    https://creativecommons.org/licenses/by-sa/4.0/
+
+分享本文件或其改编版时须保留上述署名、以同一许可（CC BY-SA 4.0）发布改编版，
+并附许可全文或链接。

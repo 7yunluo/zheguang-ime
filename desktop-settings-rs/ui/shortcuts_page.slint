@@ -1,0 +1,504 @@
+// SPDX-FileCopyrightText: 2026 7yunluo
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import { Theme, PagingChipItem, PagingPresetItem } from "theme.slint";
+import { SectionCard, M3Button, Divider } from "widgets.slint";
+
+component ShortcutRow inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> subtitle: "";
+    in property <string> shortcut-display: "无";
+    in property <bool> is-set: false;
+    in property <bool> capturing: false;
+
+    callback toggle-capture();
+    callback clear-clicked();
+    callback key-pressed-captured(KeyEvent);
+    callback key-released-captured(KeyEvent);
+
+    spacing: 12px;
+    padding-top: 4px;
+    padding-bottom: 4px;
+    alignment: space-between;
+
+    VerticalLayout {
+        horizontal-stretch: 1;
+        alignment: center;
+        spacing: 2px;
+
+        Text {
+            text: root.title;
+            color: Theme.on-surface;
+            font-size: 13.5px;
+            font-weight: 500;
+            vertical-alignment: center;
+        }
+
+        if root.subtitle != "": Text {
+            text: root.subtitle;
+            color: Theme.on-surface-variant;
+            font-size: 11.5px;
+            wrap: word-wrap;
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 8px;
+        alignment: end;
+
+        Rectangle {
+            y: (parent.height - self.height) / 2;
+            min-width: 92px;
+            height: 34px;
+            border-radius: 8px;
+            background: root.capturing
+                ? Theme.primary-container
+                : (root.is-set ? Theme.surface-container-highest : transparent);
+            border-width: (root.capturing || root.is-set) ? 1px : 0px;
+            border-color: root.capturing
+                ? Theme.primary
+                : Theme.outline-variant.with-alpha(0.55);
+
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 10px;
+                alignment: center;
+
+                Text {
+                    text: root.capturing ? "请按下快捷键…" : root.shortcut-display;
+                    color: root.capturing
+                        ? Theme.on-primary-container
+                        : (root.is-set ? Theme.on-surface : Theme.on-surface-variant);
+                    font-size: 12.5px;
+                    font-weight: (root.capturing || root.is-set) ? 600 : 400;
+                    vertical-alignment: center;
+                    horizontal-alignment: center;
+                }
+            }
+        }
+
+        key-scope := FocusScope {
+            y: (parent.height - self.height) / 2;
+            width: 88px;
+            height: 34px;
+
+            key-pressed(ev) => {
+                if (root.capturing) {
+                    root.key-pressed-captured(ev);
+                    return accept;
+                }
+                return reject;
+            }
+
+            key-released(ev) => {
+                if (root.capturing) {
+                    root.key-released-captured(ev);
+                    return accept;
+                }
+                return reject;
+            }
+
+            M3Button {
+                width: 100%;
+                label: root.capturing ? "取消" : "点击设置";
+                variant: root.capturing ? "primary" : "outline";
+                clicked => {
+                    root.toggle-capture();
+                    key-scope.focus();
+                }
+            }
+        }
+
+        Rectangle {
+            y: (parent.height - self.height) / 2;
+            width: 64px;
+            height: 34px;
+            background: transparent;
+
+            M3Button {
+                width: 100%;
+                label: "清除";
+                variant: "secondary";
+                enabled: root.is-set || root.capturing;
+                clicked => { root.clear-clicked(); }
+            }
+        }
+    }
+}
+
+component PagingShortcutRow inherits VerticalLayout {
+    in property <string> title;
+    in property <string> subtitle: "";
+    in property <[PagingChipItem]> chips;
+    in property <bool> capturing: false;
+
+    callback toggle-capture();
+    callback clear-clicked();
+    callback remove-chip(string);
+    callback key-pressed-captured(KeyEvent);
+
+    spacing: 8px;
+    padding-top: 4px;
+    padding-bottom: 4px;
+
+    HorizontalLayout {
+        spacing: 12px;
+        alignment: space-between;
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+
+            Text {
+                text: root.title;
+                color: Theme.on-surface;
+                font-size: 13.5px;
+                font-weight: 500;
+                vertical-alignment: center;
+            }
+
+            if root.subtitle != "": Text {
+                text: root.subtitle;
+                color: Theme.on-surface-variant;
+                font-size: 11.5px;
+                wrap: word-wrap;
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: end;
+
+            add-scope := FocusScope {
+                y: (parent.height - self.height) / 2;
+                width: 88px;
+                height: 34px;
+
+                key-pressed(ev) => {
+                    if (root.capturing) {
+                        root.key-pressed-captured(ev);
+                        return accept;
+                    }
+                    return reject;
+                }
+
+                M3Button {
+                    width: 100%;
+                    label: root.capturing ? "取消" : "+ 添加";
+                    variant: root.capturing ? "primary" : "outline";
+                    clicked => {
+                        root.toggle-capture();
+                        add-scope.focus();
+                    }
+                }
+            }
+
+            Rectangle {
+                y: (parent.height - self.height) / 2;
+                width: 64px;
+                height: 34px;
+                background: transparent;
+
+                M3Button {
+                    width: 100%;
+                    label: "清除";
+                    variant: "secondary";
+                    enabled: root.chips.length > 0 || root.capturing;
+                    clicked => { root.clear-clicked(); }
+                }
+            }
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 6px;
+        alignment: start;
+
+        for chip in root.chips: Rectangle {
+            height: 28px;
+            border-radius: 8px;
+            background: Theme.surface-container-highest;
+            border-width: 1px;
+            border-color: Theme.outline-variant.with-alpha(0.55);
+
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 6px;
+                spacing: 6px;
+                alignment: center;
+
+                Text {
+                    text: chip.label;
+                    color: Theme.on-surface;
+                    font-size: 12px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+
+                Rectangle {
+                    y: (parent.height - self.height) / 2;
+                    width: 18px;
+                    height: 18px;
+                    border-radius: 9px;
+                    background: rm-ta.has-hover ? Theme.on-surface.with-alpha(0.12) : transparent;
+
+                    Text {
+                        text: "×";
+                        color: Theme.on-surface-variant;
+                        font-size: 12px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+
+                    rm-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.remove-chip(chip.raw); }
+                    }
+                }
+            }
+        }
+
+        if root.capturing: Rectangle {
+            height: 28px;
+            border-radius: 8px;
+            background: Theme.primary-container;
+            border-width: 1px;
+            border-color: Theme.primary;
+
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 10px;
+                alignment: center;
+
+                Text {
+                    text: "请按下翻页键…";
+                    color: Theme.on-primary-container;
+                    font-size: 12px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        if root.chips.length == 0 && !root.capturing: Rectangle {
+            height: 28px;
+            background: transparent;
+
+            Text {
+                text: "无（当前不响应快捷键翻页）";
+                color: Theme.on-surface-variant;
+                font-size: 12px;
+                vertical-alignment: center;
+            }
+        }
+    }
+}
+
+export component ShortcutsPage inherits VerticalLayout {
+    in property <string> ascii-shortcut-display: "Shift";
+    in property <bool> ascii-shortcut-set: true;
+    in property <bool> capturing-ascii-shortcut: false;
+
+    in property <string> delete-shortcut-display: "Ctrl+Delete";
+    in property <bool> delete-shortcut-set: true;
+    in property <bool> capturing-delete-shortcut: false;
+
+    in property <string> traditional-shortcut-display: "无";
+    in property <bool> traditional-shortcut-set: false;
+    in property <bool> capturing-traditional-shortcut: false;
+
+    in property <string> full-shape-shortcut-display: "无";
+    in property <bool> full-shape-shortcut-set: false;
+    in property <bool> capturing-full-shape-shortcut: false;
+
+    in property <string> chinese-punct-shortcut-display: "Ctrl+.";
+    in property <bool> chinese-punct-shortcut-set: true;
+    in property <bool> capturing-chinese-punct-shortcut: false;
+
+    in property <[PagingPresetItem]> paging-presets;
+    in property <[PagingChipItem]> page-prev-chips;
+    in property <[PagingChipItem]> page-next-chips;
+    in property <bool> capturing-page-prev: false;
+    in property <bool> capturing-page-next: false;
+
+    callback toggle-capture-shortcut(string);
+    callback clear-shortcut(string);
+    callback shortcut-key-pressed(string, KeyEvent);
+    callback shortcut-key-released(string, KeyEvent);
+    callback toggle-paging-preset(string, string);
+    callback remove-paging-shortcut(string, string);
+
+    spacing: 14px;
+
+    SectionCard {
+        title: "快捷键";
+
+        VerticalLayout {
+            spacing: 6px;
+
+            ShortcutRow {
+                title: "中英切换";
+                subtitle: "支持单按左/右 Shift、左/右 Ctrl 或修饰组合键";
+                shortcut-display: root.ascii-shortcut-display;
+                is-set: root.ascii-shortcut-set;
+                capturing: root.capturing-ascii-shortcut;
+                toggle-capture => { root.toggle-capture-shortcut("ascii"); }
+                clear-clicked => { root.clear-shortcut("ascii"); }
+                key-pressed-captured(ev) => { root.shortcut-key-pressed("ascii", ev); }
+                key-released-captured(ev) => { root.shortcut-key-released("ascii", ev); }
+            }
+
+            Divider {}
+
+            ShortcutRow {
+                title: "删除候选词";
+                subtitle: "组字时删除自造词、学过的英文词或屏蔽候选词";
+                shortcut-display: root.delete-shortcut-display;
+                is-set: root.delete-shortcut-set;
+                capturing: root.capturing-delete-shortcut;
+                toggle-capture => { root.toggle-capture-shortcut("delete"); }
+                clear-clicked => { root.clear-shortcut("delete"); }
+                key-pressed-captured(ev) => { root.shortcut-key-pressed("delete", ev); }
+                key-released-captured(ev) => { root.shortcut-key-released("delete", ev); }
+            }
+
+            Divider {}
+
+            ShortcutRow {
+                title: "简繁切换";
+                subtitle: "切换简体与繁体中文输出";
+                shortcut-display: root.traditional-shortcut-display;
+                is-set: root.traditional-shortcut-set;
+                capturing: root.capturing-traditional-shortcut;
+                toggle-capture => { root.toggle-capture-shortcut("traditional"); }
+                clear-clicked => { root.clear-shortcut("traditional"); }
+                key-pressed-captured(ev) => { root.shortcut-key-pressed("traditional", ev); }
+                key-released-captured(ev) => { root.shortcut-key-released("traditional", ev); }
+            }
+
+            Divider {}
+
+            ShortcutRow {
+                title: "半/全角切换";
+                subtitle: "切换半角与全角输入（支持 Shift+Space 等组合键）";
+                shortcut-display: root.full-shape-shortcut-display;
+                is-set: root.full-shape-shortcut-set;
+                capturing: root.capturing-full-shape-shortcut;
+                toggle-capture => { root.toggle-capture-shortcut("full_shape"); }
+                clear-clicked => { root.clear-shortcut("full_shape"); }
+                key-pressed-captured(ev) => { root.shortcut-key-pressed("full_shape", ev); }
+                key-released-captured(ev) => { root.shortcut-key-released("full_shape", ev); }
+            }
+
+            Divider {}
+
+            ShortcutRow {
+                title: "中/英文标点切换";
+                subtitle: "快速切换中文标点（，。？！）与英文标点（,.?!）";
+                shortcut-display: root.chinese-punct-shortcut-display;
+                is-set: root.chinese-punct-shortcut-set;
+                capturing: root.capturing-chinese-punct-shortcut;
+                toggle-capture => { root.toggle-capture-shortcut("chinese_punct"); }
+                clear-clicked => { root.clear-shortcut("chinese_punct"); }
+                key-pressed-captured(ev) => { root.shortcut-key-pressed("chinese_punct", ev); }
+                key-released-captured(ev) => { root.shortcut-key-released("chinese_punct", ev); }
+            }
+        }
+
+        Divider {}
+
+        Text {
+            text: "点击「点击设置」后按下目标按键（Esc 取消，Backspace 清除）；组合键需带 Ctrl / Alt / Super（半/全角支持 Shift+Space）。";
+            color: Theme.on-surface-variant;
+            font-size: 11.5px;
+            wrap: word-wrap;
+        }
+    }
+
+    SectionCard {
+        title: "候选翻页快捷键";
+
+        VerticalLayout {
+            spacing: 8px;
+
+            Text {
+                text: "常用翻页组合（可多选，点击切换）：";
+                color: Theme.on-surface-variant;
+                font-size: 12px;
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+
+                for preset in root.paging-presets: Rectangle {
+                    height: 30px;
+                    border-radius: 9px;
+                    background: preset.active
+                        ? Theme.primary-container
+                        : (p-ta.has-hover ? Theme.surface-container-highest : Theme.surface-container);
+                    border-width: 1px;
+                    border-color: preset.active
+                        ? Theme.primary
+                        : Theme.outline-variant.with-alpha(0.55);
+
+                    HorizontalLayout {
+                        padding-left: 11px;
+                        padding-right: 11px;
+                        alignment: center;
+
+                        Text {
+                            text: preset.label;
+                            color: preset.active ? Theme.on-primary-container : Theme.on-surface;
+                            font-size: 12px;
+                            font-weight: preset.active ? 700 : 500;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    p-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.toggle-paging-preset(preset.prev-key, preset.next-key); }
+                    }
+                }
+            }
+
+            Divider {}
+
+            PagingShortcutRow {
+                title: "上一页";
+                subtitle: "组字候选翻至上一页，可添加多个按键";
+                chips: root.page-prev-chips;
+                capturing: root.capturing-page-prev;
+                toggle-capture => { root.toggle-capture-shortcut("page_prev"); }
+                clear-clicked => { root.clear-shortcut("page_prev"); }
+                remove-chip(raw) => { root.remove-paging-shortcut("page_prev", raw); }
+                key-pressed-captured(ev) => { root.shortcut-key-pressed("page_prev", ev); }
+            }
+
+            Divider {}
+
+            PagingShortcutRow {
+                title: "下一页";
+                subtitle: "组字候选翻至下一页，可添加多个按键";
+                chips: root.page-next-chips;
+                capturing: root.capturing-page-next;
+                toggle-capture => { root.toggle-capture-shortcut("page_next"); }
+                clear-clicked => { root.clear-shortcut("page_next"); }
+                remove-chip(raw) => { root.remove-paging-shortcut("page_next", raw); }
+                key-pressed-captured(ev) => { root.shortcut-key-pressed("page_next", ev); }
+            }
+        }
+
+        Divider {}
+
+        Text {
+            text: "默认使用 - / =；仅在组字选词时生效。支持符号键（- = , . [ ]）、方向键/PgUp/PgDn/Tab、Shift+Tab/方向键或修饰组合键。";
+            color: Theme.on-surface-variant;
+            font-size: 11.5px;
+            wrap: word-wrap;
+        }
+    }
+}

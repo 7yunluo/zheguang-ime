@@ -1,0 +1,86 @@
+// SPDX-FileCopyrightText: 2026 7yunluo
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// 桌面端的开关与偏好：一个 key=value 文本文件，插件与命令行共用。
+#ifndef ZG_CORE_SETTINGS_H_
+#define ZG_CORE_SETTINGS_H_
+
+#include <cstdint>
+#include <map>
+#include <set>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace zg {
+
+struct Settings {
+  std::string schema = "zheguang_pinyin";  // 当前方案
+  std::string lastDoubleSchema = "zheguang_flypy";  // 最近一次选过的双拼方案
+  bool correction = true;                  // 智能纠错（总开关）
+  bool neighbor = true;                    // 纠错：邻键
+  bool transposition = true;               // 纠错：顺序
+  bool extra = true;                       // 纠错：多键
+  bool omission = true;                    // 纠错：漏键
+  std::string correctionStrength = "careful";  // 纠错强度：never / careful / standard / eager
+  bool rareChars = false;                  // 生僻字候选
+  bool mixedInput = true;                  // 中英混输
+  bool contextReorder = false;             // 根据上下文重排候选词（Rime contextual_suggestions）
+  bool capitalEnglishCompose = true;       // 中文模式下按 Shift 输入大写字母进入英文单词模式
+  bool chinesePunct = true;                // 中文标点
+#if defined(_WIN32) || defined(__APPLE__)
+  bool autoPair = true;                    // 成对标点自动补全（Windows / macOS 可移入光标，默认开）
+#else
+  bool autoPair = false;                   // 成对标点自动补全
+#endif
+  bool showPinyin = false;                 // 候选后面是否显示拼音
+  bool embedPreedit = false;               // 预编辑文本显示在文本框里（关：显示在输入法候选框里）
+  std::string switchBehavior = "clear";    // 切换输入法时的行为：clear / commit_raw / commit_composing / commit_preview
+  bool traditional = false;                // 默认输出繁体
+  bool emoji = true;                       // 是否出现 Emoji 候选
+  bool fullShape = false;                  // 全角模式（默认半角）
+  std::vector<std::string> blockedWords;    // 屏蔽掉、不再出现在候选里的词
+  std::string deleteCandidateShortcut = "Ctrl+Delete";  // 删除候选词快捷键：Ctrl+Delete / 自定义组合键 / ctrl_digits / both / none
+  std::string traditionalShortcut = "none";  // 简繁切换快捷键：默认关闭（none），或如 Ctrl+Alt+T
+  std::string asciiModeShortcut = "Shift";   // 中英切换快捷键：Shift / Shift_L / Shift_R / Ctrl / Ctrl_L / Ctrl_R / 自定义组合键 / none
+  std::string fullShapeShortcut = "none";    // 半/全角切换快捷键：默认关闭（none），或如 Shift+Space / Ctrl+Alt+F
+  std::string chinesePunctShortcut = "Ctrl+Period";  // 中/英文标点切换快捷键：默认 Ctrl+.（Ctrl+Period）
+  std::string pagePrevShortcuts = "Minus";   // 候选上一页快捷键（逗号分隔支持多个，默认 Minus，可加 PageUp/Comma/BracketLeft/Up/Shift+Tab 等）
+  std::string pageNextShortcuts = "Equal";   // 候选下一页快捷键（逗号分隔支持多个，默认 Equal，可加 PageDown/Period/BracketRight/Down/Tab 等）
+  bool fuzzyEnabled = false;               // 模糊音总开关
+  std::set<std::string> fuzzyRules;         // 勾选的模糊音组（总开关关掉时不生效）
+  std::string grammarModel = "builtin";    // 语言模型：builtin（内置墨奇） / wanxiang_lts（可选万象 LTS 大模型）
+  int64_t grammarModelRevision = 0;        // 递增版本号，用于触发模型切换/重下/删除后的热重载与句柄释放
+  int pageSize = 9;                        // 候选每页条数
+  int candidateLimit = 40;                 // 一次向后读多少条候选
+  bool typingTodayEnabled = true;          // 记录今日输入（字数、速度、按键、退格）
+  bool typingAnalysisEnabled = true;       // 记录输入分析（按键次数、热力图、改错）
+  bool typingWordsEnabled = true;          // 记录输入词（词频与词云）
+  std::string deviceName;                  // 用户自定义设备名（空串表示使用默认主板/OEM 型号名）
+  std::vector<std::pair<std::string, std::string>> extraEntries;  // 未知扩展键（如外观 skin_* / show_tray_icon）
+
+  std::string extraValue(const std::string &key) const;
+
+  /** 从 $XDG_CONFIG_HOME/zheguang/settings.conf 读取；不存在时用默认值。 */
+  static Settings load();
+  bool save() const;
+};
+
+/** 切换输入法时的行为取值是否合法。 */
+bool isValidSwitchBehavior(const std::string &value);
+
+/** 规范化纠错强度（never / careful / standard / eager，其余回落 careful）。 */
+std::string normalizeCorrectionStrength(const std::string &value);
+
+/** 读取当前电脑的默认主板型号或 OEM 设备型号名。 */
+std::string defaultHardwareDeviceName();
+
+/** 当前生效的设备名称（用户自定义名优先，回落到主板/OEM 型号名）。 */
+std::string effectiveDeviceName(const Settings &settings);
+
+/** 本机持久化的稳定设备 ID（跨改名不变，与桌面设置及同步器共用 <home>/data/device_id.txt）。 */
+std::string persistentDeviceId();
+
+}  // namespace zg
+
+#endif  // ZG_CORE_SETTINGS_H_

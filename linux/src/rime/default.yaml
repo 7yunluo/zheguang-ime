@@ -1,0 +1,12 @@
+# Rime 全局配置（晢珖 Linux 版）
+config_version: "1.0"
+
+# 部署时按此顺序登记方案，第一个为默认方案
+schema_list:
+  - schema: zheguang_pinyin
+  - schema: zheguang_flypy
+  - schema: zheguang_ziranma
+  - schema: zheguang_microsoft
+
+menu:
+  page_size: 9

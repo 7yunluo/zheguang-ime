@@ -1,0 +1,92 @@
+# Rime 笔画方案
+schema:
+  schema_id: zheguang_stroke
+  name: 折光笔画
+  version: "1.0"
+  author: 折光输入法
+  description: |
+    五笔画：一二三四五对应 横竖撇点折
+    h,s,p,n,z 代表横、竖、撇、捺、折
+
+switches:
+  - name: ascii_mode
+    reset: 0
+    states: [中文, 西文]
+  - name: full_shape
+    reset: 0
+    states: [半角, 全角]
+  - name: ascii_punct
+    reset: 0
+    states: [。，, ．，]
+  - name: prediction
+    reset: 0
+    states: [关闭联想, 开启联想]
+  - name: traditional
+    reset: 0
+    states: [简体, 繁体]
+
+engine:
+  processors:
+    - ascii_composer
+    - predictor
+    - speller
+    - selector
+    - navigator
+    - express_editor
+  segmentors:
+    - ascii_segmentor
+    - matcher
+    - abc_segmentor
+    - fallback_segmentor
+  translators:
+    # 联想候选：只在上屏后的预测段里出词
+    - predict_translator
+    - table_translator
+  filters:
+    - simplifier@traditional
+    - uniquifier
+
+speller:
+  alphabet: hspnz
+  delimiter: " '"
+
+# 语法模型：白霜自带的多字搭配表（zh-moqi.gram，GPL-3.0），多用几个字时按搭配挑同码的字
+grammar:
+  language: zh-moqi
+  collocation_max_length: 5
+  collocation_min_length: 3
+  collocation_penalty: -9
+  non_collocation_penalty: -4
+  weak_collocation_penalty: -24
+  rear_penalty: -14
+
+translator:
+  dictionary: zheguang_stroke
+  enable_completion: true
+  enable_sentence: true
+  # 用户上屏过的多字词按码记进用户词典，下次只打头几笔就能出
+  enable_encoder: true
+  encode_commit_history: true
+  max_phrase_length: 5
+  initial_quality: 1.0
+  # 编码显示成康熙部首（横竖撇点折）
+  preedit_format:
+    - xlit/hspnz/⼀⼁⼃⼂⼄/
+  comment_format:
+    - xform/~//
+    - xlit/hspnz/⼀⼁⼃⼂⼄/
+
+menu:
+  page_size: 120
+
+# 简繁切换：候选与联想经 OpenCC 转成繁体
+traditional:
+  option_name: traditional
+  opencc_config: s2t.json
+  inherit_comment: true
+
+# 联想：上屏后按 predict.db 里的词对猜下一个词（数据由 dict/build_predict.py 生成）
+predictor:
+  db: predict.db
+  max_candidates: 8
+  max_iterations: 3

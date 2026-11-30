@@ -1,0 +1,640 @@
+// SPDX-FileCopyrightText: 2026 7yunluo
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <imm.h>
+#include <objbase.h>
+#include <shellapi.h>
+#include <shlobj.h>
+
+#include <atomic>
+#include <cstdio>
+#include <deque>
+#include <filesystem>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <vector>
+
+#include "autostart.h"
+#include "d2d_popup_window.h"
+#include "d2d_status_bar.h"
+#include "ipc_win32.h"
+#include "pipe_server.h"
+#include "server_engine.h"
+#include "tray_icon.h"
+#include "win32_sync_bridge.h"
+
+namespace {
+
+constexpr UINT WM_APP_IPC_DISPATCH = WM_APP + 1;
+constexpr UINT_PTR kTimerIdleId = 1;
+constexpr UINT kTimerIdleMs = 100;
+constexpr UINT_PTR kTimerWarmupId = 2;
+constexpr UINT kTimerWarmupMs = 30;
+
+std::wstring selfExePath() {
+  std::wstring buf(MAX_PATH, L'\0');
+  for (;;) {
+    const DWORD n = GetModuleFileNameW(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
+    if (n == 0) return {};
+    if (n < buf.size() - 1) {
+      buf.resize(n);
+      return buf;
+    }
+    buf.resize(buf.size() * 2);
+  }
+}
+
+std::wstring findSettingsExePath() {
+  std::error_code ec;
+  const std::wstring self = selfExePath();
+  if (!self.empty()) {
+    const std::filesystem::path candidate =
+        std::filesystem::path(self).parent_path() / L"ZheGuangSettings.exe";
+    if (std::filesystem::is_regular_file(candidate, ec)) {
+      return candidate.wstring();
+    }
+  }
+  PWSTR pfRaw = nullptr;
+  if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_ProgramFiles, 0, nullptr, &pfRaw)) &&
+      pfRaw != nullptr) {
+    const std::filesystem::path candidate =
+        std::filesystem::path(pfRaw) / L"ZheGuang" / L"ZheGuangSettings.exe";
+    CoTaskMemFree(pfRaw);
+    if (std::filesystem::is_regular_file(candidate, ec)) {
+      return candidate.wstring();
+    }
+  }
+  return {};
+}
+
+void launchSettingsApp(const std::wstring& extraArgs = {}) {
+  const std::wstring exePath = findSettingsExePath();
+  if (exePath.empty()) {
+    return;
+  }
+  std::wstring cmdLine = L"\"" + exePath + L"\"";
+  const DWORD homeLen = GetEnvironmentVariableW(L"ZHEGUANG_HOME", nullptr, 0);
+  if (homeLen > 1) {
+    std::wstring home(homeLen, L'\0');
+    const DWORD written = GetEnvironmentVariableW(L"ZHEGUANG_HOME", home.data(), homeLen);
+    if (written > 0 && written < homeLen) {
+      home.resize(written);
+      cmdLine += L" --home \"" + home + L"\"";
+    }
+  }
+  if (!extraArgs.empty()) {
+    cmdLine += L" " + extraArgs;
+  }
+  STARTUPINFOW si{};
+  si.cb = sizeof(si);
+  PROCESS_INFORMATION pi{};
+  std::vector<wchar_t> cmdBuf(cmdLine.begin(), cmdLine.end());
+  cmdBuf.push_back(L'\0');
+  if (CreateProcessW(exePath.c_str(), cmdBuf.data(), nullptr, nullptr, FALSE,
+                     DETACHED_PROCESS, nullptr, nullptr, &si, &pi)) {
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+  }
+}
+
+class Win32UiDispatcher final : public zg::server::IRpcDispatcher {
+ public:
+  explicit Win32UiDispatcher(zg::server::ServerEngine& engine) : engine_(engine) {
+    shutdownEvent_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+  }
+
+  ~Win32UiDispatcher() override {
+    beginShutdown();
+    if (shutdownEvent_ != nullptr) {
+      CloseHandle(shutdownEvent_);
+      shutdownEvent_ = nullptr;
+    }
+  }
+
+  void setHwnd(HWND hwnd) { hwnd_ = hwnd; }
+
+  void beginShutdown() {
+    {
+      std::lock_guard<std::mutex> lock(queueMutex_);
+      shuttingDown_.store(true);
+    }
+    if (shutdownEvent_ != nullptr) {
+      SetEvent(shutdownEvent_);
+    }
+    drainPending();
+  }
+
+  std::vector<uint8_t> dispatchRequest(uint64_t connectionId,
+                                       const zg::ipc::MsgHeader& hdr,
+                                       const uint8_t* payload,
+                                       size_t payloadLen) override {
+    if (shuttingDown_.load() || hwnd_ == nullptr || shutdownEvent_ == nullptr) {
+      return {};
+    }
+    auto ev = acquireThreadEvent();
+    if (!ev || ev->handle == nullptr) {
+      return {};
+    }
+    auto task = std::make_shared<Task>();
+    task->isDisconnect = false;
+    task->connectionId = connectionId;
+    task->hdr = hdr;
+    if (payload != nullptr && payloadLen > 0) {
+      task->payload.assign(payload, payload + payloadLen);
+    }
+    task->doneEvent = ev;
+
+    {
+      std::lock_guard<std::mutex> lock(queueMutex_);
+      if (shuttingDown_.load()) {
+        return {};
+      }
+      queue_.push_back(task);
+    }
+    PostMessageW(hwnd_, WM_APP_IPC_DISPATCH, 0, 0);
+
+    HANDLE waits[2] = {shutdownEvent_, ev->handle};
+    const DWORD w = WaitForMultipleObjects(2, waits, FALSE, INFINITE);
+    if (w != WAIT_OBJECT_0 + 1) {
+      discardThreadEvent();
+      return {};
+    }
+    return std::move(task->response);
+  }
+
+  void dispatchDisconnect(uint64_t connectionId) override {
+    if (shuttingDown_.load() || hwnd_ == nullptr || shutdownEvent_ == nullptr) {
+      return;
+    }
+    auto ev = acquireThreadEvent();
+    if (!ev || ev->handle == nullptr) {
+      return;
+    }
+    auto task = std::make_shared<Task>();
+    task->isDisconnect = true;
+    task->connectionId = connectionId;
+    task->doneEvent = ev;
+    {
+      std::lock_guard<std::mutex> lock(queueMutex_);
+      if (shuttingDown_.load()) {
+        return;
+      }
+      queue_.push_back(task);
+    }
+    PostMessageW(hwnd_, WM_APP_IPC_DISPATCH, 0, 0);
+    HANDLE waits[2] = {shutdownEvent_, ev->handle};
+    const DWORD w = WaitForMultipleObjects(2, waits, FALSE, INFINITE);
+    if (w != WAIT_OBJECT_0 + 1) {
+      discardThreadEvent();
+    }
+  }
+
+  void drainPending() {
+    for (;;) {
+      std::shared_ptr<Task> task;
+      {
+        std::lock_guard<std::mutex> lock(queueMutex_);
+        if (queue_.empty()) {
+          return;
+        }
+        task = std::move(queue_.front());
+        queue_.pop_front();
+      }
+      if (!shuttingDown_.load()) {
+        if (task->isDisconnect) {
+          engine_.onConnectionDisconnected(task->connectionId);
+        } else {
+          task->response = engine_.handleRequest(
+              task->connectionId, task->hdr,
+              task->payload.empty() ? nullptr : task->payload.data(),
+              task->payload.size());
+        }
+      }
+      if (task->doneEvent && task->doneEvent->handle != nullptr) {
+        SetEvent(task->doneEvent->handle);
+      }
+    }
+  }
+
+ private:
+  struct EventHandle {
+    HANDLE handle = nullptr;
+    EventHandle() = default;
+    ~EventHandle() {
+      if (handle != nullptr) {
+        CloseHandle(handle);
+      }
+    }
+    EventHandle(const EventHandle&) = delete;
+    EventHandle& operator=(const EventHandle&) = delete;
+  };
+
+  static std::shared_ptr<EventHandle>& threadEventSlot() {
+    thread_local std::shared_ptr<EventHandle> slot;
+    return slot;
+  }
+
+  static std::shared_ptr<EventHandle> acquireThreadEvent() {
+    auto& slot = threadEventSlot();
+    if (!slot || slot->handle == nullptr) {
+      slot = std::make_shared<EventHandle>();
+      slot->handle = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    } else {
+      ResetEvent(slot->handle);
+    }
+    return slot;
+  }
+
+  static void discardThreadEvent() { threadEventSlot().reset(); }
+
+  struct Task {
+    bool isDisconnect = false;
+    uint64_t connectionId = 0;
+    zg::ipc::MsgHeader hdr{};
+    std::vector<uint8_t> payload;
+    std::vector<uint8_t> response;
+    std::shared_ptr<EventHandle> doneEvent;
+  };
+
+  zg::server::ServerEngine& engine_;
+  HWND hwnd_ = nullptr;
+  HANDLE shutdownEvent_ = nullptr;
+  std::atomic<bool> shuttingDown_{false};
+  std::mutex queueMutex_;
+  std::deque<std::shared_ptr<Task>> queue_;
+};
+
+struct AppWindowState {
+  zg::server::ServerEngine* engine = nullptr;
+  Win32UiDispatcher* dispatcher = nullptr;
+  zg::server::D2dPopupWindow* popup = nullptr;
+  zg::server::D2dStatusBarWindow* statusBar = nullptr;
+  zg::server::PipeServer* pipeServer = nullptr;
+  uint32_t idleTicks = 0;
+};
+
+LRESULT CALLBACK ServerWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+  auto* app = reinterpret_cast<AppWindowState*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+  switch (msg) {
+    case WM_NCCREATE: {
+      const auto* cs = reinterpret_cast<const CREATESTRUCTW*>(lp);
+      SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(cs->lpCreateParams));
+      return TRUE;
+    }
+    case WM_APP_IPC_DISPATCH:
+      if (app && app->dispatcher) {
+        app->dispatcher->drainPending();
+      }
+      return 0;
+    case WM_TIMER:
+      if (wp == kTimerWarmupId && app) {
+        KillTimer(hwnd, kTimerWarmupId);
+        if (app->dispatcher) {
+          app->dispatcher->drainPending();
+        }
+        if (app->popup) {
+          app->popup->warmup();
+        }
+        if (app->statusBar) {
+          app->statusBar->warmup();
+        }
+        return 0;
+      }
+      if (wp == kTimerIdleId && app) {
+        if (app->engine) {
+          app->engine->onIdleTick();
+        }
+        ++app->idleTicks;
+        if (app->statusBar && (app->idleTicks % 2u) == 0u) {
+          app->statusBar->refreshFullscreenState();
+        }
+        // Periodically join finished pipe worker threads so closed apps release stack memory promptly.
+        if (app->pipeServer && (app->idleTicks % 50u) == 0u) {
+          app->pipeServer->reapFinishedClients();
+        }
+      }
+      return 0;
+    case WM_SETTINGCHANGE:
+      if (app && app->engine) {
+        const auto* area = reinterpret_cast<const wchar_t*>(lp);
+        if (area == nullptr || _wcsicmp(area, L"ImmersiveColorSet") == 0 ||
+            _wcsicmp(area, L"WindowsThemeElement") == 0) {
+          app->engine->onSkinSettingChange();
+        }
+      }
+      return 0;
+    case WM_CLIPBOARDUPDATE:
+      if (app && app->engine) {
+        app->engine->onClipboardUpdate();
+      }
+      return 0;
+    case WM_COMMAND:
+      switch (LOWORD(wp)) {
+        case zg::server::TrayIcon::kCmdModeAscii:
+          if (app && app->engine) {
+            app->engine->switchInputModeFromMenu(/*asciiMode=*/true, {});
+          }
+          return 0;
+        case zg::server::TrayIcon::kCmdModePinyin:
+          if (app && app->engine) {
+            app->engine->switchInputModeFromMenu(/*asciiMode=*/false, "zheguang_pinyin");
+          }
+          return 0;
+        case zg::server::TrayIcon::kCmdToggleDoublePinyin:
+          if (app && app->engine) {
+            app->engine->toggleDoublePinyinFromMenu();
+          }
+          return 0;
+        case zg::server::TrayIcon::kCmdModeFlypy:
+          if (app && app->engine) {
+            app->engine->switchInputModeFromMenu(/*asciiMode=*/false, "zheguang_flypy");
+          }
+          return 0;
+        case zg::server::TrayIcon::kCmdModeZiranma:
+          if (app && app->engine) {
+            app->engine->switchInputModeFromMenu(/*asciiMode=*/false, "zheguang_ziranma");
+          }
+          return 0;
+        case zg::server::TrayIcon::kCmdModeMicrosoft:
+          if (app && app->engine) {
+            app->engine->switchInputModeFromMenu(/*asciiMode=*/false, "zheguang_microsoft");
+          }
+          return 0;
+        case zg::server::TrayIcon::kCmdTogglePunct:
+          if (app && app->engine) {
+            app->engine->toggleChinesePunctFromMenu();
+          }
+          return 0;
+        case zg::server::TrayIcon::kCmdToggleTraditional:
+          if (app && app->engine) {
+            app->engine->toggleTraditionalFromMenu();
+          }
+          return 0;
+        case zg::server::TrayIcon::kCmdToggleEmoji:
+          if (app && app->engine) {
+            app->engine->toggleEmojiFromMenu();
+          }
+          return 0;
+        case zg::server::TrayIcon::kCmdToggleFullShape:
+          if (app && app->engine) {
+            app->engine->toggleFullShapeFromMenu();
+          }
+          return 0;
+        case zg::server::TrayIcon::kCmdSettings:
+          launchSettingsApp();
+          return 0;
+        case zg::server::TrayIcon::kCmdAppearance:
+          launchSettingsApp(L"--tab appearance");
+          return 0;
+        case zg::server::TrayIcon::kCmdDeploy:
+          if (app && app->engine) {
+            app->engine->triggerManualDeploy();
+          }
+          return 0;
+        case zg::server::TrayIcon::kCmdExit:
+          DestroyWindow(hwnd);
+          return 0;
+        default:
+          break;
+      }
+      break;
+    case WM_QUERYENDSESSION:
+      return TRUE;
+    case WM_ENDSESSION:
+      if (wp != FALSE) {
+        DestroyWindow(hwnd);
+      }
+      return 0;
+    case WM_CLOSE:
+      DestroyWindow(hwnd);
+      return 0;
+    case WM_DESTROY:
+      RemoveClipboardFormatListener(hwnd);
+      PostQuitMessage(0);
+      return 0;
+    default:
+      break;
+  }
+  return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+}  // namespace
+
+int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int) {
+  int argc = 0;
+  LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+  std::wstring homeOverride;
+  bool doRegisterAutostart = false;
+  bool doUnregisterAutostart = false;
+  bool doEnableTip = false;
+
+  if (argv != nullptr) {
+    for (int i = 1; i < argc; ++i) {
+      const std::wstring arg = argv[i];
+      if (arg == L"--home" && i + 1 < argc) {
+        homeOverride = argv[++i];
+      } else if (arg == L"--register-autostart") {
+        doRegisterAutostart = true;
+      } else if (arg == L"--unregister-autostart") {
+        doUnregisterAutostart = true;
+      } else if (arg == L"--enable-tip") {
+        doEnableTip = true;
+      }
+    }
+    LocalFree(argv);
+  }
+
+  if (doRegisterAutostart) {
+    return zg::server::registerAutostart(selfExePath()) ? 0 : 1;
+  }
+  if (doUnregisterAutostart) {
+    return zg::server::unregisterAutostart() ? 0 : 1;
+  }
+
+  if (doEnableTip) {
+    using InstallLayoutOrTipFn = BOOL(WINAPI*)(LPCWSTR psz, DWORD dwFlags);
+    if (HMODULE hInput = LoadLibraryW(L"input.dll")) {
+      auto fn = reinterpret_cast<InstallLayoutOrTipFn>(
+          GetProcAddress(hInput, "InstallLayoutOrTip"));
+      if (fn) {
+        fn(L"0804:{77C8A9E0-5E1B-4D4A-9B01-770000000001}{77C8A9E0-5E1B-4D4A-9B01-770000000002}", 0);
+      }
+      FreeLibrary(hInput);
+    }
+  }
+
+  if (!homeOverride.empty()) {
+    SetEnvironmentVariableW(L"ZHEGUANG_HOME", homeOverride.c_str());
+  }
+
+  // Prevent TSF / IMM32 from ever loading ZheGuangTSF into ZheGuangServer.exe itself.
+  ImmDisableIME(static_cast<DWORD>(-1));
+  ImmDisableTextFrameService(static_cast<DWORD>(-1));
+
+  SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+  const HRESULT comHr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+
+  // Single-instance per-user per-session mutex.
+  const std::wstring mutexName = zg::ipc::buildMutexName();
+  HANDLE hMutex = CreateMutexW(nullptr, FALSE, mutexName.c_str());
+  if (hMutex == nullptr) {
+    if (SUCCEEDED(comHr)) CoUninitialize();
+    if (GetLastError() == ERROR_ACCESS_DENIED) {
+      return 0;
+    }
+    std::fprintf(stderr, "Failed to create single-instance mutex (%lu)\n", GetLastError());
+    return 1;
+  }
+  if (GetLastError() == ERROR_ALREADY_EXISTS) {
+    CloseHandle(hMutex);
+    if (SUCCEEDED(comHr)) CoUninitialize();
+    return 0;
+  }
+
+  zg::server::ServerEngine engine;
+  engine.setSyncBridge(std::make_unique<zg::server::Win32SyncBridge>());
+  if (!engine.initialize()) {
+    std::fprintf(stderr, "ServerEngine initialization failed\n");
+    CloseHandle(hMutex);
+    if (SUCCEEDED(comHr)) CoUninitialize();
+    return 1;
+  }
+  auto popupWindow = std::make_unique<zg::server::D2dPopupWindow>(engine, hInstance);
+  auto* popupRaw = popupWindow.get();
+  engine.setPopupPresenter(std::move(popupWindow));
+
+  class StatusBarBridge final : public zg::server::IStatusBarActions {
+   public:
+    explicit StatusBarBridge(zg::server::ServerEngine& eng) : eng_(eng) {}
+    void onStatusBarToggleAscii() override {
+      const auto st = eng_.trayMenuStateThreadSafe();
+      eng_.switchInputModeFromMenu(!st.asciiMode, {});
+    }
+    void onStatusBarTogglePunct() override { eng_.toggleChinesePunctFromMenu(); }
+    void onStatusBarToggleTraditional() override { eng_.toggleTraditionalFromMenu(); }
+    void onStatusBarToggleFullShape() override { eng_.toggleFullShapeFromMenu(); }
+    void onStatusBarOpenAppearance() override { launchSettingsApp(L"--tab appearance"); }
+    void onStatusBarOpenSettings() override { launchSettingsApp(); }
+    void onStatusBarHide() override {
+      eng_.saveSkinKeysFromUi({{"skin_statusbar_mode", "off"}});
+    }
+    void onStatusBarPositionChanged(int x, int y) override {
+      eng_.saveSkinKeysFromUi({
+          {"skin_statusbar_x", std::to_string(x)},
+          {"skin_statusbar_y", std::to_string(y)},
+      });
+    }
+
+   private:
+    zg::server::ServerEngine& eng_;
+  };
+
+  StatusBarBridge statusBarBridge(engine);
+  auto statusBar = std::make_unique<zg::server::D2dStatusBarWindow>(statusBarBridge, hInstance);
+  statusBar->setImeActive(false);
+  engine.setStatusBarCallbacks(
+      [sb = statusBar.get()](const zg::server::TrayMenuState& st) {
+        zg::server::StatusBarUiState ui;
+        ui.imeActive = st.imeActive;
+        ui.asciiMode = st.asciiMode;
+        ui.chinesePunct = st.chinesePunct;
+        ui.traditional = st.traditional;
+        ui.fullShape = st.fullShape;
+        sb->updateState(ui);
+      },
+      [sb = statusBar.get()]() { sb->onSkinSettingsChanged(); });
+
+  Win32UiDispatcher dispatcher(engine);
+  zg::server::TrayIcon tray;
+  AppWindowState appState{&engine, &dispatcher, popupRaw, statusBar.get()};
+
+  WNDCLASSEXW wc{};
+  wc.cbSize = sizeof(wc);
+  wc.lpfnWndProc = ServerWndProc;
+  wc.hInstance = hInstance;
+  wc.lpszClassName = L"ZheGuangServerHiddenWindow";
+  if (!RegisterClassExW(&wc)) {
+    std::fprintf(stderr, "RegisterClassExW failed (%lu)\n", GetLastError());
+    engine.setStatusBarCallbacks({}, {});
+    statusBar.reset();
+    engine.setPopupPresenter(std::make_unique<zg::server::NullPopupPresenter>());
+    engine.shutdown();
+    CloseHandle(hMutex);
+    if (SUCCEEDED(comHr)) CoUninitialize();
+    return 1;
+  }
+
+  // Hidden top-level WS_POPUP window (never shown) receives WM_SETTINGCHANGE, WM_TIMER,
+  // WM_CLIPBOARDUPDATE, tray callbacks, and PostMessageW marshaling.
+  HWND hwnd = CreateWindowExW(
+      WS_EX_TOOLWINDOW, wc.lpszClassName, L"ZheGuangServer", WS_POPUP,
+      0, 0, 0, 0, nullptr, nullptr, hInstance, &appState);
+  if (hwnd == nullptr) {
+    std::fprintf(stderr, "CreateWindowExW failed (%lu)\n", GetLastError());
+    engine.setStatusBarCallbacks({}, {});
+    statusBar.reset();
+    engine.setPopupPresenter(std::make_unique<zg::server::NullPopupPresenter>());
+    engine.shutdown();
+    CloseHandle(hMutex);
+    if (SUCCEEDED(comHr)) CoUninitialize();
+    return 1;
+  }
+
+  dispatcher.setHwnd(hwnd);
+  AddClipboardFormatListener(hwnd);
+
+  zg::server::PipeServer pipeServer(
+      zg::ipc::buildPipeName(), zg::ipc::buildPipeSddl(), dispatcher);
+  if (!pipeServer.start()) {
+    std::fprintf(stderr, "PipeServer start failed (%lu)\n", GetLastError());
+    DestroyWindow(hwnd);
+    engine.setStatusBarCallbacks({}, {});
+    statusBar.reset();
+    engine.setPopupPresenter(std::make_unique<zg::server::NullPopupPresenter>());
+    engine.shutdown();
+    CloseHandle(hMutex);
+    if (SUCCEEDED(comHr)) CoUninitialize();
+    return 1;
+  }
+  appState.pipeServer = &pipeServer;
+
+  // Tray runs on its own thread (non-fatal in headless Session 0 CI environments).
+  tray.start(hwnd, hInstance, engine.showTrayIcon(),
+             [&engine]() { return engine.trayMenuStateThreadSafe(); });
+  engine.setTrayVisibilityCallback([&tray](bool visible) { tray.setVisible(visible); });
+  SetTimer(hwnd, kTimerIdleId, kTimerIdleMs, nullptr);
+  // Warm up D2D/DirectWrite/WIC & active skin bitmaps after a brief 30ms delay so
+  // on-demand startup serves the first IPC frame immediately while autostart is fully hot.
+  SetTimer(hwnd, kTimerWarmupId, kTimerWarmupMs, nullptr);
+
+  MSG msg{};
+  while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+    TranslateMessage(&msg);
+    DispatchMessageW(&msg);
+  }
+
+  KillTimer(hwnd, kTimerWarmupId);
+  KillTimer(hwnd, kTimerIdleId);
+  appState.pipeServer = nullptr;
+  engine.setTrayVisibilityCallback({});
+  tray.stop();
+  dispatcher.beginShutdown();
+  pipeServer.stop();
+  appState.popup = nullptr;
+  appState.statusBar = nullptr;
+  engine.setStatusBarCallbacks({}, {});
+  statusBar.reset();
+  engine.setPopupPresenter(std::make_unique<zg::server::NullPopupPresenter>());
+  engine.shutdown();
+  CloseHandle(hMutex);
+  if (SUCCEEDED(comHr)) CoUninitialize();
+  return 0;
+}

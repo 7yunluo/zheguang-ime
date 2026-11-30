@@ -1,0 +1,202 @@
+// SPDX-FileCopyrightText: 2026 7yunluo
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package dev.yunluo.zheguang.core
+
+/** 按键在统计里的类别，用来识别改错。 */
+enum class KeyKind {
+    /** 输入字母或九键数字的键。 */
+    LETTER,
+
+    /** 退格。 */
+    DELETE,
+
+    /** 其他键。 */
+    OTHER,
+}
+
+/**
+ * 按键与上屏的即时累加，按日期分批，由调用方定期 [drain] 落盘。
+ *
+ * @param today 取当前日期，格式 yyyy-MM-dd
+ */
+class TypingStatsSession(private val today: () -> String) {
+
+    private val batches = LinkedHashMap<String, Batch>()
+
+    /** 刚按下、还没被删掉的字母键。 */
+    private var lastLetter: String? = null
+    private var lastLetterAt = 0L
+
+    /** 被一次退格删掉的字母键，等着看下一个键改成什么。 */
+    private var deletedLetter: String? = null
+    private var deleteRun = 0
+
+    /**
+     * 记一次按键。
+     *
+     * @param trackToday 是否计入今日输入（按键数、退格数、速度时长）
+     * @param trackAnalysis 是否计入输入分析（按键次数与改错）
+     */
+    fun key(
+        label: String,
+        atMs: Long,
+        kind: KeyKind = KeyKind.OTHER,
+        trackToday: Boolean = true,
+        trackAnalysis: Boolean = true,
+    ) {
+        val name = normalizeLabel(label)
+        if (name.isEmpty()) return
+        if (!trackToday && !trackAnalysis) return
+        val batch = batchOf(today())
+        if (trackToday) batch.keystrokes++
+        if (trackAnalysis) batch.keys[name] = (batch.keys[name] ?: 0) + 1
+        trackTypo(batch, name, atMs, kind, trackToday, trackAnalysis)
+        if (!trackToday) return
+        if (batch.lastKeyAt > 0L && atMs > batch.lastKeyAt) {
+            batch.typingMs += minOf(atMs - batch.lastKeyAt, TypingStats.IDLE_GAP_MS)
+        }
+        if (atMs > batch.lastKeyAt) batch.lastKeyAt = atMs
+    }
+
+    /**
+     * 记一次上屏。
+     *
+     * @param trackWord 是否计入词频，只有选词上屏的候选才算词
+     * @param trackToday 是否计入今日输入（上屏次数与字数）
+     */
+    fun commit(word: String, atMs: Long, trackWord: Boolean = true, trackToday: Boolean = true) {
+        val text = word.trim()
+        if (text.isEmpty()) return
+        if (!trackWord && !trackToday) return
+        val batch = batchOf(today())
+        resetTypo()
+        if (trackToday) {
+            batch.commits++
+            batch.committed += text.count { !it.isWhitespace() }
+            if (atMs > batch.lastKeyAt) batch.lastKeyAt = atMs
+        }
+        if (trackWord && text.length <= TypingStats.MAX_WORD_LENGTH && text.none { it.isWhitespace() }) {
+            batch.words[text] = (batch.words[text] ?: 0) + 1
+        }
+    }
+
+    /**
+     * 记一次按键落点。
+     *
+     * @param fx 落点在键内的横向位置，0 为左缘、1 为右缘
+     * @param fy 落点在键内的纵向位置，0 为上缘、1 为下缘
+     */
+    fun touch(label: String, fx: Float, fy: Float) {
+        val name = normalizeLabel(label)
+        if (name.isEmpty()) return
+        val points = batchOf(today()).touches.getOrPut(name) { ArrayDeque() }
+        points.addLast(TouchPoint.of(fx, fy))
+        while (points.size > TypingStats.STORE_TOUCHES_PER_KEY) points.removeFirst()
+    }
+
+    /** 打断正在识别的改错，下一个键重新开始。 */
+    fun breakCorrection() = resetTypo()
+
+    /** 取出并清空尚未落盘的增量。 */
+    fun drain(): List<TypingStats> {
+        if (batches.isEmpty()) return emptyList()
+        val drained = batches.map { (date, batch) -> batch.toStats(date) }
+        batches.clear()
+        return drained
+    }
+
+    /** 字母 → 一次退格 → 另一个字母，记成一次改错。 */
+    private fun trackTypo(
+        batch: Batch,
+        name: String,
+        atMs: Long,
+        kind: KeyKind,
+        trackToday: Boolean,
+        trackAnalysis: Boolean,
+    ) {
+        when (kind) {
+            KeyKind.LETTER -> {
+                val typed = deletedLetter
+                if (trackAnalysis && typed != null && deleteRun == 1 && typed != name && atMs - lastLetterAt <= TYPO_WINDOW_MS) {
+                    val pair = KeyPair(typed, name)
+                    batch.typos[pair] = (batch.typos[pair] ?: 0) + 1
+                }
+                lastLetter = name
+                lastLetterAt = atMs
+                deletedLetter = null
+                deleteRun = 0
+            }
+
+            KeyKind.DELETE -> {
+                if (trackToday) batch.deletes++
+                deleteRun++
+                deletedLetter = if (deleteRun == 1) lastLetter else null
+                lastLetter = null
+            }
+
+            KeyKind.OTHER -> resetTypo()
+        }
+    }
+
+    private fun resetTypo() {
+        lastLetter = null
+        deletedLetter = null
+        deleteRun = 0
+    }
+
+    private fun batchOf(date: String): Batch {
+        batches[date]?.let { return it }
+        // 跨零点时旧的一天排在前面等着落盘，只保留最近几批
+        while (batches.size >= MAX_BATCHES) {
+            batches.remove(batches.keys.first())
+        }
+        return Batch().also { batches[date] = it }
+    }
+
+    /** 单个字母统一大写，半角逗号句号并到全角，与热力图上的键面标签对齐。 */
+    private fun normalizeLabel(label: String): String {
+        val text = label.trim()
+        return when {
+            text.isEmpty() -> ""
+            text.length == 1 && text[0].isLetter() -> text.uppercase()
+            text == "," -> "，"
+            text == "." -> "。"
+            else -> text
+        }
+    }
+
+    private class Batch {
+        var committed = 0
+        var keystrokes = 0
+        var typingMs = 0L
+        var lastKeyAt = 0L
+        var deletes = 0
+        var commits = 0
+        val keys = HashMap<String, Int>()
+        val words = HashMap<String, Int>()
+        val touches = LinkedHashMap<String, ArrayDeque<TouchPoint>>()
+        val typos = HashMap<KeyPair, Int>()
+
+        fun toStats(date: String) = TypingStats(
+            date = date,
+            committed = committed,
+            keystrokes = keystrokes,
+            typingMs = typingMs,
+            keyCounts = keys.toMap(),
+            wordCounts = words.toMap(),
+            deletes = deletes,
+            commits = commits,
+            touches = touches.mapValues { it.value.toList() },
+            typos = typos.toMap(),
+        )
+    }
+
+    companion object {
+        /** 同时保留的天数。 */
+        private const val MAX_BATCHES = 3
+
+        /** 按错的键到改成的键之间允许的最长间隔。 */
+        const val TYPO_WINDOW_MS = 3_000L
+    }
+}

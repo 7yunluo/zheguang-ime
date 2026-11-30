@@ -1,0 +1,908 @@
+// SPDX-FileCopyrightText: 2026 7yunluo
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include "text_service.h"
+#include "display_attr.h"
+#include "edit_session.h"
+#include "lang_bar.h"
+#include "tsf_guids.h"
+
+#include <shlobj.h>
+
+#include <new>
+#include <string>
+
+namespace zg::tsf {
+
+namespace {
+
+constexpr wchar_t kNotifyWndClass[] = L"ZheGuangTsfNotifyWnd";
+
+std::wstring moduleDirectory() {
+  std::wstring buf(MAX_PATH, L'\0');
+  for (;;) {
+    const DWORD n = GetModuleFileNameW(g_hInst, buf.data(),
+                                       static_cast<DWORD>(buf.size()));
+    if (n == 0) return {};
+    if (n < buf.size() - 1) {
+      buf.resize(n);
+      break;
+    }
+    buf.resize(buf.size() * 2);
+  }
+  const size_t slash = buf.find_last_of(L"\\/");
+  return slash == std::wstring::npos ? std::wstring() : buf.substr(0, slash);
+}
+
+bool fileExists(const std::wstring& path) {
+  if (path.empty()) return false;
+  const DWORD attr = GetFileAttributesW(path.c_str());
+  return attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) == 0;
+}
+
+bool isSelfServerProcess() {
+  std::wstring buf(MAX_PATH, L'\0');
+  for (;;) {
+    const DWORD n = GetModuleFileNameW(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
+    if (n == 0) return false;
+    if (n < buf.size() - 1) {
+      buf.resize(n);
+      break;
+    }
+    buf.resize(buf.size() * 2);
+  }
+  const size_t slash = buf.find_last_of(L"\\/");
+  const std::wstring name = (slash == std::wstring::npos) ? buf : buf.substr(slash + 1);
+  return _wcsicmp(name.c_str(), L"ZheGuangServer.exe") == 0;
+}
+
+std::wstring findSettingsExe() {
+  const std::wstring dir = moduleDirectory();
+  if (!dir.empty()) {
+    const std::wstring local = dir + L"\\ZheGuangSettings.exe";
+    if (fileExists(local)) return local;
+  }
+  PWSTR pf = nullptr;
+  std::wstring pfDir = L"C:\\Program Files";
+  if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_ProgramFilesX64, 0, nullptr, &pf)) && pf) {
+    pfDir = pf;
+    CoTaskMemFree(pf);
+  } else if (pf) {
+    CoTaskMemFree(pf);
+  }
+  const std::wstring installed = pfDir + L"\\ZheGuang\\ZheGuangSettings.exe";
+  if (fileExists(installed)) return installed;
+  return {};
+}
+
+bool adviseCompartment(ITfThreadMgr* tm, ITfCompartmentEventSink* sink, REFGUID guid,
+                       DWORD& outCookie) {
+  outCookie = TF_INVALID_COOKIE;
+  if (!tm || !sink) return false;
+  ITfCompartmentMgr* compMgr = nullptr;
+  if (FAILED(tm->GetGlobalCompartment(&compMgr)) || !compMgr) return false;
+  ITfCompartment* comp = nullptr;
+  bool ok = false;
+  if (SUCCEEDED(compMgr->GetCompartment(guid, &comp)) && comp) {
+    ITfSource* src = nullptr;
+    if (SUCCEEDED(comp->QueryInterface(IID_PPV_ARGS(&src))) && src) {
+      ok = SUCCEEDED(src->AdviseSink(IID_ITfCompartmentEventSink, sink, &outCookie));
+      src->Release();
+    }
+    comp->Release();
+  }
+  compMgr->Release();
+  return ok;
+}
+
+void unadviseCompartment(ITfThreadMgr* tm, REFGUID guid, DWORD& cookie) {
+  if (!tm || cookie == TF_INVALID_COOKIE) return;
+  ITfCompartmentMgr* compMgr = nullptr;
+  if (SUCCEEDED(tm->GetGlobalCompartment(&compMgr)) && compMgr) {
+    ITfCompartment* comp = nullptr;
+    if (SUCCEEDED(compMgr->GetCompartment(guid, &comp)) && comp) {
+      ITfSource* src = nullptr;
+      if (SUCCEEDED(comp->QueryInterface(IID_PPV_ARGS(&src))) && src) {
+        src->UnadviseSink(cookie);
+        src->Release();
+      }
+      comp->Release();
+    }
+    compMgr->Release();
+  }
+  cookie = TF_INVALID_COOKIE;
+}
+
+}  // namespace
+
+TextService::TextService() {
+  dllAddRef();
+  popupProxy_.setMouseCallback(
+      [this](const zg::ipc::PopupMouseRequest& req) { handlePopupMouse(req); });
+}
+
+TextService::~TextService() {
+  popupProxy_.destroy();
+  uninitLangBar();
+  clearCompositionPtr();
+  destroyNotifyWindow();
+  dllRelease();
+}
+
+IFACEMETHODIMP TextService::QueryInterface(REFIID riid, void** ppvObj) {
+  if (!ppvObj) return E_INVALIDARG;
+  *ppvObj = nullptr;
+
+  if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_ITfTextInputProcessor) ||
+      IsEqualIID(riid, IID_ITfTextInputProcessorEx)) {
+    *ppvObj = static_cast<ITfTextInputProcessorEx*>(this);
+  } else if (IsEqualIID(riid, IID_ITfThreadMgrEventSink)) {
+    *ppvObj = static_cast<ITfThreadMgrEventSink*>(this);
+  } else if (IsEqualIID(riid, IID_ITfKeyEventSink)) {
+    *ppvObj = static_cast<ITfKeyEventSink*>(this);
+  } else if (IsEqualIID(riid, IID_ITfCompositionSink)) {
+    *ppvObj = static_cast<ITfCompositionSink*>(this);
+  } else if (IsEqualIID(riid, IID_ITfCompartmentEventSink)) {
+    *ppvObj = static_cast<ITfCompartmentEventSink*>(this);
+  } else if (IsEqualIID(riid, IID_ITfDisplayAttributeProvider)) {
+    *ppvObj = static_cast<ITfDisplayAttributeProvider*>(this);
+  } else if (IsEqualIID(riid, IID_ITfFunctionProvider)) {
+    *ppvObj = static_cast<ITfFunctionProvider*>(this);
+  } else if (IsEqualIID(riid, IID_ITfFunction) || IsEqualIID(riid, IID_ITfFnConfigure)) {
+    *ppvObj = static_cast<ITfFnConfigure*>(this);
+  } else {
+    return E_NOINTERFACE;
+  }
+
+  AddRef();
+  return S_OK;
+}
+
+IFACEMETHODIMP_(ULONG) TextService::AddRef() {
+  return static_cast<ULONG>(refCount_.fetch_add(1, std::memory_order_relaxed) + 1);
+}
+
+IFACEMETHODIMP_(ULONG) TextService::Release() {
+  const long next = refCount_.fetch_sub(1, std::memory_order_acq_rel) - 1;
+  if (next == 0) {
+    delete this;
+  }
+  return static_cast<ULONG>(next);
+}
+
+void TextService::setComposition(ITfComposition* comp) {
+  if (composition_ == comp) return;
+  if (composition_) {
+    composition_->Release();
+  }
+  composition_ = comp;
+}
+
+void TextService::clearCompositionPtr() {
+  if (composition_) {
+    composition_->Release();
+    composition_ = nullptr;
+  }
+}
+
+LRESULT CALLBACK TextService::notifyWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+  if (msg == WM_NCCREATE) {
+    const auto* cs = reinterpret_cast<const CREATESTRUCTW*>(lp);
+    SetWindowLongPtrW(hwnd, GWLP_USERDATA,
+                      reinterpret_cast<LONG_PTR>(cs->lpCreateParams));
+    return TRUE;
+  }
+  auto* self = reinterpret_cast<TextService*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+  if (self && msg == WM_ZG_PENDING_COMMIT) {
+    if (wp == zg::ipc::kNotifyPopupFrame) {
+      self->syncClientPopup();
+    } else if (wp == zg::ipc::kNotifyAsciiMode) {
+      const bool nextAscii = (lp != 0);
+      if (nextAscii != self->asciiMode_) {
+        self->syncAsciiState(nextAscii, /*updateCompartments=*/true);
+      }
+    } else {
+      self->handlePendingCommitNotification();
+      if (self->clientPopup_) {
+        self->syncClientPopup();
+      }
+    }
+    return 0;
+  }
+  return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+bool TextService::createNotifyWindow() {
+  if (notifyHwnd_) return true;
+  WNDCLASSEXW wc{};
+  wc.cbSize = sizeof(wc);
+  wc.lpfnWndProc = notifyWndProc;
+  wc.hInstance = g_hInst;
+  wc.lpszClassName = kNotifyWndClass;
+  RegisterClassExW(&wc);
+
+  notifyHwnd_ = CreateWindowExW(0, kNotifyWndClass, L"", 0, 0, 0, 0, 0, HWND_MESSAGE,
+                                nullptr, g_hInst, this);
+  if (notifyHwnd_) {
+    ChangeWindowMessageFilterEx(notifyHwnd_, WM_ZG_PENDING_COMMIT, MSGFLT_ALLOW,
+                                nullptr);
+  }
+  return notifyHwnd_ != nullptr;
+}
+
+void TextService::destroyNotifyWindow() {
+  if (notifyHwnd_) {
+    DestroyWindow(notifyHwnd_);
+    notifyHwnd_ = nullptr;
+  }
+}
+
+void TextService::registerDisplayAttributeAtom() {
+  if (displayAttrAtom_ != TF_INVALID_GUIDATOM) return;
+  ITfCategoryMgr* catMgr = nullptr;
+  if (SUCCEEDED(CoCreateInstance(CLSID_TF_CategoryMgr, nullptr, CLSCTX_INPROC_SERVER,
+                                 IID_PPV_ARGS(&catMgr))) &&
+      catMgr) {
+    catMgr->RegisterGUID(GUID_ZheGuangDisplayAttrInput, &displayAttrAtom_);
+    catMgr->Release();
+  }
+}
+
+void TextService::adviseSinks() {
+  if (!threadMgr_) return;
+
+  ITfSource* src = nullptr;
+  if (SUCCEEDED(threadMgr_->QueryInterface(IID_PPV_ARGS(&src))) && src) {
+    src->AdviseSink(IID_ITfThreadMgrEventSink,
+                    static_cast<ITfThreadMgrEventSink*>(this),
+                    &threadMgrEventSinkCookie_);
+    src->Release();
+  }
+
+  ITfKeystrokeMgr* keyMgr = nullptr;
+  if (SUCCEEDED(threadMgr_->QueryInterface(IID_PPV_ARGS(&keyMgr))) && keyMgr) {
+    keyMgr->AdviseKeyEventSink(clientId_, static_cast<ITfKeyEventSink*>(this), TRUE);
+    keyMgr->Release();
+  }
+
+  ITfSourceSingle* srcSingle = nullptr;
+  if (SUCCEEDED(threadMgr_->QueryInterface(IID_PPV_ARGS(&srcSingle))) && srcSingle) {
+    srcSingle->AdviseSingleSink(clientId_, IID_ITfFunctionProvider,
+                                static_cast<ITfFunctionProvider*>(this));
+    functionProviderCookie_ = 1;
+    srcSingle->Release();
+  }
+
+  auto* compSink = static_cast<ITfCompartmentEventSink*>(this);
+  adviseCompartment(threadMgr_, compSink, GUID_COMPARTMENT_KEYBOARD_DISABLED,
+                    compDisabledCookie_);
+  adviseCompartment(threadMgr_, compSink, GUID_COMPARTMENT_EMPTYCONTEXT,
+                    compEmptyCookie_);
+  adviseCompartment(threadMgr_, compSink, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE,
+                    compOpenCloseCookie_);
+  adviseCompartment(threadMgr_, compSink,
+                    GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION,
+                    compConversionCookie_);
+}
+
+void TextService::unadviseSinks() {
+  if (!threadMgr_) return;
+
+  unadviseCompartment(threadMgr_, GUID_COMPARTMENT_KEYBOARD_DISABLED,
+                      compDisabledCookie_);
+  unadviseCompartment(threadMgr_, GUID_COMPARTMENT_EMPTYCONTEXT, compEmptyCookie_);
+  unadviseCompartment(threadMgr_, GUID_COMPARTMENT_KEYBOARD_OPENCLOSE,
+                      compOpenCloseCookie_);
+  unadviseCompartment(threadMgr_, GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION,
+                      compConversionCookie_);
+
+  if (functionProviderCookie_ != TF_INVALID_COOKIE) {
+    ITfSourceSingle* srcSingle = nullptr;
+    if (SUCCEEDED(threadMgr_->QueryInterface(IID_PPV_ARGS(&srcSingle))) && srcSingle) {
+      srcSingle->UnadviseSingleSink(clientId_, IID_ITfFunctionProvider);
+      srcSingle->Release();
+    }
+    functionProviderCookie_ = TF_INVALID_COOKIE;
+  }
+
+  ITfKeystrokeMgr* keyMgr = nullptr;
+  if (SUCCEEDED(threadMgr_->QueryInterface(IID_PPV_ARGS(&keyMgr))) && keyMgr) {
+    keyMgr->UnadviseKeyEventSink(clientId_);
+    keyMgr->Release();
+  }
+
+  if (threadMgrEventSinkCookie_ != TF_INVALID_COOKIE) {
+    ITfSource* src = nullptr;
+    if (SUCCEEDED(threadMgr_->QueryInterface(IID_PPV_ARGS(&src))) && src) {
+      src->UnadviseSink(threadMgrEventSinkCookie_);
+      src->Release();
+    }
+    threadMgrEventSinkCookie_ = TF_INVALID_COOKIE;
+  }
+}
+
+void TextService::initLangBar() {
+  if (!threadMgr_ || langBarButton_) return;
+  langBarButton_ = new (std::nothrow) LangBarButton(this);
+  if (!langBarButton_) return;
+
+  ITfLangBarItemMgr* lbMgr = nullptr;
+  if (SUCCEEDED(threadMgr_->QueryInterface(IID_PPV_ARGS(&lbMgr))) && lbMgr) {
+    if (FAILED(lbMgr->AddItem(langBarButton_))) {
+      langBarButton_->detachOwner();
+      langBarButton_->Release();
+      langBarButton_ = nullptr;
+    }
+    lbMgr->Release();
+  } else {
+    langBarButton_->detachOwner();
+    langBarButton_->Release();
+    langBarButton_ = nullptr;
+  }
+}
+
+void TextService::uninitLangBar() {
+  if (!langBarButton_) return;
+  if (threadMgr_) {
+    ITfLangBarItemMgr* lbMgr = nullptr;
+    if (SUCCEEDED(threadMgr_->QueryInterface(IID_PPV_ARGS(&lbMgr))) && lbMgr) {
+      lbMgr->RemoveItem(langBarButton_);
+      lbMgr->Release();
+    }
+  }
+  langBarButton_->detachOwner();
+  langBarButton_->Release();
+  langBarButton_ = nullptr;
+}
+
+IFACEMETHODIMP TextService::Activate(ITfThreadMgr* ptim, TfClientId tid) {
+  return ActivateEx(ptim, tid, 0);
+}
+
+IFACEMETHODIMP TextService::ActivateEx(ITfThreadMgr* ptim, TfClientId tid,
+                                       DWORD dwFlags) {
+  if (!ptim) return E_INVALIDARG;
+  if (isSelfServerProcess()) {
+    return S_OK;
+  }
+  if (threadMgr_) {
+    Deactivate();
+  }
+
+  threadMgr_ = ptim;
+  threadMgr_->AddRef();
+  clientId_ = tid;
+  DWORD activeFlags = 0;
+  ITfThreadMgrEx* tmEx = nullptr;
+  if (SUCCEEDED(ptim->QueryInterface(IID_PPV_ARGS(&tmEx))) && tmEx) {
+    tmEx->GetActiveFlags(&activeFlags);
+    tmEx->Release();
+  }
+  uiLess_ = ((dwFlags | activeFlags) & TF_TMF_UIELEMENTENABLEDONLY) != 0;
+  asciiMode_ = false;
+  contextDisabled_ = false;
+  cachedKey_ = {};
+
+  createNotifyWindow();
+  ipc_.configure(uiLess_, notifyHwnd_, WM_ZG_PENDING_COMMIT);
+
+  registerDisplayAttributeAtom();
+  adviseSinks();
+  initLangBar();
+  syncAsciiState(false, /*updateCompartments=*/true);
+
+  // Prewarm immediately upon switching to ZheGuang IME (even before any edit box is focused):
+  // connects right away if ZheGuangServer.exe is already running, or spawns it asynchronously.
+  ipc_.prewarmOnActivate();
+
+  ITfDocumentMgr* focusDim = nullptr;
+  if (SUCCEEDED(threadMgr_->GetFocus(&focusDim)) && focusDim) {
+    handleFocusDocument(focusDim);
+    focusDim->Release();
+  }
+  return S_OK;
+}
+
+IFACEMETHODIMP TextService::Deactivate() {
+  cachedKey_ = {};
+  if (ipc_.isConnected() && threadMgr_) {
+    std::string commitOnSwitch;
+    if (ipc_.sendReset(&commitOnSwitch) && !commitOnSwitch.empty()) {
+      ITfDocumentMgr* focusDim = nullptr;
+      if (SUCCEEDED(threadMgr_->GetFocus(&focusDim)) && focusDim) {
+        ITfContext* topCtx = nullptr;
+        if (SUCCEEDED(focusDim->GetTop(&topCtx)) && topCtx) {
+          zg::ipc::KeyEventResponse synthetic{};
+          synthetic.commitTextUTF8 = std::move(commitOnSwitch);
+          applyResponse(topCtx, synthetic, /*asyncFallback=*/true);
+          topCtx->Release();
+        }
+        focusDim->Release();
+      }
+    }
+  }
+  popupProxy_.destroy();
+  hostHwnd_ = nullptr;
+  hostBand_ = kZbidDesktop;
+  clientPopup_ = false;
+  ipc_.setClientPopup(false);
+  clearCompositionPtr();
+  ipc_.sendEndSession();
+  uninitLangBar();
+  unadviseSinks();
+  destroyNotifyWindow();
+  if (threadMgr_) {
+    threadMgr_->Release();
+    threadMgr_ = nullptr;
+  }
+  clientId_ = TF_CLIENTID_NULL;
+  return S_OK;
+}
+
+bool TextService::queryCompartmentInt(ITfCompartmentMgr* mgr, REFGUID guid,
+                                      LONG& outVal) const {
+  if (!mgr) return false;
+  ITfCompartment* comp = nullptr;
+  if (FAILED(mgr->GetCompartment(guid, &comp)) || !comp) return false;
+  VARIANT var{};
+  VariantInit(&var);
+  const HRESULT hr = comp->GetValue(&var);
+  comp->Release();
+  if (SUCCEEDED(hr) && (var.vt == VT_I4 || var.vt == VT_BOOL || var.vt == VT_UI4)) {
+    outVal = (var.vt == VT_BOOL) ? (var.boolVal != VARIANT_FALSE ? 1 : 0) : var.lVal;
+    VariantClear(&var);
+    return true;
+  }
+  VariantClear(&var);
+  return false;
+}
+
+void TextService::setGlobalCompartmentInt(REFGUID guid, LONG val) {
+  if (!threadMgr_) return;
+  ITfCompartmentMgr* compMgr = nullptr;
+  if (FAILED(threadMgr_->GetGlobalCompartment(&compMgr)) || !compMgr) return;
+  LONG currentVal = 0;
+  if (!queryCompartmentInt(compMgr, guid, currentVal) || currentVal != val) {
+    ITfCompartment* comp = nullptr;
+    if (SUCCEEDED(compMgr->GetCompartment(guid, &comp)) && comp) {
+      VARIANT var{};
+      VariantInit(&var);
+      var.vt = VT_I4;
+      var.lVal = val;
+      comp->SetValue(clientId_, &var);
+      comp->Release();
+    }
+  }
+  compMgr->Release();
+}
+
+bool TextService::isContextDisabled(ITfContext* context) const {
+  auto checkMgr = [this](ITfCompartmentMgr* mgr) -> bool {
+    if (!mgr) return false;
+    LONG v = 0;
+    if (queryCompartmentInt(mgr, GUID_COMPARTMENT_KEYBOARD_DISABLED, v) && v != 0) {
+      return true;
+    }
+    if (queryCompartmentInt(mgr, GUID_COMPARTMENT_EMPTYCONTEXT, v) && v != 0) {
+      return true;
+    }
+    return false;
+  };
+
+  if (threadMgr_) {
+    ITfCompartmentMgr* globalMgr = nullptr;
+    if (SUCCEEDED(threadMgr_->GetGlobalCompartment(&globalMgr)) && globalMgr) {
+      const bool dis = checkMgr(globalMgr);
+      globalMgr->Release();
+      if (dis) return true;
+    }
+    ITfDocumentMgr* focusDim = nullptr;
+    if (SUCCEEDED(threadMgr_->GetFocus(&focusDim)) && focusDim) {
+      ITfCompartmentMgr* dimMgr = nullptr;
+      if (SUCCEEDED(focusDim->QueryInterface(IID_PPV_ARGS(&dimMgr))) && dimMgr) {
+        const bool dis = checkMgr(dimMgr);
+        dimMgr->Release();
+        if (dis) {
+          focusDim->Release();
+          return true;
+        }
+      }
+      focusDim->Release();
+    }
+  }
+
+  if (context) {
+    ITfCompartmentMgr* ctxMgr = nullptr;
+    if (SUCCEEDED(context->QueryInterface(IID_PPV_ARGS(&ctxMgr))) && ctxMgr) {
+      const bool dis = checkMgr(ctxMgr);
+      ctxMgr->Release();
+      if (dis) return true;
+    }
+    ITfContextView* view = nullptr;
+    if (SUCCEEDED(context->GetActiveView(&view)) && view) {
+      HWND hwnd = nullptr;
+      if (SUCCEEDED(view->GetWnd(&hwnd)) && hwnd) {
+        const LONG style = GetWindowLongW(hwnd, GWL_STYLE);
+        if ((style & ES_PASSWORD) != 0) {
+          view->Release();
+          return true;
+        }
+      }
+      view->Release();
+    }
+  }
+
+  return false;
+}
+
+void TextService::syncAsciiState(bool asciiMode, bool updateCompartments) {
+  asciiMode_ = asciiMode;
+  if (langBarButton_) {
+    langBarButton_->setAsciiMode(asciiMode, /*notifySink=*/true);
+  }
+  if (updateCompartments && !updatingCompartments_) {
+    updatingCompartments_ = true;
+    setGlobalCompartmentInt(GUID_COMPARTMENT_KEYBOARD_OPENCLOSE, 1);
+    setGlobalCompartmentInt(
+        GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION,
+        asciiMode ? TF_CONVERSIONMODE_ALPHANUMERIC : TF_CONVERSIONMODE_NATIVE);
+    updatingCompartments_ = false;
+  }
+}
+
+void TextService::toggleAsciiModeFromLangBar() {
+  const bool next = !asciiMode_;
+  zg::ipc::ToggleOptionResponse resp{};
+  if (ipc_.sendToggleOption("ascii_mode", next, resp)) {
+    syncAsciiState(resp.asciiMode != 0, /*updateCompartments=*/true);
+    if (clientPopup_) {
+      syncClientPopup();
+    }
+  } else {
+    syncAsciiState(next, /*updateCompartments=*/true);
+  }
+}
+
+void TextService::handleFocusDocument(ITfDocumentMgr* pdim) {
+  cachedKey_ = {};
+  tapModVk_ = 0;
+  tapModAborted_ = false;
+  if (threadMgr_) {
+    DWORD activeFlags = 0;
+    ITfThreadMgrEx* tmEx = nullptr;
+    if (SUCCEEDED(threadMgr_->QueryInterface(IID_PPV_ARGS(&tmEx))) && tmEx) {
+      tmEx->GetActiveFlags(&activeFlags);
+      tmEx->Release();
+    }
+    const bool nowUiLess = (activeFlags & TF_TMF_UIELEMENTENABLEDONLY) != 0;
+    if (nowUiLess && !uiLess_) {
+      uiLess_ = true;
+      if (ipc_.isConnected()) {
+        ipc_.sendEndSession();
+      }
+      ipc_.configure(uiLess_, notifyHwnd_, WM_ZG_PENDING_COMMIT);
+    }
+  }
+  if (!pdim) {
+    contextDisabled_ = true;
+    popupProxy_.hide();
+    if (ipc_.isConnected()) {
+      ipc_.sendFocus(false, {}, false);
+    }
+    return;
+  }
+  ITfContext* topCtx = nullptr;
+  if (FAILED(pdim->GetTop(&topCtx)) || !topCtx) {
+    contextDisabled_ = true;
+    popupProxy_.hide();
+    if (ipc_.isConnected()) {
+      ipc_.sendFocus(false, {}, false);
+    }
+    return;
+  }
+  contextDisabled_ = isContextDisabled(topCtx);
+  if (contextDisabled_) {
+    popupProxy_.hide();
+    if (ipc_.isConnected()) {
+      ipc_.sendFocus(false, {}, false);
+    }
+  } else {
+    updateHostBand(topCtx);
+    ReadContextSession::Result ctxInfo;
+    auto* readSession =
+        new (std::nothrow) ReadContextSession(this, topCtx, &ctxInfo, /*needSurrounding=*/false);
+    if (readSession) {
+      HRESULT hrSession = S_OK;
+      topCtx->RequestEditSession(clientId_, readSession, TF_ES_SYNC | TF_ES_READ,
+                                 &hrSession);
+      readSession->Release();
+    }
+    ipc_.sendFocus(true, ctxInfo.caret, clientPopup_);
+    if (clientPopup_) {
+      syncClientPopup();
+    }
+  }
+  topCtx->Release();
+}
+
+void TextService::updateHostBand(ITfContext* context) {
+  HWND candidate = nullptr;
+  if (context != nullptr) {
+    ITfContextView* view = nullptr;
+    if (SUCCEEDED(context->GetActiveView(&view)) && view != nullptr) {
+      view->GetWnd(&candidate);
+      view->Release();
+    }
+  }
+  if (candidate == nullptr) {
+    GUITHREADINFO gti{};
+    gti.cbSize = sizeof(gti);
+    if (GetGUIThreadInfo(GetCurrentThreadId(), &gti)) {
+      candidate = gti.hwndFocus ? gti.hwndFocus : gti.hwndActive;
+    }
+  }
+  if (candidate == nullptr) {
+    candidate = GetFocus();
+  }
+  if (candidate != nullptr) {
+    HWND root = GetAncestor(candidate, GA_ROOT);
+    if (root != nullptr) {
+      candidate = root;
+    }
+  }
+  DWORD band = queryWindowBand(candidate);
+  if (band <= kZbidDesktop) {
+    HWND fg = GetForegroundWindow();
+    if (fg != nullptr) {
+      DWORD pid = 0;
+      GetWindowThreadProcessId(fg, &pid);
+      if (pid == GetCurrentProcessId()) {
+        const DWORD fgBand = queryWindowBand(fg);
+        if (fgBand > band || candidate == nullptr) {
+          candidate = fg;
+          band = fgBand;
+        }
+      }
+    }
+  }
+  hostHwnd_ = candidate;
+  hostBand_ = band;
+  clientPopup_ = !uiLess_ && (candidate != nullptr) && (band > kZbidDesktop);
+  ipc_.setClientPopup(clientPopup_);
+  if (!clientPopup_ && popupProxy_.isVisible()) {
+    popupProxy_.hide();
+  }
+}
+
+void TextService::syncClientPopup() {
+  if (!clientPopup_ || !ipc_.isConnected()) {
+    popupProxy_.hide();
+    return;
+  }
+  zg::ipc::PopupFrameResponse frame{};
+  if (!ipc_.getPopupFrame(popupProxy_.lastRevision(), frame)) {
+    return;
+  }
+  popupProxy_.present(hostHwnd_, hostBand_, frame);
+}
+
+void TextService::handlePopupMouse(const zg::ipc::PopupMouseRequest& req) {
+  if (!clientPopup_ || !ipc_.isConnected()) {
+    return;
+  }
+  zg::ipc::PopupMouseResponse resp{};
+  if (ipc_.sendPopupMouse(req, resp) && resp.frameDirty != 0) {
+    syncClientPopup();
+  }
+}
+
+void TextService::applyResponse(ITfContext* context,
+                                const zg::ipc::KeyEventResponse& resp,
+                                bool asyncFallback) {
+  if (!context) return;
+  const bool hasWork = !resp.commitTextUTF8.empty() || resp.cursorBackSteps != 0 ||
+                       !resp.preeditUTF8.empty() || composition_ != nullptr;
+  if (!hasWork) return;
+
+  auto* session = new (std::nothrow) ApplyResponseSession(
+      this, context, resp.commitTextUTF8, resp.cursorBackSteps, resp.preeditUTF8,
+      resp.preeditCaretBytes);
+  if (!session) return;
+
+  HRESULT hrSession = S_OK;
+  const DWORD primaryFlags =
+      asyncFallback ? (TF_ES_ASYNCDONTCARE | TF_ES_READWRITE)
+                    : (TF_ES_SYNC | TF_ES_READWRITE);
+  HRESULT hr = context->RequestEditSession(clientId_, session, primaryFlags, &hrSession);
+  if (!asyncFallback && (hr == TF_E_SYNCHRONOUS || hrSession == TF_E_SYNCHRONOUS)) {
+    context->RequestEditSession(clientId_, session,
+                                TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, &hrSession);
+  }
+  session->Release();
+}
+
+void TextService::handlePendingCommitNotification() {
+  if (!threadMgr_ || !ipc_.isConnected()) return;
+
+  std::string totalCommit;
+  std::string latestPreedit;
+  bool any = false;
+  for (int guard = 0; guard < 16; ++guard) {
+    zg::ipc::PollPendingCommitResponse resp{};
+    if (!ipc_.pollPendingCommit(resp)) break;
+    if (!resp.commitTextUTF8.empty() || !resp.preeditUTF8.empty()) {
+      any = true;
+    }
+    totalCommit += resp.commitTextUTF8;
+    latestPreedit = resp.preeditUTF8;
+    if (resp.hasMore == 0) break;
+  }
+  if (!any && composition_ == nullptr) return;
+
+  ITfDocumentMgr* focusDim = nullptr;
+  if (SUCCEEDED(threadMgr_->GetFocus(&focusDim)) && focusDim) {
+    ITfContext* topCtx = nullptr;
+    if (SUCCEEDED(focusDim->GetTop(&topCtx)) && topCtx) {
+      zg::ipc::KeyEventResponse synthetic{};
+      synthetic.commitTextUTF8 = std::move(totalCommit);
+      synthetic.preeditUTF8 = std::move(latestPreedit);
+      synthetic.preeditCaretBytes = static_cast<uint32_t>(synthetic.preeditUTF8.size());
+      applyResponse(topCtx, synthetic, /*asyncFallback=*/true);
+      topCtx->Release();
+    }
+    focusDim->Release();
+  }
+}
+
+IFACEMETHODIMP TextService::OnInitDocumentMgr(ITfDocumentMgr* /*pdim*/) { return S_OK; }
+
+IFACEMETHODIMP TextService::OnUninitDocumentMgr(ITfDocumentMgr* /*pdim*/) {
+  return S_OK;
+}
+
+IFACEMETHODIMP TextService::OnSetFocus(ITfDocumentMgr* pdimFocus,
+                                       ITfDocumentMgr* pdimPrevFocus) {
+  if (pdimPrevFocus != nullptr && pdimPrevFocus != pdimFocus && ipc_.isConnected()) {
+    popupProxy_.hide();
+    std::string commitOnSwitch;
+    if (ipc_.sendReset(&commitOnSwitch) && !commitOnSwitch.empty()) {
+      ITfContext* prevCtx = nullptr;
+      if (SUCCEEDED(pdimPrevFocus->GetTop(&prevCtx)) && prevCtx) {
+        zg::ipc::KeyEventResponse synthetic{};
+        synthetic.commitTextUTF8 = std::move(commitOnSwitch);
+        applyResponse(prevCtx, synthetic, /*asyncFallback=*/true);
+        prevCtx->Release();
+      }
+    }
+  }
+  handleFocusDocument(pdimFocus);
+  return S_OK;
+}
+
+IFACEMETHODIMP TextService::OnPushContext(ITfContext* /*pic*/) { return S_OK; }
+
+IFACEMETHODIMP TextService::OnPopContext(ITfContext* /*pic*/) { return S_OK; }
+
+IFACEMETHODIMP TextService::OnCompositionTerminated(TfEditCookie /*ecWrite*/,
+                                                    ITfComposition* pComposition) {
+  if (pComposition && pComposition == composition_) {
+    clearCompositionPtr();
+    popupProxy_.hide();
+    if (ipc_.isConnected()) {
+      ipc_.sendReset();
+    }
+  }
+  return S_OK;
+}
+
+IFACEMETHODIMP TextService::OnChange(REFGUID rguid) {
+  if (!threadMgr_ || updatingCompartments_) return S_OK;
+
+  if (IsEqualGUID(rguid, GUID_COMPARTMENT_KEYBOARD_DISABLED) ||
+      IsEqualGUID(rguid, GUID_COMPARTMENT_EMPTYCONTEXT)) {
+    ITfDocumentMgr* focusDim = nullptr;
+    if (SUCCEEDED(threadMgr_->GetFocus(&focusDim)) && focusDim) {
+      handleFocusDocument(focusDim);
+      focusDim->Release();
+    } else {
+      handleFocusDocument(nullptr);
+    }
+    return S_OK;
+  }
+
+  if (IsEqualGUID(rguid, GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION)) {
+    ITfCompartmentMgr* compMgr = nullptr;
+    if (SUCCEEDED(threadMgr_->GetGlobalCompartment(&compMgr)) && compMgr) {
+      LONG mode = TF_CONVERSIONMODE_NATIVE;
+      if (queryCompartmentInt(compMgr, GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION,
+                              mode)) {
+        const bool nextAscii = (mode & TF_CONVERSIONMODE_NATIVE) == 0;
+        if (nextAscii != asciiMode_) {
+          zg::ipc::ToggleOptionResponse resp{};
+          if (ipc_.isConnected() &&
+              ipc_.sendToggleOption("ascii_mode", nextAscii, resp)) {
+            syncAsciiState(resp.asciiMode != 0, /*updateCompartments=*/false);
+          } else {
+            syncAsciiState(nextAscii, /*updateCompartments=*/false);
+          }
+        }
+      }
+      compMgr->Release();
+    }
+  }
+  return S_OK;
+}
+
+IFACEMETHODIMP TextService::EnumDisplayAttributeInfo(
+    IEnumTfDisplayAttributeInfo** ppEnum) {
+  if (!ppEnum) return E_INVALIDARG;
+  *ppEnum = new (std::nothrow) zg::tsf::EnumDisplayAttributeInfo();
+  return *ppEnum ? S_OK : E_OUTOFMEMORY;
+}
+
+IFACEMETHODIMP TextService::GetDisplayAttributeInfo(
+    REFGUID guid, ITfDisplayAttributeInfo** ppInfo) {
+  if (!ppInfo) return E_INVALIDARG;
+  *ppInfo = nullptr;
+  if (!IsEqualGUID(guid, GUID_ZheGuangDisplayAttrInput)) {
+    return E_INVALIDARG;
+  }
+  *ppInfo = new (std::nothrow) DisplayAttributeInfo();
+  return *ppInfo ? S_OK : E_OUTOFMEMORY;
+}
+
+IFACEMETHODIMP TextService::GetType(GUID* pguid) {
+  if (!pguid) return E_INVALIDARG;
+  *pguid = GUID_ZheGuangFunctionProvider;
+  return S_OK;
+}
+
+IFACEMETHODIMP TextService::GetDescription(BSTR* pbstrDesc) {
+  if (!pbstrDesc) return E_INVALIDARG;
+  *pbstrDesc = SysAllocString(kServiceName);
+  return *pbstrDesc ? S_OK : E_OUTOFMEMORY;
+}
+
+IFACEMETHODIMP TextService::GetFunction(REFGUID rguid, REFIID riid, IUnknown** ppunk) {
+  if (!ppunk) return E_INVALIDARG;
+  *ppunk = nullptr;
+  if ((IsEqualGUID(rguid, GUID_NULL) ||
+       IsEqualGUID(rguid, GUID_ZheGuangFunctionProvider) ||
+       IsEqualGUID(rguid, IID_ITfFnConfigure)) &&
+      (IsEqualIID(riid, IID_ITfFnConfigure) || IsEqualIID(riid, IID_ITfFunction) ||
+       IsEqualIID(riid, IID_IUnknown))) {
+    *ppunk = static_cast<ITfFnConfigure*>(this);
+    AddRef();
+    return S_OK;
+  }
+  return E_NOINTERFACE;
+}
+
+IFACEMETHODIMP TextService::GetDisplayName(BSTR* pbstrName) {
+  if (!pbstrName) return E_INVALIDARG;
+  *pbstrName = SysAllocString(L"\u6662\u73d6\u8f93\u5165\u6cd5\u8bbe\u7f6e");
+  return *pbstrName ? S_OK : E_OUTOFMEMORY;
+}
+
+IFACEMETHODIMP TextService::Show(HWND /*hwndParent*/, LANGID /*langid*/,
+                                 REFGUID /*rguidProfile*/) {
+  if (ipc_.isAppContainer()) {
+    return S_OK;
+  }
+  const std::wstring exe = findSettingsExe();
+  if (exe.empty()) {
+    return S_OK;
+  }
+  std::wstring cmdLine = L"\"" + exe + L"\"";
+  STARTUPINFOW si{};
+  si.cb = sizeof(si);
+  PROCESS_INFORMATION pi{};
+  if (CreateProcessW(exe.c_str(), cmdLine.data(), nullptr, nullptr, FALSE,
+                     DETACHED_PROCESS, nullptr, nullptr, &si, &pi)) {
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+  }
+  return S_OK;
+}
+
+}  // namespace zg::tsf

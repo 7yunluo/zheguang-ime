@@ -1,0 +1,84 @@
+# SPDX-FileCopyrightText: 2026 7yunluo
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+[package]
+name = "zheguang-settings"
+version = "0.3.3"
+edition = "2024"
+license = "GPL-3.0-or-later"
+description = "ZheGuang IME native settings GUI (Rust + Slint)"
+
+[[bin]]
+name = "zheguang-settings"
+path = "src/main.rs"
+
+[dependencies]
+aes = "0.8"
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+flate2 = "1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "gif", "webp"] }
+rfd = "0.18"
+rsa = { version = "0.9", default-features = false, features = ["std", "sha2"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+slint = { version = "1.19", default-features = false, features = [
+  "std",
+  "backend-winit",
+  "renderer-femtovg",
+  "renderer-femtovg-wgpu",
+  "renderer-software",
+  "software-renderer-path",
+  "accessibility",
+  "compat-1-2",
+  "raw-window-handle-06",
+  "unstable-winit-030",
+] }
+
+[target.'cfg(not(windows))'.dependencies]
+ab_glyph = "0.2"
+fontdb = { version = "0.24", default-features = false, features = ["fs"] }
+i-slint-backend-winit = { version = "1.19", default-features = false }
+tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
+ureq = { version = "2", default-features = false, features = ["tls", "native-certs", "proxy-from-env"] }
+
+[target.'cfg(windows)'.dependencies]
+native-tls = "0.2"
+ureq = { version = "2", default-features = false, features = ["native-tls", "proxy-from-env"] }
+raw-window-handle = "0.6"
+windows = { version = "0.62.2", features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Direct2D",
+  "Win32_Graphics_Direct2D_Common",
+  "Win32_Graphics_DirectWrite",
+  "Win32_Graphics_Dxgi_Common",
+  "Win32_Graphics_Gdi",
+] }
+windows-numerics = "0.3.1"
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Dwm",
+  "Win32_Graphics_Gdi",
+  "Win32_Security",
+  "Win32_Security_Authorization",
+  "Win32_Storage_FileSystem",
+  "Win32_System_Com",
+  "Win32_System_Registry",
+  "Win32_System_RemoteDesktop",
+  "Win32_System_Threading",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+] }
+
+[build-dependencies]
+slint-build = "1.19"
+winresource = "0.1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

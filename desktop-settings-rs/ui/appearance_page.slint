@@ -1,0 +1,2242 @@
+// SPDX-FileCopyrightText: 2026 7yunluo
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import {
+    Theme,
+    PresetCardItem,
+    ColorSwatchItem,
+    InstalledSkinItem,
+} from "theme.slint";
+import { SectionCard, M3SwitchRow, PillButton, M3Button, M3TextInput, M3Slider, Divider } from "widgets.slint";
+
+component PresetCard inherits Rectangle {
+    in property <PresetCardItem> item;
+    callback clicked();
+
+    height: 44px;
+    min-width: 0px;
+    preferred-width: 0px;
+    border-radius: 10px;
+    background: root.item.selected ? Theme.primary-container : Theme.surface-container-highest;
+    border-width: root.item.selected ? 1.8px : 1px;
+    border-color: root.item.selected ? Theme.primary : Theme.outline-variant.with-alpha(0.5);
+
+    animate border-color { duration: 120ms; }
+    animate background { duration: 120ms; }
+
+    accessible-role: button;
+    accessible-label: root.item.name;
+    accessible-checked: root.item.selected;
+    accessible-action-default => { root.clicked(); }
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 10px;
+        spacing: 8px;
+
+        Rectangle {
+            width: 48px;
+            height: 26px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 6px;
+            background: root.item.bg;
+            border-width: 1px;
+            border-color: root.item.accent.with-alpha(0.35);
+
+            HorizontalLayout {
+                padding-left: 4px;
+                padding-right: 4px;
+                spacing: 4px;
+                alignment: center;
+
+                Rectangle {
+                    width: 24px;
+                    height: 15px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 4px;
+                    background: root.item.pill-bg;
+                    Text {
+                        text: "你好";
+                        color: root.item.pill-fg;
+                        font-size: 8.5px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+
+                Rectangle {
+                    width: 8px;
+                    height: 8px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 4px;
+                    background: root.item.accent;
+                }
+            }
+        }
+
+        Text {
+            horizontal-stretch: 1;
+            text: root.item.name;
+            color: root.item.selected ? Theme.on-primary-container : Theme.on-surface;
+            font-size: 12.5px;
+            font-weight: root.item.selected ? 700 : 500;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component ColorSwatch inherits Rectangle {
+    in property <ColorSwatchItem> item;
+    callback clicked();
+
+    width: 34px;
+    height: 34px;
+    border-radius: 17px;
+    border-width: root.item.selected ? 2.5px : (ta.has-hover ? 1.5px : 0px);
+    border-color: root.item.selected ? Theme.primary : Theme.outline;
+
+    accessible-role: button;
+    accessible-label: root.item.uia-name;
+    accessible-checked: root.item.selected;
+    accessible-action-default => { root.clicked(); }
+
+    Rectangle {
+        x: 3.5px;
+        y: 3.5px;
+        width: parent.width - 7px;
+        height: parent.height - 7px;
+        border-radius: self.width / 2;
+        background: root.item.swatch-color;
+
+        if root.item.selected: Path {
+            width: 14px;
+            height: 14px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            viewbox-width: 24;
+            viewbox-height: 24;
+            stroke: root.item.check-color;
+            stroke-width: 3px;
+            stroke-line-cap: round;
+            stroke-line-join: round;
+            commands: "M 5 12.5 L 10 17.5 L 19 7";
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component StepRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> value-text;
+    in property <bool> can-reset: false;
+    callback step(int);
+    callback reset();
+
+    alignment: space-between;
+    spacing: 10px;
+
+    Text {
+        text: root.label;
+        color: Theme.on-surface;
+        font-size: 13px;
+        vertical-alignment: center;
+    }
+
+    HorizontalLayout {
+        spacing: 6px;
+        alignment: end;
+
+        if root.can-reset: M3Button {
+            label: "自动";
+            variant: "outline";
+            min-width: 52px;
+            min-height: 30px;
+            clicked => { root.reset(); }
+        }
+
+        M3Button {
+            label: "−";
+            min-width: 32px;
+            min-height: 30px;
+            clicked => { root.step(-1); }
+        }
+
+        Rectangle {
+            min-width: 68px;
+            height: 30px;
+            border-radius: 8px;
+            background: Theme.surface-container-highest;
+            Text {
+                text: root.value-text;
+                color: Theme.on-surface;
+                font-size: 12.5px;
+                font-weight: 600;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+
+        M3Button {
+            label: "+";
+            min-width: 32px;
+            min-height: 30px;
+            clicked => { root.step(1); }
+        }
+    }
+}
+
+component ColorOverrideRow inherits HorizontalLayout {
+    in property <string> label;
+    in-out property <string> hex-text;
+    in property <color> preview-color;
+    in property <bool> has-override: false;
+    callback applied(string);
+    callback cleared();
+
+    spacing: 8px;
+    alignment: space-between;
+
+    HorizontalLayout {
+        spacing: 8px;
+        width: 112px;
+        alignment: start;
+
+        Rectangle {
+            width: 18px;
+            height: 18px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 9px;
+            background: root.has-override ? root.preview-color : transparent;
+            border-width: 1.5px;
+            border-color: Theme.outline;
+        }
+
+        Text {
+            text: root.label;
+            color: Theme.on-surface;
+            font-size: 12.5px;
+            vertical-alignment: center;
+        }
+    }
+
+    M3TextInput {
+        horizontal-stretch: 1;
+        text <=> root.hex-text;
+        placeholder: "跟随皮肤（如 #400080）";
+        label: root.label;
+        accepted => { root.applied(root.hex-text); }
+    }
+
+    M3Button {
+        label: "应用";
+        variant: "secondary";
+        min-width: 58px;
+        min-height: 32px;
+        clicked => { root.applied(root.hex-text); }
+    }
+
+    M3Button {
+        label: "自动";
+        variant: "outline";
+        min-width: 52px;
+        min-height: 32px;
+        enabled: root.has-override;
+        clicked => { root.cleared(); }
+    }
+}
+
+component CornerScaleHandle inherits Rectangle {
+    in property <float> sign-x: 1.0;
+    in property <float> sign-y: 1.0;
+    in property <bool> nwse: true;
+    callback zoom-delta(float);
+
+    width: 20px;
+    height: 20px;
+    background: transparent;
+
+    Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: (ta.has-hover || ta.pressed) ? 12px : 10px;
+        height: self.width;
+        border-radius: self.width / 2;
+        background: ta.pressed ? Theme.primary : #ffffff;
+        border-width: 2px;
+        border-color: Theme.primary;
+    }
+
+    ta := TouchArea {
+        property <length> last-x: 0px;
+        property <length> last-y: 0px;
+        property <bool> dragging: false;
+        mouse-cursor: root.nwse ? nwse-resize : nesw-resize;
+
+        pointer-event(ev) => {
+            if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                self.last-x = self.mouse-x;
+                self.last-y = self.mouse-y;
+                self.dragging = true;
+            } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                self.dragging = false;
+            }
+        }
+        moved => {
+            if (self.dragging && self.pressed) {
+                root.zoom-delta(
+                    root.sign-x * ((self.mouse-x - self.last-x) / 1px)
+                    + root.sign-y * ((self.mouse-y - self.last-y) / 1px)
+                );
+                self.last-x = self.mouse-x;
+                self.last-y = self.mouse-y;
+            }
+        }
+    }
+}
+
+export component AppearancePreviewHeader inherits VerticalLayout {
+    in property <bool> is-windows: true;
+    in property <bool> has-native-popup-skin: true;
+    in property <string> active-skin-title: "默认主题";
+    in property <bool> preview-has-rendered: false;
+    in property <image> preview-bg-image;
+    in property <length> preview-bg-width: 360px;
+    in property <length> preview-bg-height: 64px;
+    in property <bool> preview-has-statusbar-image: false;
+    in property <image> preview-statusbar-image;
+    in property <length> preview-statusbar-width: 170px;
+    in property <length> preview-statusbar-height: 36px;
+    in property <bool> preview-focus-statusbar: false;
+    in property <string> skin-orientation: "horizontal";
+    in property <string> skin-window-mode: "combined";
+
+    // Interactive direct-manipulation skin editor state
+    in property <bool> editor-open: false;
+    in property <bool> editor-can-transform: false;
+    in property <string> editor-scheme-label: "横排合窗 (H1)";
+    in property <string> editor-image-mode: "cover";
+    in-out property <float> editor-image-scale: 1.0;
+    in property <float> editor-image-scale-min: 0.2;
+    in property <float> editor-image-scale-max: 4.0;
+    in property <string> editor-image-scale-text: "100%";
+    in-out property <float> editor-image-opacity: 1.0;
+    in property <string> editor-image-opacity-text: "100%";
+
+    callback select-orientation(string);
+    callback select-window-mode(string);
+    callback editor-drag-image(float, float);
+    callback editor-zoom-wheel(float);
+    callback editor-corner-zoom(float);
+    callback editor-set-image-scale(float);
+    callback editor-set-image-opacity(float);
+    callback editor-set-image-mode(string);
+    callback editor-reset-image-transform();
+    callback editor-pick-image();
+
+    property <length> active-canvas-w: root.preview-focus-statusbar
+        ? root.preview-statusbar-width
+        : root.preview-bg-width;
+    property <length> active-canvas-h: root.preview-focus-statusbar
+        ? root.preview-statusbar-height
+        : root.preview-bg-height;
+    property <bool> stage-dragging: false;
+
+    vertical-stretch: 0;
+    spacing: 8px;
+
+    SectionCard {
+        title: root.editor-open
+            ? ("编辑实时预览 · " + root.active-skin-title + " · " + root.editor-scheme-label)
+            : ("实时候选窗预览 · " + root.active-skin-title);
+
+        stage := Rectangle {
+            vertical-stretch: 0;
+            height: root.editor-open
+                ? Math.max(108px, Math.min(204px, root.active-canvas-h + 32px))
+                : Math.max(
+                    84px,
+                    Math.min(
+                        184px,
+                        Math.max(
+                            root.preview-bg-height,
+                            root.preview-has-statusbar-image ? (root.preview-statusbar-height + 16px) : 0px
+                        ) + 18px
+                    )
+                );
+            border-radius: 12px;
+            background: Theme.surface-container;
+            border-width: root.editor-open && root.editor-can-transform ? 1.5px : 1px;
+            border-color: root.editor-open && root.editor-can-transform
+                ? Theme.primary.with-alpha(0.55)
+                : Theme.outline-variant.with-alpha(0.45);
+            clip: true;
+
+            // Left-drag anywhere on the preview stage moves the image; mouse wheel zooms
+            if root.editor-open && root.editor-can-transform: TouchArea {
+                property <length> last-x: 0px;
+                property <length> last-y: 0px;
+                property <bool> dragging: false;
+                mouse-cursor: self.pressed ? grabbing : grab;
+
+                pointer-event(ev) => {
+                    if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                        self.last-x = self.mouse-x;
+                        self.last-y = self.mouse-y;
+                        self.dragging = true;
+                        root.stage-dragging = true;
+                    } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                        self.dragging = false;
+                        root.stage-dragging = false;
+                    }
+                }
+                moved => {
+                    if (self.dragging && self.pressed) {
+                        root.editor-drag-image(
+                            (self.mouse-x - self.last-x) / 1px,
+                            (self.mouse-y - self.last-y) / 1px
+                        );
+                        self.last-x = self.mouse-x;
+                        self.last-y = self.mouse-y;
+                    }
+                }
+                scroll-event(ev) => {
+                    if (ev.delta-y != 0px) {
+                        root.editor-zoom-wheel(ev.delta-y / 1px);
+                        return accept;
+                    }
+                    reject
+                }
+            }
+
+            // Normal browsing OR editing a candidate scheme (H1/V1/H2/V2)
+            if !root.preview-focus-statusbar: HorizontalLayout {
+                padding: root.editor-open ? 14px : 8px;
+                spacing: 16px;
+                alignment: center;
+
+                popup-frame := Rectangle {
+                    width: root.preview-bg-width;
+                    height: root.preview-bg-height;
+                    y: (parent.height - self.height) / 2;
+                    background: transparent;
+
+                    if root.preview-has-rendered: Image {
+                        width: 100%;
+                        height: 100%;
+                        source: root.preview-bg-image;
+                        image-fit: fill;
+                    }
+
+                    if !root.preview-has-rendered: Rectangle {
+                        width: 100%;
+                        height: 100%;
+                        border-radius: Theme.preview-board-radius;
+                        background: Theme.preview-backdrop;
+                        border-width: 1px;
+                        border-color: Theme.preview-border;
+                        Text {
+                            text: "正在渲染实时预览…";
+                            color: Theme.on-surface-variant;
+                            font-size: 12px;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    // Interactive drag/zoom overlay + alignment guides + 4 corner handles
+                    if root.editor-open && root.editor-can-transform: Rectangle {
+                        width: 100%;
+                        height: 100%;
+                        background: transparent;
+
+                        Rectangle {
+                            width: 100%;
+                            height: 100%;
+                            border-width: 1.5px;
+                            border-color: (drag-popup-ta.pressed || root.stage-dragging)
+                                ? Theme.primary
+                                : Theme.primary.with-alpha(0.65);
+                            border-radius: 4px;
+                            background: transparent;
+
+                            if (drag-popup-ta.pressed || root.stage-dragging): Rectangle {
+                                x: parent.width / 2 - 0.5px;
+                                y: 0px;
+                                width: 1px;
+                                height: parent.height;
+                                background: Theme.primary.with-alpha(0.45);
+                            }
+                            if (drag-popup-ta.pressed || root.stage-dragging): Rectangle {
+                                x: 0px;
+                                y: parent.height / 2 - 0.5px;
+                                width: parent.width;
+                                height: 1px;
+                                background: Theme.primary.with-alpha(0.45);
+                            }
+                        }
+
+                        // Direct left-drag to move image & wheel to zoom right on the candidate preview
+                        drag-popup-ta := TouchArea {
+                            property <length> last-x: 0px;
+                            property <length> last-y: 0px;
+                            property <bool> dragging: false;
+                            mouse-cursor: self.pressed ? grabbing : grab;
+
+                            pointer-event(ev) => {
+                                if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                                    self.last-x = self.mouse-x;
+                                    self.last-y = self.mouse-y;
+                                    self.dragging = true;
+                                } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                                    self.dragging = false;
+                                }
+                            }
+                            moved => {
+                                if (self.dragging && self.pressed) {
+                                    root.editor-drag-image(
+                                        (self.mouse-x - self.last-x) / 1px,
+                                        (self.mouse-y - self.last-y) / 1px
+                                    );
+                                    self.last-x = self.mouse-x;
+                                    self.last-y = self.mouse-y;
+                                }
+                            }
+                            scroll-event(ev) => {
+                                if (ev.delta-y != 0px) {
+                                    root.editor-zoom-wheel(ev.delta-y / 1px);
+                                    return accept;
+                                }
+                                reject
+                            }
+                        }
+
+                        // 4 interactive corner drag handles to zoom image directly on the preview frame
+                        CornerScaleHandle {
+                            x: -10px;
+                            y: -10px;
+                            sign-x: -1.0;
+                            sign-y: -1.0;
+                            nwse: true;
+                            zoom-delta(d) => { root.editor-corner-zoom(d); }
+                        }
+                        CornerScaleHandle {
+                            x: parent.width - 10px;
+                            y: -10px;
+                            sign-x: 1.0;
+                            sign-y: -1.0;
+                            nwse: false;
+                            zoom-delta(d) => { root.editor-corner-zoom(d); }
+                        }
+                        CornerScaleHandle {
+                            x: -10px;
+                            y: parent.height - 10px;
+                            sign-x: -1.0;
+                            sign-y: 1.0;
+                            nwse: false;
+                            zoom-delta(d) => { root.editor-corner-zoom(d); }
+                        }
+                        CornerScaleHandle {
+                            x: parent.width - 10px;
+                            y: parent.height - 10px;
+                            sign-x: 1.0;
+                            sign-y: 1.0;
+                            nwse: true;
+                            zoom-delta(d) => { root.editor-corner-zoom(d); }
+                        }
+                    }
+                }
+
+                if !root.editor-open && root.preview-has-statusbar-image: VerticalLayout {
+                    alignment: center;
+                    spacing: 3px;
+
+                    Image {
+                        width: root.preview-statusbar-width;
+                        height: root.preview-statusbar-height;
+                        source: root.preview-statusbar-image;
+                        image-fit: fill;
+                    }
+
+                    Text {
+                        text: "悬浮状态栏";
+                        color: Theme.on-surface-variant;
+                        font-size: 10.5px;
+                        horizontal-alignment: center;
+                    }
+                }
+            }
+
+            // Focused status bar interactive canvas when editing "statusbar" scheme
+            if root.preview-focus-statusbar: HorizontalLayout {
+                padding: 14px;
+                alignment: center;
+
+                sb-frame := Rectangle {
+                    width: root.preview-statusbar-width;
+                    height: root.preview-statusbar-height;
+                    y: (parent.height - self.height) / 2;
+                    background: transparent;
+
+                    Image {
+                        width: 100%;
+                        height: 100%;
+                        source: root.preview-statusbar-image;
+                        image-fit: fill;
+                    }
+
+                    if root.editor-open && root.editor-can-transform: Rectangle {
+                        width: 100%;
+                        height: 100%;
+                        background: transparent;
+
+                        Rectangle {
+                            width: 100%;
+                            height: 100%;
+                            border-width: 1.5px;
+                            border-color: (drag-sb-ta.pressed || root.stage-dragging)
+                                ? Theme.primary
+                                : Theme.primary.with-alpha(0.65);
+                            border-radius: 4px;
+                            background: transparent;
+
+                            if (drag-sb-ta.pressed || root.stage-dragging): Rectangle {
+                                x: parent.width / 2 - 0.5px;
+                                y: 0px;
+                                width: 1px;
+                                height: parent.height;
+                                background: Theme.primary.with-alpha(0.45);
+                            }
+                            if (drag-sb-ta.pressed || root.stage-dragging): Rectangle {
+                                x: 0px;
+                                y: parent.height / 2 - 0.5px;
+                                width: parent.width;
+                                height: 1px;
+                                background: Theme.primary.with-alpha(0.45);
+                            }
+                        }
+
+                        drag-sb-ta := TouchArea {
+                            property <length> last-x: 0px;
+                            property <length> last-y: 0px;
+                            property <bool> dragging: false;
+                            mouse-cursor: self.pressed ? grabbing : grab;
+
+                            pointer-event(ev) => {
+                                if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                                    self.last-x = self.mouse-x;
+                                    self.last-y = self.mouse-y;
+                                    self.dragging = true;
+                                } else if (ev.kind == PointerEventKind.up || ev.kind == PointerEventKind.cancel) {
+                                    self.dragging = false;
+                                }
+                            }
+                            moved => {
+                                if (self.dragging && self.pressed) {
+                                    root.editor-drag-image(
+                                        (self.mouse-x - self.last-x) / 1px,
+                                        (self.mouse-y - self.last-y) / 1px
+                                    );
+                                    self.last-x = self.mouse-x;
+                                    self.last-y = self.mouse-y;
+                                }
+                            }
+                            scroll-event(ev) => {
+                                if (ev.delta-y != 0px) {
+                                    root.editor-zoom-wheel(ev.delta-y / 1px);
+                                    return accept;
+                                }
+                                reject
+                            }
+                        }
+
+                        CornerScaleHandle {
+                            x: -10px;
+                            y: -10px;
+                            sign-x: -1.0;
+                            sign-y: -1.0;
+                            nwse: true;
+                            zoom-delta(d) => { root.editor-corner-zoom(d); }
+                        }
+                        CornerScaleHandle {
+                            x: parent.width - 10px;
+                            y: -10px;
+                            sign-x: 1.0;
+                            sign-y: -1.0;
+                            nwse: false;
+                            zoom-delta(d) => { root.editor-corner-zoom(d); }
+                        }
+                        CornerScaleHandle {
+                            x: -10px;
+                            y: parent.height - 10px;
+                            sign-x: -1.0;
+                            sign-y: 1.0;
+                            nwse: false;
+                            zoom-delta(d) => { root.editor-corner-zoom(d); }
+                        }
+                        CornerScaleHandle {
+                            x: parent.width - 10px;
+                            y: parent.height - 10px;
+                            sign-x: 1.0;
+                            sign-y: 1.0;
+                            nwse: true;
+                            zoom-delta(d) => { root.editor-corner-zoom(d); }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Direct visual transform controls right under the preview stage while editing
+        if root.editor-open && root.editor-can-transform: VerticalLayout {
+            spacing: 8px;
+
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: space-between;
+
+                Text {
+                    horizontal-stretch: 1;
+                    text: "在预览框直接拖动图片调位置 · 滚轮或拖四角缩放";
+                    color: Theme.primary;
+                    font-size: 11.5px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: end;
+
+                    PillButton {
+                        min-height: 28px;
+                        min-width: 72px;
+                        label: "自由构图";
+                        selected: root.editor-image-mode == "cover";
+                        clicked => { root.editor-set-image-mode("cover"); }
+                    }
+                    PillButton {
+                        min-height: 28px;
+                        min-width: 68px;
+                        label: "九宫格";
+                        selected: root.editor-image-mode == "nine_slice";
+                        clicked => { root.editor-set-image-mode("nine_slice"); }
+                    }
+                    M3Button {
+                        label: "居中重置";
+                        variant: "outline";
+                        min-height: 28px;
+                        min-width: 76px;
+                        clicked => { root.editor-reset-image-transform(); }
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 12px;
+
+                HorizontalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 6px;
+                    Text {
+                        text: "缩放";
+                        color: Theme.on-surface-variant;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                    }
+                    M3Slider {
+                        horizontal-stretch: 1;
+                        minimum: root.editor-image-scale-min;
+                        maximum: root.editor-image-scale-max;
+                        value <=> root.editor-image-scale;
+                        label: "图片缩放";
+                        changed-value(v) => { root.editor-set-image-scale(v); }
+                    }
+                    Text {
+                        width: 42px;
+                        text: root.editor-image-scale-text;
+                        color: Theme.on-surface;
+                        font-size: 12px;
+                        font-weight: 600;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+                    }
+                }
+
+                Rectangle {
+                    width: 1px;
+                    height: 18px;
+                    y: (parent.height - self.height) / 2;
+                    background: Theme.outline-variant.with-alpha(0.55);
+                }
+
+                HorizontalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 6px;
+                    Text {
+                        text: "图片不透明度";
+                        color: Theme.on-surface-variant;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                    }
+                    M3Slider {
+                        horizontal-stretch: 1;
+                        minimum: 0.1;
+                        maximum: 1.0;
+                        value <=> root.editor-image-opacity;
+                        label: "图片不透明度";
+                        changed-value(v) => { root.editor-set-image-opacity(v); }
+                    }
+                    Text {
+                        width: 40px;
+                        text: root.editor-image-opacity-text;
+                        color: Theme.on-surface;
+                        font-size: 12px;
+                        font-weight: 600;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+
+        if root.editor-open && !root.editor-can-transform: HorizontalLayout {
+            spacing: 8px;
+            alignment: space-between;
+
+            Text {
+                horizontal-stretch: 1;
+                text: "当前方案还没有背景图片 · 选择图片后可在预览框直接拖动定位和缩放";
+                color: Theme.on-surface-variant;
+                font-size: 12px;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            M3Button {
+                label: "选择背景图片…";
+                variant: "primary";
+                min-height: 28px;
+                clicked => { root.editor-pick-image(); }
+            }
+        }
+
+        if !root.editor-open: HorizontalLayout {
+            spacing: 8px;
+
+            PillButton {
+                horizontal-stretch: 1;
+                label: "横排候选";
+                selected: root.skin-orientation == "horizontal";
+                clicked => { root.select-orientation("horizontal"); }
+            }
+            PillButton {
+                horizontal-stretch: 1;
+                label: "竖排候选";
+                selected: root.skin-orientation == "vertical";
+                clicked => { root.select-orientation("vertical"); }
+            }
+
+            if root.has-native-popup-skin: Rectangle {
+                width: 1px;
+                height: 20px;
+                y: (parent.height - self.height) / 2;
+                background: Theme.outline-variant.with-alpha(0.55);
+            }
+
+            if root.has-native-popup-skin: PillButton {
+                horizontal-stretch: 1;
+                label: "合窗口";
+                selected: root.skin-window-mode == "combined";
+                clicked => { root.select-window-mode("combined"); }
+            }
+            if root.has-native-popup-skin: PillButton {
+                horizontal-stretch: 1;
+                label: "分窗口";
+                selected: root.skin-window-mode == "split";
+                clicked => { root.select-window-mode("split"); }
+            }
+        }
+    }
+}
+
+component EditorColorField inherits VerticalLayout {
+    in property <string> title;
+    in-out property <string> hex-text;
+    in property <color> preview-color: transparent;
+    in property <string> placeholder: "#191B23";
+    callback changed();
+
+    spacing: 4px;
+    horizontal-stretch: 1;
+
+    HorizontalLayout {
+        spacing: 5px;
+        alignment: start;
+
+        Rectangle {
+            width: 12px;
+            height: 12px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 6px;
+            background: root.preview-color;
+            border-width: 1px;
+            border-color: Theme.outline.with-alpha(0.65);
+        }
+
+        Text {
+            text: root.title;
+            color: Theme.on-surface-variant;
+            font-size: 11.5px;
+            vertical-alignment: center;
+        }
+    }
+
+    M3TextInput {
+        text <=> root.hex-text;
+        placeholder: root.placeholder;
+        label: root.title;
+        edited(_) => { root.changed(); }
+        accepted => { root.changed(); }
+    }
+}
+
+export component AppearancePage inherits VerticalLayout {
+    in property <bool> is-windows: true;
+    in property <bool> is-macos: false;
+    in property <bool> has-native-popup-skin: true;
+    in property <bool> uses-fcitx5-skin: false;
+    in property <bool> linux-skin-enabled: false;
+    in property <string> linux-skin-status-text: "";
+
+    // ---- Installed Skin Packages ----
+    in property <[InstalledSkinItem]> installed-skins;
+    in property <bool> has-installed-skins: false;
+    in property <string> active-skin-package: "";
+
+    // ---- Built-in M3 Presets & Seed ----
+    in property <string> skin-mode: "system";
+    in property <bool> skin-follow-accent: false;
+    in property <bool> skin-first-pill-only: false;
+    in property <[PresetCardItem]> preset-row-0;
+    in property <[PresetCardItem]> preset-row-1;
+    in property <[PresetCardItem]> preset-row-2;
+    in property <bool> skin-is-custom: false;
+    in-out property <string> custom-seed-hex-text: "#4285F4";
+    in property <[ColorSwatchItem]> swatches;
+
+    // ---- Layout / Font / Geometry / Statusbar ----
+    in property <bool> embed-preedit: false;
+    in-out property <string> page-size-text: "9";
+    in property <string> skin-orientation: "horizontal";
+    in property <string> skin-window-mode: "combined";
+    in-out property <string> skin-font-ch-text: "";
+    in-out property <string> skin-font-en-text: "";
+    in property <string> skin-font-size-text: "自动";
+    in property <bool> skin-font-size-custom: false;
+    in property <string> skin-scale-text: "100%";
+    in property <string> skin-opacity-text: "100%";
+    in property <string> skin-board-radius-text: "自动";
+    in property <bool> skin-board-radius-custom: false;
+    in property <string> skin-pill-radius-text: "自动";
+    in property <bool> skin-pill-radius-custom: false;
+    in property <string> skin-border-width-text: "自动";
+    in property <bool> skin-border-width-custom: false;
+    in property <string> skin-candidate-gap-text: "自动";
+    in property <bool> skin-candidate-gap-custom: false;
+    in property <string> skin-number-format: "auto";
+    in property <string> skin-show-controls: "auto";
+    in property <string> skin-statusbar-mode: "skin";
+    in property <string> skin-statusbar-opacity-text: "100%";
+
+    // ---- Color overrides (collapsible) ----
+    in-out property <bool> color-overrides-open: false;
+    in-out property <string> ov-bg-text: "";
+    in property <color> ov-bg-color: transparent;
+    in property <bool> ov-bg-set: false;
+    in-out property <string> ov-border-text: "";
+    in property <color> ov-border-color: transparent;
+    in property <bool> ov-border-set: false;
+    in-out property <string> ov-pinyin-text: "";
+    in property <color> ov-pinyin-color: transparent;
+    in property <bool> ov-pinyin-set: false;
+    in-out property <string> ov-first-text: "";
+    in property <color> ov-first-color: transparent;
+    in property <bool> ov-first-set: false;
+    in-out property <string> ov-cand-text: "";
+    in property <color> ov-cand-color: transparent;
+    in property <bool> ov-cand-set: false;
+    in-out property <string> ov-num-text: "";
+    in property <color> ov-num-color: transparent;
+    in property <bool> ov-num-set: false;
+    in-out property <string> ov-comment-text: "";
+    in property <color> ov-comment-color: transparent;
+    in property <bool> ov-comment-set: false;
+    in-out property <string> ov-pill-text: "";
+    in property <color> ov-pill-color: transparent;
+    in property <bool> ov-pill-set: false;
+
+    // ---- Skin Package Editor ----
+    in-out property <bool> editor-open: false;
+    in property <string> editor-skin-id: "";
+    in-out property <string> editor-name: "";
+    in-out property <string> editor-author: "";
+    in-out property <string> editor-desc: "";
+    in property <string> editor-scheme: "h1"; // "h1" | "v1" | "h2" | "v2" | "statusbar"
+    in property <string> editor-image-label: "未设置背景图";
+    in property <bool> editor-can-transform: false;
+    in property <string> editor-image-mode: "cover";
+    in-out property <bool> editor-advanced-open: false;
+    in property <string> editor-hslice-mode: "stretch";
+    in-out property <string> editor-hslice-start: "0";
+    in-out property <string> editor-hslice-end: "0";
+    in property <string> editor-vslice-mode: "stretch";
+    in-out property <string> editor-vslice-start: "0";
+    in-out property <string> editor-vslice-end: "0";
+    in-out property <string> editor-pm-top: "0";
+    in-out property <string> editor-pm-bottom: "0";
+    in-out property <string> editor-pm-left: "0";
+    in-out property <string> editor-pm-right: "0";
+    in-out property <string> editor-cm-top: "0";
+    in-out property <string> editor-cm-bottom: "0";
+    in-out property <string> editor-cm-left: "0";
+    in-out property <string> editor-cm-right: "0";
+    in-out property <string> editor-font-size: "15";
+    in-out property <string> editor-board-radius: "14";
+    in-out property <string> editor-bg-hex: "";
+    in property <color> editor-bg-preview: transparent;
+    in-out property <string> editor-border-hex: "";
+    in property <color> editor-border-preview: transparent;
+    in-out property <string> editor-pinyin-hex: "#191B23";
+    in property <color> editor-pinyin-preview: #191b23;
+    in-out property <string> editor-first-hex: "#455D97";
+    in property <color> editor-first-preview: #455d97;
+    in-out property <string> editor-cand-hex: "#191B23";
+    in property <color> editor-cand-preview: #191b23;
+    in-out property <string> editor-comment-hex: "#455D97";
+    in property <color> editor-comment-preview: #455d97;
+
+    // ---- Callbacks ----
+    callback toggle-linux-skin-enabled();
+    callback import-skin-file();
+    callback create-blank-skin();
+    callback open-skins-folder();
+    callback select-skin-package(string);
+    callback edit-skin-package(string);
+    callback export-skin-package(string);
+    callback delete-skin-package(string);
+
+    callback select-skin-mode(string);
+    callback toggle-follow-accent();
+    callback toggle-first-pill-only();
+    callback select-preset(string);
+    callback select-seed-hex(string);
+
+    callback toggle-embed-preedit();
+    callback step-page-size(int);
+    callback select-orientation(string);
+    callback select-window-mode(string);
+    callback apply-font-families(string, string);
+    callback step-font-size(int);
+    callback reset-font-size();
+    callback step-scale(int);
+    callback step-opacity(int);
+    callback step-board-radius(int);
+    callback reset-board-radius();
+    callback step-pill-radius(int);
+    callback reset-pill-radius();
+    callback step-border-width(int);
+    callback reset-border-width();
+    callback step-candidate-gap(int);
+    callback reset-candidate-gap();
+    callback select-number-format(string);
+    callback select-show-controls(string);
+    callback select-statusbar-mode(string);
+    callback step-statusbar-opacity(int);
+    callback reset-statusbar-position();
+
+    callback set-color-override(string, string);
+    callback clear-all-color-overrides();
+
+    callback editor-select-scheme(string);
+    callback editor-pick-image();
+    callback editor-clear-image();
+    callback editor-apply-image-to-all();
+    callback editor-select-hslice-mode(string);
+    callback editor-select-vslice-mode(string);
+    callback editor-live-changed();
+    callback editor-save();
+    callback editor-close();
+
+    spacing: 14px;
+
+    // 0. Linux Fcitx5 ClassicUI Theme Takeover Toggle
+    if root.uses-fcitx5-skin: SectionCard {
+        title: "Linux 候选框外观（Fcitx5）";
+
+        M3SwitchRow {
+            title: "启用晢珖外观（接管 Fcitx5 主题）";
+            subtitle: root.linux-skin-status-text;
+            checked: root.linux-skin-enabled;
+            toggled => { root.toggle-linux-skin-enabled(); }
+        }
+    }
+
+    // 1. Custom & Imported Skins Library (.ssf -> .zgskin)
+    SectionCard {
+        title: "皮肤包与搜狗 .ssf 导入";
+
+        HorizontalLayout {
+            spacing: 8px;
+
+            M3Button {
+                label: "导入皮肤 (.ssf / .zgskin)";
+                variant: "primary";
+                clicked => { root.import-skin-file(); }
+            }
+            M3Button {
+                label: "新建自定义皮肤";
+                variant: "secondary";
+                clicked => { root.create-blank-skin(); }
+            }
+            M3Button {
+                label: "打开皮肤目录";
+                variant: "outline";
+                clicked => { root.open-skins-folder(); }
+            }
+        }
+
+        Text {
+            text: root.has-native-popup-skin
+                ? "支持直接导入搜狗输入法 .ssf 皮肤文件（自动解包并转换为晢珖原生皮肤格式）或 .zgskin 皮肤包；完整支持九宫格拉伸/平铺、横排/竖排、合/分窗口与悬浮状态栏。"
+                : "支持直接导入搜狗 .ssf 或晢珖 .zgskin 皮肤包（自动编译为 Fcitx5 ClassicUI 主题，动态贴图将自动取首帧转为静态，支持九宫格、横排/竖排与挂件）。";
+            color: Theme.on-surface-variant;
+            font-size: 11.5px;
+            wrap: word-wrap;
+        }
+
+        if !root.has-installed-skins: Rectangle {
+            min-height: 54px;
+            border-radius: 10px;
+            background: Theme.surface-container;
+            border-width: 1px;
+            border-color: Theme.outline-variant.with-alpha(0.4);
+
+            HorizontalLayout {
+                padding: 12px;
+                alignment: center;
+                Text {
+                    text: "还没有导入自定义皮肤包 · 点击上方「导入皮肤」开箱即用 .ssf / .zgskin";
+                    color: Theme.on-surface-variant;
+                    font-size: 12.5px;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        if root.has-installed-skins: VerticalLayout {
+            spacing: 8px;
+
+            for item in root.installed-skins: Rectangle {
+                border-radius: 12px;
+                background: item.selected ? Theme.primary-container : Theme.surface-container-highest;
+                border-width: item.selected ? 1.8px : 1px;
+                border-color: item.selected ? Theme.primary : Theme.outline-variant.with-alpha(0.5);
+
+                HorizontalLayout {
+                    padding: 10px;
+                    spacing: 12px;
+                    alignment: space-between;
+
+                    // Clickable left area (thumbnail + metadata) activates skin
+                    HorizontalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 12px;
+                        alignment: start;
+
+                        Rectangle {
+                            width: 72px;
+                            height: 46px;
+                            border-radius: 8px;
+                            background: Theme.surface-container;
+                            border-width: 1px;
+                            border-color: Theme.outline-variant.with-alpha(0.4);
+                            clip: true;
+
+                            if item.has-thumb: Image {
+                                width: 100%;
+                                height: 100%;
+                                source: item.thumb;
+                                image-fit: contain;
+                            }
+                            if !item.has-thumb: Text {
+                                text: "皮肤";
+                                color: Theme.on-surface-variant;
+                                font-size: 11px;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.select-skin-package(item.id); }
+                            }
+                        }
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 3px;
+
+                            HorizontalLayout {
+                                spacing: 6px;
+                                alignment: start;
+
+                                Text {
+                                    text: item.name;
+                                    color: item.selected ? Theme.on-primary-container : Theme.on-surface;
+                                    font-size: 13.5px;
+                                    font-weight: 700;
+                                    overflow: elide;
+                                }
+
+                                Rectangle {
+                                    height: 18px;
+                                    border-radius: 6px;
+                                    background: Theme.secondary-container;
+                                    HorizontalLayout {
+                                        padding-left: 6px;
+                                        padding-right: 6px;
+                                        Text {
+                                            text: item.source-badge;
+                                            color: Theme.on-secondary-container;
+                                            font-size: 10.5px;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+
+                                if root.has-native-popup-skin && item.has-statusbar: Rectangle {
+                                    height: 18px;
+                                    border-radius: 6px;
+                                    background: Theme.primary.with-alpha(0.15);
+                                    HorizontalLayout {
+                                        padding-left: 6px;
+                                        padding-right: 6px;
+                                        Text {
+                                            text: "含状态栏";
+                                            color: Theme.primary;
+                                            font-size: 10.5px;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                            }
+
+                            Text {
+                                text: item.author != "" ? ("作者：" + item.author + (item.selected ? " · 当前使用中" : "")) : (item.selected ? "当前使用中" : "点击启用此皮肤");
+                                color: item.selected ? Theme.on-primary-container : Theme.on-surface-variant;
+                                font-size: 11.5px;
+                                overflow: elide;
+                            }
+
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.select-skin-package(item.id); }
+                            }
+                        }
+                    }
+
+                    // Action buttons
+                    HorizontalLayout {
+                        spacing: 6px;
+                        alignment: end;
+
+                        M3Button {
+                            label: item.selected ? "使用中" : "启用";
+                            variant: item.selected ? "primary" : "secondary";
+                            min-width: 62px;
+                            min-height: 30px;
+                            clicked => { root.select-skin-package(item.id); }
+                        }
+                        M3Button {
+                            label: "编辑";
+                            variant: "outline";
+                            min-width: 56px;
+                            min-height: 30px;
+                            clicked => { root.edit-skin-package(item.id); }
+                        }
+                        M3Button {
+                            label: "导出";
+                            variant: "outline";
+                            min-width: 56px;
+                            min-height: 30px;
+                            clicked => { root.export-skin-package(item.id); }
+                        }
+                        M3Button {
+                            label: "删除";
+                            variant: "destructive";
+                            min-width: 56px;
+                            min-height: 30px;
+                            clicked => { root.delete-skin-package(item.id); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2.5 Skin Package Detailed Editor (shown when user clicks "编辑" on a skin package)
+    if root.editor-open: SectionCard {
+        title: "皮肤包编辑器 · " + root.editor-name;
+
+        HorizontalLayout {
+            spacing: 8px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 4px;
+                Text { text: "皮肤名称"; color: Theme.on-surface-variant; font-size: 11.5px; }
+                M3TextInput {
+                    text <=> root.editor-name;
+                    label: "皮肤名称";
+                    edited(_) => { root.editor-live-changed(); }
+                    accepted => { root.editor-live-changed(); }
+                }
+            }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 4px;
+                Text { text: "作者"; color: Theme.on-surface-variant; font-size: 11.5px; }
+                M3TextInput {
+                    text <=> root.editor-author;
+                    label: "作者";
+                    edited(_) => { root.editor-live-changed(); }
+                    accepted => { root.editor-live-changed(); }
+                }
+            }
+        }
+
+        VerticalLayout {
+            spacing: 4px;
+            Text { text: "简介"; color: Theme.on-surface-variant; font-size: 11.5px; }
+            M3TextInput {
+                text <=> root.editor-desc;
+                label: "皮肤简介";
+                edited(_) => { root.editor-live-changed(); }
+                accepted => { root.editor-live-changed(); }
+            }
+        }
+
+        Divider {}
+
+        Text {
+            text: "编辑画布方案";
+            color: Theme.on-surface-variant;
+            font-size: 12px;
+            font-weight: 600;
+        }
+
+        if root.has-native-popup-skin: HorizontalLayout {
+            spacing: 6px;
+            for sc in [
+                { id: "h1", label: "横排合窗 (H1)" },
+                { id: "v1", label: "竖排合窗 (V1)" },
+                { id: "h2", label: "横排候选 (H2)" },
+                { id: "v2", label: "竖排候选 (V2)" },
+                { id: "statusbar", label: "悬浮状态栏" },
+            ]: PillButton {
+                horizontal-stretch: 1;
+                label: sc.label;
+                selected: root.editor-scheme == sc.id;
+                clicked => { root.editor-select-scheme(sc.id); }
+            }
+        }
+
+        if !root.has-native-popup-skin: HorizontalLayout {
+            spacing: 6px;
+            for sc in [
+                { id: "h1", label: "横排候选" },
+                { id: "v1", label: "竖排候选" },
+            ]: PillButton {
+                horizontal-stretch: 1;
+                label: sc.label;
+                selected: root.editor-scheme == sc.id;
+                clicked => { root.editor-select-scheme(sc.id); }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: space-between;
+
+            Text {
+                horizontal-stretch: 1;
+                text: "当前图片：" + root.editor-image-label;
+                color: Theme.on-surface;
+                font-size: 12.5px;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            M3Button {
+                label: "选择图片…";
+                variant: "secondary";
+                clicked => { root.editor-pick-image(); }
+            }
+            if root.editor-scheme != "statusbar" && root.editor-can-transform: M3Button {
+                label: "同步到全部候选";
+                variant: "outline";
+                clicked => { root.editor-apply-image-to-all(); }
+            }
+            M3Button {
+                label: "清除图片";
+                variant: "outline";
+                enabled: root.editor-can-transform;
+                clicked => { root.editor-clear-image(); }
+            }
+        }
+
+        Rectangle {
+            border-radius: 10px;
+            background: Theme.primary-container.with-alpha(0.45);
+            border-width: 1px;
+            border-color: Theme.primary.with-alpha(0.28);
+
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                padding-top: 8px;
+                padding-bottom: 8px;
+
+                Text {
+                    text: root.editor-can-transform
+                        ? "↑ 可直接在顶部实时预览框中按住拖动图片位置，滚动滚轮或拖拽四角圆点缩放，效果与真实打字完全一致。"
+                        : (root.has-native-popup-skin
+                            ? "点击上方「选择图片…」导入任意图片或动图（PNG / JPG / WebP / GIF / APNG），即可在预览框中直接拖动构图与缩放。"
+                            : "点击上方「选择图片…」导入图片（PNG / JPG / WebP；动图 GIF / APNG 将自动取首帧转为静态），即可在预览框中拖动构图与缩放。");
+                    color: Theme.on-surface;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+            }
+        }
+
+        if root.editor-scheme != "statusbar": VerticalLayout {
+            spacing: 10px;
+
+            Divider {}
+
+            Text {
+                text: "皮肤默认配色、字号与圆角（实时生效预览）";
+                color: Theme.on-surface-variant;
+                font-size: 12px;
+                font-weight: 600;
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                EditorColorField {
+                    title: "拼音颜色";
+                    hex-text <=> root.editor-pinyin-hex;
+                    preview-color: root.editor-pinyin-preview;
+                    placeholder: "#191B23";
+                    changed => { root.editor-live-changed(); }
+                }
+                EditorColorField {
+                    title: "首选词颜色";
+                    hex-text <=> root.editor-first-hex;
+                    preview-color: root.editor-first-preview;
+                    placeholder: "#455D97";
+                    changed => { root.editor-live-changed(); }
+                }
+                EditorColorField {
+                    title: "候选词颜色";
+                    hex-text <=> root.editor-cand-hex;
+                    preview-color: root.editor-cand-preview;
+                    placeholder: "#191B23";
+                    changed => { root.editor-live-changed(); }
+                }
+                EditorColorField {
+                    title: "注释颜色";
+                    hex-text <=> root.editor-comment-hex;
+                    preview-color: root.editor-comment-preview;
+                    placeholder: "#455D97";
+                    changed => { root.editor-live-changed(); }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                EditorColorField {
+                    title: "底板色（可选）";
+                    hex-text <=> root.editor-bg-hex;
+                    preview-color: root.editor-bg-preview;
+                    placeholder: "留空透明/自动";
+                    changed => { root.editor-live-changed(); }
+                }
+                EditorColorField {
+                    title: "边框色（可选）";
+                    hex-text <=> root.editor-border-hex;
+                    preview-color: root.editor-border-preview;
+                    placeholder: "留空无边框";
+                    changed => { root.editor-live-changed(); }
+                }
+                VerticalLayout {
+                    width: 82px;
+                    spacing: 4px;
+                    Text { text: "默认字号"; color: Theme.on-surface-variant; font-size: 11.5px; }
+                    M3TextInput {
+                        centered: true;
+                        text <=> root.editor-font-size;
+                        label: "皮肤默认字号";
+                        edited(_) => { root.editor-live-changed(); }
+                        accepted => { root.editor-live-changed(); }
+                    }
+                }
+                VerticalLayout {
+                    width: 82px;
+                    spacing: 4px;
+                    Text { text: "窗口圆角"; color: Theme.on-surface-variant; font-size: 11.5px; }
+                    M3TextInput {
+                        centered: true;
+                        text <=> root.editor-board-radius;
+                        label: "皮肤窗口圆角";
+                        edited(_) => { root.editor-live-changed(); }
+                        accepted => { root.editor-live-changed(); }
+                    }
+                }
+            }
+
+            // Legacy pixel nine-slice & margin controls tucked into an optional advanced drawer
+            HorizontalLayout {
+                alignment: start;
+                M3Button {
+                    label: root.editor-advanced-open
+                        ? "收起高级九宫格与边距微调 ▴"
+                        : "高级九宫格与边距微调（兼容搜狗 .ssf） ▾";
+                    variant: "outline";
+                    min-height: 30px;
+                    clicked => { root.editor-advanced-open = !root.editor-advanced-open; }
+                }
+            }
+
+            if root.editor-advanced-open: Rectangle {
+                border-radius: 10px;
+                background: Theme.surface-container;
+                border-width: 1px;
+                border-color: Theme.outline-variant.with-alpha(0.45);
+
+                VerticalLayout {
+                    padding: 12px;
+                    spacing: 10px;
+
+                    Text {
+                        text: root.editor-image-mode == "nine_slice"
+                            ? "九宫格切图与文字边距（像素 · 适用于传统边框贴图 / .ssf 皮肤）"
+                            : "当前为「自由构图」模式，切图仅在切换为「九宫格」模式时生效；下方文字边距可微调内边距";
+                        color: Theme.on-surface-variant;
+                        font-size: 11.5px;
+                        wrap: word-wrap;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text { text: "水平"; width: 34px; color: Theme.on-surface; font-size: 12.5px; vertical-alignment: center; }
+                        PillButton {
+                            min-width: 58px;
+                            label: "拉伸";
+                            selected: root.editor-hslice-mode == "stretch";
+                            clicked => { root.editor-select-hslice-mode("stretch"); }
+                        }
+                        PillButton {
+                            min-width: 58px;
+                            label: "平铺";
+                            selected: root.editor-hslice-mode == "tile";
+                            clicked => { root.editor-select-hslice-mode("tile"); }
+                        }
+                        Text { text: "左"; color: Theme.on-surface-variant; font-size: 12px; vertical-alignment: center; }
+                        M3TextInput {
+                            width: 70px;
+                            centered: true;
+                            text <=> root.editor-hslice-start;
+                            label: "水平左切图";
+                            edited(_) => { root.editor-live-changed(); }
+                            accepted => { root.editor-live-changed(); }
+                        }
+                        Text { text: "右"; color: Theme.on-surface-variant; font-size: 12px; vertical-alignment: center; }
+                        M3TextInput {
+                            width: 70px;
+                            centered: true;
+                            text <=> root.editor-hslice-end;
+                            label: "水平右切图";
+                            edited(_) => { root.editor-live-changed(); }
+                            accepted => { root.editor-live-changed(); }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text { text: "垂直"; width: 34px; color: Theme.on-surface; font-size: 12.5px; vertical-alignment: center; }
+                        PillButton {
+                            min-width: 58px;
+                            label: "拉伸";
+                            selected: root.editor-vslice-mode == "stretch";
+                            clicked => { root.editor-select-vslice-mode("stretch"); }
+                        }
+                        PillButton {
+                            min-width: 58px;
+                            label: "平铺";
+                            selected: root.editor-vslice-mode == "tile";
+                            clicked => { root.editor-select-vslice-mode("tile"); }
+                        }
+                        Text { text: "上"; color: Theme.on-surface-variant; font-size: 12px; vertical-alignment: center; }
+                        M3TextInput {
+                            width: 70px;
+                            centered: true;
+                            text <=> root.editor-vslice-start;
+                            label: "垂直上切图";
+                            edited(_) => { root.editor-live-changed(); }
+                            accepted => { root.editor-live-changed(); }
+                        }
+                        Text { text: "下"; color: Theme.on-surface-variant; font-size: 12px; vertical-alignment: center; }
+                        M3TextInput {
+                            width: 70px;
+                            centered: true;
+                            text <=> root.editor-vslice-end;
+                            label: "垂直下切图";
+                            edited(_) => { root.editor-live-changed(); }
+                            accepted => { root.editor-live-changed(); }
+                        }
+                    }
+
+                    if root.editor-scheme == "h1" || root.editor-scheme == "v1": HorizontalLayout {
+                        spacing: 8px;
+                        Text { text: "拼音边距"; width: 64px; color: Theme.on-surface; font-size: 12.5px; vertical-alignment: center; }
+                        Text { text: "上"; color: Theme.on-surface-variant; font-size: 12px; vertical-alignment: center; }
+                        M3TextInput {
+                            horizontal-stretch: 1;
+                            centered: true;
+                            text <=> root.editor-pm-top;
+                            label: "拼音上边距";
+                            edited(_) => { root.editor-live-changed(); }
+                            accepted => { root.editor-live-changed(); }
+                        }
+                        Text { text: "下"; color: Theme.on-surface-variant; font-size: 12px; vertical-alignment: center; }
+                        M3TextInput {
+                            horizontal-stretch: 1;
+                            centered: true;
+                            text <=> root.editor-pm-bottom;
+                            label: "拼音下边距";
+                            edited(_) => { root.editor-live-changed(); }
+                            accepted => { root.editor-live-changed(); }
+                        }
+                        Text { text: "左"; color: Theme.on-surface-variant; font-size: 12px; vertical-alignment: center; }
+                        M3TextInput {
+                            horizontal-stretch: 1;
+                            centered: true;
+                            text <=> root.editor-pm-left;
+                            label: "拼音左边距";
+                            edited(_) => { root.editor-live-changed(); }
+                            accepted => { root.editor-live-changed(); }
+                        }
+                        Text { text: "右"; color: Theme.on-surface-variant; font-size: 12px; vertical-alignment: center; }
+                        M3TextInput {
+                            horizontal-stretch: 1;
+                            centered: true;
+                            text <=> root.editor-pm-right;
+                            label: "拼音右边距";
+                            edited(_) => { root.editor-live-changed(); }
+                            accepted => { root.editor-live-changed(); }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text { text: "候选边距"; width: 64px; color: Theme.on-surface; font-size: 12.5px; vertical-alignment: center; }
+                        Text { text: "上"; color: Theme.on-surface-variant; font-size: 12px; vertical-alignment: center; }
+                        M3TextInput {
+                            horizontal-stretch: 1;
+                            centered: true;
+                            text <=> root.editor-cm-top;
+                            label: "候选上边距";
+                            edited(_) => { root.editor-live-changed(); }
+                            accepted => { root.editor-live-changed(); }
+                        }
+                        Text { text: "下"; color: Theme.on-surface-variant; font-size: 12px; vertical-alignment: center; }
+                        M3TextInput {
+                            horizontal-stretch: 1;
+                            centered: true;
+                            text <=> root.editor-cm-bottom;
+                            label: "候选下边距";
+                            edited(_) => { root.editor-live-changed(); }
+                            accepted => { root.editor-live-changed(); }
+                        }
+                        Text { text: "左"; color: Theme.on-surface-variant; font-size: 12px; vertical-alignment: center; }
+                        M3TextInput {
+                            horizontal-stretch: 1;
+                            centered: true;
+                            text <=> root.editor-cm-left;
+                            label: "候选左边距";
+                            edited(_) => { root.editor-live-changed(); }
+                            accepted => { root.editor-live-changed(); }
+                        }
+                        Text { text: "右"; color: Theme.on-surface-variant; font-size: 12px; vertical-alignment: center; }
+                        M3TextInput {
+                            horizontal-stretch: 1;
+                            centered: true;
+                            text <=> root.editor-cm-right;
+                            label: "候选右边距";
+                            edited(_) => { root.editor-live-changed(); }
+                            accepted => { root.editor-live-changed(); }
+                        }
+                    }
+                }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: end;
+
+            M3Button {
+                label: "收起编辑器";
+                variant: "outline";
+                clicked => { root.editor-close(); }
+            }
+            M3Button {
+                label: "导出 .zgskin";
+                variant: "secondary";
+                clicked => { root.export-skin-package(root.editor-skin-id); }
+            }
+            M3Button {
+                label: "保存皮肤修改";
+                variant: "primary";
+                clicked => { root.editor-save(); }
+            }
+        }
+    }
+
+    // 3. Built-in Material 3 Themes & Presets (all existing options preserved)
+    SectionCard {
+        title: "内置 Material 3 主题";
+
+        HorizontalLayout {
+            spacing: 8px;
+            for m in [
+                { id: "system", label: "跟随系统" },
+                { id: "light", label: "浅色" },
+                { id: "dark", label: "深色" },
+            ]: PillButton {
+                horizontal-stretch: 1;
+                label: m.label;
+                selected: root.skin-mode == m.id;
+                clicked => { root.select-skin-mode(m.id); }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 12px;
+
+            M3SwitchRow {
+                horizontal-stretch: 1;
+                title: root.is-windows ? "跟随 Windows 主题色" : (root.is-macos ? "跟随 macOS 强调色" : "跟随桌面主题强调色");
+                subtitle: "使用系统强调色生成默认皮肤";
+                checked: root.skin-follow-accent;
+                toggled => { root.toggle-follow-accent(); }
+            }
+
+            if root.has-native-popup-skin: Rectangle {
+                width: 1px;
+                height: 28px;
+                y: (parent.height - self.height) / 2;
+                background: Theme.outline-variant.with-alpha(0.55);
+            }
+
+            if root.has-native-popup-skin: M3SwitchRow {
+                horizontal-stretch: 1;
+                title: "仅显示首选词气泡";
+                subtitle: "隐藏其他候选词的默认气泡背景";
+                checked: root.skin-first-pill-only;
+                toggled => { root.toggle-first-pill-only(); }
+            }
+        }
+
+        // 8 Builtin Presets + Custom Color card (strictly equal-width 3x3 grid)
+        VerticalLayout {
+            spacing: 8px;
+
+            HorizontalLayout {
+                spacing: 8px;
+                for p in root.preset-row-0: PresetCard {
+                    horizontal-stretch: 1;
+                    item: p;
+                    clicked => { root.select-preset(p.id); }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                for p in root.preset-row-1: PresetCard {
+                    horizontal-stretch: 1;
+                    item: p;
+                    clicked => { root.select-preset(p.id); }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                for p in root.preset-row-2: PresetCard {
+                    horizontal-stretch: 1;
+                    item: p;
+                    clicked => { root.select-preset(p.id); }
+                }
+            }
+        }
+
+        if root.skin-is-custom: VerticalLayout {
+            spacing: 10px;
+
+            Divider {}
+
+            HorizontalLayout {
+                alignment: space-between;
+                for sw in root.swatches: ColorSwatch {
+                    item: sw;
+                    clicked => { root.select-seed-hex(sw.seed-hex); }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+
+                Text {
+                    text: "自定义色值";
+                    color: Theme.on-surface-variant;
+                    font-size: 12.5px;
+                    vertical-alignment: center;
+                }
+
+                M3TextInput {
+                    horizontal-stretch: 1;
+                    text <=> root.custom-seed-hex-text;
+                    placeholder: "#4285F4";
+                    label: "自定义主题色十六进制";
+                    accepted => { root.select-seed-hex(root.custom-seed-hex-text); }
+                }
+
+                M3Button {
+                    label: "应用";
+                    variant: "secondary";
+                    min-width: 72px;
+                    clicked => { root.select-seed-hex(root.custom-seed-hex-text); }
+                }
+            }
+        }
+    }
+
+    // 4. Floating Status Bar Settings
+    if root.has-native-popup-skin: SectionCard {
+        title: "桌面悬浮状态栏";
+
+        HorizontalLayout {
+            spacing: 8px;
+            for sb in [
+                { id: "skin", label: "随皮肤自动" },
+                { id: "always", label: "常驻显示" },
+                { id: "off", label: "关闭" },
+            ]: PillButton {
+                horizontal-stretch: 1;
+                label: sb.label;
+                selected: root.skin-statusbar-mode == sb.id;
+                clicked => { root.select-statusbar-mode(sb.id); }
+            }
+        }
+
+        Text {
+            text: "「随皮肤自动」在启用含状态栏素材的皮肤（如导入的 .ssf）时自动显示可拖拽状态栏；「常驻显示」在内置皮肤下也会显示 Material 3 悬浮状态条。";
+            color: Theme.on-surface-variant;
+            font-size: 11.5px;
+            wrap: word-wrap;
+        }
+
+        HorizontalLayout {
+            spacing: 12px;
+            alignment: space-between;
+
+            StepRow {
+                horizontal-stretch: 1;
+                label: "状态栏不透明度";
+                value-text: root.skin-statusbar-opacity-text;
+                step(d) => { root.step-statusbar-opacity(d); }
+            }
+
+            M3Button {
+                label: "重置位置";
+                variant: "outline";
+                min-height: 30px;
+                clicked => { root.reset-statusbar-position(); }
+            }
+        }
+    }
+
+    // 5. Typography, Sizing & Layout Fine-Tuning
+    SectionCard {
+        title: "候选显示、字体与细节自定义";
+
+        M3SwitchRow {
+            title: "在文本框中显示预编辑文本";
+            subtitle: "开启后拼音直接显示在文本框里；关闭时显示在候选框中";
+            checked: root.embed-preedit;
+            toggled => { root.toggle-embed-preedit(); }
+        }
+
+        HorizontalLayout {
+            alignment: space-between;
+            spacing: 10px;
+
+            Text {
+                text: "每页候选条数 (1~9)";
+                color: Theme.on-surface;
+                font-size: 13.5px;
+                vertical-alignment: center;
+            }
+
+            HorizontalLayout {
+                spacing: 6px;
+                M3Button {
+                    label: "−";
+                    min-width: 34px;
+                    clicked => { root.step-page-size(-1); }
+                }
+                M3TextInput {
+                    width: 64px;
+                    label: "每页候选条数";
+                    centered: true;
+                    text <=> root.page-size-text;
+                }
+                M3Button {
+                    label: "+";
+                    min-width: 34px;
+                    clicked => { root.step-page-size(1); }
+                }
+            }
+        }
+
+        Divider {}
+
+        // Font family inputs + quick font chips
+        HorizontalLayout {
+            spacing: 8px;
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 4px;
+                Text {
+                    text: root.has-native-popup-skin ? "中文字体（留空跟随皮肤）" : "候选框字体（留空跟随系统默认）";
+                    color: Theme.on-surface-variant;
+                    font-size: 11.5px;
+                }
+                M3TextInput {
+                    text <=> root.skin-font-ch-text;
+                    placeholder: root.is-windows
+                        ? "如 Microsoft YaHei UI / 楷体 / 思源黑体"
+                        : (root.is-macos ? "如 PingFang SC / Hiragino Sans GB / STKaiti" : "如 Noto Sans CJK SC / Sarasa Gothic SC");
+                    label: root.has-native-popup-skin ? "自定义中文字体" : "自定义候选框字体";
+                    accepted => { root.apply-font-families(root.skin-font-ch-text, root.skin-font-en-text); }
+                }
+            }
+
+            if root.has-native-popup-skin: VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 4px;
+                Text { text: "英文 / 拼音字体（留空跟随中文）"; color: Theme.on-surface-variant; font-size: 11.5px; }
+                M3TextInput {
+                    text <=> root.skin-font-en-text;
+                    placeholder: root.is-macos ? "如 SF Pro / Menlo" : "如 Segoe UI / Consolas";
+                    label: "自定义英文字体";
+                    accepted => { root.apply-font-families(root.skin-font-ch-text, root.skin-font-en-text); }
+                }
+            }
+
+            VerticalLayout {
+                alignment: end;
+                M3Button {
+                    label: "应用字体";
+                    variant: "secondary";
+                    min-height: 36px;
+                    clicked => { root.apply-font-families(root.skin-font-ch-text, root.skin-font-en-text); }
+                }
+            }
+        }
+
+        if root.is-windows: HorizontalLayout {
+            spacing: 6px;
+            for f in [
+                { val: "", label: "跟随皮肤" },
+                { val: "Microsoft YaHei UI", label: "微软雅黑 UI" },
+                { val: "SimHei", label: "黑体" },
+                { val: "KaiTi", label: "楷体" },
+                { val: "FangSong", label: "仿宋" },
+                { val: "SimSun", label: "宋体" },
+            ]: PillButton {
+                horizontal-stretch: 1;
+                min-height: 28px;
+                label: f.label;
+                selected: root.skin-font-ch-text == f.val;
+                clicked => {
+                    root.skin-font-ch-text = f.val;
+                    root.apply-font-families(f.val, root.skin-font-en-text);
+                }
+            }
+        }
+
+        if root.is-macos: HorizontalLayout {
+            spacing: 6px;
+            for f in [
+                { val: "", label: "跟随皮肤" },
+                { val: "PingFang SC", label: "苹方" },
+                { val: "Hiragino Sans GB", label: "冬青黑体" },
+                { val: "STSong", label: "华文宋体" },
+                { val: "STKaiti", label: "华文楷体" },
+                { val: "Heiti SC", label: "黑体-简" },
+            ]: PillButton {
+                horizontal-stretch: 1;
+                min-height: 28px;
+                label: f.label;
+                selected: root.skin-font-ch-text == f.val;
+                clicked => {
+                    root.skin-font-ch-text = f.val;
+                    root.apply-font-families(f.val, root.skin-font-en-text);
+                }
+            }
+        }
+
+        if !root.is-windows && !root.is-macos: HorizontalLayout {
+            spacing: 6px;
+            for f in [
+                { val: "", label: "跟随默认" },
+                { val: "Sans", label: "Sans" },
+                { val: "Noto Sans CJK SC", label: "思源黑体" },
+                { val: "Source Han Sans SC", label: "Source Han" },
+                { val: "WenQuanYi Micro Hei", label: "文泉驿微米黑" },
+                { val: "Sarasa Gothic SC", label: "更纱黑体" },
+            ]: PillButton {
+                horizontal-stretch: 1;
+                min-height: 28px;
+                label: f.label;
+                selected: root.skin-font-ch-text == f.val;
+                clicked => {
+                    root.skin-font-ch-text = f.val;
+                    root.apply-font-families(f.val, root.skin-font-en-text);
+                }
+            }
+        }
+
+        Divider {}
+
+        StepRow {
+            label: "候选窗字号";
+            value-text: root.skin-font-size-text;
+            can-reset: root.skin-font-size-custom;
+            step(d) => { root.step-font-size(d); }
+            reset => { root.reset-font-size(); }
+        }
+        StepRow {
+            label: "整体缩放倍率 (50%~150%)";
+            value-text: root.skin-scale-text;
+            step(d) => { root.step-scale(d); }
+        }
+        StepRow {
+            label: "候选窗不透明度 (40%~100%)";
+            value-text: root.skin-opacity-text;
+            step(d) => { root.step-opacity(d); }
+        }
+        StepRow {
+            label: "候选词间距";
+            value-text: root.skin-candidate-gap-text;
+            can-reset: root.skin-candidate-gap-custom;
+            step(d) => { root.step-candidate-gap(d); }
+            reset => { root.reset-candidate-gap(); }
+        }
+
+        Divider {}
+
+        Text {
+            text: "候选序号格式";
+            color: Theme.on-surface-variant;
+            font-size: 12px;
+        }
+        HorizontalLayout {
+            spacing: 6px;
+            for nf in [
+                { id: "auto", label: "跟随皮肤" },
+                { id: "space", label: "1 你好" },
+                { id: "dot", label: "1.你好" },
+                { id: "comma", label: "1、你好" },
+                { id: "none", label: "隐藏序号" },
+            ]: PillButton {
+                horizontal-stretch: 1;
+                label: nf.label;
+                selected: root.skin-number-format == nf.id;
+                clicked => { root.select-number-format(nf.id); }
+            }
+        }
+
+        if root.has-native-popup-skin: Text {
+            text: "翻页与中英控制按钮";
+            color: Theme.on-surface-variant;
+            font-size: 12px;
+        }
+        if root.has-native-popup-skin: HorizontalLayout {
+            spacing: 6px;
+            for sc in [
+                { id: "auto", label: "跟随皮肤" },
+                { id: "show", label: "始终显示" },
+                { id: "hide", label: "始终隐藏" },
+            ]: PillButton {
+                horizontal-stretch: 1;
+                label: sc.label;
+                selected: root.skin-show-controls == sc.id;
+                clicked => { root.select-show-controls(sc.id); }
+            }
+        }
+
+        Divider {}
+
+        StepRow {
+            label: "窗口圆角（内置主题）";
+            value-text: root.skin-board-radius-text;
+            can-reset: root.skin-board-radius-custom;
+            step(d) => { root.step-board-radius(d); }
+            reset => { root.reset-board-radius(); }
+        }
+        StepRow {
+            label: "候选气泡圆角";
+            value-text: root.skin-pill-radius-text;
+            can-reset: root.skin-pill-radius-custom;
+            step(d) => { root.step-pill-radius(d); }
+            reset => { root.reset-pill-radius(); }
+        }
+        StepRow {
+            label: "外边框宽度（内置主题）";
+            value-text: root.skin-border-width-text;
+            can-reset: root.skin-border-width-custom;
+            step(d) => { root.step-border-width(d); }
+            reset => { root.reset-border-width(); }
+        }
+    }
+
+    // 6. Advanced Per-Element Color Overrides (Collapsible)
+    SectionCard {
+        title: "高级单元素配色覆盖";
+
+        HorizontalLayout {
+            alignment: space-between;
+            spacing: 8px;
+
+            Text {
+                horizontal-stretch: 1;
+                text: "可针对内置主题或已导入皮肤，单独覆写任意元素的文字/背景/边框色值（#RRGGBB 或 #AARRGGBB）";
+                color: Theme.on-surface-variant;
+                font-size: 12px;
+                wrap: word-wrap;
+                vertical-alignment: center;
+            }
+
+            M3Button {
+                label: root.color-overrides-open ? "收起配色" : "展开配色";
+                variant: "secondary";
+                clicked => { root.color-overrides-open = !root.color-overrides-open; }
+            }
+        }
+
+        if root.color-overrides-open: VerticalLayout {
+            spacing: 8px;
+
+            Divider {}
+
+            ColorOverrideRow {
+                label: "窗口背景色";
+                hex-text <=> root.ov-bg-text;
+                preview-color: root.ov-bg-color;
+                has-override: root.ov-bg-set;
+                applied(v) => { root.set-color-override("bg", v); }
+                cleared => { root.set-color-override("bg", ""); }
+            }
+            ColorOverrideRow {
+                label: "边框颜色";
+                hex-text <=> root.ov-border-text;
+                preview-color: root.ov-border-color;
+                has-override: root.ov-border-set;
+                applied(v) => { root.set-color-override("border", v); }
+                cleared => { root.set-color-override("border", ""); }
+            }
+            if root.has-native-popup-skin: ColorOverrideRow {
+                label: "拼音文字色";
+                hex-text <=> root.ov-pinyin-text;
+                preview-color: root.ov-pinyin-color;
+                has-override: root.ov-pinyin-set;
+                applied(v) => { root.set-color-override("pinyin", v); }
+                cleared => { root.set-color-override("pinyin", ""); }
+            }
+            ColorOverrideRow {
+                label: "首选词颜色";
+                hex-text <=> root.ov-first-text;
+                preview-color: root.ov-first-color;
+                has-override: root.ov-first-set;
+                applied(v) => { root.set-color-override("first", v); }
+                cleared => { root.set-color-override("first", ""); }
+            }
+            ColorOverrideRow {
+                label: "其他候选词色";
+                hex-text <=> root.ov-cand-text;
+                preview-color: root.ov-cand-color;
+                has-override: root.ov-cand-set;
+                applied(v) => { root.set-color-override("candidate", v); }
+                cleared => { root.set-color-override("candidate", ""); }
+            }
+            if root.has-native-popup-skin: ColorOverrideRow {
+                label: "候选序号色";
+                hex-text <=> root.ov-num-text;
+                preview-color: root.ov-num-color;
+                has-override: root.ov-num-set;
+                applied(v) => { root.set-color-override("number", v); }
+                cleared => { root.set-color-override("number", ""); }
+            }
+            ColorOverrideRow {
+                label: "拼音注释色";
+                hex-text <=> root.ov-comment-text;
+                preview-color: root.ov-comment-color;
+                has-override: root.ov-comment-set;
+                applied(v) => { root.set-color-override("comment", v); }
+                cleared => { root.set-color-override("comment", ""); }
+            }
+            ColorOverrideRow {
+                label: "选中气泡色";
+                hex-text <=> root.ov-pill-text;
+                preview-color: root.ov-pill-color;
+                has-override: root.ov-pill-set;
+                applied(v) => { root.set-color-override("pill", v); }
+                cleared => { root.set-color-override("pill", ""); }
+            }
+
+            HorizontalLayout {
+                alignment: end;
+                M3Button {
+                    label: "清除全部颜色覆盖";
+                    variant: "outline";
+                    clicked => { root.clear-all-color-overrides(); }
+                }
+            }
+        }
+    }
+}
