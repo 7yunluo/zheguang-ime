@@ -114,7 +114,7 @@ class TextService final : public ITfTextInputProcessorEx,
 
   bool isContextDisabled(ITfContext* context) const;
   bool queryCompartmentInt(ITfCompartmentMgr* mgr, REFGUID guid, LONG& outVal) const;
-  void setGlobalCompartmentInt(REFGUID guid, LONG val);
+  void setThreadCompartmentInt(REFGUID guid, LONG val);
   void syncAsciiState(bool asciiMode, bool updateCompartments = true);
   void handleFocusDocument(ITfDocumentMgr* pdim);
   void handlePendingCommitNotification();
@@ -140,6 +140,9 @@ class TextService final : public ITfTextInputProcessorEx,
   bool asciiMode_ = false;
   bool updatingCompartments_ = false;
   bool contextDisabled_ = false;
+  ITfDocumentMgr* lastFocusedDim_ = nullptr;
+  bool focusSentActive_ = false;
+  bool hasKeyActivitySinceReset_ = false;
   WPARAM tapModVk_ = 0;
   bool tapModAborted_ = false;
   ULONGLONG tapModPressedAtMs_ = 0;

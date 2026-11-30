@@ -136,6 +136,27 @@ int runAppContainerChild(const std::wstring& pipeName) {
   return 0;
 }
 
+void testSddlAndServerMutex() {
+  const std::wstring sddl = zg::ipc::buildPipeSddl();
+  ZG_CHECK(sddl.find(L"(A;;GRGW;;;AC)") != std::wstring::npos);          // ALL APPLICATION PACKAGES
+  ZG_CHECK(sddl.find(L"(A;;GRGW;;;S-1-15-2-2)") != std::wstring::npos);  // LPAC / ALL RESTRICTED APPLICATION PACKAGES
+  zg::ipc::PipeSecurityAttributes psa;
+  ZG_CHECK(psa.init(sddl));
+
+  const std::wstring mutexName = zg::ipc::buildMutexName();
+  ZG_CHECK(!mutexName.empty());
+  if (!zg::ipc::isServerMutexPresent()) {
+    HANDLE hMutex = CreateMutexW(nullptr, FALSE, mutexName.c_str());
+    ZG_CHECK(hMutex != nullptr);
+    ZG_CHECK(zg::ipc::isServerMutexPresent());
+    CloseHandle(hMutex);
+    ZG_CHECK(!zg::ipc::isServerMutexPresent());
+  } else {
+    // Live ZheGuangServer instance already owns the session mutex on this host.
+    ZG_CHECK(zg::ipc::isServerMutexPresent());
+  }
+}
+
 void testRoundTripBadSessionAndFuzz(const std::wstring& pipeName) {
   using namespace zg::ipc;
 
@@ -279,6 +300,7 @@ int wmain(int argc, wchar_t** argv) {
   zg::server::PipeServer dupServer(pipeName, zg::ipc::buildPipeSddl(), dupDispatcher);
   ZG_CHECK(!dupServer.start());
 
+  testSddlAndServerMutex();
   testRoundTripBadSessionAndFuzz(pipeName);
   testAppContainerAccess(pipeName);
 

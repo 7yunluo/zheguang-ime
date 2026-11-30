@@ -374,74 +374,77 @@ bool Settings::save() const {
 }
 
 std::string defaultHardwareDeviceName() {
+  static const std::string kCachedHardwareName = []() -> std::string {
 #ifdef _WIN32
-  for (const wchar_t *regKey :
-       {L"SystemProductName", L"BaseBoardProduct", L"SystemFamily",
-        L"SystemManufacturer", L"BaseBoardManufacturer"}) {
-    const std::string val = readBiosRegString(regKey);
-    if (!isPlaceholderHardwareName(val)) {
-      return val;
+    for (const wchar_t *regKey :
+         {L"SystemProductName", L"BaseBoardProduct", L"SystemFamily",
+          L"SystemManufacturer", L"BaseBoardManufacturer"}) {
+      const std::string val = readBiosRegString(regKey);
+      if (!isPlaceholderHardwareName(val)) {
+        return val;
+      }
     }
-  }
-  if (const char *comp = std::getenv("COMPUTERNAME")) {
-    const std::string val = sanitizeName(comp);
-    if (!val.empty()) {
-      return val;
+    if (const char *comp = std::getenv("COMPUTERNAME")) {
+      const std::string val = sanitizeName(comp);
+      if (!val.empty()) {
+        return val;
+      }
     }
-  }
-  return "Windows PC";
+    return "Windows PC";
 #elif defined(__APPLE__)
-  char modelBuf[256] = {};
-  size_t modelLen = sizeof(modelBuf);
-  if (::sysctlbyname("hw.model", modelBuf, &modelLen, nullptr, 0) == 0 &&
-      modelLen > 0) {
-    const std::string val = sanitizeName(std::string(modelBuf, modelLen));
-    if (!isPlaceholderHardwareName(val)) {
-      return val;
+    char modelBuf[256] = {};
+    size_t modelLen = sizeof(modelBuf);
+    if (::sysctlbyname("hw.model", modelBuf, &modelLen, nullptr, 0) == 0 &&
+        modelLen > 0) {
+      const std::string val = sanitizeName(std::string(modelBuf, modelLen));
+      if (!isPlaceholderHardwareName(val)) {
+        return val;
+      }
     }
-  }
-  char hostBuf[256] = {};
-  if (::gethostname(hostBuf, sizeof(hostBuf) - 1) == 0) {
-    const std::string host = sanitizeName(hostBuf);
+    char hostBuf[256] = {};
+    if (::gethostname(hostBuf, sizeof(hostBuf) - 1) == 0) {
+      const std::string host = sanitizeName(hostBuf);
+      if (!host.empty()) {
+        return host;
+      }
+    }
+    if (const char *envHost = std::getenv("HOSTNAME")) {
+      const std::string val = sanitizeName(envHost);
+      if (!val.empty()) {
+        return val;
+      }
+    }
+    return "Mac";
+#else
+    for (const char *path : {
+             "/sys/class/dmi/id/product_name",
+             "/sys/class/dmi/id/board_name",
+             "/sys/devices/virtual/dmi/id/product_name",
+             "/sys/devices/virtual/dmi/id/board_name",
+             "/sys/class/dmi/id/product_family",
+             "/sys/firmware/devicetree/base/model",
+             "/sys/class/dmi/id/sys_vendor",
+             "/sys/class/dmi/id/board_vendor",
+         }) {
+      const std::string val = sanitizeName(readFile(path));
+      if (!isPlaceholderHardwareName(val)) {
+        return val;
+      }
+    }
+    const std::string host = sanitizeName(readFile("/etc/hostname"));
     if (!host.empty()) {
       return host;
     }
-  }
-  if (const char *envHost = std::getenv("HOSTNAME")) {
-    const std::string val = sanitizeName(envHost);
-    if (!val.empty()) {
-      return val;
+    if (const char *envHost = std::getenv("HOSTNAME")) {
+      const std::string val = sanitizeName(envHost);
+      if (!val.empty()) {
+        return val;
+      }
     }
-  }
-  return "Mac";
-#else
-  for (const char *path : {
-           "/sys/class/dmi/id/product_name",
-           "/sys/class/dmi/id/board_name",
-           "/sys/devices/virtual/dmi/id/product_name",
-           "/sys/devices/virtual/dmi/id/board_name",
-           "/sys/class/dmi/id/product_family",
-           "/sys/firmware/devicetree/base/model",
-           "/sys/class/dmi/id/sys_vendor",
-           "/sys/class/dmi/id/board_vendor",
-       }) {
-    const std::string val = sanitizeName(readFile(path));
-    if (!isPlaceholderHardwareName(val)) {
-      return val;
-    }
-  }
-  const std::string host = sanitizeName(readFile("/etc/hostname"));
-  if (!host.empty()) {
-    return host;
-  }
-  if (const char *envHost = std::getenv("HOSTNAME")) {
-    const std::string val = sanitizeName(envHost);
-    if (!val.empty()) {
-      return val;
-    }
-  }
-  return "Linux PC";
+    return "Linux PC";
 #endif
+  }();
+  return kCachedHardwareName;
 }
 
 std::string effectiveDeviceName(const Settings &settings) {

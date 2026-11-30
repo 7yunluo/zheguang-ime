@@ -6,6 +6,7 @@
 #include <sddl.h>
 #include <shlobj.h>
 
+#include <atomic>
 #include <cstdio>
 #include <cstring>
 #include <vector>
@@ -104,26 +105,29 @@ HANDLE acquireThreadIoEvent() {
 }  // namespace
 
 std::wstring currentUserSidString() {
-  HANDLE token = nullptr;
-  if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) {
-    return L"S-1-5-18";
-  }
-  DWORD len = 0;
-  GetTokenInformation(token, TokenUser, nullptr, 0, &len);
-  std::wstring sidStr;
-  if (len > 0) {
-    std::vector<BYTE> buf(len);
-    if (GetTokenInformation(token, TokenUser, buf.data(), len, &len)) {
-      const auto* user = reinterpret_cast<const TOKEN_USER*>(buf.data());
-      LPWSTR rawSid = nullptr;
-      if (ConvertSidToStringSidW(user->User.Sid, &rawSid) && rawSid != nullptr) {
-        sidStr = rawSid;
-        LocalFree(rawSid);
+  static const std::wstring kCachedSid = []() -> std::wstring {
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) {
+      return L"S-1-5-18";
+    }
+    DWORD len = 0;
+    GetTokenInformation(token, TokenUser, nullptr, 0, &len);
+    std::wstring sidStr;
+    if (len > 0) {
+      std::vector<BYTE> buf(len);
+      if (GetTokenInformation(token, TokenUser, buf.data(), len, &len)) {
+        const auto* user = reinterpret_cast<const TOKEN_USER*>(buf.data());
+        LPWSTR rawSid = nullptr;
+        if (ConvertSidToStringSidW(user->User.Sid, &rawSid) && rawSid != nullptr) {
+          sidStr = rawSid;
+          LocalFree(rawSid);
+        }
       }
     }
-  }
-  CloseHandle(token);
-  return sidStr.empty() ? std::wstring(L"S-1-5-18") : sidStr;
+    CloseHandle(token);
+    return sidStr.empty() ? std::wstring(L"S-1-5-18") : sidStr;
+  }();
+  return kCachedSid;
 }
 
 DWORD currentWindowsSessionId() {
@@ -150,8 +154,11 @@ std::wstring buildMutexName() {
 
 std::wstring buildPipeSddl() {
   const std::wstring sid = currentUserSidString();
+  // Grant SYSTEM, Administrators, Owner, Current User full access; grant ALL APPLICATION PACKAGES
+  // (AC) and ALL RESTRICTED APPLICATION PACKAGES (S-1-15-2-2, LPAC e.g. SearchHost/StartMenu/Edge)
+  // read/write access at Low Mandatory Integrity Level.
   return L"D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)(A;;GA;;;" + sid +
-         L")(A;;GRGW;;;AC)S:(ML;;NW;;;LW)";
+         L")(A;;GRGW;;;AC)(A;;GRGW;;;S-1-15-2-2)S:(ML;;NW;;;LW)";
 }
 
 PipeSecurityAttributes::~PipeSecurityAttributes() {
@@ -335,11 +342,40 @@ bool transactFrame(HANDLE pipe, const std::vector<uint8_t>& requestFrame,
   return decodeBodyHeader(outBody.data(), outBody.size(), outHdr, payload, payloadLen);
 }
 
+namespace {
+std::atomic<ULONGLONG> g_lastAsyncLaunchMs{0};
+constexpr ULONGLONG kAsyncLaunchCooldownMs = 2000u;
+}  // namespace
+
+bool isServerMutexPresent() {
+  const std::wstring mutexName = buildMutexName();
+  HANDLE h = OpenMutexW(SYNCHRONIZE, FALSE, mutexName.c_str());
+  if (h != nullptr) {
+    CloseHandle(h);
+    return true;
+  }
+  return GetLastError() == ERROR_ACCESS_DENIED;
+}
+
 bool launchServerAsync(HMODULE callerModule) {
   const std::wstring pipeName = buildPipeName();
   if (isPipePresent(pipeName)) {
     return true;
   }
+  // If ZheGuangServer.exe already holds its single-instance mutex (e.g. cold-starting),
+  // do not spawn redundant copies from explorer.exe or other TSF hosts.
+  if (isServerMutexPresent()) {
+    return false;
+  }
+  const ULONGLONG now = GetTickCount64();
+  ULONGLONG prev = g_lastAsyncLaunchMs.load(std::memory_order_relaxed);
+  if (prev != 0 && (now - prev) < kAsyncLaunchCooldownMs) {
+    return false;
+  }
+  if (!g_lastAsyncLaunchMs.compare_exchange_strong(prev, now, std::memory_order_acq_rel)) {
+    return false;
+  }
+
   const std::wstring exe = findServerExecutable(callerModule);
   if (exe.empty()) {
     return false;
@@ -361,22 +397,25 @@ bool ensureServerRunning(HMODULE callerModule, DWORD waitMs) {
   if (isPipePresent(pipeName)) {
     return true;
   }
-  const std::wstring exe = findServerExecutable(callerModule);
-  if (exe.empty()) {
-    return false;
+  if (!isServerMutexPresent()) {
+    const std::wstring exe = findServerExecutable(callerModule);
+    if (exe.empty()) {
+      return false;
+    }
+    std::wstring cmdLine = L"\"" + exe + L"\"";
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    const BOOL launched = CreateProcessW(
+        exe.c_str(), cmdLine.data(), nullptr, nullptr, FALSE,
+        DETACHED_PROCESS | CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
+    if (!launched) {
+      return isPipePresent(pipeName);
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    g_lastAsyncLaunchMs.store(GetTickCount64(), std::memory_order_release);
   }
-  std::wstring cmdLine = L"\"" + exe + L"\"";
-  STARTUPINFOW si{};
-  si.cb = sizeof(si);
-  PROCESS_INFORMATION pi{};
-  const BOOL launched = CreateProcessW(
-      exe.c_str(), cmdLine.data(), nullptr, nullptr, FALSE,
-      DETACHED_PROCESS | CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
-  if (!launched) {
-    return isPipePresent(pipeName);
-  }
-  CloseHandle(pi.hThread);
-  CloseHandle(pi.hProcess);
   const ULONGLONG start = GetTickCount64();
   const ULONGLONG deadline = start + waitMs;
   while (GetTickCount64() < deadline) {

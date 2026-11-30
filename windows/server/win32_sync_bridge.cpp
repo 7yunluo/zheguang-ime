@@ -117,14 +117,17 @@ bool Win32SyncBridge::readWin32ClipboardUtf8(std::string& outUtf8) {
   if (!IsClipboardFormatAvailable(CF_UNICODETEXT)) {
     return false;
   }
+  // Keep retry tightly bounded so the server's main IPC thread cannot stall long if another
+  // process holds the clipboard, while still tolerating brief post-CloseClipboard contention
+  // with Windows Clipboard History (cbdhsvc) or other listeners.
   bool opened = false;
-  for (int attempt = 0; attempt < 4; ++attempt) {
+  for (int attempt = 0; attempt < 3; ++attempt) {
     if (OpenClipboard(nullptr)) {
       opened = true;
       break;
     }
-    if (attempt < 3) {
-      Sleep(10);
+    if (attempt < 2) {
+      Sleep(3);
     }
   }
   if (!opened) {

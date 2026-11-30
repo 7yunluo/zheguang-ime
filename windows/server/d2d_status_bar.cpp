@@ -5,6 +5,7 @@
 
 #include <ShellScalingApi.h>
 #include <dwmapi.h>
+#include <imm.h>
 #include <shellapi.h>
 #include <windowsx.h>
 
@@ -18,6 +19,7 @@ namespace {
 constexpr const wchar_t* kStatusBarClassName = L"ZheGuangFloatingStatusBar";
 constexpr UINT_PTR kTimerSbAnimFrame = 1;
 constexpr UINT kWmCheckFullscreen = WM_APP + 31;
+constexpr UINT kWmFullscreenResult = WM_APP + 32;
 constexpr int kMaxTopLevelWalk = 256;
 constexpr int kMinMonitorIntersectPx = 16;
 
@@ -89,7 +91,6 @@ bool fillFullscreenWindowInfo(HWND hwnd,
   out->monitorWorkRect = mi.rcWork;
   out->visible = IsWindowVisible(hwnd) != FALSE;
   out->iconic = IsIconic(hwnd) != FALSE;
-  out->cloaked = isWindowCloaked(hwnd);
   out->style = GetWindowLongPtrW(hwnd, GWL_STYLE);
   out->exStyle = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
   if (out->visible && isZeroAlphaLayeredWindow(hwnd, out->exStyle)) {
@@ -99,6 +100,33 @@ bool fillFullscreenWindowInfo(HWND hwnd,
   GetWindowThreadProcessId(hwnd, &pid);
   out->isSelf = (selfPid != 0 && pid == selfPid);
   out->isShellOrDesktop = isShellOrDesktopWindow(hwnd);
+  // Short-circuit BEFORE making cross-process DWM ALPC calls (DWMWA_CLOAKED /
+  // DWMWA_EXTENDED_FRAME_BOUNDS) on invisible, iconic, self, click-through, or shell windows.
+  if (!out->visible || out->iconic || out->isSelf || out->isShellOrDesktop) {
+    out->cloaked = false;
+    out->windowRect = RECT{};
+    return true;
+  }
+  if ((out->exStyle & WS_EX_LAYERED) != 0 && (out->exStyle & WS_EX_TRANSPARENT) != 0) {
+    out->cloaked = false;
+    out->windowRect = RECT{};
+    return true;
+  }
+  RECT roughRect{};
+  if (!GetWindowRect(hwnd, &roughRect)) {
+    return false;
+  }
+  if (roughRect.right <= mi.rcMonitor.left || roughRect.left >= mi.rcMonitor.right ||
+      roughRect.bottom <= mi.rcMonitor.top || roughRect.top >= mi.rcMonitor.bottom) {
+    out->cloaked = false;
+    out->windowRect = roughRect;
+    return true;
+  }
+  out->cloaked = isWindowCloaked(hwnd);
+  if (out->cloaked) {
+    out->windowRect = roughRect;
+    return true;
+  }
   if (!queryWindowBounds(hwnd, &out->windowRect)) {
     return false;
   }
@@ -310,6 +338,7 @@ D2dStatusBarWindow::D2dStatusBarWindow(IStatusBarActions& actions, HINSTANCE hIn
 D2dStatusBarWindow::~D2dStatusBarWindow() {
   fullscreenDetectorOverride_ = {};
   removeForegroundHook();
+  stopFsProbeThread();
   hiddenForFullscreen_ = false;
   hide();
   clearBitmaps();
@@ -348,10 +377,17 @@ void D2dStatusBarWindow::reloadSkinState() {
 void D2dStatusBarWindow::warmup() {
   if (!isEnabledByConfig()) {
     removeForegroundHook();
+    stopFsProbeThread();
     return;
   }
   ensureForegroundHook();
-  hiddenForFullscreen_ = detectFullscreenOnTargetMonitor();
+  if (imeActive_) {
+    if (fullscreenDetectorOverride_) {
+      hiddenForFullscreen_ = detectFullscreenOnTargetMonitor();
+    } else {
+      requestAsyncFullscreenProbe();
+    }
+  }
   if (!shouldBeVisible()) {
     return;
   }
@@ -394,6 +430,104 @@ void D2dStatusBarWindow::setFullscreenDetectorForTest(std::function<bool(HMONITO
   fullscreenDetectorOverride_ = std::move(detector);
   if (fullscreenDetectorOverride_) {
     removeForegroundHook();
+    stopFsProbeThread();
+  }
+}
+
+void D2dStatusBarWindow::startFsProbeThread() {
+  if (fullscreenDetectorOverride_ || fsProbeThread_.joinable()) {
+    return;
+  }
+  {
+    std::lock_guard<std::mutex> lock(fsProbeMutex_);
+    fsProbeStopping_ = false;
+  }
+  fsProbeThread_ = std::thread([this]() {
+    // Keep TSF/IMM detached from this helper thread.
+    ImmDisableIME(GetCurrentThreadId());
+    ImmDisableTextFrameService(GetCurrentThreadId());
+    const DWORD selfPid = GetCurrentProcessId();
+    for (;;) {
+      HMONITOR targetMon = nullptr;
+      HWND notifyHwnd = nullptr;
+      uint32_t seq = 0;
+      {
+        std::unique_lock<std::mutex> lock(fsProbeMutex_);
+        fsProbeCv_.wait(lock, [this]() { return fsProbeStopping_ || fsProbePending_; });
+        if (fsProbeStopping_) {
+          break;
+        }
+        targetMon = fsProbeTargetMon_;
+        notifyHwnd = fsProbeNotifyHwnd_;
+        seq = fsProbeSeq_;
+        fsProbePending_ = false;
+      }
+      if (targetMon == nullptr || notifyHwnd == nullptr) {
+        continue;
+      }
+      const bool fs = isMonitorCoveredByFullscreenApp(targetMon, selfPid);
+      std::lock_guard<std::mutex> lock(fsProbeMutex_);
+      if (!fsProbeStopping_ && fsProbeNotifyHwnd_ != nullptr) {
+        PostMessageW(fsProbeNotifyHwnd_, kWmFullscreenResult, fs ? 1u : 0u,
+                     static_cast<LPARAM>(seq));
+      }
+    }
+  });
+}
+
+void D2dStatusBarWindow::stopFsProbeThread() {
+  {
+    std::lock_guard<std::mutex> lock(fsProbeMutex_);
+    fsProbeStopping_ = true;
+    fsProbePending_ = false;
+    fsProbeNotifyHwnd_ = nullptr;
+  }
+  fsProbeCv_.notify_all();
+  if (fsProbeThread_.joinable()) {
+    fsProbeThread_.join();
+  }
+}
+
+void D2dStatusBarWindow::requestAsyncFullscreenProbe() {
+  if (fullscreenDetectorOverride_) {
+    const bool fs = detectFullscreenOnTargetMonitor();
+    applyFullscreenProbeResult(fs, ++fsProbeSeq_);
+    return;
+  }
+  if (!isEnabledByConfig() || !imeActive_ || dragging_ || contextMenuOpen_) {
+    return;
+  }
+  if (!ensureWindow()) {
+    return;
+  }
+  startFsProbeThread();
+  {
+    std::lock_guard<std::mutex> lock(fsProbeMutex_);
+    fsProbeTargetMon_ = resolveTargetMonitor();
+    fsProbeNotifyHwnd_ = hwnd_;
+    ++fsProbeSeq_;
+    fsProbePending_ = true;
+  }
+  fsProbeCv_.notify_one();
+}
+
+void D2dStatusBarWindow::applyFullscreenProbeResult(bool fs, uint32_t seq) {
+  if (static_cast<int32_t>(seq - fsAppliedSeq_) < 0) {
+    return;
+  }
+  fsAppliedSeq_ = seq;
+  if (!isEnabledByConfig() || !imeActive_ || dragging_ || contextMenuOpen_) {
+    return;
+  }
+  if (fs != hiddenForFullscreen_) {
+    hiddenForFullscreen_ = fs;
+    if (!shouldBeVisible()) {
+      hide();
+    } else {
+      repaint();
+    }
+  } else if (shouldBeVisible() && !visible_) {
+    repaint();
   }
 }
 
@@ -429,7 +563,8 @@ void CALLBACK D2dStatusBarWindow::WinEventProc(HWINEVENTHOOK /*hook*/,
                                                DWORD /*idEventThread*/,
                                                DWORD /*dwmsEventTime*/) {
   D2dStatusBarWindow* target = gForegroundHookTarget;
-  if (target == nullptr || event != EVENT_SYSTEM_FOREGROUND) {
+  if (target == nullptr || event != EVENT_SYSTEM_FOREGROUND ||
+      !target->imeActive_ || !target->isEnabledByConfig()) {
     return;
   }
   if (target->hwnd_ != nullptr) {
@@ -439,8 +574,6 @@ void CALLBACK D2dStatusBarWindow::WinEventProc(HWINEVENTHOOK /*hook*/,
         target->fullscreenCheckQueued_ = false;
       }
     }
-  } else {
-    target->refreshFullscreenState();
   }
 }
 
@@ -448,26 +581,22 @@ void D2dStatusBarWindow::refreshFullscreenState() {
   if (!isEnabledByConfig()) {
     hiddenForFullscreen_ = false;
     removeForegroundHook();
+    stopFsProbeThread();
     if (visible_) {
       hide();
     }
     return;
   }
   ensureForegroundHook();
-  if (dragging_ || contextMenuOpen_) {
+  if (!imeActive_ || dragging_ || contextMenuOpen_) {
     return;
   }
-  const bool fs = detectFullscreenOnTargetMonitor();
-  if (fs != hiddenForFullscreen_) {
-    hiddenForFullscreen_ = fs;
-    if (!shouldBeVisible()) {
-      hide();
-    } else {
-      repaint();
-    }
-  } else if (shouldBeVisible() && !visible_) {
-    repaint();
+  if (fullscreenDetectorOverride_) {
+    const bool fs = detectFullscreenOnTargetMonitor();
+    applyFullscreenProbeResult(fs, ++fsProbeSeq_);
+    return;
   }
+  requestAsyncFullscreenProbe();
 }
 
 void D2dStatusBarWindow::setImeActive(bool active) {
@@ -479,8 +608,16 @@ void D2dStatusBarWindow::setImeActive(bool active) {
     return;
   }
   ensureForegroundHook();
+  if (!imeActive_) {
+    hide();
+    return;
+  }
   if (!dragging_ && !contextMenuOpen_) {
-    hiddenForFullscreen_ = detectFullscreenOnTargetMonitor();
+    if (fullscreenDetectorOverride_) {
+      hiddenForFullscreen_ = detectFullscreenOnTargetMonitor();
+    } else {
+      requestAsyncFullscreenProbe();
+    }
   }
   if (!shouldBeVisible()) {
     hide();
@@ -499,8 +636,18 @@ void D2dStatusBarWindow::updateState(const StatusBarUiState& state) {
     return;
   }
   ensureForegroundHook();
+  if (!imeActive_) {
+    hide();
+    return;
+  }
   if (!dragging_ && !contextMenuOpen_) {
-    hiddenForFullscreen_ = detectFullscreenOnTargetMonitor();
+    if (fullscreenDetectorOverride_) {
+      hiddenForFullscreen_ = detectFullscreenOnTargetMonitor();
+    } else {
+      // Never block the IPC/UI thread calling SHQueryUserNotificationState() synchronously
+      // (which deadlocks explorer.exe when explorer.exe is awaiting our Named Pipe reply).
+      requestAsyncFullscreenProbe();
+    }
   }
   if (!shouldBeVisible()) {
     hide();
@@ -519,8 +666,16 @@ void D2dStatusBarWindow::onSkinSettingsChanged() {
     return;
   }
   ensureForegroundHook();
+  if (!imeActive_) {
+    hide();
+    return;
+  }
   if (!dragging_ && !contextMenuOpen_) {
-    hiddenForFullscreen_ = detectFullscreenOnTargetMonitor();
+    if (fullscreenDetectorOverride_) {
+      hiddenForFullscreen_ = detectFullscreenOnTargetMonitor();
+    } else {
+      requestAsyncFullscreenProbe();
+    }
   }
   if (!shouldBeVisible()) {
     hide();
@@ -544,6 +699,7 @@ void D2dStatusBarWindow::hide() {
   visible_ = false;
   if (!isEnabledByConfig()) {
     removeForegroundHook();
+    stopFsProbeThread();
     // Release skin bitmaps, WIC, and DIB memory when the floating status bar is disabled.
     clearBitmaps();
     bitmapsDirty_ = true;
@@ -726,6 +882,10 @@ LRESULT D2dStatusBarWindow::handleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM
     case kWmCheckFullscreen:
       fullscreenCheckQueued_ = false;
       refreshFullscreenState();
+      return 0;
+
+    case kWmFullscreenResult:
+      applyFullscreenProbeResult(wp != 0, static_cast<uint32_t>(lp));
       return 0;
 
     default:

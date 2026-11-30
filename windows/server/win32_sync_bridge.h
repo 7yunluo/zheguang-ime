@@ -32,7 +32,7 @@ struct Win32SyncBridgeConfig {
   int64_t autoSyncMinGapMs = 5 * 60 * 1000;
   int64_t autoSyncHourlyMs = 60 * 60 * 1000;
   int64_t autoSyncMaxRunMs = 10 * 60 * 1000;
-  int64_t clipboardTickMs = 500;
+  int64_t clipboardTickMs = 2000;
   int64_t clipboardRestartCooldownMs = 3 * 1000;
   size_t inlinePushMaxBytes = 45 * 1024;
   size_t maxClipboardBytes = 80000;

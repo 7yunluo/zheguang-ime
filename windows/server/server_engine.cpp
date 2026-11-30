@@ -522,15 +522,20 @@ void ServerEngine::shutdown() {
 
 void ServerEngine::maybeReloadSettings(bool forceContentCheck) {
   lastSettingsPollMs_ = zg::monotonicMs();
-  const std::string prevDevice = zg::effectiveDeviceName(settings_);
+  const std::string prevConfiguredDevice = settings_.deviceName;
   const ConfigDiff diff = configWatcher_.reloadIfChanged(settings_, forceContentCheck);
   if (!diff.changed) {
     return;
   }
-  const std::string nextDevice = zg::effectiveDeviceName(settings_);
-  if (prevDevice != nextDevice) {
-    const zg::TypingStatsRepository repo(zg::typingStatsDir());
-    repo.renameDevice(prevDevice, nextDevice, zg::persistentDeviceId());
+  if (prevConfiguredDevice != settings_.deviceName) {
+    zg::Settings prevSnap = settings_;
+    prevSnap.deviceName = prevConfiguredDevice;
+    const std::string prevDevice = zg::effectiveDeviceName(prevSnap);
+    const std::string nextDevice = zg::effectiveDeviceName(settings_);
+    if (prevDevice != nextDevice) {
+      const zg::TypingStatsRepository repo(zg::typingStatsDir());
+      repo.renameDevice(prevDevice, nextDevice, zg::persistentDeviceId());
+    }
   }
   updateDoublePinyinFlag();
 
@@ -1652,6 +1657,9 @@ void ServerEngine::flushStats() {
 }
 
 bool ServerEngine::composingAnywhere() const {
+  if (deployRunning_.load()) {
+    return false;
+  }
   bool composing = false;
   const auto& rime = zg::RimeEngine::instance();
   sessions_.forEachConst([&](const SessionState& s) {
@@ -2250,7 +2258,6 @@ std::vector<uint8_t> ServerEngine::handleRequest(uint64_t connectionId,
       }
       clearCompositionState(*s);
       s->smartPunct.reset();
-      flushStats();
       if (activeSessionId_ == s->sessionId) {
         popup_->hide();
       }
@@ -2274,7 +2281,6 @@ std::vector<uint8_t> ServerEngine::handleRequest(uint64_t connectionId,
       if (!s->focused) {
         s->tapModVk = 0;
         s->smartPunct.reset();
-        flushStats();
         if (activeSessionId_ == s->sessionId) {
           popup_->hide();
         }

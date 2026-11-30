@@ -28,8 +28,7 @@ bool isSystemTaskbarLightTheme() {
   return rc == ERROR_SUCCESS && value != 0;
 }
 
-HICON createGlyphIcon(const wchar_t* glyph) {
-  const int size = std::max(16, GetSystemMetrics(SM_CXSMICON));
+HICON createGlyphIcon(const wchar_t* glyph, int size, bool lightTaskbar) {
   const int ssSize = size * 2;
 
   BITMAPINFO ssBmi{};
@@ -81,7 +80,6 @@ HICON createGlyphIcon(const wchar_t* glyph) {
   DeleteObject(font);
   GdiFlush();
 
-  const bool lightTaskbar = isSystemTaskbarLightTheme();
   const uint32_t fgR = lightTaskbar ? 24u : 255u;
   const uint32_t fgG = lightTaskbar ? 24u : 255u;
   const uint32_t fgB = lightTaskbar ? 24u : 255u;
@@ -127,11 +125,23 @@ HICON createGlyphIcon(const wchar_t* glyph) {
 LangBarButton::LangBarButton(TextService* owner) : owner_(owner) { dllAddRef(); }
 
 LangBarButton::~LangBarButton() {
+  clearIconCache();
   if (sink_) {
     sink_->Release();
     sink_ = nullptr;
   }
   dllRelease();
+}
+
+void LangBarButton::clearIconCache() {
+  if (cachedCnIcon_ != nullptr) {
+    DestroyIcon(cachedCnIcon_);
+    cachedCnIcon_ = nullptr;
+  }
+  if (cachedEnIcon_ != nullptr) {
+    DestroyIcon(cachedEnIcon_);
+    cachedEnIcon_ = nullptr;
+  }
 }
 
 void LangBarButton::detachOwner() { owner_ = nullptr; }
@@ -225,9 +235,29 @@ IFACEMETHODIMP LangBarButton::OnMenuSelect(UINT /*wID*/) { return E_NOTIMPL; }
 
 IFACEMETHODIMP LangBarButton::GetIcon(HICON* phIcon) {
   if (!phIcon) return E_INVALIDARG;
+  const int size = std::max(16, GetSystemMetrics(SM_CXSMICON));
+  const ULONGLONG now = GetTickCount64();
+  bool lightTaskbar = cachedLightTaskbar_;
+  if (lastThemeCheckMs_ == 0 || (now - lastThemeCheckMs_) >= 2000u) {
+    lightTaskbar = isSystemTaskbarLightTheme();
+    lastThemeCheckMs_ = now;
+  }
+  if (size != cachedIconSize_ || lightTaskbar != cachedLightTaskbar_) {
+    clearIconCache();
+    cachedIconSize_ = size;
+    cachedLightTaskbar_ = lightTaskbar;
+  }
   // Always display 中 / 英 glyphs instead of the app icon to avoid duplicating the IME/tray icons.
-  const wchar_t* glyph = asciiMode_ ? L"\u82f1" : L"\u4e2d";
-  *phIcon = createGlyphIcon(glyph);
+  HICON& slot = asciiMode_ ? cachedEnIcon_ : cachedCnIcon_;
+  if (slot == nullptr) {
+    const wchar_t* glyph = asciiMode_ ? L"\u82f1" : L"\u4e2d";
+    slot = createGlyphIcon(glyph, size, lightTaskbar);
+  }
+  if (slot == nullptr) {
+    *phIcon = nullptr;
+    return E_FAIL;
+  }
+  *phIcon = CopyIcon(slot);
   return *phIcon ? S_OK : E_FAIL;
 }
 

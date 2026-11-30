@@ -527,6 +527,11 @@ int runTests() {
     const uint64_t sDuring = sendHello(eng, 7);
     auto foc = sendFocus(eng, 7, sDuring, 1);
     ZG_CHECK(foc.ack == 1);
+    if (eng.isDeployRunning()) {
+      // Idle tick & composingAnywhere() must return immediately without blocking on RimeEngine mutex.
+      ZG_CHECK(!eng.composingAnywhere());
+      eng.onIdleTick();
+    }
     auto rEnDuring = sendKey(eng, 7, sEn, 'a', 'a');
     ZG_CHECK(rEnDuring.eaten == 0 && rEnDuring.asciiMode == 1 && rEnDuring.preeditUTF8.empty());
     auto rDuring = sendKey(eng, 7, sDuring, 'n', 'n');
