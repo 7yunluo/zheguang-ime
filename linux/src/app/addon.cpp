@@ -6,7 +6,12 @@
 #include <fcitx/addonfactory.h>
 #include <fcitx/addoninstance.h>
 #include <fcitx/addonmanager.h>
+#if __has_include(<fcitx/candidateaction.h>)
 #include <fcitx/candidateaction.h>
+#define ZG_HAS_FCITX_CANDIDATE_ACTION 1
+#else
+#define ZG_HAS_FCITX_CANDIDATE_ACTION 0
+#endif
 #include <fcitx/candidatelist.h>
 #include <fcitx/event.h>
 #include <fcitx/inputcontext.h>
@@ -76,6 +81,22 @@
 #include "engine/rime_engine.h"
 
 namespace {
+
+template <typename Panel>
+bool panelHasOverlayMessage(const Panel &panel) {
+  if constexpr (requires(const Panel &p) { p.overlayMessage(); }) {
+    return !panel.overlayMessage().empty();
+  } else {
+    return false;
+  }
+}
+
+template <typename List>
+void selectFirstCandidate(List *list) {
+  if constexpr (requires(List *l) { l->setCursorIndex(0); }) {
+    list->setCursorIndex(0);
+  }
+}
 
 using namespace fcitx;
 using zg::ZheGuangConfig;
@@ -415,7 +436,15 @@ class ZheGuangCandidateWord : public CandidateWord {
         rimeIndex_(rimeIndex),
         onSelect_(std::move(onSelect)) {
     if (!comment.empty()) {
-      setComment(comment);
+      applyComment(comment);
+    }
+  }
+
+  template <typename Self = ZheGuangCandidateWord>
+  void applyComment(const Text &comment) {
+    Self *self = this;
+    if constexpr (requires(Self *s, const Text &c) { s->setComment(c); }) {
+      self->setComment(comment);
     }
   }
 
@@ -440,6 +469,7 @@ class VerticalSpacerCandidateWord final : public CandidateWord {
   void select(InputContext *) const override {}
 };
 
+#if ZG_HAS_FCITX_CANDIDATE_ACTION
 class ZheGuangCandidateActions : public ActionableCandidateList {
  public:
   explicit ZheGuangCandidateActions(
@@ -488,6 +518,7 @@ class ZheGuangCandidateActions : public ActionableCandidateList {
  private:
   std::function<void(const std::string &, int, int)> onTrigger_;
 };
+#endif
 
 /** 状态栏菜单项：动态计算当前标题与勾选状态，点击时执行回调。 */
 class ZheGuangAction : public Action {
@@ -580,7 +611,7 @@ class ZheGuangEngine : public InputMethodEngineV2 {
           const auto cands = panel.candidateList();
           const bool hasCands = cands && cands->size() > 0;
           const bool hasPreedit = !panel.preedit().empty();
-          const bool hasOverlay = !panel.overlayMessage().empty();
+          const bool hasOverlay = panelHasOverlayMessage(panel);
           const bool hasAux = !panel.auxUp().empty() || !panel.auxDown().empty();
           // 注意：fcitx::InputPanel::empty() 不检查 overlayMessage_，不可用它短路！
           if (!hasPreedit && !hasCands && !hasOverlay && !hasAux) {
@@ -2390,13 +2421,15 @@ void ZheGuangEngine::update(InputContext *ic, ZheGuangState *state) {
     }
     candidateList->setLabels(labels);
     if (candidateList->size() > 0) {
-      candidateList->setCursorIndex(0);
+      selectFirstCandidate(candidateList.get());
+#if ZG_HAS_FCITX_CANDIDATE_ACTION
       auto icRef = ic->watch();
       candidateList->setActionableImpl(
           std::make_unique<ZheGuangCandidateActions>(
               [this, icRef](const std::string &word, int rimeIndex, int id) {
                 queueCandidateAction(icRef, word, rimeIndex, id);
               }));
+#endif
       panel.setCandidateList(std::move(candidateList));
     } else {
       panel.setCandidateList(nullptr);
@@ -2520,13 +2553,15 @@ void ZheGuangEngine::update(InputContext *ic, ZheGuangState *state) {
     candidateList->setLabels(labels);
     if (candidateList->size() > 0) {
       // 光标默认是 -1（谁都不高亮）；这里每页自己分，首位就是空格会选的那条，要高亮
-      candidateList->setCursorIndex(0);
+      selectFirstCandidate(candidateList.get());
+#if ZG_HAS_FCITX_CANDIDATE_ACTION
       auto icRef = ic->watch();
       candidateList->setActionableImpl(
           std::make_unique<ZheGuangCandidateActions>(
               [this, icRef](const std::string &word, int rimeIndex, int id) {
                 queueCandidateAction(icRef, word, rimeIndex, id);
               }));
+#endif
       panel.setCandidateList(std::move(candidateList));
     } else {
       panel.setCandidateList(nullptr);
@@ -3671,4 +3706,8 @@ class ZheGuangEngineFactory : public AddonFactory {
 
 }  // namespace
 
+#ifdef FCITX_ADDON_FACTORY_V2
 FCITX_ADDON_FACTORY_V2(zheguang, ZheGuangEngineFactory);
+#else
+FCITX_ADDON_FACTORY(ZheGuangEngineFactory);
+#endif

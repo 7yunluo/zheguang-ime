@@ -1084,7 +1084,7 @@ fn compile_theme_variant_inner(
                     };
                     let inner_h_at_base =
                         (eff_inner_bot_raw - eff_inner_top_raw).max(1) as f32 * base_art_s;
-                    let min_overflow_pad = 6.0f32;
+                    let min_overflow_pad = (6.0 * user_scale).max(2.0);
                     let actual_two_lines = py_line_h + cand_line_h;
                     let overflow_growth = if actual_two_lines + min_overflow_pad > inner_h_at_base {
                         ((actual_two_lines + min_overflow_pad) / inner_h_at_base.max(1.0))

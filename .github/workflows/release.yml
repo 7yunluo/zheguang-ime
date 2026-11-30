@@ -7,23 +7,21 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v0.15.1)"
+        description: "Release tag (e.g. v1.0.0)"
         required: false
 
 permissions:
   contents: write
 
 jobs:
-  android-release:
-    name: Build Android APK
+  meta:
+    name: Resolve Release Metadata
     runs-on: ubuntu-latest
     outputs:
+      tag: ${{ steps.meta.outputs.tag }}
       version: ${{ steps.meta.outputs.version }}
       prerelease: ${{ steps.meta.outputs.prerelease }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
       - name: Resolve tag metadata
         id: meta
         run: |
@@ -31,13 +29,22 @@ jobs:
           if [ -n "${{ github.event.inputs.tag }}" ]; then
             TAG="${{ github.event.inputs.tag }}"
           fi
+          VERSION="${TAG#v}"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
-          if [[ "$TAG" == *-* ]]; then
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          if [[ "$VERSION" == *-* ]]; then
             echo "prerelease=true" >> "$GITHUB_OUTPUT"
           else
             echo "prerelease=false" >> "$GITHUB_OUTPUT"
           fi
+
+  android-release:
+    name: Build Android APK (arm64-v8a + x86_64)
+    needs: meta
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
@@ -47,6 +54,8 @@ jobs:
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
 
       - name: Cache Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -59,7 +68,7 @@ jobs:
           ZG_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           mkdir -p release-assets
-          TAG="${{ steps.meta.outputs.tag }}"
+          TAG="${{ needs.meta.outputs.tag }}"
           if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
             echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "${RUNNER_TEMP}/release.keystore"
             export ZG_KEYSTORE_PATH="${RUNNER_TEMP}/release.keystore"
@@ -72,15 +81,291 @@ jobs:
             APK_NAME="zheguang-${TAG}-android-debug.apk"
           fi
           cp "$APK_SRC" "release-assets/${APK_NAME}"
-          (cd release-assets && sha256sum "${APK_NAME}" > "${APK_NAME}.sha256" && sha256sum "${APK_NAME}" > checksums.txt)
+
+      - name: Upload Android artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-android
+          path: release-assets/*
+
+  linux-release:
+    name: Build Linux (${{ matrix.arch }})
+    needs: meta
+    runs-on: ${{ matrix.os }}
+    env:
+      ZG_OPENSOURCE: "1"
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            arch: x86_64
+          - os: ubuntu-24.04-arm
+            arch: arm64
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            cmake ninja-build pkg-config zlib1g-dev librime-dev \
+            libfcitx5core-dev fcitx5-modules-dev extra-cmake-modules \
+            libxkbcommon-dev libfontconfig1-dev libwayland-dev \
+            libx11-dev libxcursor-dev libxrandr-dev libxi-dev libgl1-mesa-dev
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            desktop-sync-rs
+            desktop-settings-rs
+
+      - name: Build Linux binaries & stage archive
+        run: |
+          TAG="${{ needs.meta.outputs.tag }}"
+          ARCH="${{ matrix.arch }}"
+
+          cmake -S linux -B linux/build-release -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX=/usr \
+            -DCMAKE_INSTALL_LIBDIR=/usr/lib \
+            -DZG_BUILD_TESTS=OFF
+          cmake --build linux/build-release --parallel
+
+          cargo build --release --manifest-path desktop-sync-rs/Cargo.toml
+          cargo build --release --manifest-path desktop-settings-rs/Cargo.toml
+
+          STAGE="linux/dist-stage/zheguang-${TAG}-linux-${ARCH}"
+          mkdir -p "$STAGE/usr/lib/fcitx5" \
+                   "$STAGE/usr/share/fcitx5/addon" \
+                   "$STAGE/usr/share/fcitx5/inputmethod" \
+                   "$STAGE/usr/bin" \
+                   "$STAGE/usr/share/applications" \
+                   "$STAGE/usr/share/zheguang/rime" \
+                   "$STAGE/usr/share/zheguang/data" \
+                   "$STAGE/usr/share/licenses/zheguang-fcitx5"
+
+          install -Dm755 linux/build-release/libzheguang.so "$STAGE/usr/lib/fcitx5/libzheguang.so"
+          install -Dm644 linux/build-release/zheguang.conf "$STAGE/usr/share/fcitx5/addon/zheguang.conf"
+          install -Dm644 linux/config/zheguang-im.conf "$STAGE/usr/share/fcitx5/inputmethod/zheguang.conf"
+          install -Dm755 linux/build-release/zheguang-cli "$STAGE/usr/bin/zheguang-cli"
+          install -Dm755 desktop-sync-rs/target/release/zheguang-sync "$STAGE/usr/bin/zheguang-sync"
+          install -Dm755 desktop-settings-rs/target/release/zheguang-settings "$STAGE/usr/bin/zheguang-settings"
+          install -Dm644 linux/gui/dev.yunluo.zheguang.Settings.desktop "$STAGE/usr/share/applications/dev.yunluo.zheguang.Settings.desktop"
+
+          for sz in 16 22 24 32 48 64 128 256; do
+            install -Dm644 "linux/gui/icons/${sz}.png" "$STAGE/usr/share/icons/hicolor/${sz}x${sz}/apps/dev.yunluo.zheguang.Settings.png"
+            install -Dm644 "linux/gui/icons/${sz}.png" "$STAGE/usr/share/icons/hicolor/${sz}x${sz}/apps/org.fcitx.Fcitx5.fcitx-zheguang.png"
+            ln -sf org.fcitx.Fcitx5.fcitx-zheguang.png "$STAGE/usr/share/icons/hicolor/${sz}x${sz}/apps/fcitx-zheguang.png"
+          done
+
+          python3 linux/tools/build_assets.py --out "$STAGE/usr/share/zheguang/rime"
+          install -m644 core/src/main/resources/han_t2s.tsv.gz \
+                        core/src/main/resources/han_s2t.tsv.gz \
+                        core/src/main/resources/symbol_names.tsv \
+                        engine/src/main/resources/rare_chars.tsv.gz \
+                        engine/src/main/resources/common_chars.txt \
+                        "$STAGE/usr/share/zheguang/data/"
+          install -Dm644 LICENSE "$STAGE/usr/share/licenses/zheguang-fcitx5/LICENSE"
+          install -Dm644 engine-rime/src/main/assets/rime/zh-moqi.NOTICE.txt "$STAGE/usr/share/licenses/zheguang-fcitx5/zh-moqi.NOTICE.txt"
+
+          cat > "$STAGE/install.sh" <<'EOF'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+          sudo cp -a "$HERE/usr/." /usr/
+          echo "Installed. Run: zheguang-cli deploy"
+          EOF
+          chmod +x "$STAGE/install.sh"
+
+          mkdir -p release-assets
+          tar -C linux/dist-stage -czf "release-assets/zheguang-${TAG}-linux-${ARCH}.tar.gz" "zheguang-${TAG}-linux-${ARCH}"
+
+      - name: Upload Linux artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-${{ matrix.arch }}
+          path: release-assets/*
+
+  archlinux-release:
+    name: Build Arch Linux (x86_64)
+    needs: meta
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build Arch Linux .pkg.tar.zst in container
+        run: |
+          TAG="${{ needs.meta.outputs.tag }}"
+          mkdir -p release-assets
+          docker run --rm \
+            -e ZG_OPENSOURCE=1 \
+            -v "$PWD:/work" \
+            archlinux:latest \
+            bash -euo pipefail -c '
+              pacman -Syu --noconfirm --needed \
+                base-devel cmake ninja extra-cmake-modules python rust \
+                fcitx5 librime zlib fontconfig libxkbcommon wayland \
+                libx11 libxcursor libxrandr libxi mesa
+              useradd -m builder
+              mkdir -p /work/desktop-sync-rs/target /work/desktop-settings-rs/target
+              chown -R builder:builder /work/linux /work/desktop-sync-rs/target /work/desktop-settings-rs/target
+              su - builder -c "cd /work/linux && _srcdir=/work ZG_OPENSOURCE=1 makepkg -f --noconfirm"
+            '
+          PKG_FILE="$(ls linux/zheguang-fcitx5-*-x86_64.pkg.tar.zst | head -n1)"
+          cp "$PKG_FILE" "release-assets/zheguang-${TAG}-archlinux-x86_64.pkg.tar.zst"
+
+      - name: Upload Arch Linux artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-archlinux-x86_64
+          path: release-assets/*
+
+  macos-release:
+    name: Build macOS (${{ matrix.arch }})
+    needs: meta
+    runs-on: ${{ matrix.os }}
+    env:
+      ZG_OPENSOURCE: "1"
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            arch: arm64
+          - os: macos-15-intel
+            arch: x86_64
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install macOS build tools
+        run: |
+          brew install cmake ninja
+          python3 -m pip install --break-system-packages pillow || true
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            desktop-sync-rs
+            desktop-settings-rs
+
+      - name: Cache macOS static librime deps
+        uses: actions/cache@v4
+        with:
+          path: macos/deps/${{ matrix.arch }}
+          key: macos-deps-${{ matrix.arch }}-${{ hashFiles('macos/tools/build_deps.sh', 'engine-native/patches/*.patch') }}
+
+      - name: Build macOS deps & package (.pkg + .dmg)
+        run: |
+          TAG="${{ needs.meta.outputs.tag }}"
+          ARCH="${{ matrix.arch }}"
+          bash macos/tools/build_deps.sh "$ARCH"
+          bash macos/tools/package.sh "$ARCH"
+
+          mkdir -p release-assets
+          cp macos/dist/ZheGuang-*-"${ARCH}".dmg "release-assets/zheguang-${TAG}-macos-${ARCH}.dmg"
+          cp macos/dist/ZheGuang-*-"${ARCH}".pkg "release-assets/zheguang-${TAG}-macos-${ARCH}.pkg"
+
+      - name: Upload macOS artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-macos-${{ matrix.arch }}
+          path: release-assets/*
+
+  windows-release:
+    name: Build Windows (x64 + x86 TSF)
+    needs: meta
+    runs-on: windows-2022
+    env:
+      ZG_OPENSOURCE: "1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            desktop-sync-rs
+            desktop-settings-rs
+
+      - name: Cache Windows static /MT deps
+        uses: actions/cache@v4
+        with:
+          path: C:/deps
+          key: win-deps-x64-mt-${{ hashFiles('windows/tools/build_deps.ps1', 'engine-native/patches/*.patch') }}
+
+      - name: Build Windows static /MT deps
+        shell: pwsh
+        run: ./windows/tools/build_deps.ps1 -Prefix C:/deps
+
+      - name: Build Windows x64 & x86 TSF
+        shell: pwsh
+        run: |
+          cmake -S windows -B windows/build-x64 -G "Visual Studio 17 2022" -A x64 `
+            -DZG_DEPS_DIR=C:/deps -DZG_BUILD_TESTS=OFF
+          cmake --build windows/build-x64 --config Release --parallel
+
+          cmake -S windows -B windows/build-x86 -G "Visual Studio 17 2022" -A Win32 `
+            -DZG_TSF_ONLY=ON -DZG_BUILD_TESTS=OFF
+          cmake --build windows/build-x86 --config Release --parallel
+
+      - name: Pack Windows Setup Installer
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path release-assets | Out-Null
+          $tag = "${{ needs.meta.outputs.tag }}"
+          python windows/installer/pack_setup.py `
+            --bin-dir windows/build-x64 `
+            --x86-bin-dir windows/build-x86 `
+            --out "release-assets/zheguang-$tag-windows-x64-setup.exe" `
+            --also-copy ""
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows-x64
+          path: release-assets/*
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: [meta, android-release, linux-release, archlinux-release, macos-release, windows-release]
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate checksums
+        run: |
+          cd release-assets
+          shopt -s nullglob
+          artifacts=(*.apk *.tar.gz *.zst *.dmg *.pkg *.exe)
+          for f in "${artifacts[@]}"; do
+            sha256sum "$f" > "${f}.sha256"
+          done
+          sha256sum "${artifacts[@]}" > checksums.txt
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
-        if: startsWith(github.ref, 'refs/tags/')
         with:
-          prerelease: ${{ steps.meta.outputs.prerelease }}
+          prerelease: ${{ needs.meta.outputs.prerelease }}
           generate_release_notes: true
-          files: |
-            release-assets/*.apk
-            release-assets/*.sha256
-            release-assets/checksums.txt
+          files: release-assets/*
