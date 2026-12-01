@@ -22,8 +22,10 @@ esac
 
 VER_NAME="$(grep '^versionName=' "$MAC_ROOT/version.properties" | cut -d= -f2- | tr -d '[:space:]')"
 VER_CODE="$(grep '^versionCode=' "$MAC_ROOT/version.properties" | cut -d= -f2- | tr -d '[:space:]')"
-VER_NAME="${VER_NAME:-0.5.2}"
+VER_NAME="${VER_NAME:-0.5.3}"
 VER_CODE="${VER_CODE:-1}"
+
+export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-13.0}"
 
 SIGN_ID="${ZG_SIGN_IDENTITY:--}"
 BUILD_DIR="$MAC_ROOT/build/pkg-cmake-$ARCH"
@@ -51,15 +53,32 @@ if command -v ninja >/dev/null 2>&1; then
   CMAKE_GEN_ARGS=(-G Ninja)
 fi
 
-cmake -S "$MAC_ROOT" -B "$BUILD_DIR" "${CMAKE_GEN_ARGS[@]}" \
+cmake -S "$MAC_ROOT" -B "$BUILD_DIR" ${CMAKE_GEN_ARGS[@]+"${CMAKE_GEN_ARGS[@]}"} \
   -DCMAKE_BUILD_TYPE=Release \
+  -DZG_BUILD_TESTS=OFF \
   -DZG_DEPS_DIR="$DEPS_DIR" \
   "$CMAKE_ARCH_ARG"
 cmake --build "$BUILD_DIR" --parallel
 
-echo "== 2. 构建 Rust zheguang-sync 与 zheguang-settings =="
-cargo build --release --manifest-path "$REPO_ROOT/desktop-sync-rs/Cargo.toml"
-cargo build --release --manifest-path "$REPO_ROOT/desktop-settings-rs/Cargo.toml"
+HOST_ARCH="$(uname -m)"
+[ "$HOST_ARCH" = "aarch64" ] && HOST_ARCH="arm64"
+RUST_TARGET=""
+if [ "$ARCH" = "arm64" ] && [ "$HOST_ARCH" != "arm64" ]; then
+  RUST_TARGET="aarch64-apple-darwin"
+elif [ "$ARCH" = "x86_64" ] && [ "$HOST_ARCH" != "x86_64" ]; then
+  RUST_TARGET="x86_64-apple-darwin"
+fi
+
+CARGO_TARGET_ARGS=()
+CARGO_REL_SUBDIR="target/release"
+if [ -n "$RUST_TARGET" ]; then
+  CARGO_TARGET_ARGS=(--target "$RUST_TARGET")
+  CARGO_REL_SUBDIR="target/$RUST_TARGET/release"
+fi
+
+echo "== 2. 构建 Rust zheguang-sync 与 zheguang-settings${RUST_TARGET:+ ($RUST_TARGET)} =="
+cargo build --release ${CARGO_TARGET_ARGS[@]+"${CARGO_TARGET_ARGS[@]}"} --manifest-path "$REPO_ROOT/desktop-sync-rs/Cargo.toml"
+cargo build --release ${CARGO_TARGET_ARGS[@]+"${CARGO_TARGET_ARGS[@]}"} --manifest-path "$REPO_ROOT/desktop-settings-rs/Cargo.toml"
 
 APP_DIR="$STAGE_DIR/ZheGuang.app"
 rm -rf "$APP_DIR"
@@ -72,7 +91,7 @@ mkdir -p "$MACOS_BIN" "$RES_DIR/data"
 
 echo "== 3. 放入命令行工具、图标与随包资产 =="
 cp "$BUILD_DIR/zheguang-cli" "$MACOS_BIN/zheguang-cli"
-cp "$REPO_ROOT/desktop-sync-rs/target/release/zheguang-sync" "$MACOS_BIN/zheguang-sync"
+cp "$REPO_ROOT/desktop-sync-rs/$CARGO_REL_SUBDIR/zheguang-sync" "$MACOS_BIN/zheguang-sync"
 chmod +x "$MACOS_BIN/ZheGuang" "$MACOS_BIN/zheguang-cli" "$MACOS_BIN/zheguang-sync"
 
 python3 "$MAC_ROOT/tools/gen_icons.py" "$RES_DIR"
@@ -90,7 +109,7 @@ echo "== 4. 组装 ZheGuangSettings.app =="
 SETTINGS_APP="$STAGE_DIR/ZheGuangSettings.app"
 rm -rf "$SETTINGS_APP"
 mkdir -p "$SETTINGS_APP/Contents/MacOS" "$SETTINGS_APP/Contents/Resources"
-cp "$REPO_ROOT/desktop-settings-rs/target/release/zheguang-settings" "$SETTINGS_APP/Contents/MacOS/zheguang-settings"
+cp "$REPO_ROOT/desktop-settings-rs/$CARGO_REL_SUBDIR/zheguang-settings" "$SETTINGS_APP/Contents/MacOS/zheguang-settings"
 chmod +x "$SETTINGS_APP/Contents/MacOS/zheguang-settings"
 cp "$RES_DIR/ZheGuang.icns" "$SETTINGS_APP/Contents/Resources/ZheGuang.icns"
 cp -R "$MAC_ROOT/Resources/Settings/en.lproj" "$SETTINGS_APP/Contents/Resources/"

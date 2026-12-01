@@ -12,6 +12,23 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+$ProgressPreference = "SilentlyContinue"
+
+$RequiredLibs = @(
+    "zlibstatic.lib",
+    "glog.lib",
+    "yaml-cpp.lib",
+    "snappy.lib",
+    "leveldb.lib",
+    "marisa.lib",
+    "opencc.lib"
+)
+$AllCached = ($RequiredLibs | ForEach-Object { Test-Path "$Prefix\lib\$_" } | Where-Object { -not $_ }).Count -eq 0
+$HasRime = (Test-Path "$Prefix\lib\rime.lib") -or (Test-Path "$Prefix\lib\librime.lib")
+if ($AllCached -and $HasRime) {
+    Write-Host "== Windows static /MT dependencies already cached at $Prefix =="
+    exit 0
+}
 
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..\..")).Path
 if (-not $WorkDir) {
@@ -50,11 +67,18 @@ if (-not (Test-Path "$SrcDir\snappy")) {
 $BoostSrc = "$SrcDir\boost-$BoostVersion"
 if (-not (Test-Path $BoostSrc)) {
     $Archive = "$SrcDir\boost-$BoostVersion-cmake.tar.xz"
+    $BoostUrl = "https://github.com/boostorg/boost/releases/download/boost-$BoostVersion/boost-$BoostVersion-cmake.tar.xz"
     if (-not (Test-Path $Archive)) {
         Write-Host "== Downloading Boost $BoostVersion headers =="
-        Invoke-WebRequest -Uri "https://github.com/boostorg/boost/releases/download/boost-$BoostVersion/boost-$BoostVersion-cmake.tar.xz" -OutFile $Archive
+        Invoke-Checked { curl.exe -fSL --retry 3 --retry-delay 5 --connect-timeout 30 --max-time 600 -o $Archive $BoostUrl }
     }
-    Invoke-Checked { tar -xf $Archive -C $SrcDir }
+    Write-Host "== Extracting Boost $BoostVersion headers =="
+    Push-Location $SrcDir
+    try {
+        Invoke-Checked { cmake -E tar xf $Archive }
+    } finally {
+        Pop-Location
+    }
 }
 
 # Apply engine-native librime patches
@@ -100,7 +124,13 @@ function Build-Dep {
         "-DCMAKE_POLICY_DEFAULT_CMP0091=NEW",
         "-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded",
         "-DCMAKE_INSTALL_PREFIX=$Prefix",
-        "-DCMAKE_PREFIX_PATH=$Prefix"
+        "-DCMAKE_PREFIX_PATH=$Prefix",
+        "-DCMAKE_INCLUDE_PATH=$Prefix/include",
+        "-DCMAKE_LIBRARY_PATH=$Prefix/lib",
+        "-DCMAKE_CXX_STANDARD_INCLUDE_DIRECTORIES=$Prefix/include",
+        "-DCMAKE_C_STANDARD_INCLUDE_DIRECTORIES=$Prefix/include",
+        "-DCMAKE_EXE_LINKER_FLAGS_INIT=/LIBPATH:$Prefix/lib",
+        "-DCMAKE_SHARED_LINKER_FLAGS_INIT=/LIBPATH:$Prefix/lib"
     ) + $ExtraArgs
     Invoke-Checked { cmake @cmakeArgs }
     Invoke-Checked { cmake --build $bdir --config Release --target install --parallel }
@@ -111,6 +141,7 @@ if (-not (Test-Path "$Prefix\lib\zlibstatic.lib")) {
         "-DZLIB_BUILD_EXAMPLES=OFF",
         "-DBUILD_SHARED_LIBS=OFF"
     )
+    Remove-Item -Force -ErrorAction SilentlyContinue "$Prefix\lib\zlib.lib", "$Prefix\bin\zlib.dll"
 }
 if (-not (Test-Path "$Prefix\lib\glog.lib")) {
     Build-Dep "glog" "$SrcDir\librime\deps\glog" @(
@@ -123,6 +154,8 @@ if (-not (Test-Path "$Prefix\lib\glog.lib")) {
 if (-not (Test-Path "$Prefix\lib\yaml-cpp.lib")) {
     Build-Dep "yaml-cpp" "$SrcDir\librime\deps\yaml-cpp" @(
         "-DBUILD_SHARED_LIBS=OFF",
+        "-DMSVC_SHARED_RT=OFF",
+        "-DYAML_MSVC_SHARED_RT=OFF",
         "-DYAML_CPP_BUILD_TESTS=OFF",
         "-DYAML_CPP_BUILD_TOOLS=OFF",
         "-DYAML_CPP_BUILD_CONTRIB=OFF",
@@ -154,6 +187,8 @@ if (-not (Test-Path "$Prefix\lib\marisa.lib")) {
 if (-not (Test-Path "$Prefix\lib\opencc.lib")) {
     $pyExe = (Get-Command python -ErrorAction SilentlyContinue).Source
     $openccArgs = @(
+        "-DCMAKE_CXX_STANDARD=17",
+        "-DCMAKE_CXX_STANDARD_REQUIRED=ON",
         "-DBUILD_SHARED_LIBS=OFF",
         "-DENABLE_GTEST=OFF",
         "-DENABLE_BENCHMARK=OFF",
@@ -167,6 +202,9 @@ if (-not (Test-Path "$Prefix\lib\opencc.lib")) {
 }
 if (-not ((Test-Path "$Prefix\lib\rime.lib") -or (Test-Path "$Prefix\lib\librime.lib"))) {
     Build-Dep "librime" "$SrcDir\librime" @(
+        "-DBoost_NO_BOOST_CMAKE=ON",
+        "-DBoost_NO_SYSTEM_PATHS=ON",
+        "-DBOOST_ROOT=$BoostInc",
         "-DBoost_INCLUDE_DIR=$BoostInc",
         "-DBUILD_SHARED_LIBS=OFF",
         "-DBUILD_STATIC=ON",
