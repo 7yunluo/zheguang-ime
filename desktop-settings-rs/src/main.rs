@@ -3352,6 +3352,33 @@ thread_local! {
     static UI_STATE: RefCell<Option<Rc<RefCell<AppState>>>> = const { RefCell::new(None) };
 }
 
+/// Release the native (Direct2D/DirectWrite/GDI) preview resources before the process
+/// starts shutting down.
+///
+/// `UI_STATE` is a thread-local, so `AppState` — and the D2D renderer it owns — is
+/// normally dropped by thread-local destructors, which run from inside `ExitProcess`
+/// after `LdrShutdownProcess`. Releasing COM objects there makes `d2d1.dll` raise
+/// exception `0x0000087A` while the DLL is already detaching, and the process is
+/// reported by WER as a crash in `KERNELBASE.dll` with exception `0x87a` immediately
+/// after the settings window is closed. Dropping them here, while the process is still
+/// healthy, keeps that teardown handled.
+#[cfg(windows)]
+fn shutdown_native_preview() {
+    UI_STATE.with(|cell| {
+        let state = cell.borrow().clone();
+        let Some(state) = state else {
+            return;
+        };
+        let Ok(mut state) = state.try_borrow_mut() else {
+            return;
+        };
+        let Ok(mut preview) = state.d2d_preview.try_borrow_mut() else {
+            return;
+        };
+        preview.shutdown();
+    });
+}
+
 fn handle_async_done(ui: &AppWindow, state: &mut AppState, res: AsyncCommandOutput) {
     append_output(ui, state, &format!("{}\n{}", res.command_desc, res.output));
     if res.refresh_dict {
@@ -7149,5 +7176,12 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     }
 
-    ui.run()
+    let res = ui.run();
+    // Release the native preview resources while the process is still healthy. They are
+    // otherwise dropped by thread-local destructors inside ExitProcess, which makes
+    // d2d1.dll raise 0x0000087A and the app crash in KERNELBASE.dll right after the
+    // window is closed.
+    #[cfg(windows)]
+    shutdown_native_preview();
+    res
 }
