@@ -75,6 +75,12 @@ void testTable() {
   check(zg::isValidSyllable("qvn"), "isValidSyllable(\"qvn\")");
   check(zg::canonicalFullPinyin("xvesheng") == "xuesheng", "canonicalFullPinyin(\"xvesheng\")");
   check(zg::canonicalFullPinyin("zhanlve") == "zhanlve", "canonicalFullPinyin(\"zhanlve\")");
+  check(zg::canonicalFullPinyin("zhanlue") == "zhanlve", "canonicalFullPinyin(\"zhanlue\")");
+  check(zg::canonicalFullPinyin("nuedai") == "nvedai", "canonicalFullPinyin(\"nuedai\")");
+  check(zg::canonicalFullPinyin("lueren") == "lveren", "canonicalFullPinyin(\"lueren\")");
+  check(zg::canonicalFullPinyin("luer") == "luer", "canonicalFullPinyin(\"luer\")");
+  check(zg::canonicalFullPinyin("luen") == "luen", "canonicalFullPinyin(\"luen\")");
+  check(zg::canonicalFullPinyin("luei") == "luei", "canonicalFullPinyin(\"luei\")");
   check(!zg::isValidSyllable("zzz"), "!isValidSyllable(\"zzz\")");
   check(!zg::isValidSyllable("zh"), "!isValidSyllable(\"zh\")");
   check(!zg::isValidSyllable(""), "!isValidSyllable(\"\")");

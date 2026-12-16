@@ -1558,7 +1558,7 @@ class RimeEngine private constructor(
 internal object RimeAssets {
 
     /** 随包配置的版本；内容变了就抬一号，下次启动整批重拷。 */
-    internal const val VERSION = 96
+    internal const val VERSION = 97
     private const val TAG = "ZheGuangRime"
 
     /** 完整性检查要看的文件，缺一个就认为这份副本不可用。 */

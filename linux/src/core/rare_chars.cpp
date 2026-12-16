@@ -8,13 +8,19 @@
 namespace zg {
 namespace {
 
-/** 音节键统一用小写，查询时也按小写找。 */
-std::string lowerKey(const std::string &text) {
+/** 音节键统一转小写，并把全拼常见的 lue/nue 归一到表里的 lve/nve。 */
+std::string canonicalRareKey(const std::string &text) {
   std::string result = text;
   for (char &ch : result) {
     if (ch >= 'A' && ch <= 'Z') {
       ch = static_cast<char>(ch - 'A' + 'a');
     }
+  }
+  if (result == "lue") {
+    return "lve";
+  }
+  if (result == "nue") {
+    return "nve";
   }
   return result;
 }
@@ -55,7 +61,7 @@ bool RareChars::load(const std::string &path) {
     if (tab == std::string::npos || tab == 0 || tab + 1 >= line.size()) {
       continue;
     }
-    table.emplace(lowerKey(line.substr(0, tab)), line.substr(tab + 1));
+    table.emplace(canonicalRareKey(line.substr(0, tab)), line.substr(tab + 1));
   }
   if (table.empty()) {
     return false;
@@ -66,11 +72,15 @@ bool RareChars::load(const std::string &path) {
 }
 
 std::vector<std::string> RareChars::charsOf(const std::string &syllable) const {
-  const auto hit = table_.find(lowerKey(syllable));
+  const auto hit = table_.find(canonicalRareKey(syllable));
   if (hit == table_.end()) {
     return {};
   }
   return utf8Split(hit->second);
+}
+
+bool RareChars::hasSyllable(const std::string &syllable) const {
+  return table_.find(canonicalRareKey(syllable)) != table_.end();
 }
 
 std::set<std::string> loadCommonChars(const std::string &path) {

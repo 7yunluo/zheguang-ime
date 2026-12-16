@@ -10638,11 +10638,12 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             .withoutDeletedWords()
         val result = LinkedHashSet(chars)
         val syllable = if (cantonese) "" else firstSyllableLetters(source)
-        // 生僻字表按普通话音节建，粤拼不接
+        // 生僻字表按普通话音节建，粤拼不接；面板已按滚动分批渲染，这里不再截断条数
         if (syllable.isNotEmpty() && ZgSettings.rareCharsEnabled(this)) {
             RareChars.charsOf(syllable).asSequence()
                 .filter(::canRenderRareChar)
-                .take(SINGLE_CHAR_RARE_LIMIT)
+                .map(::displayWord)
+                .filter(::canRenderRareChar)
                 .forEach { result.add(it) }
         }
         ZgTrace.on("candidates") { "单字模式 code='$code' 音节='$syllable' n=${result.size}" }
@@ -10709,8 +10710,15 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         return when {
             // 九键按音节表把数字拆成第一个音节
             nineDigitMode() -> NineKeySyllables.code(firstSyllableLetters(input)).length
-            fullPinyinInput() -> SyllablePick.syllables(input, doublePinyin = false, separator)
-                .firstOrNull()?.length ?: 0
+            fullPinyinInput() -> {
+                val head = input.substringBefore(separator).lowercase(Locale.ROOT)
+                if (RareChars.isExtraSyllable(head)) {
+                    head.length
+                } else {
+                    SyllablePick.syllables(input, doublePinyin = false, separator)
+                        .firstOrNull()?.length ?: 0
+                }
+            }
 
             // 双拼每两键一个音节，末尾没打完的那截按实际键数
             else -> input.split(separator).firstOrNull { it.isNotEmpty() }
@@ -10731,8 +10739,15 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
                     .firstOrNull()
                     .orEmpty()
 
-            fullPinyinInput() -> SyllablePick.syllables(input, doublePinyin = false, separator)
-                .firstOrNull().orEmpty()
+            fullPinyinInput() -> {
+                val head = input.substringBefore(separator).lowercase(Locale.ROOT)
+                if (RareChars.isExtraSyllable(head)) {
+                    head
+                } else {
+                    SyllablePick.syllables(input, doublePinyin = false, separator)
+                        .firstOrNull().orEmpty()
+                }
+            }
 
             else -> input.split(separator).firstOrNull { it.isNotEmpty() }
                 ?.let { DoublePinyin.decode(it, pinyinEngineScheme(), limit = 1).firstOrNull()?.syllables }
@@ -12950,9 +12965,6 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
 
         /** 一次最多保留多少条候选，跟 rime 方案的 page_size 一致。 */
         const val CANDIDATE_LIMIT = 300
-
-        /** 单字模式里这个音节的生僻字最多补几条，多了面板太重。 */
-        const val SINGLE_CHAR_RARE_LIMIT = 120
 
         /** 双拼一个音节占几个键。 */
         const val DOUBLE_PINYIN_SYLLABLE_KEYS = 2

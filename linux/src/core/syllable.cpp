@@ -477,6 +477,29 @@ const std::vector<std::string> &allSyllables() { return baseTable(); }
 
 const std::vector<std::string> &fullPinyinSyllables() { return fullPinyinTable(); }
 
+namespace {
+
+bool isAsciiVowel(char c) {
+  const char lower = (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+  return lower == 'a' || lower == 'e' || lower == 'i' || lower == 'o' ||
+         lower == 'u' || lower == 'v';
+}
+
+// 判断 lue/nue 之后是否构成独立音节边界（排除 lu+ei、lu+en、lu+er 等跨音节误判）。
+bool isCanonicalUeBoundary(const std::string &input, size_t after) {
+  if (after >= input.size()) return true;
+  const char next = (input[after] >= 'A' && input[after] <= 'Z')
+                        ? static_cast<char>(input[after] - 'A' + 'a')
+                        : input[after];
+  if (next == 'i') return false;
+  if (next == 'n' || next == 'r') {
+    return after + 1 < input.size() && isAsciiVowel(input[after + 1]);
+  }
+  return true;
+}
+
+}  // namespace
+
 std::string canonicalFullPinyin(const std::string &input) {
   if (input.size() < 2) {
     return input;
@@ -492,6 +515,17 @@ std::string canonicalFullPinyin(const std::string &input) {
       out.push_back(ch);
       out.push_back(input[i + 1] == 'V' ? 'U' : 'u');
       ++i;
+      continue;
+    }
+    if (i + 2 < input.size() &&
+        (ch == 'l' || ch == 'n' || ch == 'L' || ch == 'N') &&
+        (input[i + 1] == 'u' || input[i + 1] == 'U') &&
+        (input[i + 2] == 'e' || input[i + 2] == 'E') &&
+        isCanonicalUeBoundary(input, i + 3)) {
+      out.push_back(ch);
+      out.push_back(input[i + 1] == 'U' ? 'V' : 'v');
+      out.push_back(input[i + 2]);
+      i += 2;
       continue;
     }
     out.push_back(ch);

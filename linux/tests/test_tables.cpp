@@ -143,6 +143,17 @@ int main(int argc, char **argv) {
   checkTrue("charsOf 未命中返回空", zg::RareChars::instance().charsOf("zzz").empty());
   checkTrue("charsOf 大小写不敏感",
             !zg::RareChars::instance().charsOf("AI").empty());
+  checkTrue("charsOf(\"lue\") 与 lve 一致且非空",
+            !zg::RareChars::instance().charsOf("lue").empty() &&
+                zg::RareChars::instance().charsOf("lue") ==
+                    zg::RareChars::instance().charsOf("lve"));
+  checkTrue("charsOf(\"nue\") 与 nve 一致且非空",
+            !zg::RareChars::instance().charsOf("nue").empty() &&
+                zg::RareChars::instance().charsOf("nue") ==
+                    zg::RareChars::instance().charsOf("nve"));
+  checkTrue("hasSyllable(\"nun\") 为真且非空",
+            zg::RareChars::instance().hasSyllable("nun") &&
+                !zg::RareChars::instance().charsOf("nun").empty());
 
   checkTrue("loadCommonChars 非空", !common.empty());
 

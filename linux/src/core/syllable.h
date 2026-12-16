@@ -19,7 +19,7 @@ const std::vector<std::string> &allSyllables();
 /** 26 键全拼合法音节表（常规 + 异拼 + j/q/x/y+v）。 */
 const std::vector<std::string> &fullPinyinSyllables();
 
-/** 把全拼编码或音节里的 j/q/x/y+v 还原成词库标准写法 j/q/x/y+u。 */
+/** 把全拼编码或音节里的 j/q/x/y+v 还原成 j/q/x/y+u，lue/nue 归一成词库标准写法 lve/nve。 */
 std::string canonicalFullPinyin(const std::string &input);
 
 /** 小写化并且只保留 a-z，分隔符与空格一并丢掉。 */

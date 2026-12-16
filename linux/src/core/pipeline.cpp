@@ -63,41 +63,77 @@ bool hasLatinBase(const Candidates &raw) {
   return false;
 }
 
+/** 输入是否只含一段连续字母（没有分隔符把多段字母隔开）。 */
+bool hasOnlySingleLetterGroup(const std::string &input) {
+  bool inLetters = false;
+  bool ended = false;
+  for (char ch : input) {
+    const bool isLetter = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z');
+    if (isLetter) {
+      if (ended) {
+        return false;
+      }
+      inLetters = true;
+    } else if (inLetters) {
+      ended = true;
+    }
+  }
+  return inLetters;
+}
+
 /** 生僻字候选接在最后：整段追加，已出现过的词不重复。 */
 void appendRareChars(Candidates *items, const std::string &input,
-                     bool doublePinyin) {
-  if (!isSingleSyllable(input, doublePinyin)) {
-    return;
-  }
-  std::string syllable;
+                     bool doublePinyin, const std::string &schemaId) {
+  std::vector<std::string> syllables;
   if (doublePinyin) {
-    const auto all = splitFullPinyin(asciiLetters(input));
-    if (all.size() != 1) {
+    if (!isSingleSyllable(input, true)) {
       return;
     }
-    syllable = all.front();
+    // 微软双拼用 `;` 表示 ing，需保留 `;` 再按当前双拼方案解成全拼音节
+    std::string code;
+    for (char ch : input) {
+      if (ch >= 'A' && ch <= 'Z') {
+        code.push_back(static_cast<char>(ch - 'A' + 'a'));
+      } else if ((ch >= 'a' && ch <= 'z') || ch == ';') {
+        code.push_back(ch);
+      }
+    }
+    if (code.size() != 2) {
+      return;
+    }
+    for (const auto &syl : doublePinyinSyllablesOf(code, schemaId)) {
+      syllables.push_back(canonicalFullPinyin(syl));
+    }
   } else {
-    syllable = asciiLetters(input);
+    const std::string syllable = canonicalFullPinyin(asciiLetters(input));
+    if (syllable.empty()) {
+      return;
+    }
+    // 兼容生僻字表里存在但常规音节表未收的音节（如 nun / hng）
+    if (isSingleSyllable(input, false) ||
+        (hasOnlySingleLetterGroup(input) &&
+         RareChars::instance().hasSyllable(syllable))) {
+      syllables.push_back(syllable);
+    }
   }
-  if (syllable.empty()) {
+  if (syllables.empty()) {
     return;
-  }
-  if (!doublePinyin) {
-    syllable = canonicalFullPinyin(syllable);
   }
   std::set<std::string> seen;
   for (const auto &item : *items) {
     seen.insert(item.text);
   }
-  for (const auto &ch : RareChars::instance().charsOf(syllable)) {
-    if (!seen.insert(ch).second) {
-      continue;
+  for (const auto &syllable : syllables) {
+    for (const auto &ch : RareChars::instance().charsOf(syllable)) {
+      if (!seen.insert(ch).second) {
+        continue;
+      }
+      Candidate candidate;
+      candidate.text = ch;
+      candidate.index = -1;
+      candidate.rare = true;
+      items->push_back(std::move(candidate));
     }
-    Candidate candidate;
-    candidate.text = ch;
-    candidate.index = -1;
-    candidate.rare = true;
-    items->push_back(std::move(candidate));
   }
 }
 
@@ -458,7 +494,7 @@ Candidates assemble(const Candidates &raw, const std::string &input,
   }
 
   if (options.rareChars) {
-    appendRareChars(&words, input, options.doublePinyin);
+    appendRareChars(&words, input, options.doublePinyin, effectiveSchema);
   }
   if (!options.blocked.empty()) {
     words = filterBlocked(std::move(words), options.blocked,

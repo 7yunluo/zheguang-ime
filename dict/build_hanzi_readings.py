@@ -25,10 +25,10 @@ CACHE = pathlib.Path("/tmp/pinyin_data.txt")
 
 LINE = re.compile(r"^U\+([0-9A-Fa-f]{4,6}):\s*([^#]+?)\s*(?:#.*)?$")
 
-# 声调符号还原成不带调的字母，用来和词库里的拼音对齐
+# 声调符号还原成不带调的字母，用来和词库里的拼音对齐（词库里 ü 统一写作 v）
 TONE_MAP = str.maketrans(
     "āáǎàēéěèīíǐìōóǒòūúǔùǖǘǚǜüńňǹḿ",
-    "aaaaeeeeiiiioooouuuuüüüüunnn m".replace(" ", ""),
+    "aaaaeeeeiiiioooouuuuvvvvvnnnm",
 )
 
 

@@ -24,16 +24,17 @@ class RareCharsTest {
     }
 
     @Test
-    fun `生僻字里没有常用字表里的字`() {
-        val common = CandidateOrder.loadCommonChars()
-        assertTrue(common.isNotEmpty())
-        val rare = RareChars.charsOf("hu")
-        assertTrue(rare.isNotEmpty())
-        for (word in rare) {
-            val codePoint = word.codePointAt(0)
-            val inCommon = codePoint <= 0x9FFF && codePoint.toChar() in common
-            assertFalse(inCommon, "$word 在常用字表里，不该当生僻字")
+    fun `生僻字表与主词库互补且不再漏收常用字表外的黑洞字`() {
+        val yue = RareChars.charsOf("yue").toSet()
+        assertTrue(yue.isNotEmpty())
+        // 主词库已收录的单字读音不重复进入生僻字表
+        for (inDict in listOf("月", "越", "约", "玥", "钺", "樾", "岄")) {
+            assertFalse(inDict in yue, "$inDict 已在主词库 yue 下，不该重复出现在生僻字表")
         }
+        // 曾因 common_chars.txt 错位落空、主词库未收录的字现在可由生僻字表兜底
+        assertTrue("拚" in RareChars.charsOf("pan") || "拚" in RareChars.charsOf("pin"))
+        assertTrue("揹" in RareChars.charsOf("bei"))
+        assertTrue("菓" in RareChars.charsOf("guo"))
     }
 
     @Test
@@ -47,8 +48,18 @@ class RareCharsTest {
         assertEquals("m", syllable("m"))
         assertEquals("jv", syllable("jv"))
         assertEquals("xve", syllable("xve"))
+        assertEquals("lue", syllable("lue"))
+        assertEquals("nue", syllable("nue"))
+        assertEquals("nun", syllable("nun"))
+        assertEquals("hng", syllable("hng"))
         assertEquals(RareChars.charsOf("ju"), RareChars.charsOf("jv"))
         assertEquals(RareChars.charsOf("xue"), RareChars.charsOf("xve"))
+        assertTrue(RareChars.charsOf("lue").isNotEmpty())
+        assertEquals(RareChars.charsOf("lve"), RareChars.charsOf("lue"))
+        assertTrue(RareChars.charsOf("nue").isNotEmpty())
+        assertEquals(RareChars.charsOf("nve"), RareChars.charsOf("nue"))
+        assertTrue("媆" in RareChars.charsOf("nun"))
+        assertTrue("哼" in RareChars.charsOf("hng"))
         // 多音节、没打完的音、纯辅音都不给
         assertNull(syllable("yiyi"))
         assertNull(syllable("nih"))

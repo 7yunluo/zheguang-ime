@@ -4,8 +4,8 @@
 
 """生成生僻字读音表 `engine/src/main/resources/rare_chars.tsv.gz`。
 
-表里只收常用字表（`engine/src/main/resources/common_chars.txt`）之外、带读音的汉字，
-按音节分桶：每行 `音节<TAB>汉字汉字…`，桶内按笔画数从少到多排。
+表里收录随包主词库（`engine-rime/src/main/assets/rime/zheguang_pinyin_26.dict.yaml`）中
+未包含的单字读音 `(音节, 汉字)`，按音节分桶：每行 `音节<TAB>汉字汉字…`，桶内按笔画数从少到多排。
 
 用法：
   python3 dict/build_rare_chars.py                    # 下载数据到 /tmp 再生成
@@ -27,7 +27,7 @@ UNIHAN_URL = "https://www.unicode.org/Public/UCD/latest/ucd/Unihan.zip"
 CACHE_DIR = Path("/tmp/pinyin-data")
 
 ROOT = Path(__file__).resolve().parent.parent
-COMMON_CHARS = ROOT / "engine" / "src" / "main" / "resources" / "common_chars.txt"
+MAIN_DICT = ROOT / "engine-rime" / "src" / "main" / "assets" / "rime" / "zheguang_pinyin_26.dict.yaml"
 OUTPUT = ROOT / "engine" / "src" / "main" / "resources" / "rare_chars.tsv.gz"
 LICENSE = ROOT / "engine" / "src" / "main" / "resources" / "rare_chars.LICENSE.txt"
 
@@ -94,6 +94,29 @@ def load_strokes(source_dir: Path | None) -> dict[int, int]:
     return strokes
 
 
+def load_main_dict_pairs(dict_path: Path) -> set[tuple[str, int]]:
+    """读取主词库已收录的单字 (音节, 码点) 对，避免生僻字表与主词库重复。"""
+    pairs: set[tuple[str, int]] = set()
+    in_body = False
+    with dict_path.open("r", encoding="utf-8") as handle:
+        for line in handle:
+            line = line.rstrip("\n")
+            if not in_body:
+                if line.strip() == "...":
+                    in_body = True
+                continue
+            if not line or line.startswith("#") or "\t" not in line:
+                continue
+            parts = line.split("\t")
+            if len(parts) < 2:
+                continue
+            word, code = parts[0], parts[1].strip()
+            if len(word) != 1 or not SYLLABLE.fullmatch(code):
+                continue
+            pairs.add((code, ord(word)))
+    return pairs
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument(
@@ -102,6 +125,12 @@ def main() -> None:
         default=None,
         help="已下载 pinyin.txt 与 Unihan.zip 的目录，不传就下载到 /tmp/pinyin-data",
     )
+    parser.add_argument(
+        "--dict",
+        type=Path,
+        default=MAIN_DICT,
+        help="随包主拼音词库路径，用于剔除已收录的单字读音",
+    )
     parser.add_argument("--output", type=Path, default=OUTPUT)
     args = parser.parse_args()
 
@@ -109,27 +138,27 @@ def main() -> None:
         pinyin_file = args.source_dir / "pinyin.txt"
     else:
         pinyin_file = download(PINYIN_URL, CACHE_DIR / "pinyin.txt")
-    common = set(COMMON_CHARS.read_text(encoding="utf-8").strip())
+    dict_pairs = load_main_dict_pairs(args.dict)
     strokes = load_strokes(args.source_dir)
 
     buckets: dict[str, list[int]] = collections.defaultdict(list)
     seen: set[tuple[str, int]] = set()
-    total = 0
+    unique_chars: set[int] = set()
     for line in pinyin_file.read_text(encoding="utf-8").splitlines():
         match = ENTRY.match(line.split("#", 1)[0].strip())
         if not match:
             continue
         code_point = int(match.group(1), 16)
-        if not is_han(code_point) or chr(code_point) in common:
+        if not is_han(code_point):
             continue
-        total += 1
         for reading in match.group(2).split(","):
             syllable = toneless(reading.strip())
             if not SYLLABLE.fullmatch(syllable):
                 continue
-            if (syllable, code_point) in seen:
+            if (syllable, code_point) in dict_pairs or (syllable, code_point) in seen:
                 continue
             seen.add((syllable, code_point))
+            unique_chars.add(code_point)
             buckets[syllable].append(code_point)
 
     lines = []
@@ -144,7 +173,7 @@ def main() -> None:
         handle.write(payload)
 
     pairs = sum(len(v) for v in buckets.values())
-    print(f"生僻字 {total} 个，读音 {pairs} 条，音节 {len(buckets)} 个")
+    print(f"生僻字 {len(unique_chars)} 个，读音 {pairs} 条，音节 {len(buckets)} 个")
     print(f"未压缩 {len(payload) / 1024:.0f} KB → {args.output.stat().st_size / 1024:.0f} KB")
     print(f"最大一档 {max(len(v) for v in buckets.values())} 字（{max(buckets, key=lambda k: len(buckets[k]))}）")
     LICENSE.write_text(LICENSE_TEXT, encoding="utf-8")

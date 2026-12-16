@@ -8,16 +8,22 @@ import java.io.InputStream
 import java.util.zip.GZIPInputStream
 
 /**
- * 生僻字候选表：按音节查常用字表之外的汉字。
+ * 生僻字候选表：按音节查随包主词库之外的汉字或读音。
  *
  * 资源 `rare_chars.tsv.gz` 由 `dict/build_rare_chars.py` 生成，每行 `音节<TAB>汉字…`，
- * 桶内按笔画数从少到多排。开启开关后这些字整段接在候选末尾，不参与前面的排序。
+ * 剔除主词库同音节已收录的单字，桶内按笔画数从少到多排。开启开关后这些字整段接在候选末尾，不参与前面的排序。
  */
 object RareChars {
 
     private const val RESOURCE = "/rare_chars.tsv.gz"
 
     private val validSyllables: Set<String> = Syllables.FULL_PINYIN_ALL.toSet()
+
+    /** 仅存在于生僻字表、不在常规音节表里的非常用音节（不改 Syllables.ALL，避免与 syllable_bigram.bin 维度失配）。 */
+    private val rareExtraSyllables: Set<String> = setOf("bong", "din", "hng", "len", "nia", "nun", "wong")
+
+    /** 是否属于生僻字表专属的非常用音节。 */
+    fun isExtraSyllable(syllable: String): Boolean = syllable.lowercase() in rareExtraSyllables
 
     private val loadLock = Any()
 
@@ -44,12 +50,12 @@ object RareChars {
 
     /** 某个音节的生僻字，按笔画数从少到多；表里没有这个音节时为空。 */
     fun charsOf(syllable: String): List<String> =
-        extractChars(table()[Syllables.canonicalFullPinyinSyllable(syllable)])
+        extractChars(table()[Syllables.canonicalFullPinyinSyllable(syllable.lowercase())])
 
     /** 表已就绪时返回生僻字列表，未就绪时返回 null（不阻塞调用线程解压资源）。 */
     fun charsOfIfLoaded(syllable: String): List<String>? {
         val current = loadedTable ?: return null
-        return extractChars(current[Syllables.canonicalFullPinyinSyllable(syllable)])
+        return extractChars(current[Syllables.canonicalFullPinyinSyllable(syllable.lowercase())])
     }
 
     private fun extractChars(chars: String?): List<String> {
@@ -79,8 +85,10 @@ object RareChars {
         // 九键里还没确定的音节是数字，读不出生僻字
         if (input.any { it in '0'..'9' }) return null
         if (!doublePinyin) {
-            val only = SyllablePick.syllables(input, doublePinyin = false, separator).singleOrNull()
-            return only?.takeIf { it in validSyllables }
+            val trimmed = input.lowercase().trim()
+            if (trimmed in rareExtraSyllables) return trimmed
+            val only = SyllablePick.syllables(input, doublePinyin = false, separator).singleOrNull()?.lowercase()
+            return only?.takeIf { it in validSyllables || it in rareExtraSyllables }
         }
         val decoding = DoublePinyin.decode(input, scheme, limit = 1).firstOrNull() ?: return null
         if (decoding.partial) return null

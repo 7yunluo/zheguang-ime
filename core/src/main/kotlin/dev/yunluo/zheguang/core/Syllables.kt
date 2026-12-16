@@ -111,11 +111,15 @@ object Syllables {
     /** 26 键全拼合法音节集合（常规音节 + 异拼 + j/q/x/y+v）。 */
     val FULL_PINYIN_ALL: List<String> = ALL + FULL_PINYIN_V_VARIANTS
 
-    /** 把单个 26 键全拼音节里的 j/q/x/y+v 还原成词库标准拼法 j/q/x/y+u。 */
-    fun canonicalFullPinyinSyllable(syllable: String): String =
-        if (syllable in FULL_PINYIN_V_SET) "${syllable[0]}u${syllable.substring(2)}" else syllable
+    /** 把单个 26 键全拼音节里的 j/q/x/y+v 还原成 j/q/x/y+u，并把 lue/nue 归一成词库标准拼法 lve/nve。 */
+    fun canonicalFullPinyinSyllable(syllable: String): String = when {
+        syllable in FULL_PINYIN_V_SET -> "${syllable[0]}u${syllable.substring(2)}"
+        syllable == "lue" -> "lve"
+        syllable == "nue" -> "nve"
+        else -> syllable
+    }
 
-    /** 把全拼输入串里的 j/q/x/y+v 还原成词库标准写法 j/q/x/y+u（j/q/x/y 不会作韵尾、v 不会作声母，不跨音节界）。 */
+    /** 把全拼输入串里的 j/q/x/y+v 还原成 j/q/x/y+u、lue/nue 归一成 lve/nve，避免跨音节误改 lu+en/er/ei。 */
     fun canonicalFullPinyin(input: String): String {
         if (input.length < 2) return input
         var builder: StringBuilder? = null
@@ -135,10 +139,39 @@ object Syllables {
                 index += 2
                 continue
             }
+            if (index + 2 < input.length &&
+                (ch == 'l' || ch == 'n' || ch == 'L' || ch == 'N') &&
+                (input[index + 1] == 'u' || input[index + 1] == 'U') &&
+                (input[index + 2] == 'e' || input[index + 2] == 'E') &&
+                isCanonicalUeBoundary(input, index + 3)
+            ) {
+                if (builder == null) {
+                    builder = StringBuilder(input.length).append(input, 0, index)
+                }
+                builder.append(ch)
+                builder.append(if (input[index + 1] == 'U') 'V' else 'v')
+                builder.append(input[index + 2])
+                index += 3
+                continue
+            }
             builder?.append(ch)
             index++
         }
         return builder?.toString() ?: input
+    }
+
+    /** 判断 lue/nue 之后是否构成独立音节边界（排除 lu+ei、lu+en、lu+er 等跨音节误判）。 */
+    private fun isCanonicalUeBoundary(input: String, after: Int): Boolean {
+        if (after >= input.length) return true
+        val next = input[after].lowercaseChar()
+        if (next == 'i') return false
+        if (next == 'n' || next == 'r') {
+            if (after + 1 >= input.length) return false
+            val afterNext = input[after + 1].lowercaseChar()
+            return afterNext == 'a' || afterNext == 'e' || afterNext == 'i' ||
+                afterNext == 'o' || afterNext == 'u' || afterNext == 'v'
+        }
+        return true
     }
 
     /** 声母表，按长度优先匹配。 */

@@ -62,6 +62,8 @@ speller:
     - erase/^m$/
     # j/q/x/y 后的 ü 兼收 u、v 两种写法（ju/jv、jue/jve、juan/jvan、jun/jvn）
     - derive/^([jqxy])u/$1v/
+    # lve/nve 兼收全拼常见的 lue/nue 写法
+    - derive/^([nl])ve$/$1ue/
     # 简拼：音节取首字母
     - abbrev/^([a-z]).+$/$1/
     # 简拼：zh/ch/sh 取双字母
