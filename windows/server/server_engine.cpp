@@ -45,6 +45,10 @@ constexpr size_t kProbeCacheMaxEntries = 256;
 constexpr uint32_t kSymBackSpace = 0xFF08u;
 constexpr uint32_t kSymReturn = 0xFF0Du;
 
+bool isWireRectZero(const zg::ipc::WireRect& r) {
+  return r.left == 0 && r.top == 0 && r.right == 0 && r.bottom == 0;
+}
+
 bool isHanWord(const std::string& word) {
   return !word.empty() &&
          zg::hanCount(word) == static_cast<int>(zg::utf8Length(word));
@@ -277,9 +281,18 @@ bool needsStartupDeploy(const std::string& sharedDir,
 
   static const char* const kUserInputs[] = {
       "default.custom.yaml",
-      "custom_phrase.txt",
-      "zheguang_synced.txt",
-      "quick_phrase.txt",
+      "custom_phrase_pinyin.txt",
+      "custom_phrase_flypy.txt",
+      "custom_phrase_ziranma.txt",
+      "custom_phrase_microsoft.txt",
+      "zheguang_synced_pinyin.txt",
+      "zheguang_synced_flypy.txt",
+      "zheguang_synced_ziranma.txt",
+      "zheguang_synced_microsoft.txt",
+      "quick_phrase_pinyin.txt",
+      "quick_phrase_flypy.txt",
+      "quick_phrase_ziranma.txt",
+      "quick_phrase_microsoft.txt",
       "mixed_en.txt",
       "mixed_pinyin.txt",
       "mixed_flypy.txt",
@@ -2309,12 +2322,13 @@ std::vector<uint8_t> ServerEngine::handleRequest(uint64_t connectionId,
       if (s == nullptr) {
         return encodeFrame(OP_FOCUS, kFlagError, hdr.sessionId, {});
       }
+      const bool wasFocused = s->focused;
       s->focused = (req.focused & kFocusFlagFocused) != 0;
       if (s->focused) {
         s->clientPopup = (req.focused & kFocusFlagClientPopup) != 0;
       }
-      s->caretRect = req.caret;
       if (!s->focused) {
+        s->caretRect = {};
         s->tapModVk = 0;
         s->smartPunct.reset();
         if (activeSessionId_ == s->sessionId) {
@@ -2324,8 +2338,13 @@ std::vector<uint8_t> ServerEngine::handleRequest(uint64_t connectionId,
           publishTrayMenuState();
         }
       } else {
+        if (!wasFocused || !isWireRectZero(req.caret)) {
+          s->caretRect = req.caret;
+        }
         maybeReloadSettings(false);
-        s->smartPunct.reset();
+        if (!wasFocused) {
+          s->smartPunct.reset();
+        }
         activeSessionId_ = s->sessionId;
         // Prewarm immediately when the user switches to / focuses an input box so
         // the upcoming first keystroke hits a hot session, index, and DPI-matched popup.
@@ -2450,9 +2469,7 @@ std::vector<uint8_t> ServerEngine::handleRequest(uint64_t connectionId,
       lastActivityMs_ = zg::monotonicMs();
       idleGrammarTrimmed_ = false;
       syncBridge_->onKeyActivity();
-      if ((ev.mods & (kModCtrl | kModAlt | kModSuper)) == 0 ||
-          ev.caret.left != 0 || ev.caret.top != 0 ||
-          ev.caret.right != 0 || ev.caret.bottom != 0) {
+      if (!isWireRectZero(ev.caret)) {
         s->caretRect = ev.caret;
       }
       s->focused = true;

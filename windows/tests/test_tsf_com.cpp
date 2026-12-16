@@ -196,6 +196,10 @@ int main(int argc, char** argv) {
   ZG_CHECK(tipEx->QueryInterface(IID_PPV_ARGS(&compSink)) == S_OK);
   compSink->Release();
 
+  ITfTextLayoutSink* layoutSink = nullptr;
+  ZG_CHECK(tipEx->QueryInterface(IID_PPV_ARGS(&layoutSink)) == S_OK);
+  layoutSink->Release();
+
   ITfCompartmentEventSink* cptSink = nullptr;
   ZG_CHECK(tipEx->QueryInterface(IID_PPV_ARGS(&cptSink)) == S_OK);
   cptSink->Release();

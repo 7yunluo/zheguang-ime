@@ -22,12 +22,15 @@ class TextService final : public ITfTextInputProcessorEx,
                           public ITfThreadMgrEventSink,
                           public ITfKeyEventSink,
                           public ITfCompositionSink,
+                          public ITfTextLayoutSink,
                           public ITfCompartmentEventSink,
                           public ITfDisplayAttributeProvider,
                           public ITfFunctionProvider,
                           public ITfFnConfigure {
  public:
   static constexpr UINT WM_ZG_PENDING_COMMIT = WM_APP + 77;
+  static constexpr UINT WM_ZG_CARET_MOVE = WM_APP + 78;
+  static constexpr UINT WM_ZG_REFRESH_CARET = WM_APP + 79;
 
   TextService();
   ~TextService();
@@ -68,6 +71,10 @@ class TextService final : public ITfTextInputProcessorEx,
   IFACEMETHODIMP OnCompositionTerminated(TfEditCookie ecWrite,
                                          ITfComposition* pComposition) override;
 
+  // ITfTextLayoutSink
+  IFACEMETHODIMP OnLayoutChange(ITfContext* pic, TfLayoutCode lCode,
+                                ITfContextView* pView) override;
+
   // ITfCompartmentEventSink
   IFACEMETHODIMP OnChange(REFGUID rguid) override;
 
@@ -92,6 +99,7 @@ class TextService final : public ITfTextInputProcessorEx,
   void clearCompositionPtr();
   TfGuidAtom displayAttrAtom() const { return displayAttrAtom_; }
   void toggleAsciiModeFromLangBar();
+  void scheduleSyntheticCaretMove(int32_t cursorBackSteps);
 
  private:
   struct CachedKeyResult {
@@ -108,6 +116,8 @@ class TextService final : public ITfTextInputProcessorEx,
 
   void adviseSinks();
   void unadviseSinks();
+  void adviseLayoutSink(ITfContext* context);
+  void unadviseLayoutSink();
   void initLangBar();
   void uninitLangBar();
   void registerDisplayAttributeAtom();
@@ -121,6 +131,8 @@ class TextService final : public ITfTextInputProcessorEx,
   void updateHostBand(ITfContext* context);
   void syncClientPopup();
   void handlePopupMouse(const zg::ipc::PopupMouseRequest& req);
+  bool refreshCaretPosition(ITfContext* context, bool requireExact);
+  void scheduleCaretRefresh();
   void applyResponse(ITfContext* context, const zg::ipc::KeyEventResponse& resp,
                      bool asyncFallback);
 
@@ -153,11 +165,16 @@ class TextService final : public ITfTextInputProcessorEx,
   DWORD compEmptyCookie_ = TF_INVALID_COOKIE;
   DWORD compOpenCloseCookie_ = TF_INVALID_COOKIE;
   DWORD compConversionCookie_ = TF_INVALID_COOKIE;
+  ITfContext* layoutSinkCtx_ = nullptr;
+  DWORD layoutSinkCookie_ = TF_INVALID_COOKIE;
 
   HWND notifyHwnd_ = nullptr;
   HWND hostHwnd_ = nullptr;
   DWORD hostBand_ = kZbidDesktop;
   bool clientPopup_ = false;
+  bool popupVisible_ = false;
+  bool lastKeyCaretExact_ = false;
+  zg::ipc::WireRect lastSentCaret_{};
   PopupProxyWindow popupProxy_;
   IpcClient ipc_;
   CachedKeyResult cachedKey_{};

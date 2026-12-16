@@ -1051,7 +1051,15 @@ pub fn save_phrases_to_file(path: &Path, items: &[QuickPhraseItem]) -> bool {
 }
 
 pub fn write_empty_quick_phrase_table(table_path: &Path) -> bool {
-    write_file_atomically(table_path, "# Rime table\n#@db_name\tquick_phrase\n")
+    let db_name = table_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("quick_phrase");
+    write_file_atomically(
+        table_path,
+        &format!("# Rime table\n#@db_name\t{}\n", db_name),
+    )
 }
 
 fn format_epoch_millis_local(millis: i64) -> String {

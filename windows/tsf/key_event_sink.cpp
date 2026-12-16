@@ -98,8 +98,12 @@ IFACEMETHODIMP TextService::OnSetFocus(BOOL fForeground) {
   tapModVk_ = 0;
   tapModAborted_ = false;
   if (!fForeground) {
+    unadviseLayoutSink();
     lastFocusedDim_ = nullptr;
     hasKeyActivitySinceReset_ = false;
+    popupVisible_ = false;
+    lastKeyCaretExact_ = false;
+    lastSentCaret_ = {};
     popupProxy_.hide();
     if (focusSentActive_) {
       focusSentActive_ = false;
@@ -233,6 +237,7 @@ HRESULT TextService::handleTestKey(ITfContext* pic, WPARAM wParam, LPARAM lParam
     ev.charCode = 0;
   }
 
+  bool readExactCaret = false;
   if (!isKeyUp && !isTapMod && !hasShortcutMod) {
     // Only ASCII punctuation needs surrounding text (decimal dot, ellipsis, closing-pair skip).
     const bool needSurrounding =
@@ -253,8 +258,10 @@ HRESULT TextService::handleTestKey(ITfContext* pic, WPARAM wParam, LPARAM lParam
     ev.surroundingBeforeUTF8 = std::move(ctxInfo.surroundingBeforeUTF8);
     ev.surroundingAfterUTF8 = std::move(ctxInfo.surroundingAfterUTF8);
     ev.hasSelection = ctxInfo.hasSelection ? 1 : 0;
+    readExactCaret = ctxInfo.exactCaret;
   }
 
+  adviseLayoutSink(pic);
   const bool wasClientPopup = clientPopup_;
   updateHostBand(pic);
   if (clientPopup_ != wasClientPopup && ipc_.isConnected()) {
@@ -267,6 +274,14 @@ HRESULT TextService::handleTestKey(ITfContext* pic, WPARAM wParam, LPARAM lParam
   }
   focusSentActive_ = true;
   hasKeyActivitySinceReset_ = true;
+  popupVisible_ = (resp.showPopup != 0);
+  if (!isKeyUp && !isTapMod && !hasShortcutMod) {
+    lastKeyCaretExact_ = readExactCaret;
+    if (ev.caret.left != 0 || ev.caret.top != 0 ||
+        ev.caret.right != 0 || ev.caret.bottom != 0) {
+      lastSentCaret_ = ev.caret;
+    }
+  }
 
   if (clientPopup_) {
     if (resp.showPopup != 0) {
@@ -312,7 +327,13 @@ HRESULT TextService::handleKey(ITfContext* pic, WPARAM wParam, LPARAM lParam,
     cachedKey_ = {};
     *pfEaten = (resp.eaten != 0) ? TRUE : FALSE;
     if (*pfEaten) {
+      const bool hadComp = (composition_ != nullptr);
       applyResponse(pic, resp, /*asyncFallback=*/false);
+      if (resp.showPopup != 0 && (!lastKeyCaretExact_ || (!hadComp && composition_ != nullptr))) {
+        if (!refreshCaretPosition(pic, /*requireExact=*/true)) {
+          scheduleCaretRefresh();
+        }
+      }
     }
     return S_OK;
   }
@@ -324,7 +345,13 @@ HRESULT TextService::handleKey(ITfContext* pic, WPARAM wParam, LPARAM lParam,
     const zg::ipc::KeyEventResponse resp = std::move(cachedKey_.resp);
     cachedKey_ = {};
     *pfEaten = TRUE;
+    const bool hadComp = (composition_ != nullptr);
     applyResponse(pic, resp, /*asyncFallback=*/false);
+    if (resp.showPopup != 0 && (!lastKeyCaretExact_ || (!hadComp && composition_ != nullptr))) {
+      if (!refreshCaretPosition(pic, /*requireExact=*/true)) {
+        scheduleCaretRefresh();
+      }
+    }
   }
   return S_OK;
 }

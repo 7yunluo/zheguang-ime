@@ -141,7 +141,7 @@ menu:
 
 custom_phrase:
   dictionary: ""
-  user_dict: custom_phrase
+  user_dict: custom_phrase_ziranma
   db_class: stabledb
   enable_completion: false
   enable_sentence: true
@@ -150,7 +150,7 @@ custom_phrase:
 # 用户词（手动词 + 学习词）：rime 用户词典，由输入法按码增量写入
 user_words:
   dictionary: ""
-  user_dict: zheguang_synced
+  user_dict: zheguang_synced_ziranma
   db_class: stabledb
   enable_completion: false
   enable_sentence: false
@@ -190,7 +190,7 @@ traditional:
 
 quick_phrase:
   dictionary: ""
-  user_dict: quick_phrase
+  user_dict: quick_phrase_ziranma
   db_class: stabledb
   enable_completion: false
   enable_sentence: false

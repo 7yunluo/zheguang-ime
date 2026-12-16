@@ -367,19 +367,28 @@ void ensureWordTables(const std::string &userDir) {
   if (userDir.empty() || !ensureDir(userDir)) {
     return;
   }
-  const std::pair<const char *, const char *> tables[] = {
-      {"custom_phrase.txt", "custom_phrase"},
-      {"zheguang_synced.txt", "zheguang_synced"},
-      {"quick_phrase.txt", "quick_phrase"},
+  static const char *const kPrefixes[] = {
+      "custom_phrase",
+      "zheguang_synced",
+      "quick_phrase",
   };
-  for (const auto &table : tables) {
-    const std::filesystem::path path = utf8Path(userDir) / table.first;
-    std::error_code ec;
-    if (std::filesystem::exists(path, ec)) {
-      continue;
+  static const char *const kSuffixes[] = {
+      "pinyin",
+      "flypy",
+      "ziranma",
+      "microsoft",
+  };
+  for (const char *prefix : kPrefixes) {
+    for (const char *suffix : kSuffixes) {
+      const std::string dbName = std::string(prefix) + "_" + suffix;
+      const std::filesystem::path path = utf8Path(userDir) / (dbName + ".txt");
+      std::error_code ec;
+      if (std::filesystem::exists(path, ec)) {
+        continue;
+      }
+      writeFile(pathToUtf8(path),
+                "# Rime table\n#@db_name\t" + dbName + "\n");
     }
-    writeFile(pathToUtf8(path),
-              std::string("# Rime table\n#@db_name\t") + table.second + "\n");
   }
 }
 

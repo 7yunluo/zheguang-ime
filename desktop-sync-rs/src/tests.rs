@@ -286,12 +286,27 @@ fn rime_codes_and_fuzzy_and_quick_phrases() {
     assert_eq!(rime_codes::double_code(&syls, Scheme::Ziranma), "vegd");
     assert_eq!(rime_codes::double_code(&syls, Scheme::Microsoft), "vegd");
 
-    let resolved = rime_tables::resolve(&[UserWordEntry::new("晢珖", "zhe guang", 3)]);
-    assert_eq!(resolved.words.len(), 1);
-    let rows = rime_tables::user_rows(&resolved.words);
-    assert!(rows.iter().any(|r| r.code == "zheguang"));
-    assert!(rows.iter().any(|r| r.code == "vegl"));
-    assert!(rows.iter().any(|r| r.code == "vegd"));
+    let resolved = rime_tables::resolve(&[
+        UserWordEntry::new("晢珖", "zhe guang", 3),
+        UserWordEntry::new("抱", "bao", 10),
+        UserWordEntry::new("冰", "bing", 10),
+    ]);
+    assert_eq!(resolved.words.len(), 3);
+    let pinyin_rows = rime_tables::rows_for_target(&resolved.words, None);
+    assert!(pinyin_rows.iter().any(|r| r.word == "晢珖" && r.code == "zheguang"));
+    assert!(pinyin_rows.iter().all(|r| r.code != "vegl" && r.code != "bk"));
+
+    let flypy_rows = rime_tables::rows_for_target(&resolved.words, Some(Scheme::Xiaohe));
+    assert!(flypy_rows.iter().any(|r| r.word == "晢珖" && r.code == "vegl"));
+    assert!(flypy_rows.iter().any(|r| r.word == "抱" && r.code == "bc"));
+    assert!(flypy_rows.iter().any(|r| r.word == "冰" && r.code == "bk"));
+    // Xiaohe must never emit Ziranma/Microsoft `bk` for `bao`!
+    assert!(!flypy_rows.iter().any(|r| r.word == "抱" && r.code == "bk"));
+
+    let ziranma_rows = rime_tables::rows_for_target(&resolved.words, Some(Scheme::Ziranma));
+    assert!(ziranma_rows.iter().any(|r| r.word == "晢珖" && r.code == "vegd"));
+    assert!(ziranma_rows.iter().any(|r| r.word == "抱" && r.code == "bk"));
+    assert!(!ziranma_rows.iter().any(|r| r.word == "冰" && r.code == "bk"));
 
     let mut ids = HashSet::new();
     ids.insert("zh_z".to_string());

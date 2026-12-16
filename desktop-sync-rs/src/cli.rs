@@ -50,7 +50,7 @@ pub fn usage() -> String {
   import <文件...>         识别并导入外部词库 / 用户词库
   export [文件]            导出用户词库为 词<TAB>拼音<TAB>次数
   rime-import             把 rime 自己学的词并入用户词库
-  rime-export             生成 rime 的 custom_phrase.txt 与 zheguang_synced.txt
+  rime-export             按方案生成 rime 的 custom_phrase_*.txt 与 zheguang_synced_*.txt
   fuzzy <组id...|off>      生成模糊音补丁（默认四个拼音方案都写）
   quick-phrase [文件]      把快捷短语转成 rime 表（不给文件时读 stdin）
   config [键=值...]        查看或修改同步配置（密码写进去但不会回显）
@@ -374,15 +374,23 @@ pub fn quick_phrase(args: &[String], out: &mut dyn FnMut(&str)) -> Result<i32> {
         out("这些短语都推不出拼音，没有写表");
         return Ok(1);
     }
-    let mut rows = rime_tables::user_rows(&words);
-    rows.extend(raw_rows);
     paths::ensure_dir(&paths::user_dir())?;
-    let file = paths::user_dir().join(rime_bridge::QUICK_PHRASE_FILE);
-    let db_name = rime_bridge::QUICK_PHRASE_FILE
-        .strip_suffix(".txt")
-        .unwrap_or("quick_phrase");
-    paths::write_text(&file, &rime_tables::format_table(db_name, &rows), false)?;
-    out(&format!("已写 {}（{} 行）", file.display(), rows.len()));
+    let mut total_rows = 0usize;
+    for target in rime_tables::TABLE_TARGETS {
+        let mut rows = rime_tables::rows_for_target(&words, target.scheme);
+        rows.extend(raw_rows.iter().cloned());
+        let db_name = rime_bridge::table_db_name(rime_bridge::QUICK_PHRASE_PREFIX, target.suffix);
+        let file = paths::user_dir()
+            .join(rime_bridge::table_file_name(rime_bridge::QUICK_PHRASE_PREFIX, target.suffix));
+        paths::write_text(&file, &rime_tables::format_table(&db_name, &rows), false)?;
+        total_rows += rows.len();
+    }
+    out(&format!(
+        "已按方案写入 {}_*（共 {} 个方案，{} 行）",
+        rime_bridge::QUICK_PHRASE_PREFIX,
+        rime_tables::TABLE_TARGETS.len(),
+        total_rows
+    ));
     if multiline > 0 {
         out(&format!(
             "有 {} 条短语带换行，rime 表装不下，已跳过",
@@ -393,8 +401,8 @@ pub fn quick_phrase(args: &[String], out: &mut dyn FnMut(&str)) -> Result<i32> {
         out(&format!("有 {} 条短语推不出拼音，已跳过", no_pinyin));
     }
     out(&format!(
-        "这些短语也会并进 {}，下次 rime-export 就带上",
-        rime_bridge::PHRASE_FILE
+        "这些短语也会并进 {}_*，下次 rime-export 就带上",
+        rime_bridge::PHRASE_PREFIX
     ));
     Ok(0)
 }
@@ -820,14 +828,16 @@ pub fn status(out: &mut dyn FnMut(&str)) -> Result<i32> {
 }
 
 fn table_summary() -> String {
-    let names = [
-        rime_bridge::PHRASE_FILE,
-        rime_bridge::USER_WORDS_FILE,
-        rime_bridge::QUICK_PHRASE_FILE,
-    ];
+    let mut names = rime_bridge::exported_table_files();
+    for target in rime_tables::TABLE_TARGETS {
+        names.push(rime_bridge::table_file_name(
+            rime_bridge::QUICK_PHRASE_PREFIX,
+            target.suffix,
+        ));
+    }
     names
         .iter()
-        .map(|&name| {
+        .map(|name| {
             let file = paths::user_dir().join(name);
             if file.is_file() {
                 let rows = fs::read_to_string(&file)

@@ -21,6 +21,7 @@ inline constexpr ULONG_PTR kSyntheticCaretMoveTag = 0x5A474D56ULL;  // 'ZGMV'
 std::wstring utf8ToWide(const std::string& utf8);
 std::string wideToUtf8(const std::wstring& wide);
 LONG utf8ByteOffsetToUtf16Index(const std::string& utf8, uint32_t byteOffset);
+void sendSyntheticCaretMove(int32_t cursorBackSteps);
 
 class ReadContextSession final : public ITfEditSession {
  public:
@@ -29,6 +30,8 @@ class ReadContextSession final : public ITfEditSession {
     std::string surroundingBeforeUTF8;
     std::string surroundingAfterUTF8;
     bool hasSelection = false;
+    bool exactCaret = false;
+    bool needsLayout = false;
     bool ok = false;
   };
 

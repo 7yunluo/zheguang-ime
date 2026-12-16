@@ -38,7 +38,7 @@ use crate::model::{
 };
 use crate::paths::{
     config_dir, default_hardware_device_name, grammar_models_dir, home_dir, persistent_device_id,
-    phrases_file_path, quick_phrase_table_path, self_exe_dir, set_home_override,
+    phrases_file_path, quick_phrase_table_paths, self_exe_dir, set_home_override,
     settings_file_path, skins_dir, sync_config_file_path, sync_state_file_path, typing_stats_dir,
     update_state_file_path, updates_cache_dir, user_avatar_file_path, user_dir,
 };
@@ -6979,10 +6979,12 @@ fn main() -> Result<(), slint::PlatformError> {
             };
 
             if is_empty {
-                write_empty_quick_phrase_table(&quick_phrase_table_path());
+                for table_path in quick_phrase_table_paths() {
+                    write_empty_quick_phrase_table(&table_path);
+                }
                 {
                     let mut st = st_rc.borrow_mut();
-                    append_output(&win, &mut st, "$ 已清空 quick_phrase.txt");
+                    append_output(&win, &mut st, "$ 已清空 quick_phrase_*.txt");
                     show_toast(&win, &mut st, "短语表已清空并应用");
                 }
                 if !is_server_process_running() {

@@ -240,7 +240,14 @@ TranslatedKey translateKey(const zg::ipc::WireKeyEvent& ev) {
       break;
   }
 
-  if (ev.vkCode >= 0x30u && ev.vkCode <= 0x39u && !out.shift) {
+  if (ev.vkCode >= 0x30u && ev.vkCode <= 0x39u) {
+    if (out.shift) {
+      static constexpr char kShiftedDigits[10] = {
+          ')', '!', '@', '#', '$', '%', '^', '&', '*', '('};
+      out.sym = static_cast<uint32_t>(kShiftedDigits[ev.vkCode - 0x30u]);
+      out.kind = zg::KeyKind::Punctuation;
+      return out;
+    }
     out.sym = ev.vkCode;
     out.kind = zg::KeyKind::Digit;
     return out;

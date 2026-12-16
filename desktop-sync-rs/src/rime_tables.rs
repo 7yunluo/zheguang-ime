@@ -1,12 +1,35 @@
 // SPDX-FileCopyrightText: 2026 7yunluo
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use std::collections::HashSet;
-
 use crate::han_variant;
 use crate::pinyin_lexicon;
-use crate::rime_codes::{self, ALL_SCHEMES};
+use crate::rime_codes::{self, Scheme};
 use crate::user_words::{cmp_utf16, UserWordEntry, MAX_COUNT};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TableTarget {
+    pub suffix: &'static str,
+    pub scheme: Option<Scheme>,
+}
+
+pub const TABLE_TARGETS: &[TableTarget] = &[
+    TableTarget {
+        suffix: "pinyin",
+        scheme: None,
+    },
+    TableTarget {
+        suffix: "flypy",
+        scheme: Some(Scheme::Xiaohe),
+    },
+    TableTarget {
+        suffix: "ziranma",
+        scheme: Some(Scheme::Ziranma),
+    },
+    TableTarget {
+        suffix: "microsoft",
+        scheme: Some(Scheme::Microsoft),
+    },
+];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RimeRow {
@@ -27,20 +50,11 @@ pub struct ResolvedWords {
     pub skipped: usize,
 }
 
-pub fn codes_for(syllables: &[String]) -> Vec<String> {
-    let mut seen = HashSet::new();
-    let mut codes = Vec::with_capacity(4);
-    let full = rime_codes::full(syllables);
-    if !full.is_empty() && seen.insert(full.clone()) {
-        codes.push(full);
+pub fn code_for_target(syllables: &[String], scheme: Option<Scheme>) -> String {
+    match scheme {
+        None => rime_codes::full(syllables),
+        Some(s) => rime_codes::double_code(syllables, s),
     }
-    for &scheme in ALL_SCHEMES {
-        let dbl = rime_codes::double_code(syllables, scheme);
-        if !dbl.is_empty() && seen.insert(dbl.clone()) {
-            codes.push(dbl);
-        }
-    }
-    codes
 }
 
 pub fn resolve(entries: &[UserWordEntry]) -> ResolvedWords {
@@ -64,10 +78,11 @@ pub fn resolve(entries: &[UserWordEntry]) -> ResolvedWords {
     ResolvedWords { words, skipped }
 }
 
-pub fn phrase_rows(words: &[ResolvedWord]) -> Vec<RimeRow> {
-    let mut rows = Vec::with_capacity(words.len() * 4);
+pub fn rows_for_target(words: &[ResolvedWord], scheme: Option<Scheme>) -> Vec<RimeRow> {
+    let mut rows = Vec::with_capacity(words.len());
     for item in words {
-        for code in codes_for(&item.syllables) {
+        let code = code_for_target(&item.syllables, scheme);
+        if !code.is_empty() {
             rows.push(RimeRow {
                 word: item.word.clone(),
                 code,
@@ -76,10 +91,6 @@ pub fn phrase_rows(words: &[ResolvedWord]) -> Vec<RimeRow> {
         }
     }
     rows
-}
-
-pub fn user_rows(words: &[ResolvedWord]) -> Vec<RimeRow> {
-    phrase_rows(words)
 }
 
 pub fn format_table(db_name: &str, rows: &[RimeRow]) -> String {

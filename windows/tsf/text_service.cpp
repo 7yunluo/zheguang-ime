@@ -145,6 +145,7 @@ TextService::TextService() {
 }
 
 TextService::~TextService() {
+  unadviseLayoutSink();
   popupProxy_.destroy();
   uninitLangBar();
   clearCompositionPtr();
@@ -165,6 +166,8 @@ IFACEMETHODIMP TextService::QueryInterface(REFIID riid, void** ppvObj) {
     *ppvObj = static_cast<ITfKeyEventSink*>(this);
   } else if (IsEqualIID(riid, IID_ITfCompositionSink)) {
     *ppvObj = static_cast<ITfCompositionSink*>(this);
+  } else if (IsEqualIID(riid, IID_ITfTextLayoutSink)) {
+    *ppvObj = static_cast<ITfTextLayoutSink*>(this);
   } else if (IsEqualIID(riid, IID_ITfCompartmentEventSink)) {
     *ppvObj = static_cast<ITfCompartmentEventSink*>(this);
   } else if (IsEqualIID(riid, IID_ITfDisplayAttributeProvider)) {
@@ -228,6 +231,24 @@ LRESULT CALLBACK TextService::notifyWndProc(HWND hwnd, UINT msg, WPARAM wp, LPAR
       self->handlePendingCommitNotification();
       if (self->clientPopup_) {
         self->syncClientPopup();
+      }
+    }
+    return 0;
+  }
+  if (self && msg == WM_ZG_CARET_MOVE) {
+    sendSyntheticCaretMove(static_cast<int32_t>(lp));
+    return 0;
+  }
+  if (self && msg == WM_ZG_REFRESH_CARET) {
+    if (self->popupVisible_ && self->threadMgr_ && self->ipc_.isConnected()) {
+      ITfDocumentMgr* focusDim = nullptr;
+      if (SUCCEEDED(self->threadMgr_->GetFocus(&focusDim)) && focusDim) {
+        ITfContext* topCtx = nullptr;
+        if (SUCCEEDED(focusDim->GetTop(&topCtx)) && topCtx) {
+          self->refreshCaretPosition(topCtx, /*requireExact=*/true);
+          topCtx->Release();
+        }
+        focusDim->Release();
       }
     }
     return 0;
@@ -342,6 +363,93 @@ void TextService::unadviseSinks() {
     }
     threadMgrEventSinkCookie_ = TF_INVALID_COOKIE;
   }
+  unadviseLayoutSink();
+}
+
+void TextService::adviseLayoutSink(ITfContext* context) {
+  if (context == layoutSinkCtx_ && layoutSinkCookie_ != TF_INVALID_COOKIE) {
+    return;
+  }
+  unadviseLayoutSink();
+  if (!context) return;
+  ITfSource* src = nullptr;
+  if (SUCCEEDED(context->QueryInterface(IID_PPV_ARGS(&src))) && src) {
+    DWORD cookie = TF_INVALID_COOKIE;
+    if (SUCCEEDED(src->AdviseSink(IID_ITfTextLayoutSink,
+                                  static_cast<ITfTextLayoutSink*>(this), &cookie))) {
+      layoutSinkCtx_ = context;
+      layoutSinkCtx_->AddRef();
+      layoutSinkCookie_ = cookie;
+    }
+    src->Release();
+  }
+}
+
+void TextService::unadviseLayoutSink() {
+  if (layoutSinkCtx_) {
+    if (layoutSinkCookie_ != TF_INVALID_COOKIE) {
+      ITfSource* src = nullptr;
+      if (SUCCEEDED(layoutSinkCtx_->QueryInterface(IID_PPV_ARGS(&src))) && src) {
+        src->UnadviseSink(layoutSinkCookie_);
+        src->Release();
+      }
+    }
+    layoutSinkCtx_->Release();
+    layoutSinkCtx_ = nullptr;
+  }
+  layoutSinkCookie_ = TF_INVALID_COOKIE;
+}
+
+void TextService::scheduleSyntheticCaretMove(int32_t cursorBackSteps) {
+  if (cursorBackSteps == 0) return;
+  if (notifyHwnd_ != nullptr && IsWindow(notifyHwnd_)) {
+    if (PostMessageW(notifyHwnd_, WM_ZG_CARET_MOVE, 0,
+                     static_cast<LPARAM>(cursorBackSteps))) {
+      return;
+    }
+  }
+  sendSyntheticCaretMove(cursorBackSteps);
+}
+
+void TextService::scheduleCaretRefresh() {
+  if (notifyHwnd_ != nullptr && IsWindow(notifyHwnd_)) {
+    PostMessageW(notifyHwnd_, WM_ZG_REFRESH_CARET, 0, 0);
+  }
+}
+
+bool TextService::refreshCaretPosition(ITfContext* context, bool requireExact) {
+  if (!context || !ipc_.isConnected()) return false;
+  ReadContextSession::Result ctxInfo;
+  auto* readSession =
+      new (std::nothrow) ReadContextSession(this, context, &ctxInfo, /*needSurrounding=*/false);
+  if (!readSession) return false;
+  HRESULT hrSession = S_OK;
+  context->RequestEditSession(clientId_, readSession, TF_ES_SYNC | TF_ES_READ, &hrSession);
+  readSession->Release();
+
+  const bool nonZero =
+      ctxInfo.caret.left != 0 || ctxInfo.caret.top != 0 ||
+      ctxInfo.caret.right != 0 || ctxInfo.caret.bottom != 0;
+  if (!ctxInfo.ok || !nonZero) {
+    return false;
+  }
+  if (requireExact && !ctxInfo.exactCaret) {
+    return false;
+  }
+  lastKeyCaretExact_ = ctxInfo.exactCaret;
+  const bool changed =
+      ctxInfo.caret.left != lastSentCaret_.left ||
+      ctxInfo.caret.top != lastSentCaret_.top ||
+      ctxInfo.caret.right != lastSentCaret_.right ||
+      ctxInfo.caret.bottom != lastSentCaret_.bottom;
+  if (changed) {
+    lastSentCaret_ = ctxInfo.caret;
+    ipc_.sendFocus(true, ctxInfo.caret, clientPopup_);
+    if (clientPopup_ && popupVisible_) {
+      syncClientPopup();
+    }
+  }
+  return true;
 }
 
 void TextService::initLangBar() {
@@ -451,6 +559,9 @@ IFACEMETHODIMP TextService::Deactivate() {
   lastFocusedDim_ = nullptr;
   focusSentActive_ = false;
   hasKeyActivitySinceReset_ = false;
+  popupVisible_ = false;
+  lastKeyCaretExact_ = false;
+  lastSentCaret_ = {};
   popupProxy_.destroy();
   hostHwnd_ = nullptr;
   hostBand_ = kZbidDesktop;
@@ -620,9 +731,13 @@ void TextService::handleFocusDocument(ITfDocumentMgr* pdim) {
     }
   }
   if (!pdim) {
+    unadviseLayoutSink();
     contextDisabled_ = true;
     lastFocusedDim_ = nullptr;
     hasKeyActivitySinceReset_ = false;
+    popupVisible_ = false;
+    lastKeyCaretExact_ = false;
+    lastSentCaret_ = {};
     popupProxy_.hide();
     if (focusSentActive_) {
       focusSentActive_ = false;
@@ -634,9 +749,13 @@ void TextService::handleFocusDocument(ITfDocumentMgr* pdim) {
   }
   ITfContext* topCtx = nullptr;
   if (FAILED(pdim->GetTop(&topCtx)) || !topCtx) {
+    unadviseLayoutSink();
     contextDisabled_ = true;
     lastFocusedDim_ = nullptr;
     hasKeyActivitySinceReset_ = false;
+    popupVisible_ = false;
+    lastKeyCaretExact_ = false;
+    lastSentCaret_ = {};
     popupProxy_.hide();
     if (focusSentActive_) {
       focusSentActive_ = false;
@@ -648,8 +767,12 @@ void TextService::handleFocusDocument(ITfDocumentMgr* pdim) {
   }
   contextDisabled_ = isContextDisabled(topCtx);
   if (contextDisabled_) {
+    unadviseLayoutSink();
     lastFocusedDim_ = nullptr;
     hasKeyActivitySinceReset_ = false;
+    popupVisible_ = false;
+    lastKeyCaretExact_ = false;
+    lastSentCaret_ = {};
     popupProxy_.hide();
     if (focusSentActive_) {
       focusSentActive_ = false;
@@ -659,6 +782,7 @@ void TextService::handleFocusDocument(ITfDocumentMgr* pdim) {
     }
   } else {
     lastFocusedDim_ = pdim;
+    adviseLayoutSink(topCtx);
     updateHostBand(topCtx);
     ReadContextSession::Result ctxInfo;
     auto* readSession =
@@ -669,6 +793,8 @@ void TextService::handleFocusDocument(ITfDocumentMgr* pdim) {
                                  &hrSession);
       readSession->Release();
     }
+    lastKeyCaretExact_ = ctxInfo.exactCaret;
+    lastSentCaret_ = ctxInfo.caret;
     focusSentActive_ = ipc_.sendFocus(true, ctxInfo.caret, clientPopup_);
     if (clientPopup_ && (composition_ != nullptr || popupProxy_.isVisible())) {
       syncClientPopup();
@@ -849,10 +975,20 @@ IFACEMETHODIMP TextService::OnCompositionTerminated(TfEditCookie /*ecWrite*/,
   if (pComposition && pComposition == composition_) {
     clearCompositionPtr();
     hasKeyActivitySinceReset_ = false;
+    popupVisible_ = false;
     popupProxy_.hide();
     if (ipc_.isConnected()) {
       ipc_.sendReset();
     }
+  }
+  return S_OK;
+}
+
+IFACEMETHODIMP TextService::OnLayoutChange(ITfContext* pic, TfLayoutCode lCode,
+                                           ITfContextView* /*pView*/) {
+  if ((lCode == TF_LC_CHANGE || lCode == TF_LC_CREATE) && pic && popupVisible_ &&
+      ipc_.isConnected()) {
+    refreshCaretPosition(pic, /*requireExact=*/true);
   }
   return S_OK;
 }

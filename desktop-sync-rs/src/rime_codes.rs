@@ -10,6 +10,7 @@ pub enum Scheme {
     Microsoft,
 }
 
+#[allow(dead_code)]
 pub const ALL_SCHEMES: &[Scheme] = &[Scheme::Xiaohe, Scheme::Ziranma, Scheme::Microsoft];
 
 fn initial_key(initial: &str) -> &str {
