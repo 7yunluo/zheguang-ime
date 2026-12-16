@@ -91,6 +91,25 @@ uint16_t translateAsciiChar(WPARAM wParam, LPARAM lParam, const BYTE (&keyState)
   return 0;
 }
 
+bool isFallbackPunctVk(WPARAM vk, bool shift) {
+  switch (vk) {
+    case VK_OEM_1:
+    case VK_OEM_PLUS:
+    case VK_OEM_COMMA:
+    case VK_OEM_MINUS:
+    case VK_OEM_PERIOD:
+    case VK_OEM_2:
+    case VK_OEM_3:
+    case VK_OEM_4:
+    case VK_OEM_5:
+    case VK_OEM_6:
+    case VK_OEM_7:
+      return true;
+    default:
+      return shift && vk >= 0x30u && vk <= 0x39u;
+  }
+}
+
 }  // namespace
 
 IFACEMETHODIMP TextService::OnSetFocus(BOOL fForeground) {
@@ -241,10 +260,11 @@ HRESULT TextService::handleTestKey(ITfContext* pic, WPARAM wParam, LPARAM lParam
   if (!isKeyUp && !isTapMod && !hasShortcutMod) {
     // Only ASCII punctuation needs surrounding text (decimal dot, ellipsis, closing-pair skip).
     const bool needSurrounding =
-        ev.charCode >= 0x21 && ev.charCode <= 0x7E &&
-        !((ev.charCode >= 'a' && ev.charCode <= 'z') ||
-          (ev.charCode >= 'A' && ev.charCode <= 'Z') ||
-          (ev.charCode >= '0' && ev.charCode <= '9'));
+        (ev.charCode >= 0x21 && ev.charCode <= 0x7E &&
+         !((ev.charCode >= 'a' && ev.charCode <= 'z') ||
+           (ev.charCode >= 'A' && ev.charCode <= 'Z') ||
+           (ev.charCode >= '0' && ev.charCode <= '9'))) ||
+        (ev.charCode == 0 && isFallbackPunctVk(wParam, shift));
     ReadContextSession::Result ctxInfo;
     auto* readSession =
         new (std::nothrow) ReadContextSession(this, pic, &ctxInfo, needSurrounding);

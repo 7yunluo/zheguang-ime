@@ -6,6 +6,7 @@
 #include "tsf_guids.h"
 
 #include <algorithm>
+#include <new>
 #include <vector>
 
 namespace zg::tsf {
@@ -489,6 +490,14 @@ void ApplyResponseSession::clearDisplayAttr(TfEditCookie ec, ITfRange* range) {
 
 IFACEMETHODIMP ApplyResponseSession::DoEditSession(TfEditCookie ec) {
   if (!service_ || !context_) return E_FAIL;
+  didRun_ = true;
+
+  // Defensive cleanup: close any leftover transient composition on this context from an
+  // interrupted async session.
+  if (ITfComposition* staleTransient = service_->detachTransientComposition(context_)) {
+    staleTransient->EndComposition(ec);
+    staleTransient->Release();
+  }
 
   HWND editHwnd = getEditHwnd(context_);
   DWORD preStart = 0;
@@ -501,6 +510,7 @@ IFACEMETHODIMP ApplyResponseSession::DoEditSession(TfEditCookie ec) {
   size_t commitUtf16Len = 0;
   bool caretAdjusted = false;
   bool commitInserted = commitTextUTF8_.empty();
+  bool startedTransientComp = false;
 
   // 1. Commit text (closing any existing composition first)
   if (!commitTextUTF8_.empty()) {
@@ -609,8 +619,11 @@ IFACEMETHODIMP ApplyResponseSession::DoEditSession(TfEditCookie ec) {
       }
 
       if (!handledEllipsis && !handledEditWithCaret) {
-        // Prefer standard TSF transient composition (StartComposition -> SetText -> EndComposition)
-        // so both native TSF hosts and CUAS/IMM32-bridged frameworks reliably receive the commit.
+        // Start a transient TSF composition with the committed text and close it in a
+        // separate follow-up edit session. Closing a newly created composition within
+        // the same DoEditSession (or calling InsertTextAtSelection without a composition)
+        // causes Windows CUAS/IMM32 (Java/AWT/Compose such as Hikaria, Qt, SDL, etc.) to
+        // emit zero WM_IME_COMPOSITION/WM_CHAR messages while still returning S_OK.
         TF_SELECTION curSel{};
         ULONG fetched = 0;
         if (SUCCEEDED(context_->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &curSel,
@@ -637,8 +650,16 @@ IFACEMETHODIMP ApplyResponseSession::DoEditSession(TfEditCookie ec) {
                 }
                 compRange->Release();
               }
-              tempComp->EndComposition(ec);
-              tempComp->Release();
+              if (commitInserted) {
+                // Keep tempComp open across the edit-session boundary so CUAS transitions
+                // into active IMM32 composition on OnEndEdit; EndTransientCompositionSession
+                // immediately closes it so CUAS flushes GCS_RESULTSTR cleanly.
+                service_->setTransientComposition(tempComp, context_);
+                startedTransientComp = true;
+              } else {
+                tempComp->EndComposition(ec);
+                tempComp->Release();
+              }
             }
             ctxComp->Release();
           }
@@ -709,15 +730,19 @@ IFACEMETHODIMP ApplyResponseSession::DoEditSession(TfEditCookie ec) {
       }
       caretAdjusted = true;
     } else {
-      // Defer synthetic Left/Right arrow until after DoEditSession unlocks and the host
-      // finishes committing the inserted text (never call SendInput inside a TSF edit lock).
-      service_->scheduleSyntheticCaretMove(cursorBackSteps_);
+      // Defer synthetic Left/Right arrow until after the final edit lock releases and
+      // CUAS/host finishes queueing the committed text (strict FIFO after WM_IME_ENDCOMPOSITION).
+      deferredCaretSteps_ = cursorBackSteps_;
       caretAdjusted = true;
     }
   }
 
   // 3. Inline preedit update or termination
-  if (!preeditUTF8_.empty()) {
+  if (startedTransientComp) {
+    if (!preeditUTF8_.empty()) {
+      needsDeferredPreedit_ = true;
+    }
+  } else if (!preeditUTF8_.empty()) {
     const std::wstring wPreedit = utf8ToWide(preeditUTF8_);
     if (!service_->composition()) {
       TF_SELECTION sel{};
@@ -782,6 +807,107 @@ IFACEMETHODIMP ApplyResponseSession::DoEditSession(TfEditCookie ec) {
     }
     comp->EndComposition(ec);
     service_->clearCompositionPtr();
+  }
+
+  // When this edit session ran asynchronously (after TextService::applyResponse returned),
+  // schedule the follow-up EndTransientCompositionSession / synthetic caret move here.
+  if (!inSyncCall_) {
+    if (startedTransientComp && service_->hasTransientCompositionFor(context_)) {
+      auto* endSession = new (std::nothrow) EndTransientCompositionSession(
+          service_, context_, deferredCaretSteps_,
+          needsDeferredPreedit_ ? preeditUTF8_ : std::string(),
+          needsDeferredPreedit_ ? preeditCaretBytes_ : 0);
+      bool queued = false;
+      if (endSession) {
+        endSession->setInSyncCall(false);
+        HRESULT hrEndSess = S_OK;
+        const HRESULT hrEnd = context_->RequestEditSession(
+            service_->clientId(), endSession, TF_ES_ASYNC | TF_ES_READWRITE, &hrEndSess);
+        endSession->Release();
+        queued = SUCCEEDED(hrEnd) && SUCCEEDED(hrEndSess);
+      }
+      if (!queued) {
+        if (ITfComposition* tc = service_->detachTransientComposition(context_)) {
+          tc->EndComposition(ec);
+          tc->Release();
+        }
+        if (deferredCaretSteps_ != 0) {
+          service_->scheduleSyntheticCaretMove(deferredCaretSteps_);
+        }
+      }
+    } else if (deferredCaretSteps_ != 0) {
+      service_->scheduleSyntheticCaretMove(deferredCaretSteps_);
+    }
+  }
+
+  return S_OK;
+}
+
+EndTransientCompositionSession::EndTransientCompositionSession(
+    TextService* service, ITfContext* context, int32_t deferredCaretSteps,
+    std::string deferredPreeditUTF8, uint32_t deferredPreeditCaretBytes)
+    : service_(service),
+      context_(context),
+      deferredCaretSteps_(deferredCaretSteps),
+      deferredPreeditUTF8_(std::move(deferredPreeditUTF8)),
+      deferredPreeditCaretBytes_(deferredPreeditCaretBytes) {
+  dllAddRef();
+  if (service_) service_->AddRef();
+  if (context_) context_->AddRef();
+}
+
+EndTransientCompositionSession::~EndTransientCompositionSession() {
+  if (context_) context_->Release();
+  if (service_) service_->Release();
+  dllRelease();
+}
+
+IFACEMETHODIMP EndTransientCompositionSession::QueryInterface(REFIID riid, void** ppvObj) {
+  if (!ppvObj) return E_INVALIDARG;
+  *ppvObj = nullptr;
+  if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_ITfEditSession)) {
+    *ppvObj = static_cast<ITfEditSession*>(this);
+    AddRef();
+    return S_OK;
+  }
+  return E_NOINTERFACE;
+}
+
+IFACEMETHODIMP_(ULONG) EndTransientCompositionSession::AddRef() {
+  return static_cast<ULONG>(refCount_.fetch_add(1, std::memory_order_relaxed) + 1);
+}
+
+IFACEMETHODIMP_(ULONG) EndTransientCompositionSession::Release() {
+  const long next = refCount_.fetch_sub(1, std::memory_order_acq_rel) - 1;
+  if (next == 0) delete this;
+  return static_cast<ULONG>(next);
+}
+
+IFACEMETHODIMP EndTransientCompositionSession::DoEditSession(TfEditCookie ec) {
+  if (!service_ || !context_) return E_FAIL;
+  didRun_ = true;
+
+  if (ITfComposition* tc = service_->detachTransientComposition(context_)) {
+    tc->EndComposition(ec);
+    tc->Release();
+  }
+
+  if (!inSyncCall_) {
+    if (deferredCaretSteps_ != 0) {
+      service_->scheduleSyntheticCaretMove(deferredCaretSteps_);
+    }
+    if (!deferredPreeditUTF8_.empty()) {
+      auto* preeditSession = new (std::nothrow) ApplyResponseSession(
+          service_, context_, std::string(), 0, deferredPreeditUTF8_,
+          deferredPreeditCaretBytes_);
+      if (preeditSession) {
+        preeditSession->setInSyncCall(false);
+        HRESULT hrPreSess = S_OK;
+        context_->RequestEditSession(service_->clientId(), preeditSession,
+                                     TF_ES_ASYNC | TF_ES_READWRITE, &hrPreSess);
+        preeditSession->Release();
+      }
+    }
   }
 
   return S_OK;

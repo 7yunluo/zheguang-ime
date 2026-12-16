@@ -70,6 +70,11 @@ class ApplyResponseSession final : public ITfEditSession {
   // ITfEditSession
   IFACEMETHODIMP DoEditSession(TfEditCookie ec) override;
 
+  void setInSyncCall(bool inSync) { inSyncCall_ = inSync; }
+  bool didRun() const { return didRun_; }
+  int32_t deferredCaretSteps() const { return deferredCaretSteps_; }
+  bool needsDeferredPreedit() const { return needsDeferredPreedit_; }
+
  private:
   void applyDisplayAttr(TfEditCookie ec, ITfRange* range);
   void clearDisplayAttr(TfEditCookie ec, ITfRange* range);
@@ -81,6 +86,40 @@ class ApplyResponseSession final : public ITfEditSession {
   int32_t cursorBackSteps_ = 0;
   std::string preeditUTF8_;
   uint32_t preeditCaretBytes_ = 0;
+  bool inSyncCall_ = true;
+  bool didRun_ = false;
+  int32_t deferredCaretSteps_ = 0;
+  bool needsDeferredPreedit_ = false;
+};
+
+class EndTransientCompositionSession final : public ITfEditSession {
+ public:
+  EndTransientCompositionSession(TextService* service, ITfContext* context,
+                                 int32_t deferredCaretSteps,
+                                 std::string deferredPreeditUTF8,
+                                 uint32_t deferredPreeditCaretBytes);
+  ~EndTransientCompositionSession();
+
+  // IUnknown
+  IFACEMETHODIMP QueryInterface(REFIID riid, void** ppvObj) override;
+  IFACEMETHODIMP_(ULONG) AddRef() override;
+  IFACEMETHODIMP_(ULONG) Release() override;
+
+  // ITfEditSession
+  IFACEMETHODIMP DoEditSession(TfEditCookie ec) override;
+
+  void setInSyncCall(bool inSync) { inSyncCall_ = inSync; }
+  bool didRun() const { return didRun_; }
+
+ private:
+  std::atomic<long> refCount_{1};
+  TextService* service_ = nullptr;
+  ITfContext* context_ = nullptr;
+  int32_t deferredCaretSteps_ = 0;
+  std::string deferredPreeditUTF8_;
+  uint32_t deferredPreeditCaretBytes_ = 0;
+  bool inSyncCall_ = true;
+  bool didRun_ = false;
 };
 
 }  // namespace zg::tsf

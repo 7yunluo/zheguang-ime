@@ -94,9 +94,17 @@ class TextService final : public ITfTextInputProcessorEx,
 
   // Internal helpers shared across TSF components
   ITfComposition* composition() const { return composition_; }
+  bool hasTransientCompositionFor(ITfContext* context) const {
+    return transientComposition_ != nullptr &&
+           (context == nullptr || transientCompCtx_ == context);
+  }
   ITfCompositionSink* compositionSink() { return static_cast<ITfCompositionSink*>(this); }
+  TfClientId clientId() const { return clientId_; }
   void setComposition(ITfComposition* comp);
   void clearCompositionPtr();
+  void setTransientComposition(ITfComposition* comp, ITfContext* context);
+  ITfComposition* detachTransientComposition(ITfContext* expectedContext);
+  void clearTransientCompositionPtr();
   TfGuidAtom displayAttrAtom() const { return displayAttrAtom_; }
   void toggleAsciiModeFromLangBar();
   void scheduleSyntheticCaretMove(int32_t cursorBackSteps);
@@ -146,6 +154,8 @@ class TextService final : public ITfTextInputProcessorEx,
   TfClientId clientId_ = TF_CLIENTID_NULL;
   bool uiLess_ = false;
   ITfComposition* composition_ = nullptr;
+  ITfComposition* transientComposition_ = nullptr;
+  ITfContext* transientCompCtx_ = nullptr;
   TfGuidAtom displayAttrAtom_ = TF_INVALID_GUIDATOM;
 
   LangBarButton* langBarButton_ = nullptr;

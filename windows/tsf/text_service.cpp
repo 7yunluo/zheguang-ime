@@ -148,6 +148,7 @@ TextService::~TextService() {
   unadviseLayoutSink();
   popupProxy_.destroy();
   uninitLangBar();
+  clearTransientCompositionPtr();
   clearCompositionPtr();
   destroyNotifyWindow();
   dllRelease();
@@ -211,6 +212,50 @@ void TextService::clearCompositionPtr() {
   }
 }
 
+void TextService::setTransientComposition(ITfComposition* comp, ITfContext* context) {
+  if (transientComposition_ == comp && transientCompCtx_ == context) return;
+  if (transientComposition_ != comp) {
+    if (transientComposition_) {
+      transientComposition_->Release();
+    }
+    transientComposition_ = comp;
+  }
+  if (transientCompCtx_ != context) {
+    if (transientCompCtx_) {
+      transientCompCtx_->Release();
+    }
+    transientCompCtx_ = context;
+    if (transientCompCtx_) {
+      transientCompCtx_->AddRef();
+    }
+  }
+}
+
+ITfComposition* TextService::detachTransientComposition(ITfContext* expectedContext) {
+  if (!transientComposition_) return nullptr;
+  if (expectedContext != nullptr && transientCompCtx_ != expectedContext) {
+    return nullptr;
+  }
+  ITfComposition* out = transientComposition_;
+  transientComposition_ = nullptr;
+  if (transientCompCtx_) {
+    transientCompCtx_->Release();
+    transientCompCtx_ = nullptr;
+  }
+  return out;
+}
+
+void TextService::clearTransientCompositionPtr() {
+  if (transientComposition_) {
+    transientComposition_->Release();
+    transientComposition_ = nullptr;
+  }
+  if (transientCompCtx_) {
+    transientCompCtx_->Release();
+    transientCompCtx_ = nullptr;
+  }
+}
+
 LRESULT CALLBACK TextService::notifyWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
   if (msg == WM_NCCREATE) {
     const auto* cs = reinterpret_cast<const CREATESTRUCTW*>(lp);
@@ -236,7 +281,9 @@ LRESULT CALLBACK TextService::notifyWndProc(HWND hwnd, UINT msg, WPARAM wp, LPAR
     return 0;
   }
   if (self && msg == WM_ZG_CARET_MOVE) {
-    sendSyntheticCaretMove(static_cast<int32_t>(lp));
+    if (self->focusSentActive_ && !self->contextDisabled_) {
+      sendSyntheticCaretMove(static_cast<int32_t>(lp));
+    }
     return 0;
   }
   if (self && msg == WM_ZG_REFRESH_CARET) {
@@ -567,6 +614,7 @@ IFACEMETHODIMP TextService::Deactivate() {
   hostBand_ = kZbidDesktop;
   clientPopup_ = false;
   ipc_.setClientPopup(false);
+  clearTransientCompositionPtr();
   clearCompositionPtr();
   ipc_.sendEndSession();
   uninitLangBar();
@@ -879,7 +927,8 @@ void TextService::applyResponse(ITfContext* context,
                                 bool asyncFallback) {
   if (!context) return;
   const bool hasWork = !resp.commitTextUTF8.empty() || resp.cursorBackSteps != 0 ||
-                       !resp.preeditUTF8.empty() || composition_ != nullptr;
+                       !resp.preeditUTF8.empty() || composition_ != nullptr ||
+                       hasTransientCompositionFor(context);
   if (!hasWork) return;
 
   auto* session = new (std::nothrow) ApplyResponseSession(
@@ -896,7 +945,58 @@ void TextService::applyResponse(ITfContext* context,
     context->RequestEditSession(clientId_, session,
                                 TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, &hrSession);
   }
+  session->setInSyncCall(false);
+  const bool ranSync = session->didRun();
+  const int32_t pendingCaretSteps = session->deferredCaretSteps();
+  const bool pendingPreedit = session->needsDeferredPreedit();
   session->Release();
+
+  if (!ranSync) {
+    // Queued asynchronously; ApplyResponseSession::DoEditSession schedules the follow-up.
+    return;
+  }
+
+  if (hasTransientCompositionFor(context)) {
+    auto* endSession = new (std::nothrow) EndTransientCompositionSession(
+        this, context, pendingCaretSteps,
+        pendingPreedit ? resp.preeditUTF8 : std::string(),
+        pendingPreedit ? resp.preeditCaretBytes : 0);
+    if (endSession) {
+      HRESULT hrEndSess = S_OK;
+      const DWORD endFlags =
+          asyncFallback ? (TF_ES_ASYNCDONTCARE | TF_ES_READWRITE)
+                        : (TF_ES_SYNC | TF_ES_READWRITE);
+      HRESULT hrEnd =
+          context->RequestEditSession(clientId_, endSession, endFlags, &hrEndSess);
+      if (!asyncFallback &&
+          (hrEnd == TF_E_SYNCHRONOUS || hrEndSess == TF_E_SYNCHRONOUS)) {
+        hrEnd = context->RequestEditSession(
+            clientId_, endSession, TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, &hrEndSess);
+      }
+      endSession->setInSyncCall(false);
+      const bool endRanSync = endSession->didRun();
+      endSession->Release();
+      if (!endRanSync) {
+        if (FAILED(hrEnd) || FAILED(hrEndSess)) {
+          clearTransientCompositionPtr();
+        }
+        return;
+      }
+    } else {
+      clearTransientCompositionPtr();
+    }
+  }
+
+  if (pendingCaretSteps != 0) {
+    scheduleSyntheticCaretMove(pendingCaretSteps);
+  }
+
+  if (pendingPreedit && !resp.preeditUTF8.empty()) {
+    zg::ipc::KeyEventResponse preeditOnly{};
+    preeditOnly.preeditUTF8 = resp.preeditUTF8;
+    preeditOnly.preeditCaretBytes = resp.preeditCaretBytes;
+    applyResponse(context, preeditOnly, asyncFallback);
+  }
 }
 
 void TextService::handlePendingCommitNotification() {
@@ -972,6 +1072,10 @@ IFACEMETHODIMP TextService::OnPopContext(ITfContext* /*pic*/) { return S_OK; }
 
 IFACEMETHODIMP TextService::OnCompositionTerminated(TfEditCookie /*ecWrite*/,
                                                     ITfComposition* pComposition) {
+  if (pComposition && pComposition == transientComposition_) {
+    clearTransientCompositionPtr();
+    return S_OK;
+  }
   if (pComposition && pComposition == composition_) {
     clearCompositionPtr();
     hasKeyActivitySinceReset_ = false;
