@@ -178,6 +178,33 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 8 AND NOT ZG_TSF_ONLY)
   target_link_libraries(ZheGuangServer PRIVATE zg_server_core)
   zg_apply_msvc_flags(ZheGuangServer)
 
+  # Minimalist on-demand clipboard spotlight popup (pure Win32 GDI/DWM, /MT static CRT, zero idle RAM)
+  add_library(zg_clipboard_popup_logic STATIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/clipboard/clipboard_popup_logic.cpp"
+  )
+  target_include_directories(zg_clipboard_popup_logic PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/clipboard"
+    "${ZG_LINUX_DIR}/src"
+  )
+  target_link_libraries(zg_clipboard_popup_logic PUBLIC zg_core)
+  zg_apply_msvc_flags(zg_clipboard_popup_logic)
+
+  add_executable(ZheGuangClipboard WIN32
+    "${CMAKE_CURRENT_SOURCE_DIR}/clipboard/clipboard_popup_main.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/server/ZheGuangServer.manifest"
+    "${CMAKE_CURRENT_SOURCE_DIR}/server/ZheGuangServer.rc"
+  )
+  target_link_libraries(ZheGuangClipboard PRIVATE
+    zg_clipboard_popup_logic
+    zg_skin_tokens
+    user32
+    gdi32
+    dwmapi
+    shell32
+    advapi32
+  )
+  zg_apply_msvc_flags(ZheGuangClipboard)
+
   find_program(ZG_CARGO_EXE NAMES cargo
     PATHS "$ENV{USERPROFILE}/.cargo/bin" "$ENV{CARGO_HOME}/bin" "$ENV{HOME}/.cargo/bin"
     REQUIRED
@@ -357,5 +384,13 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 8 AND NOT ZG_TSF_ONLY)
     target_link_libraries(test_m6_installer_ops PRIVATE zg_installer_core)
     zg_apply_msvc_flags(test_m6_installer_ops)
     add_test(NAME test_m6_installer_ops COMMAND test_m6_installer_ops)
+
+    # Minimalist Windows clipboard spotlight popup state machine & layout tests
+    add_executable(test_clipboard_popup
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_clipboard_popup.cpp"
+    )
+    target_link_libraries(test_clipboard_popup PRIVATE zg_clipboard_popup_logic)
+    zg_apply_msvc_flags(test_clipboard_popup)
+    add_test(NAME test_clipboard_popup COMMAND test_clipboard_popup)
   endif()
 endif()

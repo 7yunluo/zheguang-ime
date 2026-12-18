@@ -99,12 +99,12 @@ std::wstring selfExePath() {
   }
 }
 
-std::wstring findSettingsExePath() {
+std::wstring findSiblingExePath(const wchar_t* exeName) {
   std::error_code ec;
   const std::wstring self = selfExePath();
   if (!self.empty()) {
     const std::filesystem::path candidate =
-        std::filesystem::path(self).parent_path() / L"ZheGuangSettings.exe";
+        std::filesystem::path(self).parent_path() / exeName;
     if (std::filesystem::is_regular_file(candidate, ec)) {
       return candidate.wstring();
     }
@@ -113,7 +113,7 @@ std::wstring findSettingsExePath() {
   if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_ProgramFiles, 0, nullptr, &pfRaw)) &&
       pfRaw != nullptr) {
     const std::filesystem::path candidate =
-        std::filesystem::path(pfRaw) / L"ZheGuang" / L"ZheGuangSettings.exe";
+        std::filesystem::path(pfRaw) / L"ZheGuang" / exeName;
     CoTaskMemFree(pfRaw);
     if (std::filesystem::is_regular_file(candidate, ec)) {
       return candidate.wstring();
@@ -122,12 +122,9 @@ std::wstring findSettingsExePath() {
   return {};
 }
 
-void launchSettingsApp(const std::wstring& extraArgs = {}) {
-  const std::wstring exePath = findSettingsExePath();
-  if (exePath.empty()) {
-    return;
-  }
-  std::wstring cmdLine = L"\"" + exePath + L"\"";
+std::wstring findSettingsExePath() { return findSiblingExePath(L"ZheGuangSettings.exe"); }
+
+void appendHomeArgIfSet(std::wstring& cmdLine) {
   const DWORD homeLen = GetEnvironmentVariableW(L"ZHEGUANG_HOME", nullptr, 0);
   if (homeLen > 1) {
     std::wstring home(homeLen, L'\0');
@@ -137,6 +134,15 @@ void launchSettingsApp(const std::wstring& extraArgs = {}) {
       cmdLine += L" --home \"" + home + L"\"";
     }
   }
+}
+
+void launchSettingsApp(const std::wstring& extraArgs = {}) {
+  const std::wstring exePath = findSettingsExePath();
+  if (exePath.empty()) {
+    return;
+  }
+  std::wstring cmdLine = L"\"" + exePath + L"\"";
+  appendHomeArgIfSet(cmdLine);
   if (!extraArgs.empty()) {
     cmdLine += L" " + extraArgs;
   }
@@ -147,6 +153,37 @@ void launchSettingsApp(const std::wstring& extraArgs = {}) {
   cmdBuf.push_back(L'\0');
   if (CreateProcessW(exePath.c_str(), cmdBuf.data(), nullptr, nullptr, FALSE,
                      DETACHED_PROCESS, nullptr, nullptr, &si, &pi)) {
+    AllowSetForegroundWindow(pi.dwProcessId);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+  }
+}
+
+void launchClipboardPopup(HWND targetHwnd) {
+  if (HWND existing = FindWindowW(L"ZheGuangClipboardPopupWindow", nullptr)) {
+    PostMessageW(existing, WM_CLOSE, 0, 0);
+    return;
+  }
+  const std::wstring exePath = findSiblingExePath(L"ZheGuangClipboard.exe");
+  if (exePath.empty()) {
+    launchSettingsApp(L"--tab clipboard");
+    return;
+  }
+  std::wstring cmdLine = L"\"" + exePath + L"\"";
+  appendHomeArgIfSet(cmdLine);
+  if (targetHwnd != nullptr) {
+    cmdLine += L" --target " +
+               std::to_wstring(reinterpret_cast<uintptr_t>(targetHwnd));
+  }
+  AllowSetForegroundWindow(ASFW_ANY);
+  STARTUPINFOW si{};
+  si.cb = sizeof(si);
+  PROCESS_INFORMATION pi{};
+  std::vector<wchar_t> cmdBuf(cmdLine.begin(), cmdLine.end());
+  cmdBuf.push_back(L'\0');
+  if (CreateProcessW(exePath.c_str(), cmdBuf.data(), nullptr, nullptr, FALSE,
+                     DETACHED_PROCESS, nullptr, nullptr, &si, &pi)) {
+    AllowSetForegroundWindow(pi.dwProcessId);
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
   }
@@ -418,7 +455,7 @@ LRESULT CALLBACK ServerWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       return 0;
     case WM_HOTKEY:
       if (wp == static_cast<WPARAM>(kHotKeyClipboardId)) {
-        launchSettingsApp(L"--tab clipboard");
+        launchClipboardPopup(GetForegroundWindow());
       }
       return 0;
     case WM_COMMAND:
@@ -473,9 +510,11 @@ LRESULT CALLBACK ServerWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             app->engine->toggleFullShapeFromMenu();
           }
           return 0;
-        case zg::server::TrayIcon::kCmdClipboard:
-          launchSettingsApp(L"--tab clipboard");
+        case zg::server::TrayIcon::kCmdClipboard: {
+          HWND prevFg = reinterpret_cast<HWND>(lp);
+          launchClipboardPopup(prevFg != nullptr ? prevFg : GetForegroundWindow());
           return 0;
+        }
         case zg::server::TrayIcon::kCmdSettings:
           launchSettingsApp();
           return 0;
@@ -616,7 +655,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int) {
     void onStatusBarToggleTraditional() override { eng_.toggleTraditionalFromMenu(); }
     void onStatusBarToggleFullShape() override { eng_.toggleFullShapeFromMenu(); }
     void onStatusBarOpenAppearance() override { launchSettingsApp(L"--tab appearance"); }
-    void onStatusBarOpenClipboard() override { launchSettingsApp(L"--tab clipboard"); }
+    void onStatusBarOpenClipboard() override { launchClipboardPopup(GetForegroundWindow()); }
     void onStatusBarOpenSettings() override { launchSettingsApp(); }
     void onStatusBarHide() override {
       eng_.saveSkinKeysFromUi({{"skin_statusbar_mode", "off"}});

@@ -116,6 +116,7 @@ def main(argv: list[str] | None = None) -> int:
 
     required_x64 = (
         "ZheGuangServer.exe",
+        "ZheGuangClipboard.exe",
         "ZheGuangTSF64.dll",
         "zheguang-cli.exe",
         "ZheGuangSettings.exe",
