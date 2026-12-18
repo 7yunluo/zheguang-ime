@@ -33,6 +33,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import dev.yunluo.zheguang.core.OnlineAsrModelTemplates
 import dev.yunluo.zheguang.core.OnlineAsrPreset
 import dev.yunluo.zheguang.core.OnlineAsrRequestFormat
 import dev.yunluo.zheguang.core.VoiceCorrectionRules
@@ -70,10 +71,10 @@ internal fun voiceSummary(context: Context, state: SettingsUiState): String {
     val mode = SpeechEngineMode.of(state.voiceEngineMode)
     val modelTag = if (mode == SpeechEngineMode.ONLINE_API) {
         val preset = OnlineAsrPreset.of(state.voiceOnlineProvider)
-        if (ZgSettings.isVoiceOnlineVerified(context)) {
+        if (ZgSettings.isVoiceOnlineConfigured(context)) {
             "在线 API（${preset.label}）"
         } else {
-            "在线 API（未检测）"
+            "在线 API（未配置）"
         }
     } else {
         val runnable = SpeechModelCatalog.resolveRunnableMode(context, mode)
@@ -152,7 +153,7 @@ internal fun VoicePage(
     var showRulesDialog by remember { mutableStateOf(false) }
     var showOnlineAdvanced by remember { mutableStateOf(false) }
     var testingConnection by remember { mutableStateOf(false) }
-    var lastTestLatencyMs by remember { mutableStateOf<Long?>(null) }
+    var lastTestMessage by remember { mutableStateOf<String?>(null) }
     var lastTestError by remember { mutableStateOf<String?>(null) }
     var onlineEditField by remember { mutableStateOf<OnlineEditField?>(null) }
 
@@ -251,6 +252,14 @@ internal fun VoicePage(
         }
         val currentSig = remember(onlineConfig) { onlineConfig.signature() }
         val isOnlineVerified = onlineConfig.isConfigured() && state.voiceOnlineVerifiedSig == currentSig
+        val matchedTemplate = remember(state.voiceOnlineModel, state.voiceOnlineUrl) {
+            OnlineAsrModelTemplates.match(state.voiceOnlineModel, state.voiceOnlineUrl)
+        }
+        val hasTemplateMismatch = matchedTemplate != null && matchedTemplate.isClearlyMismatched(
+            currentFormat = onlineFormat,
+            currentJsonBody = state.voiceOnlineJsonBody,
+            currentResponsePath = state.voiceOnlineResponsePath,
+        )
 
         SettingsGroup(title = "在线语音 API") {
             val presets = OnlineAsrPreset.entries
@@ -262,7 +271,7 @@ internal fun VoicePage(
                 startAction = { SettingIcon(MiuixIcons.Tune) },
                 onSelectedIndexChange = { idx ->
                     lastTestError = null
-                    lastTestLatencyMs = null
+                    lastTestMessage = null
                     model.selectVoiceOnlinePreset(presets[idx])
                 },
             )
@@ -277,10 +286,11 @@ internal fun VoicePage(
             BasicComponent(
                 title = "检测连接",
                 summary = when {
-                    testingConnection -> "正在发送测试音频…"
-                    isOnlineVerified -> "已通过检测${lastTestLatencyMs?.let { "（${it}ms）" }.orEmpty()}，在线语音可用"
+                    testingConnection -> "正在发送测试语音…"
+                    isOnlineVerified -> lastTestMessage ?: "已通过检测，在线语音可用"
                     lastTestError != null -> "检测失败：$lastTestError"
-                    else -> "点击发送测试音频验证接口可用性（通过后方可使用）"
+                    onlineConfig.isConfigured() -> "点击发送示例语音验证接口与密钥（可选，配置完整即可直接使用）"
+                    else -> "请先填写完整的接口地址、模型与 API Key"
                 },
                 startAction = { SettingIcon(MiuixIcons.Info) },
                 onClick = {
@@ -293,12 +303,12 @@ internal fun VoicePage(
                         }
                         testingConnection = false
                         if (result.success) {
-                            lastTestLatencyMs = result.latencyMs
+                            lastTestMessage = result.message
                             lastTestError = null
                             model.setVoiceOnlineVerifiedSig(currentSig)
                             onToast(result.message)
                         } else {
-                            lastTestLatencyMs = null
+                            lastTestMessage = null
                             lastTestError = result.message
                             if (state.voiceOnlineVerifiedSig == currentSig) {
                                 model.setVoiceOnlineVerifiedSig("")
@@ -308,6 +318,20 @@ internal fun VoicePage(
                     }
                 },
             )
+            if (hasTemplateMismatch) {
+                GroupDivider()
+                BasicComponent(
+                    title = "套用推荐模板（${matchedTemplate.label}）",
+                    summary = "当前请求格式、模板或解析路径与模型/接口不匹配，点击一键同步",
+                    startAction = { SettingIcon(MiuixIcons.Tune) },
+                    onClick = {
+                        lastTestError = null
+                        lastTestMessage = null
+                        model.applyVoiceOnlineTemplateMatch(matchedTemplate)
+                        onToast("已套用「${matchedTemplate.label}」模板")
+                    },
+                )
+            }
             GroupDivider()
             GlassSwitchPreference(
                 title = "展开接口高级参数",
@@ -327,7 +351,11 @@ internal fun VoicePage(
                 GroupDivider()
                 ArrowPreference(
                     title = "模型名称 (Model)",
-                    summary = state.voiceOnlineModel.ifBlank { "未填写" },
+                    summary = when {
+                        state.voiceOnlineModel.isBlank() -> "未填写（保存后按型号自动匹配模板）"
+                        matchedTemplate != null -> "${state.voiceOnlineModel} · ${matchedTemplate.label}"
+                        else -> state.voiceOnlineModel
+                    },
                     startAction = { SettingIcon(MiuixIcons.Edit) },
                     onClick = { onlineEditField = OnlineEditField.MODEL },
                 )
@@ -341,6 +369,7 @@ internal fun VoicePage(
                     startAction = { SettingIcon(MiuixIcons.Tune) },
                     onSelectedIndexChange = { idx ->
                         lastTestError = null
+                        lastTestMessage = null
                         model.setVoiceOnlineFormat(formats[idx].code)
                     },
                 )
@@ -606,15 +635,25 @@ internal fun VoicePage(
                                 }
                                 when (field) {
                                     OnlineEditField.API_KEY -> model.setVoiceOnlineApiKey(trimmed)
-                                    OnlineEditField.URL -> model.setVoiceOnlineUrl(trimmed)
-                                    OnlineEditField.MODEL -> model.setVoiceOnlineModel(trimmed)
+                                    OnlineEditField.URL -> {
+                                        val matched = model.setVoiceOnlineUrl(trimmed)
+                                        if (matched != null) {
+                                            onToast("已按接口自动匹配「${matched.label}」模板")
+                                        }
+                                    }
+                                    OnlineEditField.MODEL -> {
+                                        val matched = model.setVoiceOnlineModel(trimmed)
+                                        if (matched != null) {
+                                            onToast("已按模型自动匹配「${matched.label}」模板")
+                                        }
+                                    }
                                     OnlineEditField.JSON_BODY -> model.setVoiceOnlineJsonBody(trimmed)
                                     OnlineEditField.RESPONSE_PATH -> model.setVoiceOnlineResponsePath(trimmed)
                                     OnlineEditField.PROMPT -> model.setVoiceOnlinePrompt(trimmed)
                                 }
                                 if (field != OnlineEditField.PROMPT) {
                                     lastTestError = null
-                                    lastTestLatencyMs = null
+                                    lastTestMessage = null
                                 }
                                 onlineEditField = null
                             }
@@ -658,8 +697,8 @@ private enum class OnlineEditField(
     ),
     MODEL(
         title = "模型名称 (Model)",
-        summary = "服务端要求传递的模型标识",
-        hint = "gpt-4o-mini-transcribe",
+        summary = "服务端要求传递的模型标识，保存后将按型号自动匹配请求模板",
+        hint = "gpt-4o-mini-transcribe / qwen-audio-3.0-asr-flash",
     ),
     JSON_BODY(
         title = "JSON 请求体模板",

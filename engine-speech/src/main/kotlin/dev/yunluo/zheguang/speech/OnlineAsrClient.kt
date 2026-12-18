@@ -2,10 +2,9 @@ package dev.yunluo.zheguang.speech
 
 import android.os.SystemClock
 import android.util.Base64
-import dev.yunluo.zheguang.core.JsonPathParser
-import dev.yunluo.zheguang.core.JsonPathToken
 import dev.yunluo.zheguang.core.OnlineAsrPreset
 import dev.yunluo.zheguang.core.OnlineAsrRequestFormat
+import dev.yunluo.zheguang.core.OnlineAsrResponse
 import dev.yunluo.zheguang.core.OnlineAsrTemplate
 import dev.yunluo.zheguang.core.SpeechTextClean
 import dev.yunluo.zheguang.core.WavEncoder
@@ -16,9 +15,6 @@ import java.net.URI
 import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
-import org.json.JSONArray
-import org.json.JSONObject
-import org.json.JSONTokener
 
 /** 在线语音识别接口配置。 */
 data class OnlineAsrConfig(
@@ -49,9 +45,14 @@ data class OnlineAsrConfig(
     fun isConfigured(): Boolean {
         val trimmedUrl = url.trim()
         if (!trimmedUrl.startsWith("http://") && !trimmedUrl.startsWith("https://")) return false
+        val host = runCatching { URI(trimmedUrl).host }.getOrNull()
+        if (host.isNullOrBlank()) return false
         val preset = OnlineAsrPreset.of(providerId)
         if (preset.requiresApiKey && apiKey.isBlank()) return false
-        if (format == OnlineAsrRequestFormat.JSON && jsonBodyTemplate.isBlank()) return false
+        if (format == OnlineAsrRequestFormat.JSON) {
+            if (jsonBodyTemplate.isBlank()) return false
+            if (jsonBodyTemplate.contains("{{model}}") && model.isBlank()) return false
+        }
         if (format == OnlineAsrRequestFormat.MULTIPART && model.isBlank()) return false
         return true
     }
@@ -75,7 +76,7 @@ object OnlineAsrClient {
             return OnlineAsrTestResult(false, 0L, "请先填写完整的接口地址、模型与 API Key")
         }
         val started = SystemClock.elapsedRealtime()
-        val wav = WavEncoder.silenceWav(durationMs = 500, sampleRate = 16_000)
+        val wav = WavEncoder.probeSpeechWav()
         val res = execute(
             config = config,
             wavBytes = wav,
@@ -85,8 +86,14 @@ object OnlineAsrClient {
         )
         val elapsed = (SystemClock.elapsedRealtime() - started).coerceAtLeast(1L)
         return res.fold(
-            onSuccess = {
-                OnlineAsrTestResult(true, elapsed, "连接成功（${elapsed}ms）")
+            onSuccess = { raw ->
+                val preview = SpeechTextClean.cleanSenseVoice(raw).trim()
+                val msg = if (preview.isNotEmpty()) {
+                    "连接成功（${elapsed}ms）：${preview.take(40)}"
+                } else {
+                    "连接成功（${elapsed}ms）"
+                }
+                OnlineAsrTestResult(true, elapsed, msg)
             },
             onFailure = { err ->
                 OnlineAsrTestResult(false, elapsed, err.message ?: "连接失败")
@@ -150,18 +157,19 @@ object OnlineAsrClient {
 
             if (cancelFlag?.get() == true) error("已取消")
             val code = conn.responseCode
-            val stream = if (code in 200..299) conn.inputStream else (conn.errorStream ?: conn.inputStream)
+            val stream = if (code in 200..299) {
+                conn.inputStream
+            } else {
+                conn.errorStream ?: runCatching { conn.inputStream }.getOrNull()
+            }
             val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
 
             if (code !in 200..299) {
-                val detail = extractErrorMessage(body)
-                val friendly = when (code) {
-                    401, 403 -> "认证失败（HTTP $code）${if (detail.isNotEmpty()) "：$detail" else "，请检查 API Key"}"
-                    404 -> "接口地址不存在（HTTP 404），请检查请求 URL"
-                    429 -> "请求过于频繁或额度不足（HTTP 429）${if (detail.isNotEmpty()) "：$detail" else ""}"
-                    else -> "请求失败（HTTP $code）${if (detail.isNotEmpty()) "：$detail" else ""}"
+                if (OnlineAsrResponse.isEmptySpeechHttp400(code, body)) {
+                    return@runCatching ""
                 }
-                error(friendly)
+                val detail = OnlineAsrResponse.extractErrorMessage(body, config.apiKey)
+                error(OnlineAsrResponse.formatHttpError(code, detail))
             }
 
             extractTextByPath(body, config.responsePath, allowEmptyResult)
@@ -241,46 +249,5 @@ object OnlineAsrClient {
         body: String,
         path: String,
         allowEmptyResult: Boolean,
-    ): String {
-        val trimmed = body.trim()
-        if (trimmed.isEmpty()) {
-            if (allowEmptyResult) return ""
-            error("服务端返回空响应")
-        }
-        val tokens = JsonPathParser.parse(path)
-        if (tokens.isEmpty()) return trimmed
-
-        val root = runCatching { JSONTokener(trimmed).nextValue() }.getOrNull()
-        if (root == null) {
-            if (allowEmptyResult) return trimmed
-            error("响应不是有效的 JSON 格式")
-        }
-
-        var cur: Any? = root
-        for (token in tokens) {
-            cur = when (token) {
-                is JsonPathToken.Key -> (cur as? JSONObject)?.opt(token.name)
-                is JsonPathToken.Index -> (cur as? JSONArray)?.opt(token.index)
-            }
-            if (cur == null || cur === JSONObject.NULL) {
-                error("响应解析失败：未找到路径 ${path.trim()}")
-            }
-        }
-        return when (cur) {
-            is String -> cur
-            else -> cur.toString()
-        }
-    }
-
-    private fun extractErrorMessage(body: String): String {
-        val trimmed = body.trim()
-        if (trimmed.isEmpty()) return ""
-        val obj = runCatching { JSONObject(trimmed) }.getOrNull() ?: return trimmed.take(120)
-        val errObj = obj.optJSONObject("error")
-        val msg = errObj?.optString("message").orEmpty()
-            .ifBlank { obj.optString("message") }
-            .ifBlank { obj.optString("msg") }
-            .ifBlank { obj.optString("detail") }
-        return msg.trim().take(120)
-    }
+    ): String = OnlineAsrResponse.extractTextByPath(body, path, allowEmptyResult)
 }

@@ -4456,7 +4456,10 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         if (!::voicePad.isInitialized) return
         val rect = if (voiceMode) placeholderBounds(metrics, KeyAction.VOICE_PAD, contentTop, leftBase) else null
         applyColumnBounds(voicePad, rect)
-        voicePad.setModelReady(isSpeechEngineReady())
+        voicePad.setModelReady(
+            ready = isSpeechEngineReady(),
+            onlineMode = preferredSpeechMode() == SpeechEngineMode.ONLINE_API,
+        )
         voicePad.visibility = if (rect != null) View.VISIBLE else View.GONE
     }
 
@@ -4465,7 +4468,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
 
     private fun isSpeechEngineReady(): Boolean {
         val mode = preferredSpeechMode()
-        val onlineReady = mode == SpeechEngineMode.ONLINE_API && ZgSettings.isVoiceOnlineVerified(this)
+        val onlineReady = mode == SpeechEngineMode.ONLINE_API && ZgSettings.isVoiceOnlineConfigured(this)
         return SpeechModelCatalog.resolveRunnableMode(this, mode, onlineReady = onlineReady) != null
     }
 
@@ -4528,7 +4531,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             SpeechEngineClient.cancelPreStart()
             toast(
                 if (mode == SpeechEngineMode.ONLINE_API) {
-                    "请先在语音设置中配置并检测在线语音接口"
+                    "请先在语音设置中配置在线语音接口"
                 } else {
                     "请先下载离线语音模型"
                 },
@@ -4636,7 +4639,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
                     endVoiceUi()
                     toast(
                         if (mode == SpeechEngineMode.ONLINE_API) {
-                            "请先在语音设置中配置并检测在线语音接口"
+                            "请先在语音设置中配置在线语音接口"
                         } else {
                             "请先下载离线语音模型"
                         },
@@ -13197,6 +13200,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         ZgSettings.voiceEngineMode(this),
         ZgSettings.voiceDenoiseEnabled(this).toString(),
         ZgSettings.voiceCorrectionRules(this),
+        ZgSettings.voiceOnlineAsrConfig(this).signature(),
         ZgSettings.voiceOnlineVerifiedSig(this),
         ZgSettings.toolbarAppIcon(this).toString(),
         ZgSettings.updateNoticeEnabled(this).toString(),

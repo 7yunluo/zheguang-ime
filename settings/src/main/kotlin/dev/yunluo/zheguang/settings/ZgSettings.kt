@@ -134,7 +134,7 @@ object ZgSettingsKeys {
     /** 用户自定义语音纠错词表（每行 `错词 -> 正词`）。 */
     const val VOICE_CORRECTION_RULES = "voice_correction_rules"
 
-    /** 在线语音识别：服务商预设 id（openai / groq / siliconflow / dashscope / custom）。 */
+    /** 在线语音识别：服务商预设 id（openai / groq / siliconflow / dashscope / qwen_token_plan / custom）。 */
     const val VOICE_ONLINE_PROVIDER = "voice_online_provider"
     const val VOICE_ONLINE_API_KEY = "voice_online_api_key"
     const val VOICE_ONLINE_URL = "voice_online_url"
@@ -2101,6 +2101,9 @@ object ZgSettings {
             itsSecret = translateItsSecret(context),
         )
     }
+
+    fun isVoiceOnlineConfigured(context: Context): Boolean =
+        voiceOnlineAsrConfig(context).isConfigured()
 
     fun isVoiceOnlineVerified(context: Context): Boolean {
         val cfg = voiceOnlineAsrConfig(context)

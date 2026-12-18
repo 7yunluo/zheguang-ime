@@ -1,0 +1,9 @@
+在线语音识别连接检测音频 asr_probe.wav 的来源
+
+裁剪自 sherpa-onnx 发布的 SenseVoice 示例音频 test_wavs/zh.wav
+（0.55s–1.88s + 0.12s 自然底噪尾段，16 kHz / 16-bit / 单声道 PCM WAV，内容为「开放时间」）。
+
+上游项目：
+- k2-fsa/sherpa-onnx: https://github.com/k2-fsa/sherpa-onnx
+- 模型示例文件: https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17
+许可：Apache License 2.0

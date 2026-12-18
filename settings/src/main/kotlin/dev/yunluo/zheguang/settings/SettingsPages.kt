@@ -309,6 +309,11 @@ internal fun InputPage(model: SettingsModel, onOpen: (SettingsPage) -> Unit) {
             context,
             state.voiceEngineMode,
             state.voiceOnlineProvider,
+            state.voiceOnlineUrl,
+            state.voiceOnlineApiKey,
+            state.voiceOnlineModel,
+            state.voiceOnlineFormat,
+            state.voiceOnlineJsonBody,
             state.voiceOnlineVerifiedSig,
             state.voiceSpaceLongPress,
         ) {

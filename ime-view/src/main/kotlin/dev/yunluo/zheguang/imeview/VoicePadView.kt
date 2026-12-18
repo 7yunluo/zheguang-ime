@@ -52,6 +52,7 @@ class VoicePadView(context: Context) : View(context) {
     private var phase: Phase = Phase.IDLE
     private var cancelPending = false
     private var modelReady = false
+    private var onlineMode = false
     private var amplitude = 0f
     private var smoothed = 0f
     private val waveHistory = FloatArray(WAVE_BARS) { 0.12f }
@@ -70,9 +71,10 @@ class VoicePadView(context: Context) : View(context) {
         invalidate()
     }
 
-    fun setModelReady(ready: Boolean) {
-        if (modelReady == ready) return
+    fun setModelReady(ready: Boolean, onlineMode: Boolean = false) {
+        if (modelReady == ready && this.onlineMode == onlineMode) return
         modelReady = ready
+        this.onlineMode = onlineMode
         invalidate()
     }
 
@@ -273,7 +275,7 @@ class VoicePadView(context: Context) : View(context) {
         }
 
         val label = when {
-            !modelReady -> "点此下载语音模型"
+            !modelReady -> if (onlineMode) "点此配置在线语音" else "点此下载语音模型"
             cancelPending -> "松手取消"
             phase == Phase.PREPARING -> "正在准备…"
             phase == Phase.LISTENING -> "松手识别 · 上滑取消"

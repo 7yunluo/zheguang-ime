@@ -1053,14 +1053,90 @@ internal class SettingsModel(context: Context) {
         ZgSettings.setVoiceOnlineApiKey(appContext, value)
     }
 
-    fun setVoiceOnlineUrl(value: String) {
+    fun setVoiceOnlineUrl(value: String): dev.yunluo.zheguang.core.OnlineAsrTemplateMatch? {
         state = state.copy(voiceOnlineUrl = value)
         ZgSettings.setVoiceOnlineUrl(appContext, value)
+        val matched = dev.yunluo.zheguang.core.OnlineAsrModelTemplates.match(
+            model = state.voiceOnlineModel,
+            url = value,
+        ) ?: return null
+        return if (applyVoiceOnlineTemplateMatch(matched, allowUrlUpdate = false, allowModelUpdate = true)) {
+            matched
+        } else {
+            null
+        }
     }
 
-    fun setVoiceOnlineModel(value: String) {
+    fun setVoiceOnlineModel(value: String): dev.yunluo.zheguang.core.OnlineAsrTemplateMatch? {
         state = state.copy(voiceOnlineModel = value)
         ZgSettings.setVoiceOnlineModel(appContext, value)
+        val matched = dev.yunluo.zheguang.core.OnlineAsrModelTemplates.match(
+            model = value,
+            url = state.voiceOnlineUrl,
+        ) ?: return null
+        return if (applyVoiceOnlineTemplateMatch(matched, allowUrlUpdate = true, allowModelUpdate = false)) {
+            matched
+        } else {
+            null
+        }
+    }
+
+    fun applyVoiceOnlineTemplateMatch(
+        match: dev.yunluo.zheguang.core.OnlineAsrTemplateMatch,
+        allowUrlUpdate: Boolean = false,
+        allowModelUpdate: Boolean = false,
+    ): Boolean {
+        var changed = false
+        val nextFormat = match.format.code
+        if (state.voiceOnlineFormat != nextFormat) {
+            ZgSettings.setVoiceOnlineFormat(appContext, nextFormat)
+            changed = true
+        }
+        if (match.format == dev.yunluo.zheguang.core.OnlineAsrRequestFormat.JSON &&
+            match.jsonBodyTemplate.isNotBlank() &&
+            state.voiceOnlineJsonBody.trim() != match.jsonBodyTemplate.trim()
+        ) {
+            ZgSettings.setVoiceOnlineJsonBody(appContext, match.jsonBodyTemplate)
+            changed = true
+        }
+        if (state.voiceOnlineResponsePath.trim() != match.responsePath.trim()) {
+            ZgSettings.setVoiceOnlineResponsePath(appContext, match.responsePath)
+            changed = true
+        }
+        val suggestedUrl = match.suggestedUrl
+        if (allowUrlUpdate && suggestedUrl != null) {
+            val curUrl = state.voiceOnlineUrl.trim()
+            val shouldReplace = curUrl.isEmpty() ||
+                (match.replacePresetDefaultUrl &&
+                    dev.yunluo.zheguang.core.OnlineAsrModelTemplates.isPresetDefaultUrl(curUrl) &&
+                    curUrl != suggestedUrl)
+            if (shouldReplace) {
+                ZgSettings.setVoiceOnlineUrl(appContext, suggestedUrl)
+                changed = true
+            }
+        }
+        val suggestedModel = match.suggestedModel
+        if (allowModelUpdate && suggestedModel != null) {
+            val curModel = state.voiceOnlineModel.trim()
+            val shouldReplace = curModel.isEmpty() ||
+                (match.replacePresetDefaultModel &&
+                    dev.yunluo.zheguang.core.OnlineAsrModelTemplates.isPresetDefaultModel(curModel) &&
+                    curModel != suggestedModel)
+            if (shouldReplace) {
+                ZgSettings.setVoiceOnlineModel(appContext, suggestedModel)
+                changed = true
+            }
+        }
+        if (changed) {
+            state = state.copy(
+                voiceOnlineUrl = ZgSettings.voiceOnlineUrl(appContext),
+                voiceOnlineModel = ZgSettings.voiceOnlineModel(appContext),
+                voiceOnlineFormat = ZgSettings.voiceOnlineFormat(appContext),
+                voiceOnlineJsonBody = ZgSettings.voiceOnlineJsonBody(appContext),
+                voiceOnlineResponsePath = ZgSettings.voiceOnlineResponsePath(appContext),
+            )
+        }
+        return changed
     }
 
     fun setVoiceOnlineFormat(value: String) {
