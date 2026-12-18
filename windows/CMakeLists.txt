@@ -65,6 +65,16 @@ zg_apply_msvc_flags(zg_common)
 # Dual-arch COM TSF DLL (x64 ZheGuangTSF64.dll and x86 ZheGuangTSF32.dll)
 add_subdirectory(tsf)
 
+if(ZG_BUILD_TESTS)
+  enable_testing()
+  # Exercise the same COM and wizard focus paths in native and WOW64 hosts.
+  add_executable(test_tsf_com "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_tsf_com.cpp")
+  add_dependencies(test_tsf_com ZheGuangTSF)
+  target_link_libraries(test_tsf_com PRIVATE ole32 oleaut32 uuid comctl32)
+  zg_apply_msvc_flags(test_tsf_com)
+  add_test(NAME test_tsf_com COMMAND test_tsf_com "$<TARGET_FILE:ZheGuangTSF>")
+endif()
+
 if(CMAKE_SIZEOF_VOID_P EQUAL 8 AND NOT ZG_TSF_ONLY)
   set(ZLIB_USE_STATIC_LIBS ON)
   find_package(ZLIB REQUIRED)
@@ -241,7 +251,6 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 8 AND NOT ZG_TSF_ONLY)
   add_subdirectory(installer)
 
   if(ZG_BUILD_TESTS)
-    enable_testing()
     file(GLOB ZG_TEST_SOURCES CONFIGURE_DEPENDS
       "${ZG_LINUX_DIR}/tests/test_*.cpp"
     )
@@ -352,15 +361,6 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 8 AND NOT ZG_TSF_ONLY)
     target_link_libraries(test_m5_sync_bridge PRIVATE zg_server_core)
     zg_apply_msvc_flags(test_m5_sync_bridge)
     add_test(NAME test_m5_sync_bridge COMMAND test_m5_sync_bridge)
-
-    # M4 Test #21: TSF COM surface, exports & /MT static CRT check
-    add_executable(test_tsf_com
-      "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_tsf_com.cpp"
-    )
-    add_dependencies(test_tsf_com ZheGuangTSF)
-    target_link_libraries(test_tsf_com PRIVATE ole32 oleaut32 uuid)
-    zg_apply_msvc_flags(test_tsf_com)
-    add_test(NAME test_tsf_com COMMAND test_tsf_com "$<TARGET_FILE:ZheGuangTSF>")
 
     # M6 Test #22: Settings model clamping, dedup, skin preservation, sync, phrases & stats (Rust unit tests)
     add_test(NAME test_m6_settings_model

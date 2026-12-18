@@ -130,6 +130,7 @@ class TextService final : public ITfTextInputProcessorEx,
   void uninitLangBar();
   void registerDisplayAttributeAtom();
 
+  bool isKeyInputDisabled(ITfContext* context) const;
   bool isContextDisabled(ITfContext* context) const;
   bool queryCompartmentInt(ITfCompartmentMgr* mgr, REFGUID guid, LONG& outVal) const;
   void setThreadCompartmentInt(REFGUID guid, LONG val);

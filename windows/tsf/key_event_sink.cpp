@@ -161,8 +161,7 @@ HRESULT TextService::handleTestKey(ITfContext* pic, WPARAM wParam, LPARAM lParam
     return S_OK;
   }
 
-  const bool disabledNow = !pic || isContextDisabled(pic);
-  if (disabledNow) {
+  if (isKeyInputDisabled(pic)) {
     popupProxy_.hide();
     lastFocusedDim_ = nullptr;
     hasKeyActivitySinceReset_ = false;

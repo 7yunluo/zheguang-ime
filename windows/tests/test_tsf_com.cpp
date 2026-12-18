@@ -8,6 +8,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <commctrl.h>
 #include <ctffunc.h>
 #include <msctf.h>
 #include <objbase.h>
@@ -111,6 +112,51 @@ bool checkNoDynamicCrt(const std::wstring& dllPath, std::string& foundCrt) {
   return clean;
 }
 
+// A wizard page may not have a text store yet when TSF reports focus.
+class WizardDocument final : public ITfDocumentMgr {
+ public:
+  int queries = 0;
+  IFACEMETHODIMP QueryInterface(REFIID, void**) override { return E_NOINTERFACE; }
+  IFACEMETHODIMP_(ULONG) AddRef() override { return 2; }
+  IFACEMETHODIMP_(ULONG) Release() override { return 1; }
+  IFACEMETHODIMP CreateContext(TfClientId, DWORD, IUnknown*, ITfContext**,
+                              TfEditCookie*) override { return E_NOTIMPL; }
+  IFACEMETHODIMP Push(ITfContext*) override { return E_NOTIMPL; }
+  IFACEMETHODIMP Pop(DWORD) override { return E_NOTIMPL; }
+  IFACEMETHODIMP GetTop(ITfContext** context) override {
+    ++queries;
+    *context = nullptr;
+    return S_OK;
+  }
+  IFACEMETHODIMP GetBase(ITfContext**) override { return E_NOTIMPL; }
+  IFACEMETHODIMP EnumContexts(IEnumTfContexts**) override { return E_NOTIMPL; }
+};
+
+void checkWizardFocus(ITfThreadMgrEventSink* sink) {
+  INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_TREEVIEW_CLASSES};
+  ZG_CHECK(InitCommonControlsEx(&controls));
+  HINSTANCE instance = GetModuleHandleW(nullptr);
+  HWND dialog = CreateWindowExW(0, L"#32770", L"", WS_POPUP, 0, 0, 240, 160,
+                                nullptr, nullptr, instance, nullptr);
+  ZG_CHECK(dialog);
+  WizardDocument doc;
+  auto focusControl = [&](const wchar_t* name, int expectedQueries) {
+    HWND child = CreateWindowExW(0, name, L"", WS_CHILD | WS_VISIBLE, 0, 0, 100, 24,
+                                 dialog, nullptr, instance, nullptr);
+    ZG_CHECK(child);
+    SetFocus(child);
+    ZG_CHECK(GetFocus() == child);
+    ZG_CHECK(sink->OnSetFocus(&doc, nullptr) == S_OK);
+    ZG_CHECK(doc.queries == expectedQueries);
+    ZG_CHECK(DestroyWindow(child));
+  };
+  focusControl(L"Button", 0);
+  focusControl(WC_TREEVIEWW, 0);
+  focusControl(L"Edit", 1);
+  focusControl(L"Button", 1);
+  ZG_CHECK(DestroyWindow(dialog));
+}
+
 std::wstring locateTsfDll(int argc, char** argv) {
   if (argc >= 2 && argv[1] && argv[1][0] != '\0') {
     const int n = MultiByteToWideChar(CP_UTF8, 0, argv[1], -1, nullptr, 0);
@@ -190,6 +236,7 @@ int main(int argc, char** argv) {
 
   ITfThreadMgrEventSink* tmSink = nullptr;
   ZG_CHECK(tipEx->QueryInterface(IID_PPV_ARGS(&tmSink)) == S_OK);
+  checkWizardFocus(tmSink);
   tmSink->Release();
 
   ITfCompositionSink* compSink = nullptr;

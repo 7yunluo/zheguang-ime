@@ -75,6 +75,31 @@ std::wstring findSettingsExe() {
   return {};
 }
 
+// A wizard may activate TSF while it is still constructing the next page.
+// Inspect the actual keyboard focus: the TSF view can still name the old page
+// or the whole dialog. An in-place label editor has its own Edit HWND.
+enum class DialogFocus { Outside, Navigation, Other };
+
+DialogFocus dialogFocus() {
+  const HWND focus = GetFocus();
+  const HWND root = focus ? GetAncestor(focus, GA_ROOT) : GetActiveWindow();
+  wchar_t cls[64]{};
+  if (!root || !GetClassNameW(root, cls, static_cast<int>(std::size(cls))) ||
+      wcscmp(cls, L"#32770") != 0) {
+    return DialogFocus::Outside;
+  }
+  if (!focus || focus == root) return DialogFocus::Navigation;
+  if (!GetClassNameW(focus, cls, static_cast<int>(std::size(cls)))) {
+    return DialogFocus::Other;
+  }
+  if (_wcsicmp(cls, L"Button") == 0 || _wcsicmp(cls, L"Static") == 0 ||
+      _wcsicmp(cls, L"SysTreeView32") == 0 || _wcsicmp(cls, L"SysListView32") == 0 ||
+      wcscmp(cls, L"#32770") == 0) {
+    return DialogFocus::Navigation;
+  }
+  return DialogFocus::Other;
+}
+
 bool isNonEditableShellWindow(HWND hwnd) {
   if (hwnd == nullptr) return false;
   wchar_t cls[64]{};
@@ -433,18 +458,20 @@ void TextService::adviseLayoutSink(ITfContext* context) {
 }
 
 void TextService::unadviseLayoutSink() {
-  if (layoutSinkCtx_) {
-    if (layoutSinkCookie_ != TF_INVALID_COOKIE) {
-      ITfSource* src = nullptr;
-      if (SUCCEEDED(layoutSinkCtx_->QueryInterface(IID_PPV_ARGS(&src))) && src) {
-        src->UnadviseSink(layoutSinkCookie_);
-        src->Release();
-      }
-    }
-    layoutSinkCtx_->Release();
-    layoutSinkCtx_ = nullptr;
-  }
+  // UnadviseSink and Release can re-enter us during destruction of a dialog page.
+  ITfContext* context = layoutSinkCtx_;
+  const DWORD cookie = layoutSinkCookie_;
+  layoutSinkCtx_ = nullptr;
   layoutSinkCookie_ = TF_INVALID_COOKIE;
+  if (!context) return;
+  if (cookie != TF_INVALID_COOKIE) {
+    ITfSource* src = nullptr;
+    if (SUCCEEDED(context->QueryInterface(IID_PPV_ARGS(&src))) && src) {
+      src->UnadviseSink(cookie);
+      src->Release();
+    }
+  }
+  context->Release();
 }
 
 void TextService::scheduleSyntheticCaretMove(int32_t cursorBackSteps) {
@@ -665,6 +692,10 @@ void TextService::setThreadCompartmentInt(REFGUID guid, LONG val) {
   compMgr->Release();
 }
 
+bool TextService::isKeyInputDisabled(ITfContext* context) const {
+  return !context || dialogFocus() == DialogFocus::Navigation || isContextDisabled(context);
+}
+
 bool TextService::isContextDisabled(ITfContext* context) const {
   auto checkMgr = [this](ITfCompartmentMgr* mgr) -> bool {
     if (!mgr) return false;
@@ -778,25 +809,10 @@ void TextService::handleFocusDocument(ITfDocumentMgr* pdim) {
       ipc_.configure(uiLess_, notifyHwnd_, WM_ZG_PENDING_COMMIT);
     }
   }
-  if (!pdim) {
-    unadviseLayoutSink();
-    contextDisabled_ = true;
-    lastFocusedDim_ = nullptr;
-    hasKeyActivitySinceReset_ = false;
-    popupVisible_ = false;
-    lastKeyCaretExact_ = false;
-    lastSentCaret_ = {};
-    popupProxy_.hide();
-    if (focusSentActive_) {
-      focusSentActive_ = false;
-      if (ipc_.isConnected()) {
-        ipc_.sendFocus(false, {}, false);
-      }
-    }
-    return;
-  }
   ITfContext* topCtx = nullptr;
-  if (FAILED(pdim->GetTop(&topCtx)) || !topCtx) {
+  const DialogFocus focus = dialogFocus();
+  if (!pdim || focus == DialogFocus::Navigation || FAILED(pdim->GetTop(&topCtx)) ||
+      !topCtx || isContextDisabled(topCtx)) {
     unadviseLayoutSink();
     contextDisabled_ = true;
     lastFocusedDim_ = nullptr;
@@ -811,28 +827,16 @@ void TextService::handleFocusDocument(ITfDocumentMgr* pdim) {
         ipc_.sendFocus(false, {}, false);
       }
     }
+    if (topCtx) topCtx->Release();
     return;
   }
-  contextDisabled_ = isContextDisabled(topCtx);
-  if (contextDisabled_) {
-    unadviseLayoutSink();
-    lastFocusedDim_ = nullptr;
-    hasKeyActivitySinceReset_ = false;
-    popupVisible_ = false;
-    lastKeyCaretExact_ = false;
-    lastSentCaret_ = {};
-    popupProxy_.hide();
-    if (focusSentActive_) {
-      focusSentActive_ = false;
-      if (ipc_.isConnected()) {
-        ipc_.sendFocus(false, {}, false);
-      }
-    }
-  } else {
-    lastFocusedDim_ = pdim;
+
+  lastFocusedDim_ = pdim;
+  contextDisabled_ = false;
+  updateHostBand(topCtx);
+  ReadContextSession::Result ctxInfo;
+  if (focus == DialogFocus::Outside) {
     adviseLayoutSink(topCtx);
-    updateHostBand(topCtx);
-    ReadContextSession::Result ctxInfo;
     auto* readSession =
         new (std::nothrow) ReadContextSession(this, topCtx, &ctxInfo, /*needSurrounding=*/false);
     if (readSession) {
@@ -841,12 +845,16 @@ void TextService::handleFocusDocument(ITfDocumentMgr* pdim) {
                                  &hrSession);
       readSession->Release();
     }
-    lastKeyCaretExact_ = ctxInfo.exactCaret;
-    lastSentCaret_ = ctxInfo.caret;
-    focusSentActive_ = ipc_.sendFocus(true, ctxInfo.caret, clientPopup_);
-    if (clientPopup_ && (composition_ != nullptr || popupProxy_.isVisible())) {
-      syncClientPopup();
-    }
+  } else if (layoutSinkCtx_ != topCtx) {
+    // Do not call GetSelection/GetTextExt while a dialog is building its page.
+    // The first key reads the caret and subscribes to layout in handleTestKey.
+    unadviseLayoutSink();
+  }
+  lastKeyCaretExact_ = ctxInfo.exactCaret;
+  lastSentCaret_ = ctxInfo.caret;
+  focusSentActive_ = ipc_.sendFocus(true, ctxInfo.caret, clientPopup_);
+  if (clientPopup_ && (composition_ != nullptr || popupProxy_.isVisible())) {
+    syncClientPopup();
   }
   topCtx->Release();
 }
