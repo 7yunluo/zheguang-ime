@@ -298,6 +298,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
     private lateinit var voiceBanner: VoiceStatusBannerView
     private lateinit var translateBar: TranslateBarView
     private lateinit var translateOptionOverlay: TranslateOptionOverlay
+    private lateinit var clipboardSearchBar: ClipboardSearchBarView
     private lateinit var languagePicker: LanguagePickerView
 
     private val liveTranslate by lazy { LiveTranslateController(this) }
@@ -305,6 +306,15 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
     private var translateBarFocused = false
     private var translateInternalConnection: Pair<android.widget.EditText, InputConnection>? = null
     private var translateDownloadJob: Job? = null
+
+    private var clipboardSearchOpen = false
+    private var clipboardSearchFocused = false
+    private var clipboardSearchConnection: Pair<android.widget.EditText, InputConnection>? = null
+    private val clipboardSearchRepoListener: () -> Unit = {
+        if (clipboardSearchOpen && ::clipboardSearchBar.isInitialized) {
+            clipboardSearchBar.renderResults(clipboardRepository.items)
+        }
+    }
 
     /** 实体键盘模式下唯一显示的桌面式候选栏。 */
     private lateinit var hardwareBarView: HardwareCandidateBarView
@@ -2291,6 +2301,42 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
                 (TranslateBarView.BAR_HEIGHT_DP * density).toInt(),
             ),
         )
+        clipboardSearchBar = ClipboardSearchBarView(this).apply {
+            visibility = View.GONE
+            callback = object : ClipboardSearchBarView.Callback {
+                override fun onFocusRequested() = setClipboardSearchFocus(true)
+                override fun onQueryChanged(query: String) {
+                    renderResults(clipboardRepository.items, query)
+                }
+                override fun onBackToListClick() {
+                    closeClipboardSearch(rebuild = true)
+                    openClipboardPanel()
+                }
+                override fun onClearClick() = clearClipboardSearchQuery()
+                override fun onCloseClick() = closeClipboardSearch(rebuild = true)
+                override fun onPickEntry(entry: ClipEntry) {
+                    feedback.pick(clipboardSearchBar)
+                    closeClipboardSearch(rebuild = true)
+                    commitClipEntry(entry)
+                }
+                override fun onLongPressEntry(entry: ClipEntry) {
+                    feedback.pick(clipboardSearchBar)
+                    closeClipboardSearch(rebuild = true)
+                    openClipboardPanel(initialSplitKey = entry.key)
+                }
+                override fun onDeleteEntry(entry: ClipEntry) {
+                    feedback.pick(clipboardSearchBar)
+                    clipboardRepository.deleteEntry(entry)
+                }
+            }
+        }
+        surface.addView(
+            clipboardSearchBar,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                (ClipboardSearchBarView.TOTAL_HEIGHT_DP * density).toInt(),
+            ),
+        )
         liveTranslate.host = object : LiveTranslateController.Host {
             override val isBarOpen: Boolean get() = translateBarOpen
             override val isBarFocused: Boolean get() = translateBarFocused
@@ -2583,6 +2629,9 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         if (::panelHost.isInitialized) panelHost.hide(animated = false)
         if (!restarting && translateBarOpen) {
             closeTranslateBar(commitWritten = true, rebuild = false)
+        }
+        if (!restarting && clipboardSearchOpen) {
+            closeClipboardSearch(rebuild = false)
         }
         applyTransparentWindowBackground()
         applyModeFromSettings()
@@ -3328,6 +3377,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         if (::deleteDialog.isInitialized) deleteDialog.dismiss()
         if (::translateOptionOverlay.isInitialized) translateOptionOverlay.dismiss()
         if (translateBarOpen) closeTranslateBar(commitWritten = true, rebuild = false)
+        if (clipboardSearchOpen) closeClipboardSearch(rebuild = false)
         // 上一轮的组字与预测段都清掉，下次开键盘不会拿到旧候选
         resetRimeIfReady()
         dropTuningOverlay()
@@ -3519,6 +3569,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         layoutJob?.cancel()
         translateDownloadJob?.cancel()
         if (translateBarOpen) liveTranslate.close(commitWritten = false)
+        if (clipboardSearchOpen) closeClipboardSearch(rebuild = false)
         clipboardRepository.stopLiveSync()
         clipboardRepository.stop()
         feedback.release()
@@ -3857,6 +3908,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             if (glideTyping) add("tool_glide")
             if (oneHanded) add("tool_one_handed")
             if (translateBarOpen) add("tool_instant_translate")
+            if (clipboardSearchOpen) add("tool_clipboard")
         }
         if (::gestureController.isInitialized) {
             gestureController.glideTypingEnabled = glideTypingActive
@@ -3955,9 +4007,11 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         val tokens = currentTokens()
         val skin = currentSkin()
         val translateBarHeight = if (translateBarOpen) (TranslateBarView.BAR_HEIGHT_DP * dm.density).toInt() else 0
+        val clipboardSearchHeight = if (clipboardSearchOpen) (ClipboardSearchBarView.TOTAL_HEIGHT_DP * dm.density).toInt() else 0
+        val topExtraHeight = translateBarHeight + clipboardSearchHeight
         // 背景图按键盘面裁切，取前景色前先把这块尺寸记下来
         skinFaceWidthPx = if (floating) keyboardWidth.toFloat() else width.toFloat()
-        skinFaceHeightPx = translateBarHeight + metrics.totalHeight + if (floating) 0f else offsetY.toFloat()
+        skinFaceHeightPx = topExtraHeight + metrics.totalHeight + if (floating) 0f else offsetY.toFloat()
         metricsAt = SystemClock.elapsedRealtime()
         applySkinToViews(skin)
         keyboardView.setMetrics(metrics, animate = tuneOverlay == null)
@@ -3970,10 +4024,10 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             this.height = windowHeight
         }
         val keyHeightPx = metrics.totalHeight.toInt()
-        val floatTop = if (floating) floatingTopPx(metrics, windowHeight, dm, translateBarHeight) else 0
+        val floatTop = if (floating) floatingTopPx(metrics, windowHeight, dm, topExtraHeight) else 0
         // 胶囊预留区常驻：输入视图高度不变，组字时系统不会重排输入法窗口。
         val contentTop = if (floating) floatTop else preeditStripHeight
-        val keyboardTop = contentTop + translateBarHeight
+        val keyboardTop = contentTop + topExtraHeight
         if (::translateBar.isInitialized) {
             (translateBar.layoutParams as FrameLayout.LayoutParams).apply {
                 topMargin = 0
@@ -3982,8 +4036,19 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             translateBar.visibility = if (translateBarOpen) View.VISIBLE else View.GONE
             if (translateBarOpen) refreshTranslateBar()
         }
+        if (::clipboardSearchBar.isInitialized) {
+            (clipboardSearchBar.layoutParams as FrameLayout.LayoutParams).apply {
+                topMargin = 0
+                height = clipboardSearchHeight
+            }
+            clipboardSearchBar.visibility = if (clipboardSearchOpen) View.VISIBLE else View.GONE
+            if (clipboardSearchOpen) {
+                clipboardSearchBar.setFocusedVisual(clipboardSearchFocused)
+                clipboardSearchBar.renderResults(clipboardRepository.items)
+            }
+        }
         (candidateBar.layoutParams as FrameLayout.LayoutParams).apply {
-            topMargin = translateBarHeight
+            topMargin = topExtraHeight
             height = candidateHeight
         }
         candidateBar.setHorizontalInsets(
@@ -3993,7 +4058,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         )
         if (::voiceBanner.isInitialized) {
             (voiceBanner.layoutParams as FrameLayout.LayoutParams).apply {
-                topMargin = translateBarHeight
+                topMargin = topExtraHeight
                 height = candidateHeight
             }
         }
@@ -4053,7 +4118,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         } else {
             (metrics.totalHeight.toInt() + offsetY).coerceAtLeast(1)
         }
-        val surfaceHeight = (translateBarHeight + keySectionHeight).coerceAtLeast(1)
+        val surfaceHeight = (topExtraHeight + keySectionHeight).coerceAtLeast(1)
         (surface.layoutParams as FrameLayout.LayoutParams).apply {
             topMargin = contentTop
             this.width = if (floating) keyboardWidth else FrameLayout.LayoutParams.MATCH_PARENT
@@ -4062,11 +4127,11 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         }
         // keyboardView 高度与键盘区域对齐（包含底部导航留白与抬高余量），让背景扩散特效覆盖工具栏与底部区域
         (keyboardView.layoutParams as FrameLayout.LayoutParams).apply {
-            topMargin = translateBarHeight
+            topMargin = topExtraHeight
             height = keySectionHeight
         }
         (pressOverlay.layoutParams as FrameLayout.LayoutParams).apply {
-            topMargin = translateBarHeight
+            topMargin = topExtraHeight
             height = metrics.totalHeight.toInt()
         }
         pressOverlay.requestLayout()
@@ -4106,7 +4171,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
                 val areaHeight = (keyAreaBottom - keyAreaTop).coerceAtLeast(1)
                 (oneHandedBar.layoutParams as FrameLayout.LayoutParams).apply {
                     leftMargin = sideBounds.sideLeftPx
-                    topMargin = translateBarHeight + keyAreaTop
+                    topMargin = topExtraHeight + keyAreaTop
                     this.width = sideBounds.sideWidthPx
                     height = areaHeight
                     oneHandedBar.layoutParams = this
@@ -4125,9 +4190,9 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             keyHeight = metrics.totalHeight,
             backgroundTop = contentTop.toFloat(),
             backgroundHeight = if (floating) {
-                translateBarHeight + metrics.totalHeight
+                topExtraHeight + metrics.totalHeight
             } else {
-                (translateBarHeight + metrics.totalHeight + offsetY).toFloat()
+                (topExtraHeight + metrics.totalHeight + offsetY).toFloat()
             },
         )
         floatingRect = if (floating) {
@@ -4135,7 +4200,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
                 keyboardLeft.toFloat(),
                 contentTop.toFloat(),
                 (keyboardLeft + keyboardWidth).toFloat(),
-                contentTop + translateBarHeight + metrics.totalHeight,
+                contentTop + topExtraHeight + metrics.totalHeight,
             )
         } else {
             null
@@ -5424,6 +5489,9 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             if (translateBarOpen) {
                 closeTranslateBar(commitWritten = false, rebuild = true, touchHost = false)
             }
+            if (clipboardSearchOpen) {
+                closeClipboardSearch(rebuild = true)
+            }
         }
         // 换了输入框，实体键盘模式按这个框重新判定
         if (refreshHardwareMode()) rebuildLayout("实体键盘", immediate = false)
@@ -5438,6 +5506,9 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         candidatesEnd: Int,
     ) {
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
+        if (clipboardSearchOpen && clipboardSearchFocused) {
+            return
+        }
         if (translateBarOpen && translateBarFocused) {
             if (liveTranslate.userMovedHostCaret(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd) &&
                 !(newSelStart == 0 && newSelEnd == 0 && hostFieldEmpty())
@@ -6123,6 +6194,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         content: () -> View,
     ) {
         dismissLanguagePicker(animated = false)
+        if (clipboardSearchOpen) closeClipboardSearch(rebuild = true)
         if (panelHost.currentKey == key) {
             panelHost.hide()
             refreshReadingPanel()
@@ -6169,8 +6241,17 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             }
             return
         }
+        if (clipboardSearchOpen && clipboardSearchFocused) {
+            return
+        }
         if (translateBarOpen && translateBarFocused) {
             liveTranslate.finish()
+            return
+        }
+        if (clipboardSearchOpen && clipboardSearchFocused) {
+            val first = if (::clipboardSearchBar.isInitialized) clipboardSearchBar.firstResult() else null
+            closeClipboardSearch(rebuild = true)
+            if (first != null) commitClipEntry(first)
             return
         }
         directEnglishTracker.flush()?.let { learnEnglishWord(it) }
@@ -11647,18 +11728,10 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             }
 
             "tool_clipboard" -> {
-                clipboardRepository.capture()
-                clipboardRepository.syncFromCloud(force = true)
-                togglePanel(PANEL_CLIPBOARD, "剪贴板") {
-                    ClipboardPanelView(
-                        this,
-                        theme,
-                        panelFont(),
-                        clipboardRepository,
-                        onPick = { commitClipEntry(it) },
-                        onInsertText = { insertText(it, learn = false) },
-                        onStep = { feedback.step(panelHost) },
-                    )
+                if (clipboardSearchOpen) {
+                    closeClipboardSearch(rebuild = true)
+                } else {
+                    openClipboardPanel()
                 }
             }
 
@@ -11757,8 +11830,13 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         startActivity(intent)
     }
 
-    /** 当前击键/选词/编辑要送往的输入连接：翻译栏聚焦时送往翻译栏，否则送往宿主应用。 */
+    /** 当前击键/选词/编辑要送往的输入连接：翻译栏或剪贴板搜索框聚焦时送往内置输入框，否则送往宿主应用。 */
     private fun targetInputConnection(): InputConnection? {
+        if (clipboardSearchOpen && clipboardSearchFocused && ::clipboardSearchBar.isInitialized) {
+            val editor = clipboardSearchBar.editText
+            return clipboardSearchConnection?.takeIf { it.first === editor }?.second
+                ?: editor.onCreateInputConnection(EditorInfo())?.also { clipboardSearchConnection = editor to it }
+        }
         if (translateBarOpen && translateBarFocused && ::translateBar.isInitialized) {
             val editor = translateBar.editText
             return translateInternalConnection?.takeIf { it.first === editor }?.second
@@ -11771,8 +11849,119 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
     override fun onViewClicked(focusChanged: Boolean) {
         @Suppress("DEPRECATION")
         super.onViewClicked(focusChanged)
+        if (clipboardSearchOpen && clipboardSearchFocused) {
+            return
+        }
         if (translateBarOpen && translateBarFocused) {
             setTranslateBarFocus(false)
+        }
+        if (clipboardSearchOpen && clipboardSearchFocused) {
+            closeClipboardSearch(rebuild = true)
+        }
+    }
+
+    private fun openClipboardPanel(initialSplitKey: String? = null) {
+        if (clipboardSearchOpen) closeClipboardSearch(rebuild = false)
+        clipboardRepository.capture()
+        clipboardRepository.syncFromCloud(force = true)
+        togglePanel(PANEL_CLIPBOARD, "剪贴板") {
+            ClipboardPanelView(
+                this,
+                currentTokens(),
+                panelFont(),
+                clipboardRepository,
+                onPick = { commitClipEntry(it) },
+                onInsertText = { insertText(it, learn = false) },
+                onStep = { feedback.step(panelHost) },
+                onOpenSearch = { openClipboardSearch() },
+                initialSplitKey = initialSplitKey,
+            )
+        }
+    }
+
+    private fun openClipboardSearch() {
+        if (!::clipboardSearchBar.isInitialized) return
+        if (hardwareBar) {
+            toast("实体键盘候选栏模式请先切回屏幕键盘再搜索剪贴板")
+            return
+        }
+        if (translateBarOpen) {
+            closeTranslateBar(commitWritten = true, rebuild = false)
+        }
+        if (!composition.isEmpty) {
+            composition.clearAll()
+            candidates = emptyList()
+            resetRimeIfReady()
+        }
+        if (page != Page.LETTERS) hidePage()
+        if (::panelHost.isInitialized && panelHost.isPanelVisible) panelHost.hide(animated = false)
+        clipboardRepository.capture()
+        clipboardRepository.syncFromCloud(force = true)
+        clipboardRepository.addChangeListener(clipboardSearchRepoListener)
+        clipboardSearchOpen = true
+        clipboardSearchFocused = true
+        clipboardSearchConnection = null
+        clipboardSearchBar.setQuery("")
+        clipboardSearchBar.setFocusedVisual(true)
+        clipboardSearchBar.renderResults(clipboardRepository.items, "")
+        clipboardSearchBar.editText.post { clipboardSearchBar.editText.requestFocus() }
+        rebuildLayout("打开剪贴板搜索")
+        updateCandidates()
+    }
+
+    private fun clearClipboardSearchQuery() {
+        if (!clipboardSearchOpen || !::clipboardSearchBar.isInitialized) return
+        if (!composition.isEmpty) {
+            composition.clearAll()
+            candidates = emptyList()
+            resetRimeIfReady()
+        }
+        predictions = emptyList()
+        clipboardSearchFocused = true
+        clipboardSearchBar.setQuery("")
+        clipboardSearchBar.setFocusedVisual(true)
+        clipboardSearchBar.renderResults(clipboardRepository.items, "")
+        clipboardSearchBar.editText.post { clipboardSearchBar.editText.requestFocus() }
+        updateCandidates()
+    }
+
+    private fun setClipboardSearchFocus(focused: Boolean) {
+        if (!clipboardSearchOpen || clipboardSearchFocused == focused) return
+        if (!composition.isEmpty) {
+            composition.clearAll()
+            candidates = emptyList()
+            resetRimeIfReady()
+        }
+        predictions = emptyList()
+        clipboardSearchFocused = focused
+        if (::clipboardSearchBar.isInitialized) {
+            clipboardSearchBar.setFocusedVisual(focused)
+            if (focused) {
+                clipboardSearchBar.editText.post { clipboardSearchBar.editText.requestFocus() }
+            }
+        }
+        updateCandidates()
+    }
+
+    private fun closeClipboardSearch(rebuild: Boolean = true) {
+        if (!clipboardSearchOpen) return
+        if (clipboardSearchFocused && !composition.isEmpty) {
+            composition.clearAll()
+            candidates = emptyList()
+            resetRimeIfReady()
+        }
+        clipboardRepository.removeChangeListener(clipboardSearchRepoListener)
+        clipboardSearchOpen = false
+        clipboardSearchFocused = false
+        clipboardSearchConnection = null
+        if (::clipboardSearchBar.isInitialized) {
+            clipboardSearchBar.setQuery("")
+            clipboardSearchBar.setFocusedVisual(false)
+            clipboardSearchBar.visibility = View.GONE
+        }
+        if (rebuild) {
+            rebuildLayout("关闭剪贴板搜索")
+            updateCandidates()
         }
     }
 
@@ -11789,6 +11978,9 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         if (hardwareBar) {
             toast("实体键盘候选栏模式暂不支持翻译栏")
             return
+        }
+        if (clipboardSearchOpen) {
+            closeClipboardSearch(rebuild = false)
         }
         if (!composition.isEmpty) {
             composition.clearAll()
@@ -13121,6 +13313,12 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         if (::voicePad.isInitialized) voicePad.applySkin(embedded)
         if (::voiceBanner.isInitialized) voiceBanner.applySkin(embedded)
         if (::translateBar.isInitialized) translateBar.applySkin(embedded)
+        if (::clipboardSearchBar.isInitialized) {
+            clipboardSearchBar.applySkin(embedded)
+            if (clipboardSearchOpen) {
+                clipboardSearchBar.renderResults(clipboardRepository.items)
+            }
+        }
         keyboardView.setEffectConfig(cachedEffectConfig())
         keyboardView.keyPreviewEnabled = ZgSettings.keyPreviewEnabled(this)
         candidateBar.setSkin(embedded)

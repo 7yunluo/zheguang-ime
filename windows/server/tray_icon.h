@@ -53,6 +53,7 @@ class TrayIcon {
   static constexpr UINT kCmdToggleEmoji = 1012;
   static constexpr UINT kCmdToggleFullShape = 1013;
   static constexpr UINT kCmdAppearance = 1014;
+  static constexpr UINT kCmdClipboard = 1015;
 
   TrayIcon() = default;
   ~TrayIcon();

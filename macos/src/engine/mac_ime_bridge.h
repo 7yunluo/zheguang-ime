@@ -62,7 +62,7 @@ class MacImeBridge final {
 
   void warmupPopupForCaret(const zg::ipc::WireRect& caret);
   void showToast(const std::string& text, const zg::ipc::WireRect& caret);
-  void openSettingsApp();
+  void openSettingsApp(const std::string& tab = {});
   void refreshSelectedInputSource();
 
   zg::server::ServerEngine& engine() { return engine_; }

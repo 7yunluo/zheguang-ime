@@ -231,7 +231,8 @@ BOOL CALLBACK closeTargetWindowsProc(HWND hwnd, LPARAM) {
   wchar_t cls[128]{};
   if (GetClassNameW(hwnd, cls, static_cast<int>(std::size(cls))) > 0) {
     if (_wcsicmp(cls, L"ZheGuangServerHiddenWindow") == 0 ||
-        _wcsicmp(cls, L"ZheGuangSettingsWindow") == 0) {
+        _wcsicmp(cls, L"ZheGuangSettingsWindow") == 0 ||
+        _wcsicmp(cls, L"ZheGuangClipboardPopupWindow") == 0) {
       DWORD_PTR unused = 0;
       SendMessageTimeoutW(hwnd, WM_CLOSE, 0, 0, SMTO_ABORTIFHUNG | SMTO_BLOCK, 500, &unused);
       return TRUE;
@@ -263,6 +264,7 @@ std::vector<DWORD> findTargetProcessPids() {
         continue;
       }
       if (_wcsicmp(pe.szExeFile, L"ZheGuangServer.exe") == 0 ||
+          _wcsicmp(pe.szExeFile, L"ZheGuangClipboard.exe") == 0 ||
           _wcsicmp(pe.szExeFile, L"ZheGuangSettings.exe") == 0 ||
           _wcsicmp(pe.szExeFile, L"zheguang-sync.exe") == 0) {
         pids.push_back(pe.th32ProcessID);

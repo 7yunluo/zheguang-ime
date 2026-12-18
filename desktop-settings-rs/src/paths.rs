@@ -126,6 +126,14 @@ pub fn sync_state_file_path() -> PathBuf {
     home_dir().join("data").join("sync").join("state.properties")
 }
 
+pub fn clipboard_history_file_path() -> PathBuf {
+    home_dir().join("data").join("clipboard").join("history.json")
+}
+
+pub fn pending_tab_request_file_path() -> PathBuf {
+    home_dir().join("data").join("settings_pending_tab.txt")
+}
+
 pub fn user_avatar_file_path() -> PathBuf {
     home_dir().join("data").join("user_avatar.png")
 }

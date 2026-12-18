@@ -521,6 +521,12 @@ NSUInteger utf16OffsetForUtf8ByteOffset(const std::string& utf8, uint32_t byteOf
   deployItem.target = self;
   [_menu addItem:deployItem];
 
+  NSMenuItem* clipboardItem = [[NSMenuItem alloc] initWithTitle:@"剪贴板历史…"
+                                                         action:@selector(menuOpenClipboard:)
+                                                  keyEquivalent:@""];
+  clipboardItem.target = self;
+  [_menu addItem:clipboardItem];
+
   NSMenuItem* settingsItem = [[NSMenuItem alloc] initWithTitle:@"晢珖设置…"
                                                         action:@selector(menuOpenSettings:)
                                                  keyEquivalent:@","];
@@ -550,6 +556,11 @@ NSUInteger utf16OffsetForUtf8ByteOffset(const std::string& utf8, uint32_t byteOf
 - (void)menuDeploy:(id)sender {
   (void)sender;
   zg::macos::MacImeBridge::shared().engine().triggerManualDeploy();
+}
+
+- (void)menuOpenClipboard:(id)sender {
+  (void)sender;
+  zg::macos::MacImeBridge::shared().openSettingsApp("clipboard");
 }
 
 - (void)menuOpenSettings:(id)sender {

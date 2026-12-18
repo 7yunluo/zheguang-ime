@@ -363,6 +363,10 @@ std::string typingStatsDir() {
   return homeDir() + kSep + "data" + kSep + "typing_stats";
 }
 
+std::string clipboardHistoryFilePath() {
+  return homeDir() + kSep + "data" + kSep + "clipboard" + kSep + "history.json";
+}
+
 void ensureWordTables(const std::string &userDir) {
   if (userDir.empty() || !ensureDir(userDir)) {
     return;

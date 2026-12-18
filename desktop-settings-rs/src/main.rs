@@ -3,6 +3,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod clipboard;
 mod fcitx5_theme;
 mod fuzzy;
 mod grammar_model;
@@ -20,6 +21,13 @@ mod typing_stats;
 mod updater;
 mod word_cloud;
 
+use crate::clipboard::{
+    clear_clipboard_history, copy_text_to_system_clipboard, delete_clipboard_entry,
+    file_modified_time, format_clipboard_char_count, format_clipboard_source,
+    format_clipboard_time, load_clipboard_history, preview_clipboard_text,
+    search_clipboard_entries, trim_clipboard_history, ClipboardSourceFilter,
+    DesktopClipboardEntry,
+};
 use crate::fuzzy::{ordered_fuzzy_csv, FUZZY_GROUPS};
 use crate::grammar_model::{
     delete_wanxiang_files_with_retry, download_wanxiang_model, format_bytes, format_speed,
@@ -31,7 +39,8 @@ use crate::guess_model::{
     GuessUiState, GUESS_TOTAL_APPROX_BYTES,
 };
 use crate::model::{
-    clamp_candidate_limit, clamp_page_size, cloud_brand_label, cloud_mode_pill_label,
+    clamp_candidate_limit, clamp_clipboard_history_limit, clamp_page_size, cloud_brand_label,
+    cloud_mode_pill_label,
     effective_device_name, first_meaningful_line, format_skin_seed_hex, has_fixed_cloud,
     is_cloud_logged_in, is_default_cli_placeholder, load_app_settings_from_file,
     load_phrases_from_file, load_sync_conf_from_file, load_sync_state_summary,
@@ -42,11 +51,12 @@ use crate::model::{
     DEFAULT_CLOUD_URL, DEFAULT_WEBDAV_PATH,
 };
 use crate::paths::{
-    config_dir, default_hardware_device_name, grammar_models_dir, guess_models_dir, home_dir,
-    persistent_device_id,
+    clipboard_history_file_path, config_dir, default_hardware_device_name, grammar_models_dir,
+    guess_models_dir, home_dir, pending_tab_request_file_path, persistent_device_id,
     phrases_file_path, quick_phrase_table_paths, self_exe_dir, set_home_override,
     settings_file_path, skins_dir, sync_config_file_path, sync_state_file_path, typing_stats_dir,
     update_state_file_path, updates_cache_dir, user_avatar_file_path, user_dir,
+    write_file_atomically,
 };
 use crate::platform::{
     acquire_single_instance, apply_window_chrome, begin_window_drag, begin_window_resize,
@@ -166,6 +176,7 @@ enum ShortcutCaptureTarget {
     Traditional,
     FullShape,
     ChinesePunct,
+    Clipboard,
     PagePrev,
     PageNext,
 }
@@ -178,6 +189,7 @@ impl ShortcutCaptureTarget {
             "traditional" => Self::Traditional,
             "full_shape" => Self::FullShape,
             "chinese_punct" => Self::ChinesePunct,
+            "clipboard" => Self::Clipboard,
             "page_prev" => Self::PagePrev,
             "page_next" => Self::PageNext,
             _ => Self::None,
@@ -192,6 +204,7 @@ impl ShortcutCaptureTarget {
             Self::Traditional => "简繁切换",
             Self::FullShape => "半/全角切换",
             Self::ChinesePunct => "中/英文标点切换",
+            Self::Clipboard => "剪贴板历史搜索",
             Self::PagePrev => "上一页翻页",
             Self::PageNext => "下一页翻页",
         }
@@ -219,6 +232,12 @@ struct AppState {
     sync_busy: bool,
     sync_op_kind: String,
     phrases: Vec<QuickPhraseItem>,
+    clipboard_entries: Vec<DesktopClipboardEntry>,
+    clipboard_matched_indices: Vec<usize>,
+    clipboard_query: String,
+    clipboard_filter: ClipboardSourceFilter,
+    clipboard_file_mtime: Option<std::time::SystemTime>,
+    clipboard_focus_seq: i32,
     shortcut_capture: ShortcutCaptureTarget,
     pending_solo_mod: Option<&'static str>,
     output_buffer: String,
@@ -271,6 +290,9 @@ impl AppState {
         let sync_conf = load_sync_conf_from_file(&sync_config_file_path());
         let cloud_logged_in = is_cloud_logged_in(&sync_conf);
         let phrases = load_phrases_from_file(&phrases_file_path());
+        let clip_path = clipboard_history_file_path();
+        let clipboard_entries = load_clipboard_history(&clip_path);
+        let clipboard_file_mtime = file_modified_time(&clip_path);
         let today_str = default_today();
         let stats_snap = load_stats_snapshot(&typing_stats_dir(), &today_str);
         let (cal_year, cal_month) = parse_year_month(&today_str);
@@ -287,6 +309,12 @@ impl AppState {
             sync_busy: false,
             sync_op_kind: String::new(),
             phrases,
+            clipboard_entries,
+            clipboard_matched_indices: Vec::new(),
+            clipboard_query: String::new(),
+            clipboard_filter: ClipboardSourceFilter::All,
+            clipboard_file_mtime,
+            clipboard_focus_seq: 0,
             shortcut_capture: ShortcutCaptureTarget::None,
             pending_solo_mod: None,
             output_buffer: String::new(),
@@ -2328,6 +2356,25 @@ fn sync_input_to_ui(ui: &AppWindow, state: &AppState) {
         state.shortcut_capture == ShortcutCaptureTarget::ChinesePunct,
     );
 
+    let norm_clip = normalize_shortcut(&c.clipboard_shortcut);
+    ui.set_clipboard_shortcut_display(SharedString::from(format_shortcut_display(&norm_clip)));
+    ui.set_clipboard_shortcut_set(norm_clip != "none");
+    ui.set_capturing_clipboard_shortcut(state.shortcut_capture == ShortcutCaptureTarget::Clipboard);
+    ui.set_clipboard_history_limit(clamp_clipboard_history_limit(c.clipboard_history_limit));
+    let clip_hint = if IS_WINDOWS {
+        if norm_clip == "none" {
+            "全局热键：已关闭（可在「快捷键」页设置）".to_string()
+        } else {
+            format!(
+                "全局热键：{}（可在「快捷键」页调整）",
+                format_shortcut_display(&norm_clip)
+            )
+        }
+    } else {
+        String::new()
+    };
+    ui.set_clipboard_shortcut_hint(SharedString::from(clip_hint));
+
     let prev_list = parse_paging_shortcut_list(&c.page_prev_shortcuts);
     let next_list = parse_paging_shortcut_list(&c.page_next_shortcuts);
     let to_chip_model = |items: &[String]| -> ModelRc<PagingChipItem> {
@@ -3524,6 +3571,55 @@ fn sync_phrases_to_ui(ui: &AppWindow, state: &AppState) {
     ui.set_phrases(ModelRc::new(VecModel::from(rows)));
 }
 
+fn sync_clipboard_to_ui(ui: &AppWindow, state: &mut AppState) {
+    let matched = search_clipboard_entries(
+        &state.clipboard_entries,
+        &state.clipboard_query,
+        state.clipboard_filter,
+    );
+    state.clipboard_matched_indices = matched.clone();
+
+    let rows: Vec<ClipboardRowItem> = matched
+        .iter()
+        .filter_map(|&idx| {
+            let entry = state.clipboard_entries.get(idx)?;
+            Some(ClipboardRowItem {
+                entry_index: idx as i32,
+                preview: SharedString::from(preview_clipboard_text(&entry.text)),
+                meta: SharedString::from(format_clipboard_time(entry.time)),
+                source_label: SharedString::from(format_clipboard_source(entry)),
+                from_cloud: entry.from_cloud,
+                char_count: SharedString::from(format_clipboard_char_count(&entry.text)),
+            })
+        })
+        .collect();
+
+    let total = state.clipboard_entries.len();
+    let shown = rows.len();
+    let summary = if state.clipboard_query.trim().is_empty()
+        && state.clipboard_filter == ClipboardSourceFilter::All
+    {
+        format!("共 {total} 条")
+    } else {
+        format!("匹配 {shown} / 共 {total} 条")
+    };
+
+    ui.set_clipboard_items(ModelRc::new(VecModel::from(rows)));
+    ui.set_clipboard_total_count(total as i32);
+    ui.set_clipboard_summary_text(SharedString::from(summary));
+    ui.set_clipboard_source_filter(SharedString::from(state.clipboard_filter.as_id()));
+    ui.set_clipboard_history_limit(clamp_clipboard_history_limit(
+        state.settings.core.clipboard_history_limit,
+    ));
+}
+
+fn reload_clipboard_from_disk(ui: &AppWindow, state: &mut AppState) {
+    let path = clipboard_history_file_path();
+    state.clipboard_entries = load_clipboard_history(&path);
+    state.clipboard_file_mtime = file_modified_time(&path);
+    sync_clipboard_to_ui(ui, state);
+}
+
 fn collect_input_edits(ui: &AppWindow, state: &mut AppState) {
     let ps_raw = ui.get_page_size_text();
     if let Ok(v) = ps_raw.trim().parse::<i32>() {
@@ -3968,6 +4064,7 @@ fn parse_cli_args() -> CliArgs {
                     "sync" | "5" => Some(5),
                     "phrases" | "6" => Some(6),
                     "output" | "7" => Some(7),
+                    "clipboard" | "clip" | "8" => Some(8),
                     _ => None,
                 };
             }
@@ -3985,8 +4082,16 @@ fn parse_cli_args() -> CliArgs {
 fn main() -> Result<(), slint::PlatformError> {
     let cli = parse_cli_args();
 
+    let pending_tab_path = pending_tab_request_file_path();
+    if let Some(tab) = cli.initial_tab {
+        let _ = write_file_atomically(&pending_tab_path, &format!("{tab}\n"));
+    }
+
     let _single_instance = match acquire_single_instance(&home_dir()) {
-        Some(guard) => guard,
+        Some(guard) => {
+            let _ = std::fs::remove_file(&pending_tab_path);
+            guard
+        }
         None => return Ok(()),
     };
 
@@ -4101,11 +4206,12 @@ fn main() -> Result<(), slint::PlatformError> {
     ));
 
     {
-        let st = state_rc.borrow();
+        let mut st = state_rc.borrow_mut();
         sync_stats_to_ui(&ui, &st);
         sync_input_to_ui(&ui, &st);
         sync_sync_to_ui(&ui, &st);
         sync_phrases_to_ui(&ui, &st);
+        sync_clipboard_to_ui(&ui, &mut st);
         sync_update_to_ui(&ui, &st);
         sync_grammar_to_ui(&ui, &st);
         sync_guess_to_ui(&ui, &st);
@@ -4303,6 +4409,10 @@ fn main() -> Result<(), slint::PlatformError> {
                 } else if idx == 2 {
                     st.installed_skins = list_installed_skins(&skins_dir());
                     apply_theme_and_skin(&win, &st);
+                } else if idx == 8 {
+                    reload_clipboard_from_disk(&win, &mut st);
+                    st.clipboard_focus_seq = st.clipboard_focus_seq.wrapping_add(1);
+                    win.set_clipboard_focus_seq(st.clipboard_focus_seq);
                 }
             }
             match idx {
@@ -6124,6 +6234,10 @@ fn main() -> Result<(), slint::PlatformError> {
                     ShortcutCaptureTarget::ChinesePunct,
                     normalize_shortcut(&st.settings.core.chinese_punct_shortcut),
                 ),
+                (
+                    ShortcutCaptureTarget::Clipboard,
+                    normalize_shortcut(&st.settings.core.clipboard_shortcut),
+                ),
             ];
             for (other_target, existing) in entries {
                 if other_target != target && existing != "none" && existing == candidate {
@@ -6155,6 +6269,7 @@ fn main() -> Result<(), slint::PlatformError> {
             ShortcutCaptureTarget::Traditional => st.settings.core.traditional_shortcut = value,
             ShortcutCaptureTarget::FullShape => st.settings.core.full_shape_shortcut = value,
             ShortcutCaptureTarget::ChinesePunct => st.settings.core.chinese_punct_shortcut = value,
+            ShortcutCaptureTarget::Clipboard => st.settings.core.clipboard_shortcut = value,
             ShortcutCaptureTarget::PagePrev => {
                 st.settings.core.page_prev_shortcuts = normalize_paging_shortcut_list(&value);
             }
@@ -6436,6 +6551,10 @@ fn main() -> Result<(), slint::PlatformError> {
                             ShortcutCaptureTarget::ChinesePunct.label(),
                             normalize_shortcut(&st.settings.core.chinese_punct_shortcut),
                         ),
+                        (
+                            ShortcutCaptureTarget::Clipboard.label(),
+                            normalize_shortcut(&st.settings.core.clipboard_shortcut),
+                        ),
                     ] {
                         if existing != "none" && (existing == prev_k || existing == next_k) {
                             show_toast(
@@ -6557,6 +6676,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 st.settings.core.traditional_shortcut = "none".to_string();
                 st.settings.core.full_shape_shortcut = "none".to_string();
                 st.settings.core.chinese_punct_shortcut = "Ctrl+Period".to_string();
+                st.settings.core.clipboard_shortcut = "Ctrl+Alt+V".to_string();
                 st.settings.core.page_prev_shortcuts = "Minus".to_string();
                 st.settings.core.page_next_shortcuts = "Equal".to_string();
                 sync_input_to_ui(&win, &st);
@@ -7421,6 +7541,149 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     }
 
+    // ---- Clipboard callbacks ----
+    {
+        let weak = ui.as_weak();
+        let st_rc = Rc::clone(&state_rc);
+        ui.on_clipboard_query_changed(move |q| {
+            let Some(win) = weak.upgrade() else { return };
+            let mut st = st_rc.borrow_mut();
+            st.clipboard_query = q.to_string();
+            sync_clipboard_to_ui(&win, &mut st);
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st_rc = Rc::clone(&state_rc);
+        ui.on_clipboard_select_filter(move |filter_id| {
+            let Some(win) = weak.upgrade() else { return };
+            let mut st = st_rc.borrow_mut();
+            st.clipboard_filter = ClipboardSourceFilter::from_id(filter_id.as_str());
+            sync_clipboard_to_ui(&win, &mut st);
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st_rc = Rc::clone(&state_rc);
+        ui.on_clipboard_copy_item(move |entry_idx| {
+            let Some(win) = weak.upgrade() else { return };
+            let text_opt = {
+                let st = st_rc.borrow();
+                if entry_idx >= 0 {
+                    st.clipboard_entries
+                        .get(entry_idx as usize)
+                        .map(|e| e.text.clone())
+                } else {
+                    None
+                }
+            };
+            let Some(text) = text_opt else { return };
+            let mut st = st_rc.borrow_mut();
+            match copy_text_to_system_clipboard(&text) {
+                Ok(()) => show_toast(&win, &mut st, "已复制到系统剪贴板"),
+                Err(err) => show_toast(&win, &mut st, &err),
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st_rc = Rc::clone(&state_rc);
+        ui.on_clipboard_copy_first(move || {
+            let Some(win) = weak.upgrade() else { return };
+            let text_opt = {
+                let st = st_rc.borrow();
+                st.clipboard_matched_indices
+                    .first()
+                    .and_then(|&idx| st.clipboard_entries.get(idx))
+                    .map(|e| e.text.clone())
+            };
+            let Some(text) = text_opt else {
+                let mut st = st_rc.borrow_mut();
+                show_toast(&win, &mut st, "没有可复制的匹配记录");
+                return;
+            };
+            let mut st = st_rc.borrow_mut();
+            match copy_text_to_system_clipboard(&text) {
+                Ok(()) => show_toast(&win, &mut st, "已复制首条匹配记录"),
+                Err(err) => show_toast(&win, &mut st, &err),
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st_rc = Rc::clone(&state_rc);
+        ui.on_clipboard_delete_item(move |entry_idx| {
+            let Some(win) = weak.upgrade() else { return };
+            let text_opt = {
+                let st = st_rc.borrow();
+                if entry_idx >= 0 {
+                    st.clipboard_entries
+                        .get(entry_idx as usize)
+                        .map(|e| e.text.clone())
+                } else {
+                    None
+                }
+            };
+            let Some(text) = text_opt else { return };
+            let path = clipboard_history_file_path();
+            let remaining = delete_clipboard_entry(&path, &text);
+            let mtime = file_modified_time(&path);
+            let mut st = st_rc.borrow_mut();
+            st.clipboard_entries = remaining;
+            st.clipboard_file_mtime = mtime;
+            sync_clipboard_to_ui(&win, &mut st);
+            show_toast(&win, &mut st, "已删除该条剪贴板记录");
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st_rc = Rc::clone(&state_rc);
+        ui.on_clipboard_refresh(move || {
+            let Some(win) = weak.upgrade() else { return };
+            let mut st = st_rc.borrow_mut();
+            reload_clipboard_from_disk(&win, &mut st);
+            show_toast(&win, &mut st, "已刷新剪贴板历史");
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st_rc = Rc::clone(&state_rc);
+        ui.on_clipboard_clear_all(move || {
+            let Some(win) = weak.upgrade() else { return };
+            let path = clipboard_history_file_path();
+            if clear_clipboard_history(&path) {
+                let mut st = st_rc.borrow_mut();
+                st.clipboard_entries.clear();
+                st.clipboard_file_mtime = file_modified_time(&path);
+                sync_clipboard_to_ui(&win, &mut st);
+                show_toast(&win, &mut st, "已清空剪贴板历史");
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st_rc = Rc::clone(&state_rc);
+        ui.on_clipboard_set_limit(move |limit| {
+            let Some(win) = weak.upgrade() else { return };
+            let clamped = clamp_clipboard_history_limit(limit);
+            {
+                let mut st = st_rc.borrow_mut();
+                st.settings.core.clipboard_history_limit = clamped;
+                let path = clipboard_history_file_path();
+                st.clipboard_entries = trim_clipboard_history(&path, clamped as usize);
+                st.clipboard_file_mtime = file_modified_time(&path);
+                sync_input_to_ui(&win, &st);
+                sync_clipboard_to_ui(&win, &mut st);
+            }
+            persist_input_settings(
+                &win,
+                &st_rc,
+                false,
+                &format!("剪贴板本地保留上限已设为 {clamped} 条"),
+            );
+        });
+    }
+
     // ---- Version & Update callbacks (Beta channel) ----
     {
         let weak = ui.as_weak();
@@ -7551,6 +7814,63 @@ fn main() -> Result<(), slint::PlatformError> {
                         sync_heatmap_and_words(&win, &st.stats_snap.today, sc_new);
                         sync_stats_details(&win, &st, sc_new);
                     }
+                }
+            }
+        });
+    }
+
+    // Fast polling timer (250ms) for single-instance `--tab` handoff and live clipboard history reload
+    let clipboard_watch_timer = Timer::default();
+    {
+        let weak = ui.as_weak();
+        let st_rc = Rc::clone(&state_rc);
+        let tick_count = Cell::new(0u32);
+        clipboard_watch_timer.start(TimerMode::Repeated, Duration::from_millis(250), move || {
+            let Some(win) = weak.upgrade() else { return };
+            let req_path = pending_tab_request_file_path();
+            if req_path.exists() {
+                if let Ok(raw) = std::fs::read_to_string(&req_path) {
+                    let _ = std::fs::remove_file(&req_path);
+                    if let Ok(tab) = raw.trim().parse::<i32>() {
+                        if (0..=8).contains(&tab) {
+                            let effective_tab = if !HAS_NATIVE_POPUP_SKIN && tab == 2 {
+                                1
+                            } else {
+                                tab
+                            };
+                            win.set_active_tab(effective_tab);
+                            {
+                                let mut st = st_rc.borrow_mut();
+                                if effective_tab == 8 {
+                                    reload_clipboard_from_disk(&win, &mut st);
+                                    st.clipboard_focus_seq = st.clipboard_focus_seq.wrapping_add(1);
+                                    win.set_clipboard_focus_seq(st.clipboard_focus_seq);
+                                } else if effective_tab == 0 {
+                                    st.stats_subpage = "overview".to_string();
+                                    st.stats_snap =
+                                        load_stats_snapshot(&typing_stats_dir(), &default_today());
+                                    sync_stats_to_ui(&win, &st);
+                                } else if effective_tab == 2 {
+                                    st.installed_skins = list_installed_skins(&skins_dir());
+                                    apply_theme_and_skin(&win, &st);
+                                }
+                            }
+                            if !IS_WINDOWS {
+                                focus_window(win.window());
+                            }
+                        }
+                    }
+                }
+            }
+
+            let ticks = tick_count.get().wrapping_add(1);
+            tick_count.set(ticks);
+            if ticks % 6 == 0 && win.get_active_tab() == 8 {
+                let path = clipboard_history_file_path();
+                let cur_mtime = file_modified_time(&path);
+                let mut st = st_rc.borrow_mut();
+                if cur_mtime != st.clipboard_file_mtime {
+                    reload_clipboard_from_disk(&win, &mut st);
                 }
             }
         });

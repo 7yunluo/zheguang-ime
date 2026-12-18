@@ -60,6 +60,7 @@
 #include "app/zheguang_config.h"
 #include "core/auto_sync.h"
 #include "core/backspace_demote.h"
+#include "core/clipboard_history.h"
 #include "core/correction.h"
 #include "core/english_learned.h"
 #include "core/fuzzy.h"
@@ -774,6 +775,7 @@ class ZheGuangEngine : public InputMethodEngineV2 {
     statusArea.addAction(StatusGroup::InputMethod, traditionalAction_.get());
     statusArea.addAction(StatusGroup::InputMethod, emojiAction_.get());
     statusArea.addAction(StatusGroup::InputMethod, fullShapeAction_.get());
+    statusArea.addAction(StatusGroup::InputMethod, clipboardAction_.get());
     updateStatusArea(ic);
     FCITX_UNUSED(entry);
   }
@@ -1038,11 +1040,15 @@ class ZheGuangEngine : public InputMethodEngineV2 {
   }
 
   /** 拉起独立的设置窗口；没装就静默失败。 */
-  static void launchSettingsWindow() {
+  static void launchSettingsWindow(const char *tab = nullptr) {
     const pid_t pid = ::fork();
     if (pid == 0) {
       ::setsid();
-      ::execlp("zheguang-settings", "zheguang-settings", nullptr);
+      if (tab != nullptr && tab[0] != '\0') {
+        ::execlp("zheguang-settings", "zheguang-settings", "--tab", tab, nullptr);
+      } else {
+        ::execlp("zheguang-settings", "zheguang-settings", nullptr);
+      }
       ::_exit(127);
     }
   }
@@ -1451,6 +1457,12 @@ class ZheGuangEngine : public InputMethodEngineV2 {
           updateStatusArea(ic);
         });
     ui.registerAction("zheguang-fullshape", fullShapeAction_.get());
+
+    clipboardAction_ = std::make_unique<ZheGuangAction>(
+        [](InputContext *) { return std::string("剪贴板历史"); },
+        [](InputContext *) { return std::string("edit-paste"); },
+        [](InputContext *) { launchSettingsWindow("clipboard"); });
+    ui.registerAction("zheguang-clipboard", clipboardAction_.get());
   }
 
   void updateStatusArea(InputContext *ic) {
@@ -1464,7 +1476,7 @@ class ZheGuangEngine : public InputMethodEngineV2 {
         modeFlypyAction_.get(),     modeZiranmaAction_.get(),
         modeMicrosoftAction_.get(), punctAction_.get(),
         traditionalAction_.get(),   emojiAction_.get(),
-        fullShapeAction_.get(),
+        fullShapeAction_.get(),     clipboardAction_.get(),
     };
     for (Action *action : actions) {
       if (action != nullptr) {
@@ -1925,6 +1937,7 @@ class ZheGuangEngine : public InputMethodEngineV2 {
   std::unique_ptr<ZheGuangAction> traditionalAction_;
   std::unique_ptr<ZheGuangAction> emojiAction_;
   std::unique_ptr<ZheGuangAction> fullShapeAction_;
+  std::unique_ptr<ZheGuangAction> clipboardAction_;
   zg::SentenceGuessWorker guessWorker_;
   int guessWakePipe_[2] = {-1, -1};
   std::unique_ptr<EventSourceIO> guessWakeIo_;
@@ -2431,16 +2444,16 @@ bool ZheGuangEngine::clipboardTick() {
     }
   }
   const bool confChanged = refreshSyncSettings();
-  if (!syncSettings_.clipboard || syncSettings_.mode == "none") {
-    clipboardInit_ = false;
+  const bool syncEnabled = syncSettings_.clipboard && syncSettings_.mode != "none";
+  if (!syncEnabled) {
     stopClipboardWatcher();
-    return true;
+  } else {
+    // sync.conf 刚改过（换账号/模式/密码），立刻重启监听进程使新配置立即生效
+    if (confChanged && clipboardPid_ > 0) {
+      stopClipboardWatcher();
+    }
+    ensureClipboardWatcher();
   }
-  // sync.conf 刚改过（换账号/模式/密码），立刻重启监听进程使新配置立即生效
-  if (confChanged && clipboardPid_ > 0) {
-    stopClipboardWatcher();
-  }
-  ensureClipboardWatcher();
   if (auto *clipAddon = instance_->addonManager().addon("clipboard", true)) {
     const std::string current =
         clipAddon->call<fcitx::IClipboard::clipboard>(focusedIc());
@@ -2450,7 +2463,10 @@ bool ZheGuangEngine::clipboardTick() {
     } else if (current != lastClipboard_) {
       lastClipboard_ = current;
       if (!current.empty() && current.size() <= 80000) {
-        signalClipboardPush(current);
+        zg::recordLocalClipboardText(current);
+        if (syncEnabled) {
+          signalClipboardPush(current);
+        }
       }
     }
   }

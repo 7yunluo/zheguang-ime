@@ -111,7 +111,7 @@ class SectionTabs(
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 }
 
-/** 剪贴板面板：最近记录列表，长按一条文字记录进入拆分选词。 */
+/** 剪贴板面板：最近记录列表，支持顶部进入搜索与长按文字记录进入拆分选词。 */
 class ClipboardPanelView(
     context: Context,
     private val theme: ThemeTokens,
@@ -120,6 +120,8 @@ class ClipboardPanelView(
     private val onPick: (ClipEntry) -> Unit,
     private val onInsertText: (String) -> Unit,
     private val onStep: () -> Unit,
+    private val onOpenSearch: () -> Unit = {},
+    initialSplitKey: String? = null,
 ) : LinearLayout(context) {
 
     private val list = LinearLayout(context).apply {
@@ -174,9 +176,13 @@ class ClipboardPanelView(
         footer.addView(View(context), LayoutParams(0, dp(1), 1f))
         footer.addView(insertButton, LayoutParams(LayoutParams.WRAP_CONTENT, dp(BUTTON_HEIGHT_DP)))
         addView(footer, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-        repository.onChange = refreshListener
+        repository.addChangeListener(refreshListener)
         repository.capture()
         repository.syncFromCloud(force = true)
+        if (initialSplitKey != null) {
+            val target = repository.items.firstOrNull { it.key == initialSplitKey }
+            if (target != null) enterSplit(target)
+        }
         refresh()
     }
 
@@ -204,12 +210,57 @@ class ClipboardPanelView(
             }, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
             return
         }
+        list.addView(searchEntryBar(), LayoutParams(LayoutParams.MATCH_PARENT, dp(36)).apply {
+            bottomMargin = dp(4)
+        })
         list.addView(listHeader(), LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         items.forEach { entry ->
             list.addView(buildEntry(entry), LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
                 topMargin = dp(6)
             })
         }
+    }
+
+    /** 列表顶部搜索入口条：点击展开键盘上方搜索浮区，用哲光键盘实时检索剪贴板。 */
+    private fun searchEntryBar(): View = LinearLayout(context).apply {
+        orientation = HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(dp(12), 0, dp(12), 0)
+        background = panelStateBackground(
+            context,
+            ColorUtils.setAlphaComponent(theme.keyBackground, 210),
+            theme.keyPressed,
+            18,
+            Color.TRANSPARENT,
+        )
+        isClickable = true
+        contentDescription = "搜索剪贴板"
+        setOnClickListener { onOpenSearch() }
+        addView(object : View(context) {
+            private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeCap = Paint.Cap.ROUND
+                strokeWidth = 1.7f * resources.displayMetrics.density
+                color = theme.keyHint
+            }
+            override fun onDraw(canvas: Canvas) {
+                super.onDraw(canvas)
+                val d = resources.displayMetrics.density
+                val cx = width * 0.44f
+                val cy = height * 0.44f
+                val r = 4.6f * d
+                canvas.drawCircle(cx, cy, r, p)
+                val off = r * 0.72f
+                canvas.drawLine(cx + off, cy + off, width * 0.84f, height * 0.84f, p)
+            }
+        }, LayoutParams(dp(18), dp(18)).apply { marginEnd = dp(8) })
+        addView(TextView(context).apply {
+            text = "搜索剪贴板…"
+            font.applyTo(this, 13.5f)
+            setTextColor(theme.keyHint)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
     }
 
     /** 记录列表顶上那行：左边提示可以长按拆分，右边是「清空记录」。 */
@@ -516,7 +567,7 @@ class ClipboardPanelView(
     }
 
     override fun onDetachedFromWindow() {
-        if (repository.onChange === refreshListener) repository.onChange = null
+        repository.removeChangeListener(refreshListener)
         super.onDetachedFromWindow()
     }
 

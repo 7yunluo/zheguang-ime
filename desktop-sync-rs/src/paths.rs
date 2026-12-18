@@ -194,6 +194,10 @@ pub fn clipboard_remote_file() -> PathBuf {
     sync_dir().join("clipboard_remote.zgclip")
 }
 
+pub fn clipboard_history_file() -> PathBuf {
+    data_dir().join("clipboard").join("history.json")
+}
+
 pub fn cloud_session_file() -> PathBuf {
     sync_dir().join("cloud_session.properties")
 }

@@ -26,6 +26,7 @@ import dev.yunluo.zheguang.settings.sync.ClipboardLiveMode
 import dev.yunluo.zheguang.settings.sync.ClipboardPullResult
 import dev.yunluo.zheguang.settings.sync.SyncLaunch
 import java.io.File
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 import kotlinx.coroutines.CancellationException
@@ -105,6 +106,15 @@ class ClipboardRepository(context: Context, private val scope: CoroutineScope) {
     }
 
     var onChange: (() -> Unit)? = null
+    private val changeListeners = CopyOnWriteArrayList<() -> Unit>()
+
+    fun addChangeListener(listener: () -> Unit) {
+        if (listener !in changeListeners) changeListeners += listener
+    }
+
+    fun removeChangeListener(listener: () -> Unit) {
+        changeListeners.remove(listener)
+    }
 
     /**
      * 剪贴板出现新文本时的回调，带复制时间，在主线程调用。
@@ -955,7 +965,10 @@ class ClipboardRepository(context: Context, private val scope: CoroutineScope) {
 
     /** 回主线程通知界面刷新。 */
     private fun notifyChanged() {
-        mainHandler.post { onChange?.invoke() }
+        mainHandler.post {
+            onChange?.invoke()
+            for (cb in changeListeners) cb()
+        }
     }
 
     private companion object {

@@ -17,6 +17,7 @@ import {
     ColorSwatchItem,
     FuzzyPillItem,
     PhraseRowItem,
+    ClipboardRowItem,
     InstalledSkinItem,
     PagingChipItem,
     PagingPresetItem,
@@ -29,6 +30,7 @@ import { DictPage } from "dict_page.slint";
 import { ShortcutsPage } from "shortcuts_page.slint";
 import { SyncPage } from "sync_page.slint";
 import { PhrasesPage } from "phrases_page.slint";
+import { ClipboardPage } from "clipboard_page.slint";
 import { OutputPage } from "output_page.slint";
 
 export {
@@ -46,6 +48,7 @@ export {
     ColorSwatchItem,
     FuzzyPillItem,
     PhraseRowItem,
+    ClipboardRowItem,
     InstalledSkinItem,
     PagingChipItem,
     PagingPresetItem,
@@ -334,6 +337,9 @@ export component AppWindow inherits Window {
     in-out property <string> chinese-punct-shortcut-display: "Ctrl+.";
     in-out property <bool> chinese-punct-shortcut-set: true;
     in-out property <bool> capturing-chinese-punct-shortcut: false;
+    in-out property <string> clipboard-shortcut-display: "Ctrl+Alt+V";
+    in-out property <bool> clipboard-shortcut-set: true;
+    in-out property <bool> capturing-clipboard-shortcut: false;
     in-out property <[PagingPresetItem]> paging-presets;
     in-out property <[PagingChipItem]> page-prev-chips;
     in-out property <[PagingChipItem]> page-next-chips;
@@ -396,6 +402,16 @@ export component AppWindow inherits Window {
     in-out property <string> draft-phrase-label: "";
     in-out property <string> draft-phrase-content: "";
     in-out property <[PhraseRowItem]> phrases;
+
+    // ---- Clipboard props ----
+    in-out property <string> clipboard-query: "";
+    in-out property <string> clipboard-source-filter: "all";
+    in-out property <string> clipboard-summary-text: "共 0 条";
+    in-out property <int> clipboard-total-count: 0;
+    in-out property <int> clipboard-history-limit: 100;
+    in-out property <string> clipboard-shortcut-hint: "";
+    in-out property <int> clipboard-focus-seq: 0;
+    in-out property <[ClipboardRowItem]> clipboard-items;
 
     // ---- Output props ----
     in-out property <string> log-text: "";
@@ -574,6 +590,16 @@ export component AppWindow inherits Window {
     callback remove-phrase(int);
     callback apply-phrases();
 
+    // Clipboard
+    callback clipboard-query-changed(string);
+    callback clipboard-select-filter(string);
+    callback clipboard-copy-item(int);
+    callback clipboard-copy-first();
+    callback clipboard-delete-item(int);
+    callback clipboard-refresh();
+    callback clipboard-clear-all();
+    callback clipboard-set-limit(int);
+
     // Output
     callback clear-output();
 
@@ -595,6 +621,7 @@ export component AppWindow inherits Window {
         "晢珖设置 · 同步",
         "晢珖设置 · 快捷短语",
         "晢珖设置 · 输出",
+        "晢珖设置 · 剪贴板",
     ];
 
     // Main rounded frameless window shell
@@ -750,6 +777,16 @@ export component AppWindow inherits Window {
                                 root.active-tab = 6;
                                 content-scroll.content-y = 0px;
                                 root.tab-selected(6);
+                            }
+                        }
+                        NavTab {
+                            label: "剪贴板";
+                            icon-kind: "clipboard";
+                            active: root.active-tab == 8;
+                            clicked => {
+                                root.active-tab = 8;
+                                content-scroll.content-y = 0px;
+                                root.tab-selected(8);
                             }
                         }
                         NavTab {
@@ -1031,7 +1068,30 @@ export component AppWindow inherits Window {
                                 }
                             }
 
-                            if !root.is-macos && (root.active-tab == 0 || root.active-tab == 1 || root.active-tab == 2 || root.active-tab == 4): Rectangle {
+                            if root.active-tab == 8: HorizontalLayout {
+                                spacing: 8px;
+                                padding-top: 8px;
+                                padding-bottom: 8px;
+
+                                M3Button {
+                                    label: "刷新";
+                                    variant: "secondary";
+                                    min-height: 30px;
+                                    min-width: 74px;
+                                    clicked => { root.clipboard-refresh(); }
+                                }
+
+                                M3Button {
+                                    label: "清空历史";
+                                    variant: "destructive";
+                                    min-height: 30px;
+                                    min-width: 86px;
+                                    enabled: root.clipboard-total-count > 0;
+                                    clicked => { root.clipboard-clear-all(); }
+                                }
+                            }
+
+                            if !root.is-macos && (root.active-tab == 0 || root.active-tab == 1 || root.active-tab == 2 || root.active-tab == 4 || root.active-tab == 8): Rectangle {
                                 width: 1px;
                                 height: 20px;
                                 y: (parent.height - self.height) / 2;
@@ -1529,6 +1589,9 @@ export component AppWindow inherits Window {
                             chinese-punct-shortcut-display: root.chinese-punct-shortcut-display;
                             chinese-punct-shortcut-set: root.chinese-punct-shortcut-set;
                             capturing-chinese-punct-shortcut: root.capturing-chinese-punct-shortcut;
+                            clipboard-shortcut-display: root.clipboard-shortcut-display;
+                            clipboard-shortcut-set: root.clipboard-shortcut-set;
+                            capturing-clipboard-shortcut: root.capturing-clipboard-shortcut;
                             paging-presets: root.paging-presets;
                             page-prev-chips: root.page-prev-chips;
                             page-next-chips: root.page-next-chips;
@@ -1594,6 +1657,24 @@ export component AppWindow inherits Window {
                             install-dir-text: root.install-dir-text;
 
                             clear-output => { root.clear-output(); }
+                        }
+
+                        if root.active-tab == 8: ClipboardPage {
+                            query <=> root.clipboard-query;
+                            source-filter: root.clipboard-source-filter;
+                            summary-text: root.clipboard-summary-text;
+                            total-count: root.clipboard-total-count;
+                            history-limit: root.clipboard-history-limit;
+                            shortcut-hint: root.clipboard-shortcut-hint;
+                            focus-seq: root.clipboard-focus-seq;
+                            items: root.clipboard-items;
+
+                            query-changed(q) => { root.clipboard-query-changed(q); }
+                            select-filter(f) => { root.clipboard-select-filter(f); }
+                            copy-item(i) => { root.clipboard-copy-item(i); }
+                            copy-first => { root.clipboard-copy-first(); }
+                            delete-item(i) => { root.clipboard-delete-item(i); }
+                            set-limit(n) => { root.clipboard-set-limit(n); }
                         }
                     }
                 }
