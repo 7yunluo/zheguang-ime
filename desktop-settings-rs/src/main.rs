@@ -2360,6 +2360,7 @@ fn sync_input_to_ui(ui: &AppWindow, state: &AppState) {
     ui.set_clipboard_shortcut_display(SharedString::from(format_shortcut_display(&norm_clip)));
     ui.set_clipboard_shortcut_set(norm_clip != "none");
     ui.set_capturing_clipboard_shortcut(state.shortcut_capture == ShortcutCaptureTarget::Clipboard);
+    ui.set_clipboard_history_enabled(c.clipboard_history_enabled);
     ui.set_clipboard_history_limit(clamp_clipboard_history_limit(c.clipboard_history_limit));
     let clip_hint = if IS_WINDOWS {
         if norm_clip == "none" {
@@ -3608,6 +3609,7 @@ fn sync_clipboard_to_ui(ui: &AppWindow, state: &mut AppState) {
     ui.set_clipboard_total_count(total as i32);
     ui.set_clipboard_summary_text(SharedString::from(summary));
     ui.set_clipboard_source_filter(SharedString::from(state.clipboard_filter.as_id()));
+    ui.set_clipboard_history_enabled(state.settings.core.clipboard_history_enabled);
     ui.set_clipboard_history_limit(clamp_clipboard_history_limit(
         state.settings.core.clipboard_history_limit,
     ));
@@ -7658,6 +7660,32 @@ fn main() -> Result<(), slint::PlatformError> {
                 sync_clipboard_to_ui(&win, &mut st);
                 show_toast(&win, &mut st, "已清空剪贴板历史");
             }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st_rc = Rc::clone(&state_rc);
+        ui.on_clipboard_toggle_enabled(move || {
+            let Some(win) = weak.upgrade() else { return };
+            let enabled = {
+                let mut st = st_rc.borrow_mut();
+                st.settings.core.clipboard_history_enabled =
+                    !st.settings.core.clipboard_history_enabled;
+                let now_on = st.settings.core.clipboard_history_enabled;
+                sync_input_to_ui(&win, &st);
+                sync_clipboard_to_ui(&win, &mut st);
+                now_on
+            };
+            persist_input_settings(
+                &win,
+                &st_rc,
+                false,
+                if enabled {
+                    "已开启本地剪贴板历史记录"
+                } else {
+                    "已关闭本地剪贴板历史记录"
+                },
+            );
         });
     }
     {

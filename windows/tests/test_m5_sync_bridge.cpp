@@ -383,6 +383,42 @@ void testClipboardPipePushAndEofShutdown() {
   ZG_CHECK(histJson.find("hello-晢珖") != std::string::npos);
 }
 
+void testClipboardHistoryDisabledSkipsRecording() {
+  TempHomeGuard env;
+  writeUtf8File(env.root / "config" / "settings.conf", "clipboard_history_enabled=false\n");
+  writeUtf8File(env.root / "config" / "sync.conf", "mode=none\nclipboard=false\n");
+
+  int64_t fakeNow = 1000;
+  bool readCalled = false;
+  zg::server::Win32SyncBridgeConfig cfg;
+  cfg.clockMs = [&fakeNow]() { return fakeNow; };
+  cfg.readClipboardUtf8 = [&readCalled](std::string& out) {
+    readCalled = true;
+    out = "secret-not-recorded";
+    return true;
+  };
+
+  zg::server::Win32SyncBridge bridge(std::move(cfg));
+  bool deploy = false;
+  bridge.onTick(/*composingAnywhere=*/false, deploy);
+  bridge.onClipboardUpdate();
+  ZG_CHECK(!readCalled);
+  ZG_CHECK(readUtf8File(env.root / "data" / "clipboard" / "history.json").empty());
+
+  // Re-enabling local clipboard history resumes recording on next update.
+  fakeNow += 5000;
+  writeUtf8File(env.root / "config" / "settings.conf", "clipboard_history_enabled=true\n");
+  // Ensure mtime advances beyond filesystem timestamp granularity.
+  Sleep(25);
+  writeUtf8File(env.root / "config" / "settings.conf",
+                "clipboard_history_enabled=true\nclipboard_history_limit=50\n");
+  bridge.onClipboardUpdate();
+  ZG_CHECK(readCalled);
+  const std::string histJson = readUtf8File(env.root / "data" / "clipboard" / "history.json");
+  ZG_CHECK(histJson.find("secret-not-recorded") != std::string::npos);
+  bridge.onShutdown();
+}
+
 }  // namespace
 
 int main() {
@@ -408,6 +444,7 @@ int main() {
     testSyncConfHotReloadAndStartupAutoSync();
     testAutoSyncTypingIdleAndMinGap();
     testClipboardPipePushAndEofShutdown();
+    testClipboardHistoryDisabledSkipsRecording();
     std::printf("PASS test_m5_sync_bridge\n");
     return 0;
   } catch (const std::exception& e) {

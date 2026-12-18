@@ -80,7 +80,13 @@ pub fn save_clipboard_history(path: &Path, entries: &[DesktopClipboardEntry]) ->
     let Ok(json) = serde_json::to_string_pretty(entries) else {
         return false;
     };
-    write_file_atomically(path, &format!("{json}\n"))
+    let ok = write_file_atomically(path, &format!("{json}\n"));
+    #[cfg(unix)]
+    if ok {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+    }
+    ok
 }
 
 pub fn trim_clipboard_history(path: &Path, max_entries: usize) -> Vec<DesktopClipboardEntry> {
@@ -246,7 +252,7 @@ pub fn copy_text_to_system_clipboard(text: &str) -> Result<(), String> {
     use std::time::Duration;
     use windows_sys::Win32::Foundation::{GlobalFree, HANDLE};
     use windows_sys::Win32::System::DataExchange::{
-        CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+        CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
     };
     use windows_sys::Win32::System::Memory::{
         GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE,
@@ -296,6 +302,24 @@ pub fn copy_text_to_system_clipboard(text: &str) -> Result<(), String> {
             GlobalFree(hmem);
             CloseClipboard();
             return Err("写入系统剪贴板失败".to_string());
+        }
+        // Mark internal history re-copy so ZheGuangServer does not overwrite cloud metadata or re-push.
+        let marker_name: Vec<u16> = "ZheGuangHistoryReapply\0".encode_utf16().collect();
+        let fmt_marker = RegisterClipboardFormatW(marker_name.as_ptr());
+        if fmt_marker != 0 {
+            let hmark = GlobalAlloc(GMEM_MOVEABLE, std::mem::size_of::<u32>());
+            if !hmark.is_null() {
+                let mark_ptr = GlobalLock(hmark) as *mut u32;
+                if !mark_ptr.is_null() {
+                    *mark_ptr = 1;
+                    GlobalUnlock(hmark);
+                    if SetClipboardData(fmt_marker, hmark as HANDLE).is_null() {
+                        GlobalFree(hmark);
+                    }
+                } else {
+                    GlobalFree(hmark);
+                }
+            }
         }
         CloseClipboard();
     }

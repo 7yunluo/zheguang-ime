@@ -317,6 +317,8 @@ export component ShortcutsPage inherits VerticalLayout {
     in property <bool> chinese-punct-shortcut-set: true;
     in property <bool> capturing-chinese-punct-shortcut: false;
 
+    in property <bool> is-windows: true;
+
     in property <string> clipboard-shortcut-display: "Ctrl+Alt+V";
     in property <bool> clipboard-shortcut-set: true;
     in property <bool> capturing-clipboard-shortcut: false;
@@ -410,9 +412,9 @@ export component ShortcutsPage inherits VerticalLayout {
                 key-released-captured(ev) => { root.shortcut-key-released("chinese_punct", ev); }
             }
 
-            Divider {}
+            if root.is-windows: Divider {}
 
-            ShortcutRow {
+            if root.is-windows: ShortcutRow {
                 title: "剪贴板历史搜索";
                 subtitle: "全局快捷键一键唤起极简剪贴板搜索浮窗，回车展开、点击即粘贴（可设为无）";
                 shortcut-display: root.clipboard-shortcut-display;

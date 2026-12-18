@@ -215,6 +215,23 @@ bool writeUtf8ToClipboard(const std::string& utf8) {
     CloseClipboard();
     return false;
   }
+  // Mark internal history re-copy so ZheGuangServer does not overwrite cloud metadata or re-push.
+  static const UINT kFmtInternalReapply =
+      RegisterClipboardFormatW(L"ZheGuangHistoryReapply");
+  if (kFmtInternalReapply != 0) {
+    HGLOBAL hMark = GlobalAlloc(GMEM_MOVEABLE, sizeof(DWORD));
+    if (hMark != nullptr) {
+      if (auto* flag = static_cast<DWORD*>(GlobalLock(hMark))) {
+        *flag = 1;
+        GlobalUnlock(hMark);
+        if (SetClipboardData(kFmtInternalReapply, hMark) == nullptr) {
+          GlobalFree(hMark);
+        }
+      } else {
+        GlobalFree(hMark);
+      }
+    }
+  }
   CloseClipboard();
   return true;
 }

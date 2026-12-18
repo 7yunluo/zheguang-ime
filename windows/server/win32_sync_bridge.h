@@ -73,6 +73,7 @@ class Win32SyncBridge final : public ISyncBridge {
   int64_t nowMs() const;
   std::string resolveSyncBinary() const;
   bool refreshSyncSettings();
+  bool isClipboardHistoryEnabled();
 
   void checkAutoSyncCompletion(bool& outRequestDeploy);
   void autoSyncTick(bool composingAnywhere, bool& outRequestDeploy);
@@ -97,6 +98,9 @@ class Win32SyncBridge final : public ISyncBridge {
   bool syncStateInit_ = false;
   int64_t syncConfMtimeMs_ = 0;
   zg::SyncSettings syncSettings_;
+  bool clipSettingsInit_ = false;
+  int64_t clipSettingsMtimeMs_ = 0;
+  bool clipboardHistoryEnabled_ = true;
 
   bool autoSyncRunning_ = false;
   bool autoSyncPending_ = false;

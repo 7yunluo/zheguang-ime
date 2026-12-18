@@ -275,6 +275,9 @@ Settings Settings::load() {
       if (settings.candidateLimit < 10) {
         settings.candidateLimit = 10;
       }
+    } else if (key == "clipboard_history_enabled") {
+      settings.clipboardHistoryEnabled =
+          toBool(value, settings.clipboardHistoryEnabled);
     } else if (key == "clipboard_history_limit") {
       settings.clipboardHistoryLimit = std::atoi(value.c_str());
       if (settings.clipboardHistoryLimit < 20) {
@@ -374,6 +377,7 @@ bool Settings::save() const {
           std::to_string(sentenceGuessModelRevision) + "\n";
   data += "page_size=" + std::to_string(pageSize) + "\n";
   data += "candidate_limit=" + std::to_string(candidateLimit) + "\n";
+  data += "clipboard_history_enabled=" + boolText(clipboardHistoryEnabled) + "\n";
   const int clampedClipLimit =
       clipboardHistoryLimit < 20 ? 20 : (clipboardHistoryLimit > 1000 ? 1000 : clipboardHistoryLimit);
   data += "clipboard_history_limit=" + std::to_string(clampedClipLimit) + "\n";

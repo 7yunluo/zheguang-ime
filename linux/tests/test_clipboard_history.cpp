@@ -42,12 +42,28 @@ int main() {
   ZG_CHECK(loaded[0].timeMs == 5000);
   ZG_CHECK(loaded[2].fromCloud == true && loaded[2].device == "Pixel 9");
 
-  // 2. Do not overwrite fresh cloud record within 5s when OS clipboard listener fires locally.
+  // 2. Do not overwrite top cloud record when OS clipboard listener fires locally,
+  //    even if cloud copy timestamp is older than 5s or ahead due to clock skew.
   ZG_CHECK(store.record("来自手机的验证码说明", true, "iPhone 16", "ios-1", 10000, 20));
-  ZG_CHECK(store.record("来自手机的验证码说明", false, "WinPC", "win-1", 11000, 20));
+  ZG_CHECK(store.record("来自手机的验证码说明", false, "WinPC", "win-1", 250000, 20));
+  ZG_CHECK(store.record("来自手机的验证码说明", false, "WinPC", "win-1", 9000, 20));
   loaded = store.load();
   ZG_CHECK(loaded[0].text == "来自手机的验证码说明");
   ZG_CHECK(loaded[0].fromCloud == true && loaded[0].device == "iPhone 16");
+
+  // 2b. JSON parser tolerates null fields (e.g. image entries or missing device) without truncating.
+  {
+    const std::string withNulls =
+        "[\n"
+        "  {\"text\":null,\"mime\":\"image/png\",\"time\":100,\"fromCloud\":false,\"device\":null},\n"
+        "  {\"text\":\"after-null\",\"mime\":null,\"time\":null,\"fromCloud\":null,\"device\":null,\"deviceId\":null}\n"
+        "]\n";
+    auto parsed = zg::ClipboardHistoryStore::parseJson(withNulls);
+    ZG_CHECK(parsed.size() == 1);
+    ZG_CHECK(parsed[0].text == "after-null");
+    ZG_CHECK(parsed[0].mime == "text/plain");
+    ZG_CHECK(!parsed[0].fromCloud);
+  }
 
   // 3. Multi-token case-insensitive search + exact phrase priority + device match.
   auto res1 = zg::ClipboardHistoryStore::search(loaded, "GitHub token");

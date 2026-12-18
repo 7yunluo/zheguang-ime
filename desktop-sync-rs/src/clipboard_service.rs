@@ -361,6 +361,7 @@ impl ClipboardSyncService {
     ) -> Result<()> {
         let mut text_to_write: Option<String> = None;
         let mut from_device = String::new();
+        let mut from_device_id = String::new();
 
         let mut state = self.load_state();
         let target = cfg.target_key();
@@ -418,6 +419,7 @@ impl ClipboardSyncService {
                             let _ = self.save_local_entries(&merged.entries);
                             text_to_write = Some(it.text);
                             from_device = disp;
+                            from_device_id = it.device;
                         }
                     }
                 }
@@ -431,7 +433,7 @@ impl ClipboardSyncService {
             } else {
                 sync_shards::now_millis()
             };
-            let _ = record_cloud_history_entry(&text, &from_device, &state.device_id, entry_time);
+            let _ = record_cloud_history_entry(&text, &from_device, &from_device_id, entry_time);
             clipboard_platform::write_system_clipboard(&text)?;
             out(&format!("已写入系统剪贴板（来自 {}）", from_device));
         }
@@ -826,13 +828,18 @@ fn default_mime() -> String {
     "text/plain".to_string()
 }
 
-fn read_history_limit() -> usize {
+fn read_history_settings() -> (bool, usize) {
     let settings = read_kv_file(&paths::config_dir().join("settings.conf"));
-    settings
+    let enabled = settings
+        .get("clipboard_history_enabled")
+        .map(|s| !matches!(s.trim().to_ascii_lowercase().as_str(), "false" | "0" | "no" | "off"))
+        .unwrap_or(true);
+    let limit = settings
         .get("clipboard_history_limit")
         .and_then(|s| s.trim().parse::<usize>().ok())
         .map(|v| v.clamp(20, 1000))
-        .unwrap_or(100)
+        .unwrap_or(100);
+    (enabled, limit)
 }
 
 fn record_cloud_history_entry(
@@ -842,6 +849,10 @@ fn record_cloud_history_entry(
     time_ms: i64,
 ) -> Result<()> {
     if text.is_empty() || clipboard_sync::utf16_len(text) > clipboard_sync::MAX_TEXT_CHARS {
+        return Ok(());
+    }
+    let (enabled, limit) = read_history_settings();
+    if !enabled {
         return Ok(());
     }
     let path = paths::clipboard_history_file();
@@ -861,7 +872,6 @@ fn record_cloud_history_entry(
             device_id: device_id.to_string(),
         },
     );
-    let limit = read_history_limit();
     if entries.len() > limit {
         entries.truncate(limit);
     }

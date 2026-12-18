@@ -75,6 +75,7 @@ class MacSyncBridge final : public zg::server::ISyncBridge {
   int64_t nowMs() const;
   std::string resolveSyncBinary() const;
   bool refreshSyncSettings();
+  bool isClipboardHistoryEnabled();
   void updateBackgroundActivity(bool needed);
 
   void checkAutoSyncCompletion(bool& outRequestDeploy);
@@ -101,6 +102,9 @@ class MacSyncBridge final : public zg::server::ISyncBridge {
   bool syncStateInit_ = false;
   int64_t syncConfMtimeMs_ = 0;
   zg::SyncSettings syncSettings_;
+  bool clipSettingsInit_ = false;
+  int64_t clipSettingsMtimeMs_ = 0;
+  bool clipboardHistoryEnabled_ = true;
   void* bgActivityToken_ = nullptr;
 
   bool autoSyncRunning_ = false;

@@ -100,6 +100,7 @@ pub struct CoreInputSettings {
     pub page_prev_shortcuts: String,
     pub page_next_shortcuts: String,
     pub clipboard_shortcut: String,
+    pub clipboard_history_enabled: bool,
     pub clipboard_history_limit: i32,
     pub fuzzy_enabled: bool,
     pub fuzzy_rules: BTreeSet<String>,
@@ -149,6 +150,7 @@ impl Default for CoreInputSettings {
             page_prev_shortcuts: "Minus".into(),
             page_next_shortcuts: "Equal".into(),
             clipboard_shortcut: "Ctrl+Alt+V".into(),
+            clipboard_history_enabled: true,
             clipboard_history_limit: 100,
             fuzzy_enabled: false,
             fuzzy_rules: BTreeSet::new(),
@@ -370,6 +372,7 @@ fn is_core_settings_key(key: &str) -> bool {
             | "page_prev_shortcuts"
             | "page_next_shortcuts"
             | "clipboard_shortcut"
+            | "clipboard_history_enabled"
             | "clipboard_history_limit"
             | "fuzzy_enabled"
             | "fuzzy_rules"
@@ -548,6 +551,10 @@ pub fn parse_app_settings_content(content: &str) -> AppSettingsState {
             "clipboard_shortcut" => {
                 state.core.clipboard_shortcut = normalize_shortcut(value)
             }
+            "clipboard_history_enabled" => {
+                state.core.clipboard_history_enabled =
+                    parse_bool_loose(value, state.core.clipboard_history_enabled)
+            }
             "clipboard_history_limit" => {
                 state.core.clipboard_history_limit =
                     clamp_clipboard_history_limit(value.parse().unwrap_or(100))
@@ -703,6 +710,10 @@ pub fn serialize_app_settings(input: &AppSettingsState) -> String {
     out.push_str(&format!(
         "clipboard_shortcut={}\n",
         normalize_shortcut(&state.core.clipboard_shortcut)
+    ));
+    out.push_str(&format!(
+        "clipboard_history_enabled={}\n",
+        bool_str(state.core.clipboard_history_enabled)
     ));
     out.push_str(&format!(
         "clipboard_history_limit={}\n",
@@ -1575,15 +1586,18 @@ custom_plugin_flag=hello_world\n";
     fn clipboard_settings_roundtrip_and_clamp() {
         let def = AppSettingsState::default();
         assert_eq!(def.core.clipboard_shortcut, "Ctrl+Alt+V");
+        assert!(def.core.clipboard_history_enabled);
         assert_eq!(def.core.clipboard_history_limit, 100);
 
         let parsed = parse_app_settings_content(
-            "clipboard_shortcut=ctrl+shift+v\nclipboard_history_limit=500\n",
+            "clipboard_shortcut=ctrl+shift+v\nclipboard_history_enabled=false\nclipboard_history_limit=500\n",
         );
         assert_eq!(parsed.core.clipboard_shortcut, "Ctrl+Shift+V");
+        assert!(!parsed.core.clipboard_history_enabled);
         assert_eq!(parsed.core.clipboard_history_limit, 500);
         let serialized = serialize_app_settings(&parsed);
         assert!(serialized.contains("clipboard_shortcut=Ctrl+Shift+V\n"));
+        assert!(serialized.contains("clipboard_history_enabled=false\n"));
         assert!(serialized.contains("clipboard_history_limit=500\n"));
 
         let clamped = parse_app_settings_content(

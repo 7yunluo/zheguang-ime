@@ -83,7 +83,7 @@ class IStatusBarActions {
   virtual void onStatusBarToggleTraditional() = 0;
   virtual void onStatusBarToggleFullShape() = 0;
   virtual void onStatusBarOpenAppearance() = 0;
-  virtual void onStatusBarOpenClipboard() {}
+  virtual void onStatusBarOpenClipboard(HWND /*prevFg*/) {}
   virtual void onStatusBarOpenSettings() = 0;
   virtual void onStatusBarHide() = 0;
   virtual void onStatusBarPositionChanged(int x, int y) = 0;

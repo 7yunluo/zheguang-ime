@@ -408,6 +408,7 @@ export component AppWindow inherits Window {
     in-out property <string> clipboard-source-filter: "all";
     in-out property <string> clipboard-summary-text: "共 0 条";
     in-out property <int> clipboard-total-count: 0;
+    in-out property <bool> clipboard-history-enabled: true;
     in-out property <int> clipboard-history-limit: 100;
     in-out property <string> clipboard-shortcut-hint: "";
     in-out property <int> clipboard-focus-seq: 0;
@@ -598,6 +599,7 @@ export component AppWindow inherits Window {
     callback clipboard-delete-item(int);
     callback clipboard-refresh();
     callback clipboard-clear-all();
+    callback clipboard-toggle-enabled();
     callback clipboard-set-limit(int);
 
     // Output
@@ -1574,6 +1576,7 @@ export component AppWindow inherits Window {
                         }
 
                         if root.active-tab == 4: ShortcutsPage {
+                            is-windows: root.is-windows;
                             ascii-shortcut-display: root.ascii-shortcut-display;
                             ascii-shortcut-set: root.ascii-shortcut-set;
                             capturing-ascii-shortcut: root.capturing-ascii-shortcut;
@@ -1660,10 +1663,13 @@ export component AppWindow inherits Window {
                         }
 
                         if root.active-tab == 8: ClipboardPage {
+                            is-windows: root.is-windows;
+                            is-macos: root.is-macos;
                             query <=> root.clipboard-query;
                             source-filter: root.clipboard-source-filter;
                             summary-text: root.clipboard-summary-text;
                             total-count: root.clipboard-total-count;
+                            history-enabled: root.clipboard-history-enabled;
                             history-limit: root.clipboard-history-limit;
                             shortcut-hint: root.clipboard-shortcut-hint;
                             focus-seq: root.clipboard-focus-seq;
@@ -1674,6 +1680,7 @@ export component AppWindow inherits Window {
                             copy-item(i) => { root.clipboard-copy-item(i); }
                             copy-first => { root.clipboard-copy-first(); }
                             delete-item(i) => { root.clipboard-delete-item(i); }
+                            toggle-history-enabled => { root.clipboard-toggle-enabled(); }
                             set-limit(n) => { root.clipboard-set-limit(n); }
                         }
                     }

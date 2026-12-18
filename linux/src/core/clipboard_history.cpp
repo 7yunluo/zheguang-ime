@@ -10,6 +10,9 @@
 #include <cstdlib>
 #include <set>
 #include <utility>
+#ifndef _WIN32
+#include <sys/stat.h>
+#endif
 
 #include "core/paths.h"
 #include "core/settings.h"
@@ -185,7 +188,28 @@ class JsonReader {
     return false;
   }
 
+  bool consumeNull() {
+    skipWs();
+    if (src_.compare(pos_, 4, "null") == 0) {
+      pos_ += 4;
+      return true;
+    }
+    return false;
+  }
+
+  bool parseNullableString(std::string &out) {
+    if (consumeNull()) {
+      out.clear();
+      return true;
+    }
+    return parseString(out);
+  }
+
   bool parseInt64(int64_t &out) {
+    if (consumeNull()) {
+      out = 0;
+      return true;
+    }
     skipWs();
     if (pos_ >= src_.size()) {
       return false;
@@ -202,6 +226,10 @@ class JsonReader {
   }
 
   bool parseBool(bool &out) {
+    if (consumeNull()) {
+      out = false;
+      return true;
+    }
     skipWs();
     if (src_.compare(pos_, 4, "true") == 0) {
       pos_ += 4;
@@ -439,17 +467,17 @@ std::vector<ClipboardHistoryEntry> ClipboardHistoryStore::parseJson(
           return entries;
         }
         if (key == "text") {
-          if (!reader.parseString(entry.text)) return entries;
+          if (!reader.parseNullableString(entry.text)) return entries;
         } else if (key == "mime") {
-          if (!reader.parseString(entry.mime)) return entries;
+          if (!reader.parseNullableString(entry.mime)) return entries;
         } else if (key == "time") {
           if (!reader.parseInt64(entry.timeMs)) return entries;
         } else if (key == "fromCloud") {
           if (!reader.parseBool(entry.fromCloud)) return entries;
         } else if (key == "device") {
-          if (!reader.parseString(entry.device)) return entries;
+          if (!reader.parseNullableString(entry.device)) return entries;
         } else if (key == "deviceId") {
-          if (!reader.parseString(entry.deviceId)) return entries;
+          if (!reader.parseNullableString(entry.deviceId)) return entries;
         } else {
           if (!reader.skipValue()) return entries;
         }
@@ -483,7 +511,13 @@ std::vector<ClipboardHistoryEntry> ClipboardHistoryStore::load() const {
 
 bool ClipboardHistoryStore::save(
     const std::vector<ClipboardHistoryEntry> &entries) const {
-  return writeFile(filePath_, serializeJson(entries));
+  const bool ok = writeFile(filePath_, serializeJson(entries));
+#ifndef _WIN32
+  if (ok) {
+    ::chmod(filePath_.c_str(), 0600);
+  }
+#endif
+  return ok;
 }
 
 bool ClipboardHistoryStore::record(const std::string &text,
@@ -508,9 +542,9 @@ bool ClipboardHistoryStore::record(const std::string &text,
                            return e.text == text;
                          });
   if (it != entries.end()) {
-    // 刚从云端拉取并写入系统剪贴板时，宿主紧跟着触发的本机监听不要把刚刚标记好的 fromCloud 覆盖成“本机”
-    if (!fromCloud && it->fromCloud && it == entries.begin() &&
-        mergedTime >= it->timeMs && (mergedTime - it->timeMs) <= 5000) {
+    // 刚从云端拉取并写入系统剪贴板时，宿主紧跟着触发的本机监听不要把栈顶的云端条目覆盖成“本机”
+    //（不依赖 5 秒时间差，避免远端复制时间较早或跨设备时钟偏差导致误覆盖）。
+    if (!fromCloud && it->fromCloud && it == entries.begin()) {
       return true;
     }
     entries.erase(it);
@@ -617,6 +651,9 @@ bool recordLocalClipboardText(const std::string &text, int64_t timeMs) {
     return false;
   }
   const Settings settings = Settings::load();
+  if (!settings.clipboardHistoryEnabled) {
+    return false;
+  }
   ClipboardHistoryStore store;
   return store.record(text, /*fromCloud=*/false, effectiveDeviceName(settings),
                       persistentDeviceId(),

@@ -2445,6 +2445,7 @@ bool ZheGuangEngine::clipboardTick() {
   }
   const bool confChanged = refreshSyncSettings();
   const bool syncEnabled = syncSettings_.clipboard && syncSettings_.mode != "none";
+  const bool historyEnabled = settings_.clipboardHistoryEnabled;
   if (!syncEnabled) {
     stopClipboardWatcher();
   } else {
@@ -2453,6 +2454,10 @@ bool ZheGuangEngine::clipboardTick() {
       stopClipboardWatcher();
     }
     ensureClipboardWatcher();
+  }
+  if (!syncEnabled && !historyEnabled) {
+    clipboardInit_ = false;
+    return true;
   }
   if (auto *clipAddon = instance_->addonManager().addon("clipboard", true)) {
     const std::string current =
@@ -2463,7 +2468,9 @@ bool ZheGuangEngine::clipboardTick() {
     } else if (current != lastClipboard_) {
       lastClipboard_ = current;
       if (!current.empty() && current.size() <= 80000) {
-        zg::recordLocalClipboardText(current);
+        if (historyEnabled) {
+          zg::recordLocalClipboardText(current);
+        }
         if (syncEnabled) {
           signalClipboardPush(current);
         }

@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "core/paths.h"
 #include "imk/ZheGuangInputController.h"
 #include "popup/mac_popup_window.h"
 #include "popup/mac_status_bar.h"
@@ -465,6 +466,17 @@ void MacImeBridge::openSettingsApp(const std::string& tab) {
   NSWorkspaceOpenConfiguration* cfg = [NSWorkspaceOpenConfiguration configuration];
   cfg.activates = YES;
   if (!tab.empty()) {
+    // Also write pending tab handoff file so an already-running ZheGuangSettings instance
+    // switches to the requested tab when NSWorkspace activates it without spawning a new process.
+    const char* tabIndex = nullptr;
+    if (tab == "clipboard" || tab == "clip" || tab == "8") {
+      tabIndex = "8\n";
+    } else if (tab == "appearance" || tab == "skin" || tab == "2") {
+      tabIndex = "2\n";
+    }
+    if (tabIndex != nullptr) {
+      zg::writeFile(zg::homeDir() + "/data/settings_pending_tab.txt", tabIndex);
+    }
     NSString* nsTab = [NSString stringWithUTF8String:tab.c_str()];
     if (nsTab.length > 0) {
       cfg.arguments = @[ @"--tab", nsTab ];

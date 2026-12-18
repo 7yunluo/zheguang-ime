@@ -1280,6 +1280,7 @@ void D2dStatusBarWindow::showContextMenu(int screenX, int screenY) {
   hoveredIdx_ = -1;
   pressedIdx_ = -1;
   contextMenuOpen_ = true;
+  HWND prevFg = GetForegroundWindow();
   SetForegroundWindow(hwnd_);
   const UINT cmd = static_cast<UINT>(TrackPopupMenu(
       menu, TPM_RIGHTBUTTON | TPM_NONOTIFY | TPM_RETURNCMD, screenX, screenY, 0, hwnd_, nullptr));
@@ -1292,7 +1293,7 @@ void D2dStatusBarWindow::showContextMenu(int screenX, int screenY) {
     case kCmdSbTogglePunct: actions_.onStatusBarTogglePunct(); break;
     case kCmdSbToggleTrad: actions_.onStatusBarToggleTraditional(); break;
     case kCmdSbToggleFull: actions_.onStatusBarToggleFullShape(); break;
-    case kCmdSbClipboard: actions_.onStatusBarOpenClipboard(); break;
+    case kCmdSbClipboard: actions_.onStatusBarOpenClipboard(prevFg); break;
     case kCmdSbAppearance: actions_.onStatusBarOpenAppearance(); break;
     case kCmdSbSettings: actions_.onStatusBarOpenSettings(); break;
     case kCmdSbHide: actions_.onStatusBarHide(); break;

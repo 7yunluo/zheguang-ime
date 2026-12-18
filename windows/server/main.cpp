@@ -661,7 +661,9 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int) {
     void onStatusBarToggleTraditional() override { eng_.toggleTraditionalFromMenu(); }
     void onStatusBarToggleFullShape() override { eng_.toggleFullShapeFromMenu(); }
     void onStatusBarOpenAppearance() override { launchSettingsApp(L"--tab appearance"); }
-    void onStatusBarOpenClipboard() override { launchClipboardPopup(GetForegroundWindow()); }
+    void onStatusBarOpenClipboard(HWND prevFg) override {
+      launchClipboardPopup(prevFg != nullptr ? prevFg : GetForegroundWindow());
+    }
     void onStatusBarOpenSettings() override { launchSettingsApp(); }
     void onStatusBarHide() override {
       eng_.saveSkinKeysFromUi({{"skin_statusbar_mode", "off"}});

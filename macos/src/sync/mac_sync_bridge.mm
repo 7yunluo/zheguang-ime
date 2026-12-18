@@ -4,6 +4,8 @@
 #include "sync/mac_sync_bridge.h"
 
 #include "core/clipboard_history.h"
+#include "core/paths.h"
+#include "core/settings.h"
 
 #import <Cocoa/Cocoa.h>
 
@@ -147,6 +149,16 @@ bool MacSyncBridge::refreshSyncSettings() {
   return true;
 }
 
+bool MacSyncBridge::isClipboardHistoryEnabled() {
+  const int64_t mtime = zg::newestChangeMs({zg::settingsFilePath()});
+  if (!clipSettingsInit_ || mtime != clipSettingsMtimeMs_) {
+    clipSettingsInit_ = true;
+    clipSettingsMtimeMs_ = mtime;
+    clipboardHistoryEnabled_ = zg::Settings::load().clipboardHistoryEnabled;
+  }
+  return clipboardHistoryEnabled_;
+}
+
 void MacSyncBridge::updateBackgroundActivity(bool needed) {
   @autoreleasepool {
     if (needed && bgActivityToken_ == nullptr) {
@@ -227,6 +239,7 @@ void MacSyncBridge::onClipboardUpdate() {
   initializeSyncStateIfNeeded();
   const bool confChanged = refreshSyncSettings();
   const bool syncEnabled = syncSettings_.clipboard && syncSettings_.mode != "none";
+  const bool historyEnabled = isClipboardHistoryEnabled();
   if (!syncEnabled) {
     pendingClipboardPush_.clear();
     stopClipboardWatcher();
@@ -236,6 +249,11 @@ void MacSyncBridge::onClipboardUpdate() {
       stopClipboardWatcher();
     }
     ensureClipboardWatcher();
+  }
+  if (!syncEnabled && !historyEnabled) {
+    clipboardInit_ = false;
+    clipboardChangeCount_ = -1;
+    return;
   }
   if (!clipboardInit_) {
     clipboardInit_ = true;
@@ -256,7 +274,9 @@ void MacSyncBridge::onClipboardUpdate() {
   }
   lastClipboard_ = current;
   if (!current.empty() && current.size() <= config_.maxClipboardBytes) {
-    zg::recordLocalClipboardText(current);
+    if (historyEnabled) {
+      zg::recordLocalClipboardText(current);
+    }
     if (syncEnabled) {
       signalClipboardPush(current);
     }
@@ -394,12 +414,18 @@ void MacSyncBridge::clipboardTick() {
 
   const bool confChanged = refreshSyncSettings();
   const bool syncEnabled = syncSettings_.clipboard && syncSettings_.mode != "none";
+  const bool historyEnabled = isClipboardHistoryEnabled();
   if (!syncEnabled) {
     pendingClipboardPush_.clear();
     stopClipboardWatcher();
   } else if (confChanged && clipboardPid_ > 0) {
     clipboardLastSpawnMs_ = 0;
     stopClipboardWatcher();
+  }
+  if (!syncEnabled && !historyEnabled) {
+    clipboardInit_ = false;
+    clipboardChangeCount_ = -1;
+    return;
   }
 
   if (!clipboardInit_) {
@@ -429,7 +455,9 @@ void MacSyncBridge::clipboardTick() {
   if (current != lastClipboard_) {
     lastClipboard_ = current;
     if (!current.empty() && current.size() <= config_.maxClipboardBytes) {
-      zg::recordLocalClipboardText(current);
+      if (historyEnabled) {
+        zg::recordLocalClipboardText(current);
+      }
       if (syncEnabled) {
         signalClipboardPush(current);
       }

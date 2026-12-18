@@ -2,13 +2,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { Theme, ClipboardRowItem } from "theme.slint";
-import { SectionCard, M3Button, PillButton, M3TextInput, Divider } from "widgets.slint";
+import { SectionCard, M3Button, M3SwitchRow, PillButton, M3TextInput, Divider } from "widgets.slint";
 
 export component ClipboardPage inherits VerticalLayout {
+    in property <bool> is-windows: true;
+    in property <bool> is-macos: false;
     in-out property <string> query: "";
     in property <string> source-filter: "all";
     in property <string> summary-text: "共 0 条";
     in property <int> total-count: 0;
+    in property <bool> history-enabled: true;
     in property <int> history-limit: 100;
     in property <string> shortcut-hint: "";
     in property <int> focus-seq: 0;
@@ -19,6 +22,7 @@ export component ClipboardPage inherits VerticalLayout {
     callback copy-item(int);
     callback copy-first();
     callback delete-item(int);
+    callback toggle-history-enabled();
     callback set-limit(int);
 
     init => {
@@ -101,6 +105,15 @@ export component ClipboardPage inherits VerticalLayout {
 
         Divider {}
 
+        M3SwitchRow {
+            title: "自动记录本地剪贴板历史";
+            subtitle: "复制文本或收到云端同步剪贴板时保存在本地供随时搜索，关闭后不再记录新内容";
+            checked: root.history-enabled;
+            toggled => { root.toggle-history-enabled(); }
+        }
+
+        Divider {}
+
         HorizontalLayout {
             spacing: 8px;
             alignment: space-between;
@@ -174,7 +187,11 @@ export component ClipboardPage inherits VerticalLayout {
             }
 
             Text {
-                text: "当你在本机复制文本或收到云端同步剪贴板时，晢珖会自动保存在本地供随时搜索与复制（密码管理器标记的敏感内容会自动跳过）。";
+                text: !root.history-enabled
+                    ? "本地剪贴板历史记录已关闭，开启上方开关后会自动保存在本机复制的文本。"
+                    : (root.is-windows || root.is-macos)
+                        ? "当你在本机复制文本或收到云端同步剪贴板时，晢珖会自动保存在本地供随时搜索与复制（密码管理器标记的敏感内容会自动跳过）。"
+                        : "当你在本机复制文本或收到云端同步剪贴板时，晢珖会自动保存在本地供随时搜索与复制。";
                 color: Theme.on-surface-variant;
                 font-size: 12.5px;
                 wrap: word-wrap;

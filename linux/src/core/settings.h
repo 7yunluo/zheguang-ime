@@ -55,6 +55,7 @@ struct Settings {
   int64_t sentenceGuessModelRevision = 0;  // 「猜你想打」模型文件变更版本号（下载或删除后递增，触发后台卸载/重载）
   int pageSize = 9;                        // 候选每页条数
   int candidateLimit = 40;                 // 一次向后读多少条候选
+  bool clipboardHistoryEnabled = true;     // 是否自动记录本地剪贴板历史
   int clipboardHistoryLimit = 100;         // 本地剪贴板历史保留条数（20..1000）
   bool typingTodayEnabled = true;          // 记录今日输入（字数、速度、按键、退格）
   bool typingAnalysisEnabled = true;       // 记录输入分析（按键次数、热力图、改错）

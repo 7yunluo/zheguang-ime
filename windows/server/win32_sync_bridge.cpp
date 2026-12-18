@@ -9,6 +9,7 @@
 
 #include "core/clipboard_history.h"
 #include "core/paths.h"
+#include "core/settings.h"
 
 namespace zg::server {
 namespace {
@@ -124,8 +125,11 @@ bool Win32SyncBridge::readWin32ClipboardUtf8(std::string& outUtf8) {
       RegisterClipboardFormatW(L"Clipboard Viewer Ignore");
   static const UINT kFmtCanIncludeHistory =
       RegisterClipboardFormatW(L"CanIncludeInClipboardHistory");
+  static const UINT kFmtInternalReapply =
+      RegisterClipboardFormatW(L"ZheGuangHistoryReapply");
   if ((kFmtExcludeMonitor != 0 && IsClipboardFormatAvailable(kFmtExcludeMonitor)) ||
-      (kFmtIgnoreViewer != 0 && IsClipboardFormatAvailable(kFmtIgnoreViewer))) {
+      (kFmtIgnoreViewer != 0 && IsClipboardFormatAvailable(kFmtIgnoreViewer)) ||
+      (kFmtInternalReapply != 0 && IsClipboardFormatAvailable(kFmtInternalReapply))) {
     return false;
   }
   // Keep retry tightly bounded so the server's main IPC thread cannot stall long if another
@@ -193,6 +197,16 @@ bool Win32SyncBridge::refreshSyncSettings() {
   return true;
 }
 
+bool Win32SyncBridge::isClipboardHistoryEnabled() {
+  const int64_t mtime = zg::newestChangeMs({zg::settingsFilePath()});
+  if (!clipSettingsInit_ || mtime != clipSettingsMtimeMs_) {
+    clipSettingsInit_ = true;
+    clipSettingsMtimeMs_ = mtime;
+    clipboardHistoryEnabled_ = zg::Settings::load().clipboardHistoryEnabled;
+  }
+  return clipboardHistoryEnabled_;
+}
+
 void Win32SyncBridge::initializeSyncStateIfNeeded() {
   if (syncStateInit_) {
     return;
@@ -251,6 +265,7 @@ void Win32SyncBridge::onClipboardUpdate() {
   initializeSyncStateIfNeeded();
   const bool confChanged = refreshSyncSettings();
   const bool syncEnabled = syncSettings_.clipboard && syncSettings_.mode != "none";
+  const bool historyEnabled = isClipboardHistoryEnabled();
   if (!syncEnabled) {
     pendingClipboardPush_.clear();
     stopClipboardWatcher();
@@ -260,6 +275,10 @@ void Win32SyncBridge::onClipboardUpdate() {
       stopClipboardWatcher();
     }
     ensureClipboardWatcher();
+  }
+  if (!syncEnabled && !historyEnabled) {
+    clipboardInit_ = false;
+    return;
   }
   if (!clipboardInit_) {
     clipboardInit_ = true;
@@ -276,7 +295,9 @@ void Win32SyncBridge::onClipboardUpdate() {
   }
   lastClipboard_ = current;
   if (!current.empty() && current.size() <= config_.maxClipboardBytes) {
-    zg::recordLocalClipboardText(current);
+    if (historyEnabled) {
+      zg::recordLocalClipboardText(current);
+    }
     if (syncEnabled) {
       signalClipboardPush(current);
     }
@@ -413,12 +434,17 @@ void Win32SyncBridge::clipboardTick() {
 
   const bool confChanged = refreshSyncSettings();
   const bool syncEnabled = syncSettings_.clipboard && syncSettings_.mode != "none";
+  const bool historyEnabled = isClipboardHistoryEnabled();
   if (!syncEnabled) {
     pendingClipboardPush_.clear();
     stopClipboardWatcher();
   } else if (confChanged && clipboardProc_ != nullptr) {
     clipboardLastSpawnMs_ = 0;
     stopClipboardWatcher();
+  }
+  if (!syncEnabled && !historyEnabled) {
+    clipboardInit_ = false;
+    return;
   }
 
   if (!clipboardInit_) {
@@ -443,7 +469,9 @@ void Win32SyncBridge::clipboardTick() {
   if (current != lastClipboard_) {
     lastClipboard_ = current;
     if (!current.empty() && current.size() <= config_.maxClipboardBytes) {
-      zg::recordLocalClipboardText(current);
+      if (historyEnabled) {
+        zg::recordLocalClipboardText(current);
+      }
       if (syncEnabled) {
         signalClipboardPush(current);
       }

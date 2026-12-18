@@ -6241,9 +6241,6 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             }
             return
         }
-        if (clipboardSearchOpen && clipboardSearchFocused) {
-            return
-        }
         if (translateBarOpen && translateBarFocused) {
             liveTranslate.finish()
             return
@@ -11849,9 +11846,6 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
     override fun onViewClicked(focusChanged: Boolean) {
         @Suppress("DEPRECATION")
         super.onViewClicked(focusChanged)
-        if (clipboardSearchOpen && clipboardSearchFocused) {
-            return
-        }
         if (translateBarOpen && translateBarFocused) {
             setTranslateBarFocus(false)
         }
