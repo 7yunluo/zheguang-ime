@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
+use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, Notify};
 
 use crate::clipboard_platform;
@@ -425,6 +426,12 @@ impl ClipboardSyncService {
         self.save_state(&state)?;
 
         if let Some(text) = text_to_write {
+            let entry_time = if state.last_cloud_time > 0 {
+                state.last_cloud_time
+            } else {
+                sync_shards::now_millis()
+            };
+            let _ = record_cloud_history_entry(&text, &from_device, &state.device_id, entry_time);
             clipboard_platform::write_system_clipboard(&text)?;
             out(&format!("已写入系统剪贴板（来自 {}）", from_device));
         }
@@ -797,4 +804,69 @@ fn decode_cloud_download(
             Ok((Some(state), Some(sha)))
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DesktopHistoryEntry {
+    text: String,
+    #[serde(default = "default_mime")]
+    mime: String,
+    #[serde(default)]
+    time: i64,
+    #[serde(default)]
+    from_cloud: bool,
+    #[serde(default)]
+    device: String,
+    #[serde(default)]
+    device_id: String,
+}
+
+fn default_mime() -> String {
+    "text/plain".to_string()
+}
+
+fn read_history_limit() -> usize {
+    let settings = read_kv_file(&paths::config_dir().join("settings.conf"));
+    settings
+        .get("clipboard_history_limit")
+        .and_then(|s| s.trim().parse::<usize>().ok())
+        .map(|v| v.clamp(20, 1000))
+        .unwrap_or(100)
+}
+
+fn record_cloud_history_entry(
+    text: &str,
+    from_device: &str,
+    device_id: &str,
+    time_ms: i64,
+) -> Result<()> {
+    if text.is_empty() || clipboard_sync::utf16_len(text) > clipboard_sync::MAX_TEXT_CHARS {
+        return Ok(());
+    }
+    let path = paths::clipboard_history_file();
+    let mut entries: Vec<DesktopHistoryEntry> = fs::read_to_string(&path)
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default();
+    entries.retain(|e| e.text != text);
+    entries.insert(
+        0,
+        DesktopHistoryEntry {
+            text: text.to_string(),
+            mime: "text/plain".to_string(),
+            time: time_ms,
+            from_cloud: true,
+            device: from_device.to_string(),
+            device_id: device_id.to_string(),
+        },
+    );
+    let limit = read_history_limit();
+    if entries.len() > limit {
+        entries.truncate(limit);
+    }
+    let serialized = serde_json::to_string_pretty(&entries)
+        .map_err(|e| SyncError::msg(format!("序列化剪贴板历史失败: {}", e)))?;
+    paths::write_text(&path, &serialized, true)?;
+    Ok(())
 }

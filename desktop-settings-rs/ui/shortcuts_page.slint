@@ -317,6 +317,10 @@ export component ShortcutsPage inherits VerticalLayout {
     in property <bool> chinese-punct-shortcut-set: true;
     in property <bool> capturing-chinese-punct-shortcut: false;
 
+    in property <string> clipboard-shortcut-display: "Ctrl+Alt+V";
+    in property <bool> clipboard-shortcut-set: true;
+    in property <bool> capturing-clipboard-shortcut: false;
+
     in property <[PagingPresetItem]> paging-presets;
     in property <[PagingChipItem]> page-prev-chips;
     in property <[PagingChipItem]> page-next-chips;
@@ -404,6 +408,20 @@ export component ShortcutsPage inherits VerticalLayout {
                 clear-clicked => { root.clear-shortcut("chinese_punct"); }
                 key-pressed-captured(ev) => { root.shortcut-key-pressed("chinese_punct", ev); }
                 key-released-captured(ev) => { root.shortcut-key-released("chinese_punct", ev); }
+            }
+
+            Divider {}
+
+            ShortcutRow {
+                title: "剪贴板历史搜索";
+                subtitle: "全局快捷键一键唤起极简剪贴板搜索浮窗，回车展开、点击即粘贴（可设为无）";
+                shortcut-display: root.clipboard-shortcut-display;
+                is-set: root.clipboard-shortcut-set;
+                capturing: root.capturing-clipboard-shortcut;
+                toggle-capture => { root.toggle-capture-shortcut("clipboard"); }
+                clear-clicked => { root.clear-shortcut("clipboard"); }
+                key-pressed-captured(ev) => { root.shortcut-key-pressed("clipboard", ev); }
+                key-released-captured(ev) => { root.shortcut-key-released("clipboard", ev); }
             }
         }
 

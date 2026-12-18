@@ -357,6 +357,7 @@ void TrayIcon::showContextMenu(HWND hwnd) {
   AppendMenuW(menu, MF_STRING, kCmdToggleFullShape,
               st.fullShape ? L"全角 → 半角" : L"半角 → 全角");
   AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+  AppendMenuW(menu, MF_STRING, kCmdClipboard, L"剪贴板历史 (Clipboard)");
   AppendMenuW(menu, MF_STRING, kCmdSettings, L"设置 (Settings)");
   SetMenuDefaultItem(menu, kCmdSettings, FALSE);
   AppendMenuW(menu, MF_STRING, kCmdAppearance, L"外观与皮肤 (Appearance)");
@@ -366,6 +367,7 @@ void TrayIcon::showContextMenu(HWND hwnd) {
 
   POINT pt{};
   GetCursorPos(&pt);
+  HWND prevFg = GetForegroundWindow();
   SetForegroundWindow(hwnd);
   const UINT cmd = TrackPopupMenuEx(
       menu, TPM_RIGHTBUTTON | TPM_BOTTOMALIGN | TPM_RETURNCMD | TPM_NONOTIFY,
@@ -374,7 +376,8 @@ void TrayIcon::showContextMenu(HWND hwnd) {
   DestroyMenu(menu);
 
   if (cmd != 0 && serverHwnd_ != nullptr) {
-    PostMessageW(serverHwnd_, WM_COMMAND, static_cast<WPARAM>(cmd), 0);
+    PostMessageW(serverHwnd_, WM_COMMAND, static_cast<WPARAM>(cmd),
+                 reinterpret_cast<LPARAM>(prevFg));
   }
 }
 

@@ -376,6 +376,11 @@ void testClipboardPipePushAndEofShutdown() {
 
   const std::string log = readUtf8File(logFile);
   ZG_CHECK(log == "PUSH d2luLWNsaXAtMQ==\nPUSH aGVsbG8t5pmi54+W\nEOF\n");
+
+  // Also verify local clipboard history persistence wrote both entries.
+  const std::string histJson = readUtf8File(env.root / "data" / "clipboard" / "history.json");
+  ZG_CHECK(histJson.find("win-clip-1") != std::string::npos);
+  ZG_CHECK(histJson.find("hello-晢珖") != std::string::npos);
 }
 
 }  // namespace

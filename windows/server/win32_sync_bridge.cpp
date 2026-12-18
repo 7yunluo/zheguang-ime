@@ -7,6 +7,7 @@
 #include <utility>
 #include <vector>
 
+#include "core/clipboard_history.h"
 #include "core/paths.h"
 
 namespace zg::server {
@@ -117,21 +118,45 @@ bool Win32SyncBridge::readWin32ClipboardUtf8(std::string& outUtf8) {
   if (!IsClipboardFormatAvailable(CF_UNICODETEXT)) {
     return false;
   }
+  static const UINT kFmtExcludeMonitor =
+      RegisterClipboardFormatW(L"ExcludeClipboardContentFromMonitorProcessing");
+  static const UINT kFmtIgnoreViewer =
+      RegisterClipboardFormatW(L"Clipboard Viewer Ignore");
+  static const UINT kFmtCanIncludeHistory =
+      RegisterClipboardFormatW(L"CanIncludeInClipboardHistory");
+  if ((kFmtExcludeMonitor != 0 && IsClipboardFormatAvailable(kFmtExcludeMonitor)) ||
+      (kFmtIgnoreViewer != 0 && IsClipboardFormatAvailable(kFmtIgnoreViewer))) {
+    return false;
+  }
   // Keep retry tightly bounded so the server's main IPC thread cannot stall long if another
   // process holds the clipboard, while still tolerating brief post-CloseClipboard contention
   // with Windows Clipboard History (cbdhsvc) or other listeners.
   bool opened = false;
-  for (int attempt = 0; attempt < 3; ++attempt) {
+  for (int attempt = 0; attempt < 5; ++attempt) {
     if (OpenClipboard(nullptr)) {
       opened = true;
       break;
     }
-    if (attempt < 2) {
-      Sleep(3);
+    if (attempt < 4) {
+      Sleep(4);
     }
   }
   if (!opened) {
     return false;
+  }
+  if (kFmtCanIncludeHistory != 0 && IsClipboardFormatAvailable(kFmtCanIncludeHistory)) {
+    HANDLE hFlag = GetClipboardData(kFmtCanIncludeHistory);
+    if (hFlag != nullptr && GlobalSize(hFlag) >= sizeof(DWORD)) {
+      const auto* flagPtr = static_cast<const DWORD*>(GlobalLock(hFlag));
+      const bool blocked = (flagPtr != nullptr && *flagPtr == 0);
+      if (flagPtr != nullptr) {
+        GlobalUnlock(hFlag);
+      }
+      if (blocked) {
+        CloseClipboard();
+        return false;
+      }
+    }
   }
   bool ok = false;
   HANDLE hData = GetClipboardData(CF_UNICODETEXT);
@@ -193,7 +218,9 @@ void Win32SyncBridge::initializeClipboardIfNeeded() {
     lastClipboard_.clear();
   }
   clipboardInit_ = true;
-  ensureClipboardWatcher();
+  if (syncSettings_.clipboard && syncSettings_.mode != "none") {
+    ensureClipboardWatcher();
+  }
 }
 
 void Win32SyncBridge::onKeyActivity() { autoSyncLastKeyMs_ = nowMs(); }
@@ -223,24 +250,24 @@ void Win32SyncBridge::onTick(bool composingAnywhere, bool& outRequestDeploy) {
 void Win32SyncBridge::onClipboardUpdate() {
   initializeSyncStateIfNeeded();
   const bool confChanged = refreshSyncSettings();
-  if (!syncSettings_.clipboard || syncSettings_.mode == "none") {
-    clipboardInit_ = false;
+  const bool syncEnabled = syncSettings_.clipboard && syncSettings_.mode != "none";
+  if (!syncEnabled) {
     pendingClipboardPush_.clear();
     stopClipboardWatcher();
-    return;
-  }
-  if (confChanged && clipboardProc_ != nullptr) {
-    clipboardLastSpawnMs_ = 0;
-    stopClipboardWatcher();
+  } else {
+    if (confChanged && clipboardProc_ != nullptr) {
+      clipboardLastSpawnMs_ = 0;
+      stopClipboardWatcher();
+    }
+    ensureClipboardWatcher();
   }
   if (!clipboardInit_) {
     clipboardInit_ = true;
-    ensureClipboardWatcher();
   }
 
   std::string current;
   if (!config_.readClipboardUtf8(current)) {
-    // Non-text format (e.g. CF_DIB) or inaccessible: ignore without pushing.
+    // Non-text format (e.g. CF_DIB) or sensitive/inaccessible: ignore without recording or pushing.
     lastClipboard_.clear();
     return;
   }
@@ -249,7 +276,10 @@ void Win32SyncBridge::onClipboardUpdate() {
   }
   lastClipboard_ = current;
   if (!current.empty() && current.size() <= config_.maxClipboardBytes) {
-    signalClipboardPush(current);
+    zg::recordLocalClipboardText(current);
+    if (syncEnabled) {
+      signalClipboardPush(current);
+    }
   }
 }
 
@@ -382,13 +412,11 @@ void Win32SyncBridge::clipboardTick() {
   }
 
   const bool confChanged = refreshSyncSettings();
-  if (!syncSettings_.clipboard || syncSettings_.mode == "none") {
-    clipboardInit_ = false;
+  const bool syncEnabled = syncSettings_.clipboard && syncSettings_.mode != "none";
+  if (!syncEnabled) {
     pendingClipboardPush_.clear();
     stopClipboardWatcher();
-    return;
-  }
-  if (confChanged && clipboardProc_ != nullptr) {
+  } else if (confChanged && clipboardProc_ != nullptr) {
     clipboardLastSpawnMs_ = 0;
     stopClipboardWatcher();
   }
@@ -398,11 +426,13 @@ void Win32SyncBridge::clipboardTick() {
     return;
   }
 
-  ensureClipboardWatcher();
-  if (!pendingClipboardPush_.empty() && clipboardStdinWrite_ != nullptr) {
-    const std::string queued = std::move(pendingClipboardPush_);
-    pendingClipboardPush_.clear();
-    signalClipboardPush(queued);
+  if (syncEnabled) {
+    ensureClipboardWatcher();
+    if (!pendingClipboardPush_.empty() && clipboardStdinWrite_ != nullptr) {
+      const std::string queued = std::move(pendingClipboardPush_);
+      pendingClipboardPush_.clear();
+      signalClipboardPush(queued);
+    }
   }
 
   std::string current;
@@ -413,7 +443,10 @@ void Win32SyncBridge::clipboardTick() {
   if (current != lastClipboard_) {
     lastClipboard_ = current;
     if (!current.empty() && current.size() <= config_.maxClipboardBytes) {
-      signalClipboardPush(current);
+      zg::recordLocalClipboardText(current);
+      if (syncEnabled) {
+        signalClipboardPush(current);
+      }
     }
   }
 }
