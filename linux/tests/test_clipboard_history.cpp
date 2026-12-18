@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "core/clipboard_history.h"
+#include "core/paths.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -92,6 +93,38 @@ int main() {
   ZG_CHECK(loaded.size() == 19 && loaded[0].text == "item-23");
   ZG_CHECK(store.clear());
   ZG_CHECK(store.load().empty());
+
+  // 6. Reapply marker roundtrip (consumed once within 6s, ignored when expired).
+  {
+    const char *prevHomeRaw = std::getenv("ZHEGUANG_HOME");
+    const std::string prevHome = prevHomeRaw ? prevHomeRaw : "";
+#ifdef _WIN32
+    _putenv_s("ZHEGUANG_HOME", tmpDir.string().c_str());
+#else
+    ::setenv("ZHEGUANG_HOME", tmpDir.string().c_str(), 1);
+#endif
+    const std::string markerPath =
+        (std::filesystem::path(zg::clipboardHistoryFilePath()).parent_path() /
+         "reapply_marker.txt")
+            .string();
+    ZG_CHECK(zg::writeFile(markerPath, "100000\nreapply-cloud-text"));
+    ZG_CHECK(!zg::consumeClipboardReapplyMarker("other-text", 101000));
+    ZG_CHECK(zg::consumeClipboardReapplyMarker("reapply-cloud-text", 101000));
+    // Consumed once -> second call returns false.
+    ZG_CHECK(!zg::consumeClipboardReapplyMarker("reapply-cloud-text", 101000));
+    // Expired (> 6000ms) -> returns false and removes stale marker.
+    ZG_CHECK(zg::writeFile(markerPath, "100000\nexpired-text"));
+    ZG_CHECK(!zg::consumeClipboardReapplyMarker("expired-text", 110000));
+#ifdef _WIN32
+    _putenv_s("ZHEGUANG_HOME", prevHome.c_str());
+#else
+    if (prevHome.empty()) {
+      ::unsetenv("ZHEGUANG_HOME");
+    } else {
+      ::setenv("ZHEGUANG_HOME", prevHome.c_str(), 1);
+    }
+#endif
+  }
 
   std::filesystem::remove_all(tmpDir, ec);
   std::printf("PASS test_clipboard_history\n");

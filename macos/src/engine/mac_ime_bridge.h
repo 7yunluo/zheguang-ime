@@ -20,6 +20,7 @@
 
 namespace zg::macos {
 
+class MacClipboardPopup;
 class MacPopupPresenter;
 class MacStatusBar;
 
@@ -65,6 +66,15 @@ class MacImeBridge final {
   void openSettingsApp(const std::string& tab = {});
   void refreshSelectedInputSource();
 
+  // Floating clipboard spotlight popup
+  void toggleClipboardPopup(const zg::ipc::WireRect& caret, ZheGuangInputController* controller);
+  void hideClipboardPopup();
+  bool isClipboardPopupVisible() const;
+  zg::ipc::WireRect clipboardPopupAnchorRect() const;
+  bool handleClipboardPopupControlKey(NSEvent* event);
+  bool handleClipboardPopupTextKey(NSEvent* event);
+  void appendClipboardPopupQuery(const std::string& utf8);
+
   zg::server::ServerEngine& engine() { return engine_; }
   const zg::Settings& settings() const { return engine_.settings(); }
   bool isDeployRunning() const { return engine_.isDeployRunning(); }
@@ -96,6 +106,8 @@ class MacImeBridge final {
   zg::server::ServerEngine engine_;
   MacPopupPresenter* popupRaw_ = nullptr;  // owned by engine_
   std::unique_ptr<MacStatusBar> statusBar_;
+  std::unique_ptr<MacClipboardPopup> clipboardPopup_;
+  __weak ZheGuangInputController* activeClipboardController_ = nil;
   bool started_ = false;
   uint64_t nextConnId_ = 1;
   NSTimer* idleTimer_ = nil;

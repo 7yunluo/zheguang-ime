@@ -77,6 +77,12 @@ int64_t clipboardNowEpochMs();
 /** 便捷记录一条来自本机的剪贴板文本到默认 history.json（读取当前设置里的条数上限与设备名）。 */
 bool recordLocalClipboardText(const std::string &text, int64_t timeMs = 0);
 
+/**
+ * 检查 text 是否与刚刚由晢珖设置/浮窗写回系统剪贴板的内部标记匹配（6 秒内有效）；
+ * 若匹配则消费并删除标记文件返回 true，用于避免云端条目被宿主监听覆写为本机或重复推送。
+ */
+bool consumeClipboardReapplyMarker(const std::string &text, int64_t nowMs = 0);
+
 }  // namespace zg
 
 #endif  // ZG_CORE_CLIPBOARD_HISTORY_H_

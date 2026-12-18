@@ -751,6 +751,13 @@ class ZheGuangEngine : public InputMethodEngineV2 {
       syncClassicUiTheme(ClassicUiVariant::Primary);
     }
     joinDeployThread();
+    clipboardPopupTimer_.reset();
+    if (clipboardPopupPid_ > 0) {
+      ::kill(clipboardPopupPid_, SIGTERM);
+      int status = 0;
+      ::waitpid(clipboardPopupPid_, &status, WNOHANG);
+      clipboardPopupPid_ = -1;
+    }
     stopClipboardWatcher();
     stopAutoSync();
     zg::WordPairs::instance().flush(/*force=*/true);
@@ -777,6 +784,7 @@ class ZheGuangEngine : public InputMethodEngineV2 {
     statusArea.addAction(StatusGroup::InputMethod, fullShapeAction_.get());
     statusArea.addAction(StatusGroup::InputMethod, clipboardAction_.get());
     updateStatusArea(ic);
+    tryCommitPendingClipboard(ic);
     FCITX_UNUSED(entry);
   }
 
@@ -1037,6 +1045,124 @@ class ZheGuangEngine : public InputMethodEngineV2 {
       config_.launchGui.setValue(false);
       launchSettingsWindow();
     }
+  }
+
+  /** 拉起极简剪贴板搜索浮窗（兼容 Wayland/X11 DE 与平铺 WM），选中后通过 fcitx5 直接上屏。 */
+  void launchClipboardPopup(InputContext *ic) {
+    if (clipboardPopupPid_ > 0) {
+      int status = 0;
+      const pid_t ended = ::waitpid(clipboardPopupPid_, &status, WNOHANG);
+      if (ended == clipboardPopupPid_ || (ended < 0 && errno == ECHILD)) {
+        clipboardPopupPid_ = -1;
+      } else {
+        // 浮窗仍在运行：再次触发快捷键直接关闭（toggle 行为）并回收子进程，避免僵尸进程
+        ::kill(clipboardPopupPid_, SIGTERM);
+        pendingClipboardCommit_.clear();
+        pendingClipboardCommitAtMs_ = 0;
+        clipboardTargetIc_ = {};
+        if (!clipboardPopupCommitPath_.empty()) {
+          std::remove(clipboardPopupCommitPath_.c_str());
+        }
+        startClipboardPopupPoll();
+        return;
+      }
+    }
+    clipboardPopupCommitPath_ = zg::homeDir() + "/data/clipboard/popup_commit.txt";
+    std::remove(clipboardPopupCommitPath_.c_str());
+    pendingClipboardCommit_.clear();
+    pendingClipboardCommitAtMs_ = 0;
+    clipboardTargetIc_ = ic ? ic->watch() : TrackableObjectReference<InputContext>();
+
+    const pid_t pid = ::fork();
+    if (pid == 0) {
+      ::setsid();
+      ::execlp("zheguang-settings", "zheguang-settings", "--clipboard-popup",
+               "--commit-file", clipboardPopupCommitPath_.c_str(), nullptr);
+      ::_exit(127);
+    }
+    if (pid > 0) {
+      clipboardPopupPid_ = pid;
+      startClipboardPopupPoll();
+    }
+  }
+
+  void startClipboardPopupPoll() {
+    constexpr uint64_t kPollUsec = 50ULL * 1000ULL;
+    if (!clipboardPopupTimer_) {
+      clipboardPopupTimer_ = instance_->eventLoop().addTimeEvent(
+          CLOCK_MONOTONIC, fcitx::now(CLOCK_MONOTONIC) + kPollUsec, 0,
+          [this](EventSourceTime *source, uint64_t usec) {
+            FCITX_UNUSED(usec);
+            if (!pollClipboardPopup()) {
+              source->setEnabled(false);
+              return true;
+            }
+            source->setNextInterval(kPollUsec);
+            source->setEnabled(true);
+            return true;
+          });
+    } else {
+      clipboardPopupTimer_->setNextInterval(kPollUsec);
+      clipboardPopupTimer_->setEnabled(true);
+    }
+  }
+
+  bool pollClipboardPopup() {
+    if (clipboardPopupPid_ > 0) {
+      int status = 0;
+      const pid_t ended = ::waitpid(clipboardPopupPid_, &status, WNOHANG);
+      if (ended == clipboardPopupPid_ || (ended < 0 && errno == ECHILD)) {
+        clipboardPopupPid_ = -1;
+        if (!clipboardPopupCommitPath_.empty()) {
+          std::string text = zg::readFile(clipboardPopupCommitPath_);
+          std::remove(clipboardPopupCommitPath_.c_str());
+          if (!text.empty()) {
+            pendingClipboardCommit_ = std::move(text);
+            pendingClipboardCommitAtMs_ = nowMs();
+          }
+        }
+      } else {
+        return true;  // Popup still running
+      }
+    }
+    if (pendingClipboardCommit_.empty()) {
+      return false;
+    }
+    if (nowMs() - pendingClipboardCommitAtMs_ > 5000) {
+      pendingClipboardCommit_.clear();
+      pendingClipboardCommitAtMs_ = 0;
+      clipboardTargetIc_ = {};
+      return false;
+    }
+    if (auto *target = clipboardTargetIc_.get(); target != nullptr && target->hasFocus()) {
+      tryCommitPendingClipboard(target);
+      return !pendingClipboardCommit_.empty();
+    }
+    if (auto *focused = focusedIc()) {
+      tryCommitPendingClipboard(focused);
+      return !pendingClipboardCommit_.empty();
+    }
+    return true;
+  }
+
+  void tryCommitPendingClipboard(InputContext *ic) {
+    if (ic == nullptr || clipboardPopupPid_ > 0 || pendingClipboardCommit_.empty()) {
+      return;
+    }
+    if (nowMs() - pendingClipboardCommitAtMs_ > 5000) {
+      pendingClipboardCommit_.clear();
+      pendingClipboardCommitAtMs_ = 0;
+      clipboardTargetIc_ = {};
+      return;
+    }
+    const std::string text = std::move(pendingClipboardCommit_);
+    pendingClipboardCommit_.clear();
+    pendingClipboardCommitAtMs_ = 0;
+    clipboardTargetIc_ = {};
+    if (clipboardPopupTimer_) {
+      clipboardPopupTimer_->setEnabled(false);
+    }
+    insertText(ic, text);
   }
 
   /** 拉起独立的设置窗口；没装就静默失败。 */
@@ -1461,7 +1587,7 @@ class ZheGuangEngine : public InputMethodEngineV2 {
     clipboardAction_ = std::make_unique<ZheGuangAction>(
         [](InputContext *) { return std::string("剪贴板历史"); },
         [](InputContext *) { return std::string("edit-paste"); },
-        [](InputContext *) { launchSettingsWindow("clipboard"); });
+        [this](InputContext *ic) { launchClipboardPopup(ic); });
     ui.registerAction("zheguang-clipboard", clipboardAction_.get());
   }
 
@@ -1910,6 +2036,12 @@ class ZheGuangEngine : public InputMethodEngineV2 {
   int64_t autoSyncTablesMs_ = 0;
   int64_t autoSyncStateMs_ = 0;
   std::unique_ptr<EventSourceTime> clipboardTimer_;
+  std::unique_ptr<EventSourceTime> clipboardPopupTimer_;
+  pid_t clipboardPopupPid_ = -1;
+  std::string clipboardPopupCommitPath_;
+  std::string pendingClipboardCommit_;
+  int64_t pendingClipboardCommitAtMs_ = 0;
+  TrackableObjectReference<InputContext> clipboardTargetIc_;
   bool clipboardInit_ = false;
   int clipboardWatchInFd_ = -1;
   pid_t clipboardPid_ = -1;
@@ -2467,7 +2599,8 @@ bool ZheGuangEngine::clipboardTick() {
       clipboardInit_ = true;
     } else if (current != lastClipboard_) {
       lastClipboard_ = current;
-      if (!current.empty() && current.size() <= 80000) {
+      if (!current.empty() && current.size() <= 80000 &&
+          !zg::consumeClipboardReapplyMarker(current)) {
         if (historyEnabled) {
           zg::recordLocalClipboardText(current);
         }
@@ -3639,6 +3772,12 @@ void ZheGuangEngine::handleKeyEvent(KeyEvent &event) {
     if (zg::matchesShortcutX11(settings_.chinesePunctShortcut, ctrl, alt, shift,
                                super, sym)) {
       toggleChinesePunctByShortcut(ic, state);
+      event.filterAndAccept();
+      return;
+    }
+    if (zg::matchesShortcutX11(settings_.clipboardShortcut, ctrl, alt, shift,
+                               super, sym)) {
+      launchClipboardPopup(ic);
       event.filterAndAccept();
       return;
     }

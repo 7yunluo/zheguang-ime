@@ -9,11 +9,13 @@
 #import <Cocoa/Cocoa.h>
 #import <InputMethodKit/InputMethodKit.h>
 #include <cstdint>
+#include <string>
 
 @interface ZheGuangInputController : IMKInputController
 
 - (void)handleServerNotifyKind:(uint32_t)kind param:(uint32_t)param;
 - (void)clearMarkedTextIfNeeded;
+- (void)insertClipboardText:(const std::string&)utf8;
 
 @end
 

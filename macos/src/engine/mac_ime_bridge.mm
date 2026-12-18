@@ -12,6 +12,7 @@
 
 #include "core/paths.h"
 #include "imk/ZheGuangInputController.h"
+#include "popup/mac_clipboard_popup.h"
 #include "popup/mac_popup_window.h"
 #include "popup/mac_status_bar.h"
 #include "sync/mac_sync_bridge.h"
@@ -119,6 +120,14 @@ bool MacImeBridge::ensureStarted() {
   engine_.setPopupPresenter(std::move(popup));
   engine_.setSyncBridge(std::make_unique<MacSyncBridge>());
   statusBar_ = std::make_unique<MacStatusBar>(engine_);
+  clipboardPopup_ = std::make_unique<MacClipboardPopup>();
+  clipboardPopup_->setCommitCallback([this](const std::string& text) {
+    ZheGuangInputController* ctrl = activeClipboardController_;
+    activeClipboardController_ = nil;
+    if (ctrl && !text.empty()) {
+      [ctrl insertClipboardText:text];
+    }
+  });
 
   engine_.setStatusBarCallbacks(
       [this](const zg::server::TrayMenuState& st) {
@@ -201,6 +210,8 @@ void MacImeBridge::shutdown() {
   controllers_.clear();
   engine_.setGuessWakeCallback({});
   engine_.shutdown();
+  activeClipboardController_ = nil;
+  clipboardPopup_.reset();
   statusBar_.reset();
   popupRaw_ = nullptr;
 }
@@ -455,6 +466,48 @@ void MacImeBridge::warmupPopupForCaret(const zg::ipc::WireRect& caret) {
 void MacImeBridge::showToast(const std::string& text, const zg::ipc::WireRect& caret) {
   if (statusBar_) {
     statusBar_->showModeToast(text, caret);
+  }
+}
+
+void MacImeBridge::toggleClipboardPopup(const zg::ipc::WireRect& caret,
+                                        ZheGuangInputController* controller) {
+  if (!clipboardPopup_) {
+    return;
+  }
+  if (clipboardPopup_->isVisible()) {
+    hideClipboardPopup();
+    return;
+  }
+  activeClipboardController_ = controller;
+  clipboardPopup_->showOrToggle(caret);
+}
+
+void MacImeBridge::hideClipboardPopup() {
+  activeClipboardController_ = nil;
+  if (clipboardPopup_) {
+    clipboardPopup_->hide();
+  }
+}
+
+bool MacImeBridge::isClipboardPopupVisible() const {
+  return clipboardPopup_ && clipboardPopup_->isVisible();
+}
+
+zg::ipc::WireRect MacImeBridge::clipboardPopupAnchorRect() const {
+  return clipboardPopup_ ? clipboardPopup_->searchBarAnchorRectPx() : zg::ipc::WireRect{};
+}
+
+bool MacImeBridge::handleClipboardPopupControlKey(NSEvent* event) {
+  return clipboardPopup_ && clipboardPopup_->handleControlKeyEvent(event);
+}
+
+bool MacImeBridge::handleClipboardPopupTextKey(NSEvent* event) {
+  return clipboardPopup_ && clipboardPopup_->handleTextKeyEvent(event);
+}
+
+void MacImeBridge::appendClipboardPopupQuery(const std::string& utf8) {
+  if (clipboardPopup_) {
+    clipboardPopup_->appendQueryUtf8(utf8);
   }
 }
 

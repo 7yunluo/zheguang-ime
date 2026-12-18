@@ -211,6 +211,21 @@ NSUInteger utf16OffsetForUtf8ByteOffset(const std::string& utf8, uint32_t byteOf
   [self clearMarkedTextForClient:(_activeClient ? _activeClient : [self client])];
 }
 
+- (void)insertClipboardText:(const std::string&)utf8 {
+  if (utf8.empty()) {
+    return;
+  }
+  id client = _activeClient ? _activeClient : [self client];
+  if (!client) {
+    return;
+  }
+  [self clearMarkedTextForClient:client];
+  @try {
+    [client insertText:nsStringFromUtf8(utf8) replacementRange:kEmptyRange];
+  } @catch (NSException*) {
+  }
+}
+
 - (void)applyResponse:(const zg::ipc::KeyEventResponse&)resp client:(id)sender {
   id client = sender ? sender : _activeClient;
   if (!client) {
@@ -343,6 +358,46 @@ NSUInteger utf16OffsetForUtf8ByteOffset(const std::string& utf8, uint32_t byteOf
     _modTapAborted = YES;
   }
 
+  // Handle floating clipboard spotlight popup toggle & live search input
+  if (bridge.isClipboardPopupVisible()) {
+    if (zg::macos::isClipboardShortcutEvent(event, bridge.settings())) {
+      bridge.hideClipboardPopup();
+      return YES;
+    }
+    const bool composing = bridge.isSessionComposing(_sessionId);
+    if (!composing && bridge.handleClipboardPopupControlKey(event)) {
+      return YES;
+    }
+    if (!zg::macos::shouldPassthroughSystemShortcut(event, bridge.settings()) &&
+        !bridge.isDeployRunning()) {
+      zg::ipc::WireKeyEvent wire = zg::macos::translateMacKeyEvent(event);
+      wire.caret = bridge.clipboardPopupAnchorRect();
+      zg::ipc::KeyEventResponse resp{};
+      if (bridge.sendKeyEvent(_connectionId, _sessionId, wire, resp)) {
+        if (!resp.commitTextUTF8.empty()) {
+          bridge.appendClipboardPopupQuery(resp.commitTextUTF8);
+        }
+        if (resp.eaten) {
+          return YES;
+        }
+      }
+    }
+    if (!composing && bridge.handleClipboardPopupTextKey(event)) {
+      return YES;
+    }
+    return YES;
+  }
+
+  if (zg::macos::isClipboardShortcutEvent(event, bridge.settings())) {
+    if (_sessionId != 0 && bridge.isSessionComposing(_sessionId)) {
+      zg::ipc::ResetResponse resetResp{};
+      (void)bridge.sendReset(_connectionId, _sessionId, resetResp);
+      [self clearMarkedTextForClient:sender];
+    }
+    bridge.toggleClipboardPopup([self queryCaretRectForClient:sender], self);
+    return YES;
+  }
+
   if (zg::macos::shouldPassthroughSystemShortcut(event, bridge.settings())) {
     if (!bridge.settings().embedPreedit && !bridge.isSessionComposing(_sessionId) &&
         (_hasMarkedText || _pendingClearMarkedText)) {
@@ -401,6 +456,7 @@ NSUInteger utf16OffsetForUtf8ByteOffset(const std::string& utf8, uint32_t byteOf
 - (void)deactivateServer:(id)sender {
   id<IMKTextInput> client = sender ? sender : _activeClient;
   auto& bridge = zg::macos::MacImeBridge::shared();
+  bridge.hideClipboardPopup();
   if (_sessionId != 0) {
     zg::ipc::ResetResponse resetResp{};
     if (bridge.sendReset(_connectionId, _sessionId, resetResp) &&
@@ -451,11 +507,15 @@ NSUInteger utf16OffsetForUtf8ByteOffset(const std::string& utf8, uint32_t byteOf
       if (!bridge.pollPendingCommit(_connectionId, _sessionId, resp)) {
         break;
       }
-      if (!resp.commitTextUTF8.empty() && client) {
-        _hasMarkedText = NO;
-        _markedIsGuard = NO;
-        [client insertText:nsStringFromUtf8(resp.commitTextUTF8)
-            replacementRange:kEmptyRange];
+      if (!resp.commitTextUTF8.empty()) {
+        if (bridge.isClipboardPopupVisible()) {
+          bridge.appendClipboardPopupQuery(resp.commitTextUTF8);
+        } else if (client) {
+          _hasMarkedText = NO;
+          _markedIsGuard = NO;
+          [client insertText:nsStringFromUtf8(resp.commitTextUTF8)
+              replacementRange:kEmptyRange];
+        }
       }
       if (bridge.settings().embedPreedit && !resp.preeditUTF8.empty() && client) {
         NSString* pre = nsStringFromUtf8(resp.preeditUTF8);
@@ -560,7 +620,8 @@ NSUInteger utf16OffsetForUtf8ByteOffset(const std::string& utf8, uint32_t byteOf
 
 - (void)menuOpenClipboard:(id)sender {
   (void)sender;
-  zg::macos::MacImeBridge::shared().openSettingsApp("clipboard");
+  auto& bridge = zg::macos::MacImeBridge::shared();
+  bridge.toggleClipboardPopup([self queryCaretRectForClient:_activeClient], self);
 }
 
 - (void)menuOpenSettings:(id)sender {

@@ -4,6 +4,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod clipboard;
+mod clipboard_popup;
 mod fcitx5_theme;
 mod fuzzy;
 mod grammar_model;
@@ -2362,17 +2363,14 @@ fn sync_input_to_ui(ui: &AppWindow, state: &AppState) {
     ui.set_capturing_clipboard_shortcut(state.shortcut_capture == ShortcutCaptureTarget::Clipboard);
     ui.set_clipboard_history_enabled(c.clipboard_history_enabled);
     ui.set_clipboard_history_limit(clamp_clipboard_history_limit(c.clipboard_history_limit));
-    let clip_hint = if IS_WINDOWS {
-        if norm_clip == "none" {
-            "全局热键：已关闭（可在「快捷键」页设置）".to_string()
-        } else {
-            format!(
-                "全局热键：{}（可在「快捷键」页调整）",
-                format_shortcut_display(&norm_clip)
-            )
-        }
+    let clip_prefix = if IS_WINDOWS { "全局热键" } else { "浮窗快捷键" };
+    let clip_hint = if norm_clip == "none" {
+        format!("{clip_prefix}：已关闭（可在「快捷键」页设置）")
     } else {
-        String::new()
+        format!(
+            "{clip_prefix}：{}（可在「快捷键」页调整）",
+            format_shortcut_display(&norm_clip)
+        )
     };
     ui.set_clipboard_shortcut_hint(SharedString::from(clip_hint));
 
@@ -4034,12 +4032,16 @@ fn persist_input_settings(
 struct CliArgs {
     initial_tab: Option<i32>,
     import_skin: Option<PathBuf>,
+    clipboard_popup: bool,
+    commit_file: Option<PathBuf>,
 }
 
 fn parse_cli_args() -> CliArgs {
     let mut out = CliArgs {
         initial_tab: None,
         import_skin: None,
+        clipboard_popup: false,
+        commit_file: None,
     };
     let mut args = std::env::args_os().skip(1);
     while let Some(arg) = args.next() {
@@ -4076,6 +4078,14 @@ fn parse_cli_args() -> CliArgs {
                     out.import_skin = Some(PathBuf::from(val));
                 }
             }
+        } else if arg == "--clipboard-popup" {
+            out.clipboard_popup = true;
+        } else if arg == "--commit-file" {
+            if let Some(val) = args.next() {
+                if !val.is_empty() {
+                    out.commit_file = Some(PathBuf::from(val));
+                }
+            }
         }
     }
     out
@@ -4083,6 +4093,10 @@ fn parse_cli_args() -> CliArgs {
 
 fn main() -> Result<(), slint::PlatformError> {
     let cli = parse_cli_args();
+
+    if cli.clipboard_popup {
+        return clipboard_popup::run_clipboard_popup(cli.commit_file);
+    }
 
     let pending_tab_path = pending_tab_request_file_path();
     if let Some(tab) = cli.initial_tab {

@@ -96,9 +96,10 @@ add_library(zg_skin_tokens STATIC
 target_include_directories(zg_skin_tokens PUBLIC "${ZG_WINDOWS_DIR}/common")
 target_compile_options(zg_skin_tokens PRIVATE -Wall -Wextra)
 
-# 可移植桌面服务核心（多会话状态机、皮肤解析、候选框布局、快捷键翻译）
+# 可移植桌面服务核心（多会话状态机、皮肤解析、候选框布局、快捷键翻译、剪贴板浮窗状态机）
 add_library(zg_mac_server STATIC
   "${ZG_WINDOWS_DIR}/common/ipc_protocol.cpp"
+  "${ZG_WINDOWS_DIR}/clipboard/clipboard_popup_logic.cpp"
   "${ZG_WINDOWS_DIR}/server/config_watcher.cpp"
   "${ZG_WINDOWS_DIR}/server/key_translator.cpp"
   "${ZG_WINDOWS_DIR}/server/session_manager.cpp"
@@ -109,6 +110,7 @@ add_library(zg_mac_server STATIC
 )
 target_include_directories(zg_mac_server PUBLIC
   "${ZG_WINDOWS_DIR}/server"
+  "${ZG_WINDOWS_DIR}/clipboard"
   "${ZG_WINDOWS_DIR}/common"
   "${ZG_LINUX_DIR}/src"
 )
@@ -134,6 +136,7 @@ if(ZG_BUILD_APP)
     "${CMAKE_CURRENT_SOURCE_DIR}/src/imk/mac_key_map.mm"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/imk/ZheGuangInputController.mm"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/engine/mac_ime_bridge.mm"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/popup/mac_clipboard_popup.mm"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/popup/mac_image_cache.mm"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/popup/mac_popup_window.mm"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/popup/mac_status_bar.mm"
@@ -233,4 +236,10 @@ if(ZG_BUILD_TESTS)
   target_compile_options(test_mac_caret_rect PRIVATE -fobjc-arc -Wall -Wextra)
   target_link_libraries(test_mac_caret_rect PRIVATE "-framework Cocoa" "-framework InputMethodKit")
   add_test(NAME test_mac_caret_rect COMMAND test_mac_caret_rect)
+
+  add_executable(test_clipboard_popup
+    "${ZG_WINDOWS_DIR}/tests/test_clipboard_popup.cpp"
+  )
+  target_link_libraries(test_clipboard_popup PRIVATE zg_mac_server)
+  add_test(NAME test_clipboard_popup COMMAND test_clipboard_popup)
 endif()

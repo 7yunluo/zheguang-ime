@@ -22,6 +22,9 @@ uint16_t winVkFromMacKeyCode(uint16_t keyCode);
 // that macOS or the target app (Terminal, Emacs keybindings, etc.) expects to handle.
 bool shouldPassthroughSystemShortcut(NSEvent* event, const zg::Settings& settings);
 
+// Returns true if the keyDown event matches the configured clipboard history popup shortcut.
+bool isClipboardShortcutEvent(NSEvent* event, const zg::Settings& settings);
+
 // Converts a Cocoa keyDown or flagsChanged event into a WireKeyEvent for ServerEngine.
 zg::ipc::WireKeyEvent translateMacKeyEvent(NSEvent* event,
                                            uint16_t vkOverride = 0,

@@ -130,6 +130,13 @@ pub fn clipboard_history_file_path() -> PathBuf {
     home_dir().join("data").join("clipboard").join("history.json")
 }
 
+pub fn clipboard_reapply_marker_file_path() -> PathBuf {
+    home_dir()
+        .join("data")
+        .join("clipboard")
+        .join("reapply_marker.txt")
+}
+
 pub fn pending_tab_request_file_path() -> PathBuf {
     home_dir().join("data").join("settings_pending_tab.txt")
 }

@@ -66,7 +66,8 @@ bool isConfiguredCustomShortcut(NSEvent* event, const zg::Settings& settings) {
   if (matches(settings.deleteCandidateShortcut) ||
       matches(settings.traditionalShortcut) ||
       matches(settings.fullShapeShortcut) ||
-      matches(settings.chinesePunctShortcut)) {
+      matches(settings.chinesePunctShortcut) ||
+      matches(settings.clipboardShortcut)) {
     return true;
   }
   if (zg::matchesPagingShortcutListMacKeyCode(settings.pagePrevShortcuts, ctrl, alt, shift,
@@ -83,6 +84,22 @@ bool isConfiguredCustomShortcut(NSEvent* event, const zg::Settings& settings) {
 }
 
 }  // namespace
+
+bool isClipboardShortcutEvent(NSEvent* event, const zg::Settings& settings) {
+  if (!event || event.type != NSEventTypeKeyDown) {
+    return false;
+  }
+  const std::string& spec = settings.clipboardShortcut;
+  if (spec.empty() || spec == "none") {
+    return false;
+  }
+  const NSEventModifierFlags flags = event.modifierFlags;
+  const bool ctrl = (flags & NSEventModifierFlagControl) != 0;
+  const bool alt = (flags & NSEventModifierFlagOption) != 0;
+  const bool shift = (flags & NSEventModifierFlagShift) != 0;
+  const bool super = (flags & NSEventModifierFlagCommand) != 0;
+  return zg::matchesShortcutMacKeyCode(spec, ctrl, alt, shift, super, event.keyCode);
+}
 
 uint16_t winVkFromMacKeyCode(uint16_t keyCode) {
   switch (keyCode) {

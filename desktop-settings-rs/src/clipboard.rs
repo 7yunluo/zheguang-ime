@@ -4,12 +4,12 @@
 // Desktop clipboard history persistence, search, and OS clipboard copy helpers.
 // Shares the Android-compatible JSON array schema at `<home>/data/clipboard/history.json`.
 
-use crate::paths::write_file_atomically;
+use crate::paths::{clipboard_reapply_marker_file_path, write_file_atomically};
 use chrono::{Datelike, Local, TimeZone};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::Path;
-use std::time::SystemTime;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 fn default_mime() -> String {
     "text/plain".to_string()
@@ -326,11 +326,30 @@ pub fn copy_text_to_system_clipboard(text: &str) -> Result<(), String> {
     Ok(())
 }
 
+pub fn write_clipboard_reapply_marker(text: &str) {
+    if text.is_empty() || text.len() > 80_000 {
+        return;
+    }
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    let path = clipboard_reapply_marker_file_path();
+    #[cfg_attr(windows, allow(unused_variables))]
+    let ok = write_file_atomically(&path, &format!("{now_ms}\n{text}"));
+    #[cfg(unix)]
+    if ok {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+    }
+}
+
 #[cfg(target_os = "macos")]
 pub fn copy_text_to_system_clipboard(text: &str) -> Result<(), String> {
     use std::io::Write;
     use std::process::{Command, Stdio};
 
+    write_clipboard_reapply_marker(text);
     let mut child = Command::new("pbcopy")
         .stdin(Stdio::piped())
         .spawn()
@@ -353,6 +372,7 @@ pub fn copy_text_to_system_clipboard(text: &str) -> Result<(), String> {
     use std::io::Write;
     use std::process::{Command, Stdio};
 
+    write_clipboard_reapply_marker(text);
     let candidates: &[(&str, &[&str])] = if std::env::var_os("WAYLAND_DISPLAY").is_some() {
         &[
             ("wl-copy", &[]),

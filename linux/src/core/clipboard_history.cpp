@@ -661,4 +661,38 @@ bool recordLocalClipboardText(const std::string &text, int64_t timeMs) {
                       settings.clipboardHistoryLimit);
 }
 
+bool consumeClipboardReapplyMarker(const std::string &text, int64_t nowMs) {
+  if (text.empty()) {
+    return false;
+  }
+  const std::string markerPath =
+      homeDir() +
+#ifdef _WIN32
+      "\\data\\clipboard\\reapply_marker.txt";
+#else
+      "/data/clipboard/reapply_marker.txt";
+#endif
+  const std::string raw = readFile(markerPath);
+  if (raw.empty()) {
+    return false;
+  }
+  const size_t nl = raw.find('\n');
+  if (nl == std::string::npos) {
+    std::remove(markerPath.c_str());
+    return false;
+  }
+  const int64_t markerTs = std::strtoll(raw.substr(0, nl).c_str(), nullptr, 10);
+  const int64_t currentMs = nowMs > 0 ? nowMs : clipboardNowEpochMs();
+  const int64_t delta = currentMs >= markerTs ? (currentMs - markerTs) : (markerTs - currentMs);
+  if (delta > 6000) {
+    std::remove(markerPath.c_str());
+    return false;
+  }
+  if (raw.compare(nl + 1, std::string::npos, text) == 0) {
+    std::remove(markerPath.c_str());
+    return true;
+  }
+  return false;
+}
+
 }  // namespace zg
