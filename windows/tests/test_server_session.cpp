@@ -69,6 +69,8 @@ struct TestEnvGuard {
     copyTable(ZG_TEST_CORE_DATA_DIR, "han_t2s.tsv.gz");
     copyTable(ZG_TEST_CORE_DATA_DIR, "han_s2t.tsv.gz");
     copyTable(ZG_TEST_CORE_DATA_DIR, "symbol_names.tsv");
+    copyTable(ZG_TEST_CORE_DATA_DIR, "assoc_zh.tsv.gz");
+    copyTable(ZG_TEST_CORE_DATA_DIR, "assoc_char.tsv.gz");
     copyTable(ZG_TEST_ENGINE_DATA_DIR, "rare_chars.tsv.gz");
     copyTable(ZG_TEST_ENGINE_DATA_DIR, "common_chars.txt");
 

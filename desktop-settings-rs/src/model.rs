@@ -128,7 +128,7 @@ impl Default for CoreInputSettings {
             correction_strength: "careful".into(),
             rare_chars: false,
             mixed_input: true,
-            context_reorder: false,
+            context_reorder: true,
             capital_english_compose: true,
             chinese_punct: true,
             auto_pair: cfg!(any(windows, target_os = "macos")),
@@ -1456,9 +1456,9 @@ custom_plugin_flag=hello_world\n";
     }
 
     #[test]
-    fn context_reorder_defaults_false_and_roundtrips() {
+    fn context_reorder_defaults_true_and_roundtrips() {
         let def = AppSettingsState::default();
-        assert!(!def.core.context_reorder);
+        assert!(def.core.context_reorder);
 
         let parsed = parse_app_settings_content("context_reorder=1\n");
         assert!(parsed.core.context_reorder);

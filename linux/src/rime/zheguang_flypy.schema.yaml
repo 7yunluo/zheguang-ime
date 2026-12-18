@@ -130,7 +130,7 @@ translator:
   # 单音节候选也要给出拼写提示，供部分选字换算消耗的按键数
   always_show_comments: true
   # 整句候选个数上限
-  max_sentences: 3
+  max_sentences: 1
   # 组句时每个音节段参与的同音词个数
   max_homophones: 4
 

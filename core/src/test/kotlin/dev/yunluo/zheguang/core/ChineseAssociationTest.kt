@@ -65,4 +65,17 @@ class ChineseAssociationTest {
         val restored = ChineseAssociation.parse(association.toText())
         assertEquals(listOf("你"), restored.candidates("谢谢"))
     }
+
+    @Test
+    fun `级联后缀回退在精确上文词少时补入短后缀高频词`() {
+        val association = ChineseAssociation.empty()
+        association.record("中国政府", "采购")
+        repeat(4) { association.record("政府", "部门") }
+        repeat(2) { association.record("政府", "补贴") }
+
+        val cascaded = association.cascadingScores("中国政府", limit = 6).map { it.first }
+        // 精确整词命中排第一，同时由 2 字后缀「政府」补齐更多关联候选
+        assertEquals("采购", cascaded.first())
+        kotlin.test.assertTrue("部门" in cascaded && "补贴" in cascaded)
+    }
 }

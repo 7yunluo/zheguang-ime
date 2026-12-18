@@ -56,6 +56,7 @@ internal object RimeUserWords {
         entries: List<RimePhraseTable.Entry>,
         refresh: Boolean = false,
         shouldYield: () -> Boolean = { false },
+        scriptEntries: List<RimePhraseTable.Entry> = entries,
     ): Int {
         val dict = RimePhraseTable.USER_DICTS[schema] ?: return NOT_APPLICABLE
         if (shouldYield()) return YIELDED
@@ -63,20 +64,21 @@ internal object RimeUserWords {
         if (written == YIELDED) return YIELDED
         if (written < 0) return -1
         if (shouldYield()) return YIELDED
-        val scriptWritten = syncDict(userDataDir, SCRIPT_USER_DICT, desiredScriptCounts(entries), refresh, shouldYield)
+        val scriptWritten = syncDict(userDataDir, SCRIPT_USER_DICT, desiredScriptCounts(scriptEntries), refresh, shouldYield)
         if (scriptWritten == YIELDED) return YIELDED
         return written + scriptWritten.coerceAtLeast(0)
     }
 
-    /** 即时补写单条用户词进当前方案 userdb 与 [SCRIPT_USER_DICT]，让下一句组句立刻看到。 */
+    /** 即时补写单条用户词进当前方案 userdb（仅 [pinToTop] 为真时）与 [SCRIPT_USER_DICT]。 */
     fun upsert(
         userDataDir: File,
         schema: String,
         entry: RimePhraseTable.Entry,
+        pinToTop: Boolean = true,
     ): Int {
         val dict = RimePhraseTable.USER_DICTS[schema] ?: return NOT_APPLICABLE
         val list = listOf(entry)
-        val written = upsertDict(userDataDir, dict, desiredCounts(schema, list))
+        val written = if (pinToTop) upsertDict(userDataDir, dict, desiredCounts(schema, list)) else 0
         val scriptWritten = upsertDict(userDataDir, SCRIPT_USER_DICT, desiredScriptCounts(list))
         return written.coerceAtLeast(0) + scriptWritten.coerceAtLeast(0)
     }

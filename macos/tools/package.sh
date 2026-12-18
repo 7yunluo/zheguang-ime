@@ -102,6 +102,8 @@ cp -R "$MAC_ROOT/Resources/zh-Hans.lproj" "$RES_DIR/"
 cp "$REPO_ROOT/core/src/main/resources/han_s2t.tsv.gz" "$RES_DIR/data/"
 cp "$REPO_ROOT/core/src/main/resources/han_t2s.tsv.gz" "$RES_DIR/data/"
 cp "$REPO_ROOT/core/src/main/resources/symbol_names.tsv" "$RES_DIR/data/"
+cp "$REPO_ROOT/core/src/main/resources/assoc_zh.tsv.gz" "$RES_DIR/data/"
+cp "$REPO_ROOT/core/src/main/resources/assoc_char.tsv.gz" "$RES_DIR/data/"
 cp "$REPO_ROOT/engine/src/main/resources/rare_chars.tsv.gz" "$RES_DIR/data/"
 cp "$REPO_ROOT/engine/src/main/resources/common_chars.txt" "$RES_DIR/data/"
 

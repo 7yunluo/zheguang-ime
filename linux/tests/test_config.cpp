@@ -71,7 +71,7 @@ int main() {
 
     const zg::Settings defaults = zg::Settings::load();
     check("embed_preedit 默认为 false（显示在输入法框里）", !defaults.embedPreedit);
-    check("context_reorder 默认为 false（默认关闭）", !defaults.contextReorder);
+    check("context_reorder 默认为 true（默认开启）", defaults.contextReorder);
 
     zg::Settings enabled = defaults;
     enabled.embedPreedit = true;

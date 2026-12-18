@@ -170,6 +170,29 @@ class UserDictRepository(private val root: File) {
     /** 自动学习到的词。 */
     fun learnedEntries(): List<UserWordEntry> = readEntries(learnedFile)
 
+    /**
+     * 仅来源于自动学习（`learned.txt`）、未出现在手动词表或导入用户词库中的键集合（`词\t拼音`）。
+     *
+     * 内存规模严格受限于学习词条数，即使导入几十万条外部用户词库也不会产生大集合分配。
+     */
+    fun autoLearnedOnlyKeys(): Set<String> {
+        val learned = learnedEntries()
+        if (learned.isEmpty()) return emptySet()
+        val keys = HashSet<String>((learned.size / 0.75f).toInt().coerceAtLeast(16) + 1)
+        for (entry in learned) {
+            keys.add("${entry.word}\t${entry.pinyin}")
+        }
+        for (entry in baseEntries()) {
+            keys.remove("${entry.word}\t${entry.pinyin}")
+        }
+        if (keys.isEmpty()) return emptySet()
+        for (entry in importedEntries()) {
+            keys.remove("${entry.word}\t${entry.pinyin}")
+            if (keys.isEmpty()) break
+        }
+        return keys
+    }
+
     /** 用户词库导出文本：手动词、学习词与导入的用户词库都在里面。 */
     fun userText(): String = UserWords.format(userEntries())
 

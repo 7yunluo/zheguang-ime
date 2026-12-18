@@ -5,6 +5,7 @@ package dev.yunluo.zheguang.core
 
 import java.io.InputStream
 import java.util.zip.GZIPInputStream
+import kotlin.math.pow
 
 /**
  * 静态联想表：词 → 最常接的 3 个后继词，查询时从 4 字后缀往短回退。
@@ -149,6 +150,55 @@ object AssociationTable {
             if (result.isNotEmpty()) break
         }
         return result.distinct().take(limit)
+    }
+
+    private const val CASCADE_LENGTH_DECAY = 0.52
+    private const val CASCADE_RANK_DECAY = 0.72
+    private const val CHAR_TABLE_FACTOR = 0.82
+
+    /**
+     * 级联后缀回退查询：合并 4→1 字词表与字符表的常用搭配，长后缀与词表精确命中权重更高，
+     * 突破单行仅 3 个词的限制以补齐高质量固定搭配。
+     */
+    fun candidatesCascading(text: String, limit: Int = 16): List<Pair<String, Double>> {
+        val key = text.trim()
+        if (key.isEmpty() || limit <= 0) return emptyList()
+        val scores = LinkedHashMap<String, Double>(limit * 2)
+        val totalLen = key.length
+        var matchedLongest = -1
+        val rowBuffer = ArrayList<String>(8)
+
+        for (length in minOf(MAX_SUFFIX, totalLen) downTo 1) {
+            val start = totalLen - length
+            val wordRow = wordTable.indexOf(key, start, length)
+            val charRow = if (length <= MAX_CHAR_SUFFIX) charTable.indexOf(key, start, length) else -1
+            if (wordRow < 0 && charRow < 0) continue
+
+            if (matchedLongest < 0) matchedLongest = length
+            val lenFactor = CASCADE_LENGTH_DECAY.pow((matchedLongest - length).coerceAtLeast(0))
+
+            if (wordRow >= 0) {
+                rowBuffer.clear()
+                wordTable.appendRowValues(wordRow, rowBuffer)
+                for ((idx, word) in rowBuffer.withIndex()) {
+                    val s = lenFactor * CASCADE_RANK_DECAY.pow(idx)
+                    if (s > (scores[word] ?: 0.0)) scores[word] = s
+                }
+            }
+            if (charRow >= 0) {
+                rowBuffer.clear()
+                charTable.appendRowValues(charRow, rowBuffer)
+                for ((idx, word) in rowBuffer.withIndex()) {
+                    val s = lenFactor * CHAR_TABLE_FACTOR * CASCADE_RANK_DECAY.pow(idx)
+                    if (s > (scores[word] ?: 0.0)) scores[word] = s
+                }
+            }
+            if (scores.size >= limit && length <= 2) break
+        }
+        return scores.entries
+            .sortedByDescending { it.value }
+            .take(limit)
+            .map { it.key to it.value }
     }
 
     private fun load(resource: String): FlatTable {

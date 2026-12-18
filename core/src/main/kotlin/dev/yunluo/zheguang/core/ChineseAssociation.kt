@@ -3,6 +3,8 @@
 
 package dev.yunluo.zheguang.core
 
+import kotlin.math.pow
+
 /**
  * 中文联想自学习：记「上一个词 → 这个词」，并额外记 2-4 字后缀键，
  * 让「中国政府」这类多字词组上屏后，输入「政府」也能接出后继词。
@@ -12,6 +14,9 @@ class ChineseAssociation private constructor(
 ) {
 
     private val lock = Any()
+
+    /** 本会话内刚出现过的词对时间戳（毫秒），用于新习惯热启动加权，不落盘。 */
+    private val recentSessionPairs = LinkedHashMap<String, HashMap<String, Long>>(64, 0.75f, true)
 
     /** 记一次中文上屏，两个词都必须是纯汉字。 */
     fun record(previous: String, word: String) {
@@ -37,8 +42,25 @@ class ChineseAssociation private constructor(
         addKeys(context)
         addKeys(previous)
         if (keys.isEmpty()) return false
+        val now = System.currentTimeMillis()
         synchronized(lock) {
-            for (key in keys) pairs.record(key, word)
+            for (key in keys) {
+                pairs.record(key, word)
+                val simpKey = HanVariant.toSimplified(key)
+                val simpWord = HanVariant.toSimplified(word)
+                if (simpKey.isNotEmpty() && simpWord.isNotEmpty() && simpKey != simpWord) {
+                    val row = recentSessionPairs.getOrPut(simpKey) { HashMap() }
+                    row[simpWord] = now
+                    if (row.size > WordPairs.MAX_NEXT) {
+                        val oldest = row.minByOrNull { it.value }?.key
+                        if (oldest != null) row.remove(oldest)
+                    }
+                    while (recentSessionPairs.size > MAX_SESSION_PREFIXES) {
+                        val eldest = recentSessionPairs.keys.firstOrNull() ?: break
+                        recentSessionPairs.remove(eldest)
+                    }
+                }
+            }
         }
         return true
     }
@@ -52,6 +74,59 @@ class ChineseAssociation private constructor(
         synchronized(lock) {
             val key = resolvedKey(previous) ?: return emptyList()
             return pairs.candidatesWithCounts(key, limit)
+        }
+    }
+
+    /**
+     * 级联后缀回退得分：从整词逐级回退到 1 字后缀，合并多层个人词对并按 Stupid-Backoff 衰减，
+     * 同时叠加当前会话内刚打过词对的热启动奖励，解决长后缀只有 1 条记录时候选过少的问题。
+     */
+    fun cascadingScores(
+        previous: String,
+        limit: Int = WordPairs.MAX_CANDIDATES,
+        nowMs: Long = System.currentTimeMillis(),
+    ): List<Pair<String, Double>> {
+        if (previous.isEmpty() || limit <= 0) return emptyList()
+        val simpPrev = HanVariant.toSimplified(previous)
+        synchronized(lock) {
+            val candidateKeys = ArrayList<Pair<String, Int>>(MAX_SUFFIX + 1)
+            candidateKeys.add(simpPrev to simpPrev.length)
+            for (length in minOf(MAX_SUFFIX, simpPrev.length - 1) downTo 1) {
+                candidateKeys.add(simpPrev.takeLast(length) to length)
+            }
+            val scores = LinkedHashMap<String, Double>()
+            var matchedLongest = -1
+            for ((key, len) in candidateKeys) {
+                val total = pairs.observations(key)
+                if (total <= 0) continue
+                if (matchedLongest < 0) matchedLongest = len
+                val dropped = (matchedLongest - len).coerceAtLeast(0)
+                val backoff = if (len == 1 && simpPrev.length > 1) {
+                    SINGLE_CHAR_BACKOFF * SUFFIX_BACKOFF.pow((dropped - 1).coerceAtLeast(0))
+                } else {
+                    SUFFIX_BACKOFF.pow(dropped)
+                }
+                val sessionRow = recentSessionPairs[key]
+                for ((word, count) in pairs.candidatesWithCounts(key, limit)) {
+                    var effectiveCount = count.toDouble()
+                    var effectiveTotal = total.toDouble()
+                    val recentAt = sessionRow?.get(word)
+                    if (recentAt != null && nowMs >= recentAt && nowMs - recentAt <= SESSION_WINDOW_MS) {
+                        val boost = SESSION_HOT_BOOST * 0.5.pow((nowMs - recentAt).toDouble() / SESSION_HALF_LIFE_MS)
+                        effectiveCount += boost
+                        effectiveTotal += boost
+                    }
+                    val prob = (effectiveCount / effectiveTotal) * backoff
+                    if (prob > (scores[word] ?: 0.0)) {
+                        scores[word] = prob
+                    }
+                }
+                if (scores.size >= limit && len <= 2) break
+            }
+            return scores.entries
+                .sortedByDescending { it.value }
+                .take(limit)
+                .map { it.key to it.value }
         }
     }
 
@@ -80,6 +155,13 @@ class ChineseAssociation private constructor(
     companion object {
         /** 后缀键最多记几个字。 */
         const val MAX_SUFFIX = 4
+
+        private const val SUFFIX_BACKOFF = 0.45
+        private const val SINGLE_CHAR_BACKOFF = 0.18
+        private const val MAX_SESSION_PREFIXES = 128
+        private const val SESSION_HOT_BOOST = 1.5
+        private const val SESSION_HALF_LIFE_MS = 10 * 60_000.0
+        private const val SESSION_WINDOW_MS = 30 * 60_000L
 
         fun empty(): ChineseAssociation = ChineseAssociation(WordPairs.empty())
 

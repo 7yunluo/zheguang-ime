@@ -47,4 +47,81 @@ object ContextReorder {
         }
         return output
     }
+
+    /**
+     * 在同读音调序的基础上，对首段等长（纯汉字字数 == [expectedSyllables] ≥ 2）的全消耗整词候选做跨读音上文提权。
+     *
+     * 例如上屏「人工智能」后输入简拼 `fz`，`负责` 与 `发展` 读音不同但同为消耗整串的 2 字候选；
+     * 当 `发展` 的上文续写证据显著（≥ [minWholeWordEvidence]）时将其提到同长整词前面，且绝不越过 [pinned] 用户置顶词，
+     * 也不触碰单字或短于 [expectedSyllables] 的部分选字候选，确保气泡与音节切分计算零副作用。
+     */
+    fun reorderWithWholeWordBoost(
+        candidates: List<String>,
+        expectedSyllables: Int,
+        pinned: Set<String> = emptySet(),
+        spellingOf: (String) -> String,
+        evidence: (String) -> Double,
+        minWholeWordEvidence: Double = 0.14,
+    ): List<String> {
+        val base = reorder(candidates, spellingOf, evidence)
+        if (expectedSyllables < 2 || base.size < 2) return base
+
+        var start = 0
+        while (start < base.size && base[start] in pinned) {
+            start++
+        }
+        val limit = minOf(base.size, start + MAX_WHOLE_WORD_WINDOW)
+        var end = start
+        while (end < limit && pureHanLength(base[end]) == expectedSyllables) {
+            end++
+        }
+        if (end - start < 2) return base
+
+        val leadScore = evidence(base[start])
+        var hasStronger = false
+        for (idx in (start + 1) until end) {
+            val s = evidence(base[idx])
+            if (s >= minWholeWordEvidence && s > leadScore + MIN_LEAD_MARGIN) {
+                hasStronger = true
+                break
+            }
+        }
+        if (!hasStronger) return base
+
+        val boosted = ArrayList<Int>()
+        val rest = ArrayList<Int>(end - start)
+        for (idx in start until end) {
+            val s = evidence(base[idx])
+            if (s >= minWholeWordEvidence) {
+                boosted.add(idx)
+            } else {
+                rest.add(idx)
+            }
+        }
+        if (boosted.isEmpty()) return base
+        boosted.sortWith(compareByDescending<Int> { evidence(base[it]) }.thenBy { it })
+
+        val out = base.toMutableList()
+        var cursor = start
+        for (idx in boosted) out[cursor++] = base[idx]
+        for (idx in rest) out[cursor++] = base[idx]
+        return out
+    }
+
+    private const val MAX_WHOLE_WORD_WINDOW = 16
+    private const val MIN_LEAD_MARGIN = 0.06
+
+    private fun pureHanLength(word: String): Int {
+        if (word.isEmpty()) return -1
+        var count = 0
+        var i = 0
+        while (i < word.length) {
+            val cp = word.codePointAt(i)
+            val isHan = cp in 0x4E00..0x9FFF || cp in 0x3400..0x4DBF || cp in 0x20000..0x3FFFF
+            if (!isHan) return -1
+            count++
+            i += Character.charCount(cp)
+        }
+        return count
+    }
 }

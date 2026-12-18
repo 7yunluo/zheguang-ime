@@ -39,9 +39,9 @@ class UserWords {
   /** 词库中是否已收录该词。 */
   bool contains(const std::string &word) const;
 
-  /** 直接写入或更新一条用户词（供实时学习与测试使用）。 */
+  /** 直接写入或更新一条用户词（供实时学习与测试使用；[manual] 为真表示手动/固定词条）。 */
   void upsert(const std::string &word, const std::string &pinyin, int count,
-              bool persist = false);
+              bool persist = false, bool manual = true);
 
   /** 按选词结果学习单字或词条：非首选单字或已在词库中的单字会累加次数。 */
   bool learn(const std::string &word, const std::string &code,
@@ -76,6 +76,7 @@ class UserWords {
     std::string pinyin;
     int count = 1;
     int order = 0;
+    bool manual = false;
   };
 
   void reloadIfChanged(bool force = false);
@@ -101,15 +102,24 @@ class UserWords {
   bool recordLearning(const std::string &word, const std::string &pinyin,
                       bool wasFirstSlot, bool persist);
 
-  /** 置顶排序分：次数，最近学过的词加一档。 */
-  int scoreOf(const Entry &entry, int64_t now) const;
+  /** 判断该词条是否满足置顶门槛（单字锁首、词外新词即升、词内多字词渐进调频）。 */
+  bool shouldPromote(const Entry &entry, int64_t now) const;
+
+  /** 是否存在同音或同当前方案编码的竞争用户词（用于首词防御计数）。 */
+  bool hasCompetingEntry(const std::string &word,
+                         const std::string &pinyin) const;
+
+  /** 置顶排序分：次数叠加 5 分钟指数半衰期时间奖励。 */
+  double scoreOf(const Entry &entry, int64_t now) const;
 
   std::vector<Entry> entries_;
   std::unordered_map<std::string, uint32_t> entryByKey_;
   std::unordered_map<std::string, uint32_t> wordRefCount_;
   std::unordered_map<std::string, std::vector<uint32_t>> index_;
-  /** 本进程最近学习过的词与时间（毫秒），只用于置顶排序。 */
+  /** 本进程最近学习过的词与时间（毫秒），用于指数半衰期排序加分。 */
   std::unordered_map<std::string, int64_t> recentlyLearned_;
+  /** 短时间（5 分钟内）连续主动选中的词与时间（毫秒），用于触发词内多字词快速升权。 */
+  std::unordered_map<std::string, int64_t> recentBurst_;
   std::string dir_;
   std::string stamp_;
   int64_t lastStampCheckMs_ = 0;

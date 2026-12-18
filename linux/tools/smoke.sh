@@ -55,6 +55,8 @@ python3 "$ROOT/tools/build_assets.py" --out "$ROOT/build/rime" >/dev/null
 cp -a "$ROOT/build/rime/." "$HOME_DIR/shared/"
 cp -f "$REPO/core/src/main/resources/han_t2s.tsv.gz" \
       "$REPO/core/src/main/resources/han_s2t.tsv.gz" \
+      "$REPO/core/src/main/resources/assoc_zh.tsv.gz" \
+      "$REPO/core/src/main/resources/assoc_char.tsv.gz" \
       "$REPO/engine/src/main/resources/rare_chars.tsv.gz" \
       "$REPO/engine/src/main/resources/common_chars.txt" \
       "$REPO/core/src/main/resources/symbol_names.tsv" "$HOME_DIR/data/"

@@ -61,6 +61,11 @@ class PredictionFeedback private constructor(
     @Synchronized
     fun isEmpty(): Boolean = rows.isEmpty()
 
+    /** 该上文下是否至少发生过一次用户点击（用来区分「从未用过预测栏」与「主动挑过预测词」）。 */
+    @Synchronized
+    fun hasAnyClick(context: String): Boolean =
+        rows[context]?.values?.any { it.clicks > 0 } == true
+
     /** 一行一条：`上文<TAB>词<TAB>展示<TAB>点击`。 */
     @Synchronized
     fun toText(): String = buildString {
@@ -97,9 +102,9 @@ class PredictionFeedback private constructor(
         /** 点过的词最多加这么多。 */
         const val CLICK_BONUS = 0.8
 
-        const val MAX_CONTEXTS = 2_000
+        const val MAX_CONTEXTS = 4_000
 
-        const val MAX_WORDS_PER_CONTEXT = 16
+        const val MAX_WORDS_PER_CONTEXT = 24
 
         fun empty(): PredictionFeedback = PredictionFeedback()
 

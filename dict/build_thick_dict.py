@@ -62,6 +62,8 @@ MIN_WEIGHT_LONG = 300
 NUMERAL_CHARS = set("〇零一二三四五六七八九十百千万亿两")
 NUMERAL_UNITS = set("年月日岁个份次条只人天分秒元块斤度号万千百十")
 OFFICIAL_TAIL = ("条例", "办法", "规定", "细则", "通知", "公约", "章程", "准则")
+STICKY_PREP_PREFIXES = set("把被给往向跟")
+STICKY_FRAGMENTS = ("自己的", "的时候", "方面的", "过程中")
 SURNAMES = set(
     "赵钱孙李周吴郑王冯陈蒋沈韩杨朱秦许何吕施张孔曹严华金魏陶姜谢邹柏窦章苏潘葛"
     "范彭郎鲁韦马苗凤花方俞任袁柳鲍史唐薛雷贺倪汤罗毕郝邬安常傅卞齐康伍余元顾孟"
@@ -84,7 +86,9 @@ BAD_WORDS = {
     "公室", "段时间", "篇文章", "这歌", "拟好", "津田", "金田",
 }
 
-SPOKEN_TAILS = set("吗呢吧啊呀啦呗哦哈了的嘛喔哟")
+# 仅保留真正句末语气助词；「了 / 的」在旧语料里大量附着于名词/残片尾部（如「白菜了」「板凳了」「把刀了」「奥比岛的」），
+# 不能单凭末字为「了 / 的」就跳过白霜与 wordfreq 词频校核强行保底到 80。
+SPOKEN_TAILS = set("吗呢吧啊呀啦呗哦哈嘛喔哟")
 SPOKEN_HEADS = {
     "今天", "明天", "昨天", "后天", "现在", "马上", "晚上", "早上", "下午", "中午",
     "周末", "最近", "刚才", "已经", "不要", "不能", "不想", "不会", "不用", "没有",
@@ -238,18 +242,24 @@ def is_numeral(word: str) -> bool:
     return bool(core) and all(ch in NUMERAL_CHARS for ch in core)
 
 
-def drop_reason(word: str, code: str, lexicon: set[str]) -> str | None:
+def drop_reason(word: str, code: str, lexicon: set[str], thin_words: set[str] | None = None) -> str | None:
     """词条该被丢掉的原因，该留则返回 None。"""
     if word in BAD_WORDS:
         return "脏词"
     if len(word) > 8 or len(code.split()) > 8:
         return "超长"
-    if len(word) >= 3 and is_numeral(word) and word not in lexicon:
+    in_trusted = word in lexicon or (thin_words is not None and word in thin_words)
+    if len(word) >= 3 and is_numeral(word) and not in_trusted:
         return "数字"
     if len(word) >= 8 and word.endswith(OFFICIAL_TAIL):
         return "法规"
     if len(word) == 2 and word[0] == "姓" and word[1] in SURNAMES:
         return "姓氏"
+    if not in_trusted:
+        if len(word) >= 3 and word[0] in STICKY_PREP_PREFIXES and word[:2] not in SPOKEN_HEADS:
+            return "粘连碎片"
+        if len(word) >= 4 and (word.endswith("的") or any(frag in word for frag in STICKY_FRAGMENTS)) and word[:2] not in SPOKEN_HEADS:
+            return "粘连碎片"
     return None
 
 
@@ -360,11 +370,12 @@ def main() -> None:
     dropped: dict[str, int] = {}
     by_code: dict[str, list[tuple[int, str, bool]]] = defaultdict(list)
     merged = len(all_keys)
+    thin_words = {w for (w, _) in thin_by_key}
 
     for (word, code) in all_keys:
         is_extra = (word, code) in extra_by_key
         if not args.no_check and not is_extra:
-            reason = drop_reason(word, code, lexicon)
+            reason = drop_reason(word, code, lexicon, thin_words)
             if reason is not None:
                 dropped[reason] = dropped.get(reason, 0) + 1
                 continue

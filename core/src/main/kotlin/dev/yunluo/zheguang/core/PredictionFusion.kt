@@ -17,19 +17,22 @@ object PredictionFusion {
 
         /** 这个上文后面接过的词与次数。 */
         fun candidateScores(context: String): List<Pair<String, Int>>
+
+        /** 可选：级联后缀回退与会话热启动后的归一化得分（返回 null 时走 [candidateScores]）。 */
+        fun cascadingScores(context: String, limit: Int): List<Pair<String, Double>>? = null
     }
 
     /** 权重、条数与消融开关。 */
     class Config(
-        val personalWeight: Double = 0.6,
-        val rimeWeight: Double = 0.8,
-        val continuationWeight: Double = 2.0,
-        val staticWeight: Double = 0.45,
-        val confidenceEvents: Int = 4,
-        val limit: Int = 8,
-        val continuationLimit: Int = 12,
+        val personalWeight: Double = 0.85,
+        val rimeWeight: Double = 0.55,
+        val continuationWeight: Double = 2.2,
+        val staticWeight: Double = 0.60,
+        val confidenceEvents: Int = 3,
+        val limit: Int = 20,
+        val continuationLimit: Int = 24,
         /** 只回退到 1 个字的连续表行时最多取几条（0 表示不另外限制）。 */
-        val singleCharLimit: Int = 4,
+        val singleCharLimit: Int = 14,
         /** 旧口径：各路取最大值、只用第一个上文。只用来量收益，不跟着改。 */
         val maxFusion: Boolean = false,
         /**
@@ -42,6 +45,10 @@ object PredictionFusion {
         val contextDecay: Double = 1.0,
         /** 联想行里不带出单字虚词（的 / 就 / 都…）：用户不会点它们，占了位置还不如留空。 */
         val dropFunctionWords: Boolean = false,
+        /** 虚词柔性降权系数（< 1.0 时让多字实词优先排前，强搭配与用户点过的虚词豁免）。 */
+        val functionWordFactor: Double = 1.0,
+        /** 开启 Stupid-Backoff 级联后缀回退与连续表置信度校准。 */
+        val cascading: Boolean = true,
         val usePersonal: Boolean = true,
         val useRime: Boolean = true,
         val useContinuation: Boolean = true,
@@ -73,17 +80,25 @@ object PredictionFusion {
             return mergePerContext(usable, rime, personal, wholeWord, display, config, adjust)
         }
         if (!config.allContexts) {
-            // 几路上文互相包含，并进同一路只会重复计数：按次序取第一个查得到词的
-            val personal = usable.firstNotNullOfOrNull { personalSignal(listOf(it), personal, display, config, 1.0) }
-            val continuation = usable.firstNotNullOfOrNull {
-                continuationSignal(listOf(it), wholeWord, display, config, 1.0)
+            // 几路上文互相包含，并进同一路只会重复计数：级联模式下仅在首路上文稀疏或弱置信时按衰减补入次路上文
+            val personalSig = if (config.cascading) {
+                personalSignal(usable, personal, display, config, 1.0)
+            } else {
+                usable.firstNotNullOfOrNull { personalSignal(listOf(it), personal, display, config, 1.0) }
+            }
+            val continuationSig = if (config.cascading) {
+                continuationSignal(usable, wholeWord, display, config, 1.0)
+            } else {
+                usable.firstNotNullOfOrNull {
+                    continuationSignal(listOf(it), wholeWord, display, config, 1.0)
+                }
             }
             return limitSingleCharContext(
                 rank(
                     listOfNotNull(
-                        personal,
+                        personalSig,
                         rimeSignal(rime, config),
-                        continuation,
+                        continuationSig,
                         staticSignal(usable, display, config, 1.0),
                     ),
                     config,
@@ -153,6 +168,22 @@ object PredictionFusion {
                     signal.entries.filterNot { it.first.length == 1 && it.first[0] in FUNCTION_WORDS },
                 )
             }
+        } else if (config.functionWordFactor in 0.001..0.999) {
+            signals.map { signal ->
+                PredictionRanker.Signal(
+                    signal.weight,
+                    signal.entries.map { (word, score) ->
+                        val isSoftFunc = word.length == 1 && word[0] in SOFT_FUNCTION_WORDS
+                        val userClicked = adjust != null && adjust(word) > 1.02
+                        // 强对话接续（如「谢谢 → 你」「怎么 → 了」，原始概率 ≥ 0.30）或用户曾主动点过的虚词不降权
+                        if (isSoftFunc && !userClicked && score < 0.30) {
+                            word to (score * config.functionWordFactor)
+                        } else {
+                            word to score
+                        }
+                    },
+                )
+            }
         } else {
             signals
         }
@@ -181,15 +212,26 @@ object PredictionFusion {
         if (personal == null || !config.usePersonal || contexts.isEmpty() || weight <= 0.0) return null
         val entries = LinkedHashMap<String, Double>()
         var confidence = 0.0
-        for (context in contexts) {
+        for ((idx, context) in contexts.withIndex()) {
             val total = personal.observations(context)
             if (total <= 0) continue
-            confidence = maxOf(confidence, minOf(1.0, total / config.confidenceEvents.toDouble()))
-            for ((word, count) in personal.candidateScores(context)) {
-                val text = display(word)
-                val score = count.toDouble() / total
-                if (score > (entries[text] ?: 0.0)) entries[text] = score
+            val ctxDecay = if (config.cascading && !config.allContexts && idx > 0) 0.6.pow(idx) else 1.0
+            confidence = maxOf(confidence, minOf(1.0, total / config.confidenceEvents.toDouble()) * ctxDecay)
+            val cascaded = if (config.cascading) personal.cascadingScores(context, config.limit) else null
+            if (cascaded != null) {
+                for ((word, prob) in cascaded) {
+                    val text = display(word)
+                    val score = prob * ctxDecay
+                    if (score > (entries[text] ?: 0.0)) entries[text] = score
+                }
+            } else {
+                for ((word, count) in personal.candidateScores(context)) {
+                    val text = display(word)
+                    val score = (count.toDouble() / total) * ctxDecay
+                    if (score > (entries[text] ?: 0.0)) entries[text] = score
+                }
             }
+            if (config.cascading && !config.allContexts && entries.size >= config.limit / 2) break
         }
         if (entries.isEmpty()) return null
         return PredictionRanker.Signal(
@@ -215,23 +257,60 @@ object PredictionFusion {
         if (contexts.isEmpty() || weight <= 0.0) return null
         val entries = LinkedHashMap<String, Double>()
         if (config.useContinuation && ContinuationTable.available) {
-            for (context in contexts) {
-                ContinuationTable.candidates(
-                    HanVariant.toSimplified(context),
-                    config.continuationLimit,
-                    wholeWord,
-                    config.singleCharLimit,
-                ).forEach { word ->
+            if (config.cascading) {
+                var topProb = 0.0
+                for ((idx, context) in contexts.withIndex()) {
+                    val ctxFactor = if (!config.allContexts && idx > 0) 0.55.pow(idx) else 1.0
+                    val list = ContinuationTable.candidatesCascading(
+                        HanVariant.toSimplified(context),
+                        config.continuationLimit,
+                        wholeWord,
+                        config.singleCharLimit,
+                    )
+                    for (word in list) {
+                        if (idx == 0 && word.probability > topProb) {
+                            topProb = word.probability.toDouble()
+                        }
+                        val text = display(word.text)
+                        val score = word.probability.toDouble() * ctxFactor
+                        if (score > (entries[text] ?: 0.0)) entries[text] = score
+                    }
+                    if (!config.allContexts && idx == 0 && entries.size >= config.limit && topProb >= 0.12) {
+                        break
+                    }
+                }
+                if (entries.isNotEmpty()) {
+                    val peak = if (topProb > 0.0) topProb else (entries.values.maxOrNull() ?: 0.0)
+                    // 置信度校准：弱匹配行（首词概率仅 3%–5%）降低归一化放大权重，防止噪声压过词组固定搭配
+                    val confidence = if (peak >= 0.12) {
+                        1.0
+                    } else {
+                        (0.45 + 0.55 * (peak / 0.12)).coerceIn(0.45, 1.0)
+                    }
+                    return PredictionRanker.Signal(
+                        config.continuationWeight * confidence * weight,
+                        entries.map { it.key to it.value },
+                    )
+                }
+            } else {
+                for (context in contexts) {
+                    ContinuationTable.candidates(
+                        HanVariant.toSimplified(context),
+                        config.continuationLimit,
+                        wholeWord,
+                        config.singleCharLimit,
+                    ).forEach { word ->
                         val text = display(word.text)
                         val score = word.probability.toDouble()
                         if (score > (entries[text] ?: 0.0)) entries[text] = score
                     }
-            }
-            if (entries.isNotEmpty()) {
-                return PredictionRanker.Signal(
-                    config.continuationWeight * weight,
-                    entries.map { it.key to it.value },
-                )
+                }
+                if (entries.isNotEmpty()) {
+                    return PredictionRanker.Signal(
+                        config.continuationWeight * weight,
+                        entries.map { it.key to it.value },
+                    )
+                }
             }
         }
         return null
@@ -251,11 +330,23 @@ object PredictionFusion {
     ): PredictionRanker.Signal? {
         if (!config.useStatic || contexts.isEmpty() || weight <= 0.0) return null
         val entries = LinkedHashMap<String, Double>()
-        // 静态表是简体，繁体模式下的上文先归一再去查，命中的词再换回繁体
-        AssociationTable.candidates(HanVariant.toSimplified(contexts.first())).forEachIndexed { index, word ->
-            val text = display(word)
-            val score = 0.5.pow(index)
-            if (score > (entries[text] ?: 0.0)) entries[text] = score
+        if (config.cascading) {
+            for ((idx, context) in contexts.withIndex()) {
+                val ctxFactor = if (idx == 0) 1.0 else 0.6.pow(idx)
+                for ((word, rawScore) in AssociationTable.candidatesCascading(HanVariant.toSimplified(context), limit = 16)) {
+                    val text = display(word)
+                    val score = rawScore * ctxFactor
+                    if (score > (entries[text] ?: 0.0)) entries[text] = score
+                }
+                if (entries.size >= 16) break
+            }
+        } else {
+            // 静态表是简体，繁体模式下的上文先归一再去查，命中的词再换回繁体
+            AssociationTable.candidates(HanVariant.toSimplified(contexts.first())).forEachIndexed { index, word ->
+                val text = display(word)
+                val score = 0.5.pow(index)
+                if (score > (entries[text] ?: 0.0)) entries[text] = score
+            }
         }
         if (entries.isEmpty()) return null
         return PredictionRanker.Signal(config.staticWeight * weight, entries.map { it.key to it.value })
@@ -263,6 +354,9 @@ object PredictionFusion {
 
     /** 单字虚词：当「下一个词」猜出来没有点击价值，只是占位置。 */
     private const val FUNCTION_WORDS = "的了着过是在有和就不都也还只很太更最我你他她它这那哪谁吗呢吧啊呀哦嗯个些么地得之而"
+
+    /** 柔性降权用的单字虚词表（保留「有/不/没/好」等实义高频应答字不降权，低概率助词/连词让位于多字实词）。 */
+    private const val SOFT_FUNCTION_WORDS = "的了着过是在和就都也还只很太更最这那吗呢吧啊呀哦嗯个些么地得之而"
 
     /** 2026-11 之前的融法：各路算各自的分，同一条词取最大值，且只看第一个上文。 */
     private fun mergeMax(

@@ -24,6 +24,7 @@
 #include "core/syllable.h"
 #include "core/symbols.h"
 #include "core/user_words.h"
+#include "core/word_pairs.h"
 #include "core/wordset.h"
 #include "core/text.h"
 
@@ -301,6 +302,9 @@ void preparePipeline(const std::string &dataDir, const std::string &sharedDir) {
           : (dataDir + "/userdict");
   UserWords::instance().load(resolvedUserDict);
   EnglishLearned::instance().load(resolvedUserDict + "/english_learned.tsv");
+  WordPairs::instance().load(resolvedUserDict + "/word_pairs_zh.tsv",
+                             dataFile(dataDir, "assoc_zh.tsv.gz"),
+                             dataFile(dataDir, "assoc_char.tsv.gz"));
   EnglishDict::instance().load(sharedDir + "/mixed/en.txt");
 }
 
@@ -361,6 +365,52 @@ Candidates assemble(const Candidates &raw, const std::string &input,
       options.uncommittedInput.empty() ? input : options.uncommittedInput;
   const int activeExpected =
       expectedSyllables(activeCode, options.doublePinyin);
+  // 全拼合法多音节且首选已是词典现成整词时，剔除内核纠错混入的异音组句碎片，并最多保留 1 条词典整词纠错置于同音整词后
+  if (options.hasNativeCorrection && !options.doublePinyin &&
+      activeExpected >= 2 && words.size() > 1 && WordSet::instance().loaded()) {
+    const std::string activeLetters = asciiLetters(activeCode);
+    const std::string firstSimp =
+        HanVariant::instance().toSimplified(words.front().text);
+    if (!words.front().corrected && strictPinyinSplits(activeLetters) &&
+        static_cast<int>(utf8Length(words.front().text)) == activeExpected &&
+        WordSet::instance().contains(firstSimp)) {
+      Candidates exactHead;
+      Candidates rest;
+      Candidate backupCorr;
+      bool hasBackup = false;
+      bool stillInExactHead = true;
+      exactHead.reserve(words.size());
+      for (auto &item : words) {
+        if (item.corrected) {
+          if (!hasBackup &&
+              static_cast<int>(utf8Length(item.text)) == activeExpected &&
+              WordSet::instance().contains(
+                  HanVariant::instance().toSimplified(item.text))) {
+            backupCorr = std::move(item);
+            hasBackup = true;
+          }
+          continue;
+        }
+        if (stillInExactHead &&
+            static_cast<int>(utf8Length(item.text)) == activeExpected) {
+          exactHead.push_back(std::move(item));
+        } else {
+          stillInExactHead = false;
+          rest.push_back(std::move(item));
+        }
+      }
+      words.clear();
+      for (auto &item : exactHead) {
+        words.push_back(std::move(item));
+      }
+      if (hasBackup) {
+        words.push_back(std::move(backupCorr));
+      }
+      for (auto &item : rest) {
+        words.push_back(std::move(item));
+      }
+    }
+  }
   std::set<std::string> userWordSet(options.priorityWords.begin(),
                                     options.priorityWords.end());
   // script_translator 恒带拼写注释；当本轮候选里有拼写注释时，无注释的中文候选来自 custom_phrase / zheguang_synced
@@ -491,6 +541,20 @@ Candidates assemble(const Candidates &raw, const std::string &input,
       }
     }
     words = promote(std::move(words), pinned);
+  }
+
+  // 桌面端静默推测：不在上屏后弹额外候选框，仅在敲击下一词时按上文词对与搭配表静默提权匹配候选
+  if (options.contextReorder &&
+      (!options.precedingContext.empty() || !options.precedingWord.empty())) {
+    std::set<std::string> protectedPinned = userWordSet;
+    for (const std::string &sw : sentenceWords) {
+      protectedPinned.insert(sw);
+    }
+    const bool validFull =
+        !options.doublePinyin && strictPinyinSplits(asciiLetters(activeCode));
+    words = WordPairs::instance().silentReorder(
+        std::move(words), activeExpected, validFull, protectedPinned,
+        options.precedingContext, options.precedingWord);
   }
 
   if (options.rareChars) {

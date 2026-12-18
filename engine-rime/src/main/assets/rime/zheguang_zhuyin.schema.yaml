@@ -107,7 +107,7 @@ translator:
   contextual_suggestions: false
   spelling_hints: 9
   always_show_comments: true
-  max_sentences: 4
+  max_sentences: 1
   max_homophones: 8
 
 menu:
@@ -122,5 +122,5 @@ traditional:
 # 联想：上屏后按 predict.db 里的词对猜下一个词（数据由 dict/build_predict.py 生成）
 predictor:
   db: predict.db
-  max_candidates: 8
+  max_candidates: 16
   max_iterations: 3

@@ -28,6 +28,7 @@
 #include "core/syllable.h"
 #include "core/text.h"
 #include "core/user_words.h"
+#include "core/word_pairs.h"
 #include "engine/rime_engine.h"
 #include "skin_settings.h"
 
@@ -826,6 +827,11 @@ zg::AssembleOptions ServerEngine::assembleOptions(const std::string& input) cons
   options.rareChars = settings_.rareChars;
   options.mixed = settings_.mixedInput;
   options.mixedPinyinValid = readsAsPinyin(input);
+  options.contextReorder = settings_.contextReorder;
+  if (settings_.contextReorder) {
+    options.precedingContext = zg::WordPairs::instance().activeRecentContext();
+    options.precedingWord = zg::WordPairs::instance().activeLastWord();
+  }
   options.blocked.insert(settings_.blockedWords.begin(), settings_.blockedWords.end());
   return options;
 }
@@ -989,6 +995,7 @@ void ServerEngine::updateSessionAndPopup(SessionState& s, bool& outShowPopup,
           candidate.text = item.text;
           candidate.comment = item.comment;
           candidate.index = item.index;
+          candidate.corrected = item.correctedConsumed > 0;
           raw.push_back(std::move(candidate));
         }
         const std::string activeCode = zg::appendedCode(snapshot.preedit, input);
@@ -1670,6 +1677,8 @@ void ServerEngine::recordCommit(const std::string& text, bool asWord) {
   if (text.empty()) {
     return;
   }
+  // 静默推测：后台静默记录纯汉字词对（遇到标点/英文/数字自动断句清上文），不弹额外预测窗
+  zg::WordPairs::instance().onCommittedText(text);
   auto& rime = zg::RimeEngine::instance();
   if (rime.externalGrammarActive()) {
     ++commitsSinceGrammarTrim_;
@@ -1688,6 +1697,7 @@ void ServerEngine::recordCommit(const std::string& text, bool asWord) {
 }
 
 void ServerEngine::flushStats() {
+  zg::WordPairs::instance().flush(/*force=*/true);
   if (!statsSession_.hasPending()) {
     return;
   }
@@ -1877,7 +1887,8 @@ void ServerEngine::onIdleTick() {
   const bool composing = composingAnywhere();
   maybeReloadSettings(false);
 
-  if (!composing && statsSession_.hasPending() &&
+  if (!composing &&
+      (statsSession_.hasPending() || zg::WordPairs::instance().hasPendingFlush()) &&
       (lastActivityMs_ == 0 || now - lastActivityMs_ >= kStatsFlushIdleMs)) {
     flushStats();
   }
@@ -1942,6 +1953,7 @@ void ServerEngine::onConnectionDisconnected(uint64_t connectionId) {
     if (activeSessionId_ == sid) {
       activeSessionId_ = 0;
       activeCleared = true;
+      zg::WordPairs::instance().clearActiveContext();
       popup_->hide();
     }
   }
@@ -2277,6 +2289,7 @@ std::vector<uint8_t> ServerEngine::handleRequest(uint64_t connectionId,
       }
       if (activeSessionId_ == hdr.sessionId) {
         activeSessionId_ = 0;
+        zg::WordPairs::instance().clearActiveContext();
         popup_->hide();
       }
       sessions_.remove(hdr.sessionId);
@@ -2338,6 +2351,9 @@ std::vector<uint8_t> ServerEngine::handleRequest(uint64_t connectionId,
           publishTrayMenuState();
         }
       } else {
+        if (activeSessionId_ != 0 && activeSessionId_ != s->sessionId) {
+          zg::WordPairs::instance().clearActiveContext();
+        }
         if (!wasFocused || !isWireRectZero(req.caret)) {
           s->caretRect = req.caret;
         }

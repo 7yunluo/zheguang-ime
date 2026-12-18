@@ -18,7 +18,15 @@ import math
 import sys
 from pathlib import Path
 
-from build_thick_dict import BAD_WORDS
+from build_thick_dict import BAD_WORDS, is_numeral
+
+ESSAY_TRUNCATED_OR_NOISE = {
+    "万多公里", "余平方米", "多万平方米", "十一五首年", "明太子太", "纳孙夫人",
+    "令狐冲笑", "令狐冲心", "令狐公子", "公孙谷主", "左右两座", "大作文章",
+    "数十万万", "武进士徐", "武进士梅", "百四十六", "罗纳尔迪", "怎地", "一古脑儿",
+    "胡秉宸", "李高成", "王琦瑶", "丁能通", "宋献策", "黄依依",
+    "叶大鹰", "杭天醉", "韩子奇", "顾秋水", "叶莲子",
+}
 
 ROOT = Path(__file__).resolve().parent.parent
 DICT_FILE = ROOT / "engine-rime" / "src" / "main" / "assets" / "rime" / "zheguang_pinyin_26.dict.yaml"
@@ -135,7 +143,13 @@ def main() -> int:
     for word, freq in jieba.items():
         if len(rows) >= args.max_words:
             break
-        if word in BAD_WORDS or not MIN_LENGTH <= len(word) <= MAX_LENGTH or not is_chinese(word):
+        if (
+            word in BAD_WORDS
+            or word in ESSAY_TRUNCATED_OR_NOISE
+            or is_numeral(word)
+            or not MIN_LENGTH <= len(word) <= MAX_LENGTH
+            or not is_chinese(word)
+        ):
             continue
         min_freq = MIN_FREQ_SHORT if len(word) <= 3 else MIN_FREQ_LONG
         if freq < min_freq or word in existing:
