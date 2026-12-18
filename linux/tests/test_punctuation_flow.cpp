@@ -153,9 +153,67 @@ int main() {
     tracker.onTextCommitted("www");
     check("无 surrounding 时刚提交 www 后 . 保持半角",
           tracker.shouldKeepHalf('.', "", false, ""));
+    tracker.onPunctuationCommitted(".");
+    check("无 surrounding 时 www. 后连续按 . 保持半角",
+          tracker.shouldKeepHalf('.', "", false, ""));
+    tracker.onPunctuationCommitted(".");
+    check("无 surrounding 时 www.. 后连续按 , 保持半角",
+          tracker.shouldKeepHalf(',', "", false, ""));
+    tracker.onPunctuationCommitted(",");
+    tracker.onBackspace();
+    check("无 surrounding 时连续半角后退格恢复中文逗号",
+          !tracker.shouldKeepHalf(',', "", false, ""));
+    tracker.onPunctuationCommitted("，");
+    check("无 surrounding 时退格恢复中文后再按 , 仍为中文",
+          !tracker.shouldKeepHalf(',', "", false, ""));
+    tracker.onPunctuationCommitted("，");
+
+    tracker.onTextCommitted("www");
     tracker.onPassThroughKey(' ');
     check("无 surrounding 时按空格后 . 恢复中文",
           !tracker.shouldKeepHalf('.', "", false, ""));
+
+    // 有 surrounding 时：连续输入标点保持英文半角，仅退格后切回中文
+    tracker.reset();
+    check("www 后按 . 为半角",
+          tracker.shouldKeepHalf('.', "", true, "www"));
+    tracker.onPunctuationCommitted(".");
+    check("www. 后连续按 . 保持半角",
+          tracker.shouldKeepHalf('.', "", true, "www."));
+    tracker.onPunctuationCommitted(".");
+    check("www.. 后连续按 , 保持半角（单字符 surrounding 同样生效）",
+          tracker.shouldKeepHalf(',', "", true, "."));
+    tracker.onPunctuationCommitted(",");
+    check("www.., 后连续按 ! 保持半角",
+          tracker.shouldKeepHalf('!', "", true, "www..,"));
+    tracker.onPunctuationCommitted("!");
+    tracker.onBackspace();
+    check("连续半角标点后按退格，下一次 , 变回中文逗号",
+          !tracker.shouldKeepHalf(',', "", true, "www..,"));
+    tracker.onPunctuationCommitted("，");
+    check("退格变回中文后继续按 , 保持中文逗号",
+          !tracker.shouldKeepHalf(',', "", true, "www..,，"));
+    tracker.onPunctuationCommitted("，");
+
+    // 连续半角态下若光标移至中文后或插入配对中文标点/中文词，不误判为半角
+    tracker.reset();
+    check("www 后按 , 为半角",
+          tracker.shouldKeepHalf(',', "", true, "www"));
+    tracker.onPunctuationCommitted(",");
+    check("光标移至中文后按 . 恢复中文句号",
+          !tracker.shouldKeepHalf('.', "", true, "你好"));
+    tracker.onPunctuationCommitted("。");
+
+    tracker.reset();
+    check("www 后按 . 为半角（配对测试）",
+          tracker.shouldKeepHalf('.', "", true, "www"));
+    tracker.onPunctuationCommitted(".");
+    check("连续态后按左括号不保持半角",
+          !tracker.shouldKeepHalf('(', "", true, "www."));
+    tracker.onPunctuationCommitted("（）");
+    check("插入中文括号后再按 . 恢复中文句号",
+          !tracker.shouldKeepHalf('.', "", true, "www.（"));
+    tracker.onPunctuationCommitted("。");
   }
 
   if (failures == 0) {

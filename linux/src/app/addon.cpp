@@ -3400,7 +3400,13 @@ void ZheGuangEngine::handlePunctuation(InputContext *ic, ZheGuangState *state,
   if (settings_.fullShape && !keepHalf) {
     output.text = zg::toFullWidth(output.text);
   }
-  insertText(ic, output.text);
+  if (!output.text.empty()) {
+    ic->commitString(output.text);
+    if (state != nullptr) {
+      state->lastCommittedChunk += output.text;
+      state->smartPunct.onPunctuationCommitted(output.text);
+    }
+  }
   recordCommit(output.text, false);
   if (state != nullptr) {
     if (committedFirst) {

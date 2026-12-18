@@ -24,10 +24,11 @@ bool isContextAsciiPunct(uint32_t sym);
 bool endsWithAsciiAlphaNum(const std::string &utf8);
 
 /**
- * 标点前文英数检测与退格恢复跟踪器（Linux fcitx5 与 Windows TSF 共用）。
+ * 标点前文英数检测与退格恢复跟踪器（Linux fcitx5、Windows TSF、macOS 共用）。
  * - 前方是英文或数字时，`.` `,` `:` `;` `\` `|` `~` `?` `!` `'` 自动保持英文半角
- *   （如 `www.baidu.com`、`11.23`、`1,000`、`12:30`、`http://`、`don't`）。
- * - 非组字状态下按下退格（删除了自动半角标点等）后，下一次标点自动恢复正常中文标点；
+ *   （如 `www.baidu.com`、`11.23`、`1,000`、`12:30`、`http://`、`don't`），
+ *   连续输入上述标点时保持英文半角不切回中文。
+ * - 非组字状态下按下退格（删除自动半角标点等）后，退格之后的标点恢复正常中文标点；
  *   继续输入字符、提交文字或重置会话后恢复智能检测。
  * - 同时记住最近一次提交/直通的 ASCII 字符，在不支持 surroundingText 的宿主中兜底。
  */
@@ -53,17 +54,22 @@ class SmartPunctTracker {
   /** 非组字状态下按下 Backspace / Ctrl+Backspace：抑制下一次自动英文标点。 */
   void onBackspace();
 
-  /** 模式切换等仅解除退格抑制、保留前文兜底字符。 */
-  void clearSuppression() { suppressedAfterBackspace_ = false; }
+  /** 模式切换等仅解除退格抑制与连续半角态、保留前文兜底字符。 */
+  void clearSuppression() {
+    suppressedAfterBackspace_ = false;
+    keepHalfChain_ = false;
+  }
 
   /** 焦点切换、会话重置或修饰快捷键后清空全部状态。 */
   void reset();
 
   bool isSuppressed() const { return suppressedAfterBackspace_; }
+  bool isKeepingHalfChain() const { return keepHalfChain_; }
   char lastFallbackChar() const { return lastAsciiChar_; }
 
  private:
   bool suppressedAfterBackspace_ = false;
+  bool keepHalfChain_ = false;
   char lastAsciiChar_ = '\0';
 };
 

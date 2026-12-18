@@ -418,17 +418,28 @@ int runTests() {
     auto pAfterBs1 = sendKey(eng, 4, s, '.', VK_OEM_PERIOD, 0, "11", "");
     ZG_CHECK(pAfterBs1.commitTextUTF8 == "。");
 
-    // English word before '.' / ',' -> ASCII '.' / ','; Backspace restores Chinese '。' / '，'
+    // English word before '.' / ',' -> ASCII '.' / ',' and stays ASCII on continuous punctuation;
+    // only Backspace restores Chinese '。' / '，'
     auto pWww = sendKey(eng, 4, s, '.', VK_OEM_PERIOD, 0, "www", "");
     ZG_CHECK(pWww.commitTextUTF8 == ".");
-    sendKey(eng, 4, s, 0, VK_BACK, 0, "www.", "");
-    auto pWwwAfterBs = sendKey(eng, 4, s, '.', VK_OEM_PERIOD, 0, "www", "");
-    ZG_CHECK(pWwwAfterBs.commitTextUTF8 == "。");
+    auto pWww2 = sendKey(eng, 4, s, '.', VK_OEM_PERIOD, 0, "www.", "");
+    ZG_CHECK(pWww2.commitTextUTF8 == ".");
+    auto pWww3 = sendKey(eng, 4, s, '.', VK_OEM_PERIOD, 0, "www..", "");
+    ZG_CHECK(pWww3.commitTextUTF8 == ".");
+    auto pWwwComma = sendKey(eng, 4, s, ',', VK_OEM_COMMA, 0, "www...", "");
+    ZG_CHECK(pWwwComma.commitTextUTF8 == ",");
+    sendKey(eng, 4, s, 0, VK_BACK, 0, "www...,", "");
+    auto pWwwAfterBs = sendKey(eng, 4, s, ',', VK_OEM_COMMA, 0, "www...", "");
+    ZG_CHECK(pWwwAfterBs.commitTextUTF8 == "，");
+    auto pWwwAfterBs2 = sendKey(eng, 4, s, ',', VK_OEM_COMMA, 0, "www...，", "");
+    ZG_CHECK(pWwwAfterBs2.commitTextUTF8 == "，");
 
     auto pEnComma = sendKey(eng, 4, s, ',', VK_OEM_COMMA, 0, "hello", "");
     ZG_CHECK(pEnComma.commitTextUTF8 == ",");
-    sendKey(eng, 4, s, 0, VK_BACK, 0, "hello,", "");
-    auto pEnCommaAfterBs = sendKey(eng, 4, s, ',', VK_OEM_COMMA, 0, "hello", "");
+    auto pEnComma2 = sendKey(eng, 4, s, ',', VK_OEM_COMMA, 0, "hello,", "");
+    ZG_CHECK(pEnComma2.commitTextUTF8 == ",");
+    sendKey(eng, 4, s, 0, VK_BACK, 0, "hello,,", "");
+    auto pEnCommaAfterBs = sendKey(eng, 4, s, ',', VK_OEM_COMMA, 0, "hello,", "");
     ZG_CHECK(pEnCommaAfterBs.commitTextUTF8 == "，");
 
     // Typing a new digit after Backspace re-enables smart ASCII punctuation
@@ -444,9 +455,15 @@ int runTests() {
     ZG_CHECK(pRawWww.commitTextUTF8 == "www");
     auto pFallbackDot = sendKey(eng, 4, s, '.', VK_OEM_PERIOD, 0, "", "");
     ZG_CHECK(pFallbackDot.commitTextUTF8 == ".");
+    auto pFallbackDot2 = sendKey(eng, 4, s, '.', VK_OEM_PERIOD, 0, "", "");
+    ZG_CHECK(pFallbackDot2.commitTextUTF8 == ".");
+    auto pFallbackComma = sendKey(eng, 4, s, ',', VK_OEM_COMMA, 0, "", "");
+    ZG_CHECK(pFallbackComma.commitTextUTF8 == ",");
     sendKey(eng, 4, s, 0, VK_BACK, 0, "", "");
     auto pFallbackAfterBs = sendKey(eng, 4, s, '.', VK_OEM_PERIOD, 0, "", "");
     ZG_CHECK(pFallbackAfterBs.commitTextUTF8 == "。");
+    auto pFallbackAfterBs2 = sendKey(eng, 4, s, '.', VK_OEM_PERIOD, 0, "", "");
+    ZG_CHECK(pFallbackAfterBs2.commitTextUTF8 == "。");
 
     // Composing Chinese word right after stale surrounding digits commits Chinese '。'
     sendKey(eng, 4, s, 'n', 'n');

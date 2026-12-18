@@ -141,21 +141,36 @@ bool SmartPunctTracker::shouldKeepHalf(
   const bool suppressed = suppressedAfterBackspace_;
   suppressedAfterBackspace_ = false;
   if (suppressed || !isContextAsciiPunct(sym)) {
+    keepHalfChain_ = false;
     return false;
   }
+  bool keep = false;
   if (!justCommittedUTF8.empty()) {
-    return endsWithAsciiAlphaNum(justCommittedUTF8);
+    keep = endsWithAsciiAlphaNum(justCommittedUTF8);
+  } else if (surroundingValid) {
+    if (endsWithAsciiAlphaNum(surroundingBeforeUTF8)) {
+      keep = true;
+    } else if (keepHalfChain_) {
+      const char prev = trailingAsciiChar(surroundingBeforeUTF8);
+      keep = (prev != '\0' &&
+              isContextAsciiPunct(static_cast<unsigned char>(prev)));
+    }
+  } else {
+    keep = isAsciiAlphaNumByte(static_cast<unsigned char>(lastAsciiChar_)) ||
+           keepHalfChain_;
   }
-  if (surroundingValid) {
-    return endsWithAsciiAlphaNum(surroundingBeforeUTF8);
-  }
-  return isAsciiAlphaNumByte(static_cast<unsigned char>(lastAsciiChar_));
+  keepHalfChain_ = keep;
+  return keep;
 }
 
 void SmartPunctTracker::onPunctuationCommitted(
     const std::string &committedUTF8) {
   suppressedAfterBackspace_ = false;
   lastAsciiChar_ = trailingAsciiChar(committedUTF8);
+  if (committedUTF8.size() != 1 ||
+      !isContextAsciiPunct(static_cast<unsigned char>(committedUTF8[0]))) {
+    keepHalfChain_ = false;
+  }
 }
 
 void SmartPunctTracker::onTextCommitted(const std::string &committedUTF8) {
@@ -163,6 +178,7 @@ void SmartPunctTracker::onTextCommitted(const std::string &committedUTF8) {
     return;
   }
   suppressedAfterBackspace_ = false;
+  keepHalfChain_ = false;
   lastAsciiChar_ = trailingAsciiChar(committedUTF8);
 }
 
@@ -172,6 +188,7 @@ void SmartPunctTracker::onComposingInput() {
 
 void SmartPunctTracker::onPassThroughKey(uint32_t sym) {
   suppressedAfterBackspace_ = false;
+  keepHalfChain_ = false;
   // 兼容 X11 / fcitx5 小键盘数字键（FcitxKey_KP_0..KP_9 = 0xFFB0..0xFFB9）
   if (sym >= 0xFFB0u && sym <= 0xFFB9u) {
     lastAsciiChar_ = static_cast<char>('0' + (sym - 0xFFB0u));
@@ -187,11 +204,13 @@ void SmartPunctTracker::onPassThroughKey(uint32_t sym) {
 
 void SmartPunctTracker::onBackspace() {
   suppressedAfterBackspace_ = true;
+  keepHalfChain_ = false;
   lastAsciiChar_ = '\0';
 }
 
 void SmartPunctTracker::reset() {
   suppressedAfterBackspace_ = false;
+  keepHalfChain_ = false;
   lastAsciiChar_ = '\0';
 }
 
