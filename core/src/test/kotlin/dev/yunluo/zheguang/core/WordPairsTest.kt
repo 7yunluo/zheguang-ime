@@ -108,4 +108,19 @@ class WordPairsTest {
         assertEquals(2, pairs.observations("电脑"))
         assertEquals(listOf("语言"), pairs.candidates("電腦"))
     }
+
+    @Test
+    fun `后继词满了淘汰低频项而不是永久锁死新词`() {
+        val pairs = WordPairs.empty()
+        // 先填满 MAX_NEXT 个只出现过 1 次的后继词，其中一个高频词出现 5 次
+        repeat(5) { pairs.record("我们", "一起") }
+        for (i in 1 until WordPairs.MAX_NEXT) {
+            pairs.record("我们", "路人$i")
+        }
+        // 再输入新搭配「出发」：不应被永久拒绝，高频词「一起」也不应被挤掉
+        repeat(3) { pairs.record("我们", "出发") }
+        val top = pairs.candidates("我们", limit = 4)
+        assertEquals("一起", top[0])
+        assertEquals("出发", top[1])
+    }
 }

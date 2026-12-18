@@ -31,12 +31,14 @@ class AppWords private constructor(
         }
     }
 
-    /** 这个应用里最常打的几个词，从多到少。 */
-    fun top(packageName: String?, limit: Int = MAX_CANDIDATES): List<String> {
+    /** 这个应用里最常打的几个词，从多到少；[minCount] 用于过滤只偶然打过一两次的词。 */
+    fun top(packageName: String?, limit: Int = MAX_CANDIDATES, minCount: Int = 1): List<String> {
         if (packageName.isNullOrEmpty()) return emptyList()
+        val floor = minCount.coerceAtLeast(1)
         synchronized(lock) {
             return counts[packageName]
                 ?.entries
+                ?.filter { it.value >= floor }
                 ?.sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key })
                 ?.take(limit)
                 ?.map { it.key }
@@ -59,6 +61,7 @@ class AppWords private constructor(
         const val MAX_APPS = 200
         const val MAX_WORDS = 200
         const val MAX_CANDIDATES = 2
+        const val MIN_PROMOTE_COUNT = 3
 
         fun empty(): AppWords = AppWords(HashMap())
 

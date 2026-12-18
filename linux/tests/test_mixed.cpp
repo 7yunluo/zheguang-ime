@@ -224,9 +224,20 @@ void testWordTables() {
   const std::string user = zg::pathToUtf8(root) + "/中文_user";
 
   zg::ensureWordTables(user);
-  for (const auto &entry : {std::pair{"custom_phrase.txt", "custom_phrase"},
-                            std::pair{"zheguang_synced.txt", "zheguang_synced"},
-                            std::pair{"quick_phrase.txt", "quick_phrase"}}) {
+  for (const auto &entry : {
+           std::pair{"custom_phrase_pinyin.txt", "custom_phrase_pinyin"},
+           std::pair{"custom_phrase_flypy.txt", "custom_phrase_flypy"},
+           std::pair{"custom_phrase_ziranma.txt", "custom_phrase_ziranma"},
+           std::pair{"custom_phrase_microsoft.txt", "custom_phrase_microsoft"},
+           std::pair{"zheguang_synced_pinyin.txt", "zheguang_synced_pinyin"},
+           std::pair{"zheguang_synced_flypy.txt", "zheguang_synced_flypy"},
+           std::pair{"zheguang_synced_ziranma.txt", "zheguang_synced_ziranma"},
+           std::pair{"zheguang_synced_microsoft.txt", "zheguang_synced_microsoft"},
+           std::pair{"quick_phrase_pinyin.txt", "quick_phrase_pinyin"},
+           std::pair{"quick_phrase_flypy.txt", "quick_phrase_flypy"},
+           std::pair{"quick_phrase_ziranma.txt", "quick_phrase_ziranma"},
+           std::pair{"quick_phrase_microsoft.txt", "quick_phrase_microsoft"},
+       }) {
     const std::string content = zg::readFile(user + "/" + entry.first);
     expectTrue(zg::startsWith(content, std::string("# Rime table\n#@db_name\t") +
                                            entry.second + "\n"),
@@ -234,17 +245,18 @@ void testWordTables() {
   }
 
   // 已有内容不覆盖
-  zg::writeFile(user + "/custom_phrase.txt", "# 自定义\nfoo\tbar\t1\n");
+  zg::writeFile(user + "/custom_phrase_flypy.txt", "# 自定义\nfoo\tbar\t1\n");
   zg::ensureWordTables(user);
-  expectTrue(zg::startsWith(zg::readFile(user + "/custom_phrase.txt"), "# 自定义"),
-             "已有 custom_phrase.txt 不覆盖");
+  expectTrue(zg::startsWith(zg::readFile(user + "/custom_phrase_flypy.txt"), "# 自定义"),
+             "已有 custom_phrase_flypy.txt 不覆盖");
 
   // 删掉后重新铺好
-  expectTrue(zg::removeFile(user + "/custom_phrase.txt"), "删除 custom_phrase.txt");
+  expectTrue(zg::removeFile(user + "/custom_phrase_flypy.txt"),
+             "删除 custom_phrase_flypy.txt");
   zg::ensureWordTables(user);
-  expectTrue(zg::startsWith(zg::readFile(user + "/custom_phrase.txt"),
-                            "# Rime table\n#@db_name\tcustom_phrase\n"),
-             "删除后恢复 custom_phrase.txt");
+  expectTrue(zg::startsWith(zg::readFile(user + "/custom_phrase_flypy.txt"),
+                            "# Rime table\n#@db_name\tcustom_phrase_flypy\n"),
+             "删除后恢复 custom_phrase_flypy.txt");
 
   // 中文路径下的混输表也正常工作
   const std::string sharedUtf8 = zg::pathToUtf8(root) + "/中文_shared";

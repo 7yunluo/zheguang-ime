@@ -120,9 +120,10 @@ TABLE_BLOCKS = {
 }
 
 
-def normalize_tables(text: str) -> str:
-    """把三个文本表块整块重写成统一的名字，四个方案共用同一批表。"""
-    for block, (dict_name, quality) in TABLE_BLOCKS.items():
+def normalize_tables(text: str, suffix: str) -> str:
+    """把三个文本表块按方案拆成独立表名，避免双拼各方案与全拼之间跨编码串词。"""
+    for block, (dict_prefix, quality) in TABLE_BLOCKS.items():
+        dict_name = f"{dict_prefix}_{suffix}"
         pattern = rf"(?m)^{block}:\n(?:  .*\n)*"
         sentence = "true" if block == "custom_phrase" else "false"
         body = (
@@ -163,7 +164,7 @@ def rewrite_schema(
     text = keep_mixed(text, mixed_dict)
     text = enable_learning(text, native_correction=native_correction)
     text = add_emoji_switch(text)
-    text = normalize_tables(text)
+    text = normalize_tables(text, mixed_dict)
     text = add_quick_phrase_translator(text)
     text = re.sub(r"^(\s*)name: .*$", rf"\1name: {name}", text, count=1, flags=re.M)
     text = re.sub(r"^(\s*page_size:) \d+$", r"\1 9", text, flags=re.M)

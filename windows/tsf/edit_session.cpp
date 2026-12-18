@@ -6,6 +6,7 @@
 #include "tsf_guids.h"
 
 #include <algorithm>
+#include <new>
 #include <vector>
 
 namespace zg::tsf {
@@ -64,6 +65,48 @@ bool isRectZero(const RECT& rc) {
   return rc.left == 0 && rc.top == 0 && rc.right == 0 && rc.bottom == 0;
 }
 
+using GetWindowDpiAwarenessContextFn = HANDLE(WINAPI*)(HWND);
+using GetAwarenessFromDpiAwarenessContextFn = int(WINAPI*)(HANDLE);
+using LogicalToPhysicalPointForPerMonitorDPIFn = BOOL(WINAPI*)(HWND, LPPOINT);
+
+constexpr int kDpiAwarenessPerMonitorAware = 2;
+
+void normalizeRectToPhysical(HWND refHwnd, RECT& rc) {
+  if (!refHwnd || isRectZero(rc)) return;
+  static const auto getWinCtx = []() -> GetWindowDpiAwarenessContextFn {
+    HMODULE u32 = GetModuleHandleW(L"user32.dll");
+    return u32 ? reinterpret_cast<GetWindowDpiAwarenessContextFn>(
+                     GetProcAddress(u32, "GetWindowDpiAwarenessContext"))
+               : nullptr;
+  }();
+  static const auto getAwareness = []() -> GetAwarenessFromDpiAwarenessContextFn {
+    HMODULE u32 = GetModuleHandleW(L"user32.dll");
+    return u32 ? reinterpret_cast<GetAwarenessFromDpiAwarenessContextFn>(
+                     GetProcAddress(u32, "GetAwarenessFromDpiAwarenessContext"))
+               : nullptr;
+  }();
+  static const auto logicalToPhysical = []() -> LogicalToPhysicalPointForPerMonitorDPIFn {
+    HMODULE u32 = GetModuleHandleW(L"user32.dll");
+    return u32 ? reinterpret_cast<LogicalToPhysicalPointForPerMonitorDPIFn>(
+                     GetProcAddress(u32, "LogicalToPhysicalPointForPerMonitorDPI"))
+               : nullptr;
+  }();
+  if (!getWinCtx || !getAwareness || !logicalToPhysical) return;
+  const HANDLE ctx = getWinCtx(refHwnd);
+  if (!ctx) return;
+  if (getAwareness(ctx) == kDpiAwarenessPerMonitorAware) {
+    return;
+  }
+  POINT tl{rc.left, rc.top};
+  POINT br{rc.right, rc.bottom};
+  if (logicalToPhysical(refHwnd, &tl) && logicalToPhysical(refHwnd, &br)) {
+    rc.left = tl.x;
+    rc.top = tl.y;
+    rc.right = br.x;
+    rc.bottom = br.y;
+  }
+}
+
 HWND getEditHwnd(ITfContext* context) {
   auto isEditClass = [](HWND h) -> bool {
     if (!h) return false;
@@ -87,6 +130,8 @@ HWND getEditHwnd(ITfContext* context) {
   }
   return nullptr;
 }
+
+}  // namespace
 
 void sendSyntheticCaretMove(int32_t cursorBackSteps) {
   if (cursorBackSteps == 0) return;
@@ -120,8 +165,6 @@ void sendSyntheticCaretMove(int32_t cursorBackSteps) {
 
   SendInput(static_cast<UINT>(inputs.size()), inputs.data(), sizeof(INPUT));
 }
-
-}  // namespace
 
 ReadContextSession::ReadContextSession(TextService* service, ITfContext* context,
                                        Result* outResult, bool needSurrounding)
@@ -266,36 +309,111 @@ IFACEMETHODIMP ReadContextSession::DoEditSession(TfEditCookie ec) {
   // Caret screen rect via ITfContextView::GetTextExt
   RECT rc{};
   BOOL clipped = FALSE;
+  bool exactCaret = false;
+  bool needsLayout = false;
+  HWND viewHwnd = nullptr;
   ITfContextView* view = nullptr;
   if (SUCCEEDED(context_->GetActiveView(&view)) && view) {
-    HRESULT extHr = view->GetTextExt(ec, sel.range, &rc, &clipped);
-    if ((FAILED(extHr) || isRectZero(rc)) && compRange) {
-      extHr = view->GetTextExt(ec, compRange, &rc, &clipped);
+    view->GetWnd(&viewHwnd);
+    const HRESULT extHr = view->GetTextExt(ec, sel.range, &rc, &clipped);
+    if (extHr == TF_E_NOLAYOUT) {
+      needsLayout = true;
     }
-    (void)extHr;
+    if (SUCCEEDED(extHr) && !isRectZero(rc)) {
+      exactCaret = true;
+    } else if (compRange) {
+      RECT compRc{};
+      const HRESULT compHr = view->GetTextExt(ec, compRange, &compRc, &clipped);
+      if (compHr == TF_E_NOLAYOUT) {
+        needsLayout = true;
+      }
+      if (SUCCEEDED(compHr) && !isRectZero(compRc)) {
+        rc = compRc;
+        exactCaret = true;
+      }
+    }
+    // Some TSF hosts return zero/error for a collapsed empty selection range;
+    // probe 1 adjacent character and anchor at the shared boundary edge.
+    if (!exactCaret && isEmpty) {
+      ITfRange* probeRange = nullptr;
+      if (SUCCEEDED(sel.range->Clone(&probeRange)) && probeRange) {
+        LONG shifted = 0;
+        if (SUCCEEDED(probeRange->ShiftStart(ec, -1, &shifted, nullptr)) && shifted < 0) {
+          RECT probeRc{};
+          if (SUCCEEDED(view->GetTextExt(ec, probeRange, &probeRc, &clipped)) &&
+              !isRectZero(probeRc)) {
+            rc = RECT{probeRc.right, probeRc.top, probeRc.right, probeRc.bottom};
+            exactCaret = true;
+          }
+        }
+        if (!exactCaret) {
+          probeRange->Collapse(ec, TF_ANCHOR_END);
+          shifted = 0;
+          if (SUCCEEDED(probeRange->ShiftEnd(ec, 1, &shifted, nullptr)) && shifted > 0) {
+            RECT probeRc{};
+            if (SUCCEEDED(view->GetTextExt(ec, probeRange, &probeRc, &clipped)) &&
+                !isRectZero(probeRc)) {
+              rc = RECT{probeRc.left, probeRc.top, probeRc.left, probeRc.bottom};
+              exactCaret = true;
+            }
+          }
+        }
+        probeRange->Release();
+      }
+    }
+    if (!exactCaret) {
+      GUITHREADINFO gti{};
+      gti.cbSize = sizeof(gti);
+      if (GetGUIThreadInfo(GetCurrentThreadId(), &gti) && gti.hwndCaret &&
+          !isRectZero(gti.rcCaret)) {
+        RECT caretRc = gti.rcCaret;
+        MapWindowPoints(gti.hwndCaret, nullptr, reinterpret_cast<LPPOINT>(&caretRc), 2);
+        if (!isRectZero(caretRc)) {
+          rc = caretRc;
+          viewHwnd = gti.hwndCaret;
+          exactCaret = true;
+        }
+      }
+    }
+    if (!exactCaret) {
+      RECT screenRc{};
+      if (SUCCEEDED(view->GetScreenExt(&screenRc)) && !isRectZero(screenRc)) {
+        rc = RECT{screenRc.left, screenRc.top, screenRc.left + 1,
+                  std::min(screenRc.bottom, screenRc.top + 24)};
+      }
+    }
     view->Release();
-  }
-
-  if (isRectZero(rc)) {
+  } else {
     GUITHREADINFO gti{};
     gti.cbSize = sizeof(gti);
-    if (GetGUIThreadInfo(GetCurrentThreadId(), &gti) && gti.hwndCaret) {
+    if (GetGUIThreadInfo(GetCurrentThreadId(), &gti) && gti.hwndCaret &&
+        !isRectZero(gti.rcCaret)) {
       RECT caretRc = gti.rcCaret;
       MapWindowPoints(gti.hwndCaret, nullptr, reinterpret_cast<LPPOINT>(&caretRc), 2);
       if (!isRectZero(caretRc)) {
         rc = caretRc;
+        viewHwnd = gti.hwndCaret;
+        exactCaret = true;
       }
     }
   }
 
-  if (!isRectZero(rc) && rc.bottom <= rc.top) {
-    rc.bottom = rc.top + 20;
+  if (!viewHwnd) {
+    viewHwnd = GetFocus();
+  }
+  if (!isRectZero(rc)) {
+    normalizeRectToPhysical(viewHwnd, rc);
+    if (rc.bottom <= rc.top) {
+      rc.bottom = rc.top + 20;
+    }
   }
 
   outResult_->caret.left = rc.left;
   outResult_->caret.top = rc.top;
   outResult_->caret.right = rc.right;
   outResult_->caret.bottom = rc.bottom;
+  outResult_->exactCaret = exactCaret;
+  outResult_->needsLayout = needsLayout || !exactCaret;
   outResult_->ok = true;
 
   if (compRange) compRange->Release();
@@ -372,6 +490,14 @@ void ApplyResponseSession::clearDisplayAttr(TfEditCookie ec, ITfRange* range) {
 
 IFACEMETHODIMP ApplyResponseSession::DoEditSession(TfEditCookie ec) {
   if (!service_ || !context_) return E_FAIL;
+  didRun_ = true;
+
+  // Defensive cleanup: close any leftover transient composition on this context from an
+  // interrupted async session.
+  if (ITfComposition* staleTransient = service_->detachTransientComposition(context_)) {
+    staleTransient->EndComposition(ec);
+    staleTransient->Release();
+  }
 
   HWND editHwnd = getEditHwnd(context_);
   DWORD preStart = 0;
@@ -383,6 +509,8 @@ IFACEMETHODIMP ApplyResponseSession::DoEditSession(TfEditCookie ec) {
   const bool hadComp = (service_->composition() != nullptr);
   size_t commitUtf16Len = 0;
   bool caretAdjusted = false;
+  bool commitInserted = commitTextUTF8_.empty();
+  bool startedTransientComp = false;
 
   // 1. Commit text (closing any existing composition first)
   if (!commitTextUTF8_.empty()) {
@@ -392,7 +520,10 @@ IFACEMETHODIMP ApplyResponseSession::DoEditSession(TfEditCookie ec) {
       ITfRange* compRange = nullptr;
       if (SUCCEEDED(comp->GetRange(&compRange)) && compRange) {
         clearDisplayAttr(ec, compRange);
-        compRange->SetText(ec, 0, wCommit.c_str(), static_cast<LONG>(wCommit.size()));
+        if (SUCCEEDED(compRange->SetText(ec, 0, wCommit.c_str(),
+                                         static_cast<LONG>(wCommit.size())))) {
+          commitInserted = true;
+        }
         compRange->Collapse(ec, TF_ANCHOR_END);
         TF_SELECTION sel{};
         sel.range = compRange;
@@ -423,8 +554,10 @@ IFACEMETHODIMP ApplyResponseSession::DoEditSession(TfEditCookie ec) {
                 readCopy->Release();
                 if (prev2 == L"\u3002\u3002" || prev2 == L".\u3002" ||
                     prev2 == L"..") {
-                  probe->SetText(ec, 0, wCommit.c_str(),
-                                 static_cast<LONG>(wCommit.size()));
+                  if (SUCCEEDED(probe->SetText(ec, 0, wCommit.c_str(),
+                                               static_cast<LONG>(wCommit.size())))) {
+                    commitInserted = true;
+                  }
                   probe->Collapse(ec, TF_ANCHOR_END);
                   TF_SELECTION sel{};
                   sel.range = probe;
@@ -464,6 +597,7 @@ IFACEMETHODIMP ApplyResponseSession::DoEditSession(TfEditCookie ec) {
                 SendMessageW(editHwnd, EM_REPLACESEL, TRUE,
                              reinterpret_cast<LPARAM>(L"\u2026"));
                 handledEllipsis = true;
+                commitInserted = true;
               }
             }
           }
@@ -480,44 +614,102 @@ IFACEMETHODIMP ApplyResponseSession::DoEditSession(TfEditCookie ec) {
         SendMessageW(editHwnd, EM_SETSEL, static_cast<WPARAM>(target),
                      static_cast<LPARAM>(target));
         handledEditWithCaret = true;
+        commitInserted = true;
         caretAdjusted = true;
       }
 
       if (!handledEllipsis && !handledEditWithCaret) {
-        ITfRange* outRange = nullptr;
-        ITfInsertAtSelection* insertAtSel = nullptr;
-        if (SUCCEEDED(context_->QueryInterface(IID_PPV_ARGS(&insertAtSel))) &&
-            insertAtSel) {
-          insertAtSel->InsertTextAtSelection(
-              ec, 0, wCommit.c_str(), static_cast<LONG>(wCommit.size()), &outRange);
-          insertAtSel->Release();
-        }
-        if (!outRange) {
-          TF_SELECTION curSel{};
-          ULONG fetched = 0;
-          if (SUCCEEDED(context_->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &curSel,
-                                               &fetched)) &&
-              fetched > 0 && curSel.range) {
-            curSel.range->SetText(ec, 0, wCommit.c_str(),
-                                  static_cast<LONG>(wCommit.size()));
-            outRange = curSel.range;
+        // Start a transient TSF composition with the committed text and close it in a
+        // separate follow-up edit session. Closing a newly created composition within
+        // the same DoEditSession (or calling InsertTextAtSelection without a composition)
+        // causes Windows CUAS/IMM32 (Java/AWT/Compose such as Hikaria, Qt, SDL, etc.) to
+        // emit zero WM_IME_COMPOSITION/WM_CHAR messages while still returning S_OK.
+        TF_SELECTION curSel{};
+        ULONG fetched = 0;
+        if (SUCCEEDED(context_->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &curSel,
+                                             &fetched)) &&
+            fetched > 0 && curSel.range) {
+          ITfContextComposition* ctxComp = nullptr;
+          if (SUCCEEDED(context_->QueryInterface(IID_PPV_ARGS(&ctxComp))) &&
+              ctxComp) {
+            ITfComposition* tempComp = nullptr;
+            if (SUCCEEDED(ctxComp->StartComposition(
+                    ec, curSel.range, service_->compositionSink(), &tempComp)) &&
+                tempComp) {
+              ITfRange* compRange = nullptr;
+              if (SUCCEEDED(tempComp->GetRange(&compRange)) && compRange) {
+                if (SUCCEEDED(compRange->SetText(ec, 0, wCommit.c_str(),
+                                                 static_cast<LONG>(wCommit.size())))) {
+                  commitInserted = true;
+                  compRange->Collapse(ec, TF_ANCHOR_END);
+                  TF_SELECTION sel{};
+                  sel.range = compRange;
+                  sel.style.ase = TF_AE_NONE;
+                  sel.style.fInterimChar = FALSE;
+                  context_->SetSelection(ec, 1, &sel);
+                }
+                compRange->Release();
+              }
+              if (commitInserted) {
+                // Keep tempComp open across the edit-session boundary so CUAS transitions
+                // into active IMM32 composition on OnEndEdit; EndTransientCompositionSession
+                // immediately closes it so CUAS flushes GCS_RESULTSTR cleanly.
+                service_->setTransientComposition(tempComp, context_);
+                startedTransientComp = true;
+              } else {
+                tempComp->EndComposition(ec);
+                tempComp->Release();
+              }
+            }
+            ctxComp->Release();
           }
+          curSel.range->Release();
         }
-        if (outRange) {
-          outRange->Collapse(ec, TF_ANCHOR_END);
-          TF_SELECTION sel{};
-          sel.range = outRange;
-          sel.style.ase = TF_AE_NONE;
-          sel.style.fInterimChar = FALSE;
-          context_->SetSelection(ec, 1, &sel);
-          outRange->Release();
+
+        if (!commitInserted) {
+          ITfRange* outRange = nullptr;
+          ITfInsertAtSelection* insertAtSel = nullptr;
+          if (SUCCEEDED(context_->QueryInterface(IID_PPV_ARGS(&insertAtSel))) &&
+              insertAtSel) {
+            if (SUCCEEDED(insertAtSel->InsertTextAtSelection(
+                    ec, 0, wCommit.c_str(), static_cast<LONG>(wCommit.size()),
+                    &outRange))) {
+              commitInserted = true;
+            }
+            insertAtSel->Release();
+          }
+          if (!commitInserted) {
+            TF_SELECTION fallbackSel{};
+            ULONG fallbackFetched = 0;
+            if (SUCCEEDED(context_->GetSelection(ec, TF_DEFAULT_SELECTION, 1,
+                                                 &fallbackSel, &fallbackFetched)) &&
+                fallbackFetched > 0 && fallbackSel.range) {
+              if (SUCCEEDED(fallbackSel.range->SetText(
+                      ec, 0, wCommit.c_str(), static_cast<LONG>(wCommit.size())))) {
+                commitInserted = true;
+                outRange = fallbackSel.range;
+              } else {
+                fallbackSel.range->Release();
+              }
+            }
+          }
+          if (outRange) {
+            outRange->Collapse(ec, TF_ANCHOR_END);
+            TF_SELECTION sel{};
+            sel.range = outRange;
+            sel.style.ase = TF_AE_NONE;
+            sel.style.fInterimChar = FALSE;
+            context_->SetSelection(ec, 1, &sel);
+            outRange->Release();
+          }
         }
       }
     }
   }
 
-  // 2. Signed UTF-16 caret adjustment (MUST run even if commitTextUTF8 is empty, e.g. T2-F11-04)
-  if (cursorBackSteps_ != 0 && !caretAdjusted) {
+  // 2. Signed UTF-16 caret adjustment (MUST run even if commitTextUTF8 is empty, e.g. T2-F11-04;
+  //    skip if a non-empty commit failed to insert so we never move the caret without inserting).
+  if (cursorBackSteps_ != 0 && !caretAdjusted && commitInserted) {
     if (editHwnd) {
       if (!hadComp && commitTextUTF8_.empty()) {
         const LONG target = std::max<LONG>(0, static_cast<LONG>(preStart) - cursorBackSteps_);
@@ -538,18 +730,19 @@ IFACEMETHODIMP ApplyResponseSession::DoEditSession(TfEditCookie ec) {
       }
       caretAdjusted = true;
     } else {
-      // RichEdit (Win11 Notepad / WordPad), Chromium/Edge, Electron, VS Code, QQ/WeChat
-      // frequently ignore ITfContext::SetSelection inside the same DoEditSession after
-      // InsertTextAtSelection/EndComposition (leaving the caret after the closing pair).
-      // Because step 1 always leaves the caret deterministically at TF_ANCHOR_END, a
-      // tagged synthetic Left/Right arrow reliably places the caret inside （|） everywhere.
-      sendSyntheticCaretMove(cursorBackSteps_);
+      // Defer synthetic Left/Right arrow until after the final edit lock releases and
+      // CUAS/host finishes queueing the committed text (strict FIFO after WM_IME_ENDCOMPOSITION).
+      deferredCaretSteps_ = cursorBackSteps_;
       caretAdjusted = true;
     }
   }
 
   // 3. Inline preedit update or termination
-  if (!preeditUTF8_.empty()) {
+  if (startedTransientComp) {
+    if (!preeditUTF8_.empty()) {
+      needsDeferredPreedit_ = true;
+    }
+  } else if (!preeditUTF8_.empty()) {
     const std::wstring wPreedit = utf8ToWide(preeditUTF8_);
     if (!service_->composition()) {
       TF_SELECTION sel{};
@@ -614,6 +807,107 @@ IFACEMETHODIMP ApplyResponseSession::DoEditSession(TfEditCookie ec) {
     }
     comp->EndComposition(ec);
     service_->clearCompositionPtr();
+  }
+
+  // When this edit session ran asynchronously (after TextService::applyResponse returned),
+  // schedule the follow-up EndTransientCompositionSession / synthetic caret move here.
+  if (!inSyncCall_) {
+    if (startedTransientComp && service_->hasTransientCompositionFor(context_)) {
+      auto* endSession = new (std::nothrow) EndTransientCompositionSession(
+          service_, context_, deferredCaretSteps_,
+          needsDeferredPreedit_ ? preeditUTF8_ : std::string(),
+          needsDeferredPreedit_ ? preeditCaretBytes_ : 0);
+      bool queued = false;
+      if (endSession) {
+        endSession->setInSyncCall(false);
+        HRESULT hrEndSess = S_OK;
+        const HRESULT hrEnd = context_->RequestEditSession(
+            service_->clientId(), endSession, TF_ES_ASYNC | TF_ES_READWRITE, &hrEndSess);
+        endSession->Release();
+        queued = SUCCEEDED(hrEnd) && SUCCEEDED(hrEndSess);
+      }
+      if (!queued) {
+        if (ITfComposition* tc = service_->detachTransientComposition(context_)) {
+          tc->EndComposition(ec);
+          tc->Release();
+        }
+        if (deferredCaretSteps_ != 0) {
+          service_->scheduleSyntheticCaretMove(deferredCaretSteps_);
+        }
+      }
+    } else if (deferredCaretSteps_ != 0) {
+      service_->scheduleSyntheticCaretMove(deferredCaretSteps_);
+    }
+  }
+
+  return S_OK;
+}
+
+EndTransientCompositionSession::EndTransientCompositionSession(
+    TextService* service, ITfContext* context, int32_t deferredCaretSteps,
+    std::string deferredPreeditUTF8, uint32_t deferredPreeditCaretBytes)
+    : service_(service),
+      context_(context),
+      deferredCaretSteps_(deferredCaretSteps),
+      deferredPreeditUTF8_(std::move(deferredPreeditUTF8)),
+      deferredPreeditCaretBytes_(deferredPreeditCaretBytes) {
+  dllAddRef();
+  if (service_) service_->AddRef();
+  if (context_) context_->AddRef();
+}
+
+EndTransientCompositionSession::~EndTransientCompositionSession() {
+  if (context_) context_->Release();
+  if (service_) service_->Release();
+  dllRelease();
+}
+
+IFACEMETHODIMP EndTransientCompositionSession::QueryInterface(REFIID riid, void** ppvObj) {
+  if (!ppvObj) return E_INVALIDARG;
+  *ppvObj = nullptr;
+  if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_ITfEditSession)) {
+    *ppvObj = static_cast<ITfEditSession*>(this);
+    AddRef();
+    return S_OK;
+  }
+  return E_NOINTERFACE;
+}
+
+IFACEMETHODIMP_(ULONG) EndTransientCompositionSession::AddRef() {
+  return static_cast<ULONG>(refCount_.fetch_add(1, std::memory_order_relaxed) + 1);
+}
+
+IFACEMETHODIMP_(ULONG) EndTransientCompositionSession::Release() {
+  const long next = refCount_.fetch_sub(1, std::memory_order_acq_rel) - 1;
+  if (next == 0) delete this;
+  return static_cast<ULONG>(next);
+}
+
+IFACEMETHODIMP EndTransientCompositionSession::DoEditSession(TfEditCookie ec) {
+  if (!service_ || !context_) return E_FAIL;
+  didRun_ = true;
+
+  if (ITfComposition* tc = service_->detachTransientComposition(context_)) {
+    tc->EndComposition(ec);
+    tc->Release();
+  }
+
+  if (!inSyncCall_) {
+    if (deferredCaretSteps_ != 0) {
+      service_->scheduleSyntheticCaretMove(deferredCaretSteps_);
+    }
+    if (!deferredPreeditUTF8_.empty()) {
+      auto* preeditSession = new (std::nothrow) ApplyResponseSession(
+          service_, context_, std::string(), 0, deferredPreeditUTF8_,
+          deferredPreeditCaretBytes_);
+      if (preeditSession) {
+        preeditSession->setInSyncCall(false);
+        HRESULT hrPreSess = S_OK;
+        context_->RequestEditSession(service_->clientId(), preeditSession,
+                                     TF_ES_ASYNC | TF_ES_READWRITE, &hrPreSess);
+        preeditSession->Release();
+      }
+    }
   }
 
   return S_OK;

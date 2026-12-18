@@ -3190,11 +3190,32 @@ mod d2d {
 
     impl Drop for D2dPreviewRenderer {
         fn drop(&mut self) {
+            self.shutdown();
+        }
+    }
+
+    impl D2dPreviewRenderer {
+        /// Release every Direct2D/DirectWrite/GDI resource while the process is still
+        /// fully alive.
+        ///
+        /// This state is kept alive by thread-local destructors, which Rust runs from
+        /// inside `ExitProcess` (after `LdrShutdownProcess`). Releasing the D2D objects
+        /// at that point lets `d2d1.dll` raise exception `0x0000087A` while the DLL is
+        /// already detaching, and the app dies with an application-error report
+        /// (`KERNELBASE.dll`, `0x87a`) right after the settings window is closed.
+        /// Releasing them here, before the event loop returns, keeps the teardown in a
+        /// healthy process where D2D can handle its own exceptions.
+        pub fn shutdown(&mut self) {
             // Release D2D resources strictly before DIB/DC teardown.
             self.assets.clear();
+            self.asset_mtimes.clear();
+            self.asset_dir = None;
             self.clip_layer = None;
             self.brush = None;
             self.dc_target = None;
+            self.d2d_factory = None;
+            self.dwrite_factory = None;
+            self.dib = DibSurface::default();
         }
     }
 

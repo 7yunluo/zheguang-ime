@@ -364,10 +364,10 @@ uv run --with jieba python3 dict/build_char_assoc.py --limit 300000
 
 ## 生僻字读音表
 
-`dict/build_rare_chars.py` 生成 `engine/src/main/resources/rare_chars.tsv.gz`：常用字表
-（`engine/src/main/resources/common_chars.txt`，6848 字）之外、带读音的汉字，按音节分桶。
-每行 `音节<TAB>汉字汉字…`，桶内按 Unihan 的 `kTotalStrokes` 从少到多排。当前产物 37,520 字 /
-43,616 条读音 / 417 个音节，未压缩 148 KB、gzip 后 109 KB，最大的桶是 `yi`（782 字）。
+`dict/build_rare_chars.py` 生成 `engine/src/main/resources/rare_chars.tsv.gz`：随包主词库
+（`engine-rime/src/main/assets/rime/zheguang_pinyin_26.dict.yaml`）未收录的单字读音 `(音节, 汉字)`，
+按音节分桶。每行 `音节<TAB>汉字汉字…`，桶内按 Unihan 的 `kTotalStrokes` 从少到多排。
+当前产物 37,938 字 / 44,270 条读音 / 416 个音节，未压缩 150 KB、gzip 后 111 KB，最大的桶是 `yi`（792 字）。
 
 ```bash
 python3 dict/build_rare_chars.py                    # 下载数据到 /tmp/pinyin-data 再生成

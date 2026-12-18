@@ -241,10 +241,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-15
+          - os: macos-15-intel
             arch: arm64
+            rust_target: aarch64-apple-darwin
           - os: macos-15-intel
             arch: x86_64
+            rust_target: x86_64-apple-darwin
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -256,6 +258,8 @@ jobs:
 
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
 
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
@@ -274,8 +278,13 @@ jobs:
         run: |
           TAG="${{ needs.meta.outputs.tag }}"
           ARCH="${{ matrix.arch }}"
-          bash macos/tools/build_deps.sh "$ARCH"
+          if [ ! -f "macos/deps/$ARCH/lib/librime.a" ]; then
+            bash macos/tools/build_deps.sh "$ARCH"
+          fi
           bash macos/tools/package.sh "$ARCH"
+          lipo -archs "macos/build/pkg-stage-${ARCH}/ZheGuang.app/Contents/MacOS/ZheGuang"
+          lipo -archs "macos/build/pkg-stage-${ARCH}/ZheGuang.app/Contents/MacOS/zheguang-sync"
+          lipo -archs "macos/build/pkg-stage-${ARCH}/ZheGuangSettings.app/Contents/MacOS/zheguang-settings"
 
           mkdir -p release-assets
           cp macos/dist/ZheGuang-*-"${ARCH}".dmg "release-assets/zheguang-${TAG}-macos-${ARCH}.dmg"

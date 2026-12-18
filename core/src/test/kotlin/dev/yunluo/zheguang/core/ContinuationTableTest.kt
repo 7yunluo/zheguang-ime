@@ -41,4 +41,15 @@ class ContinuationTableTest {
         assertEquals("东西", ContinuationTable.candidates("丶").first().text)
         assertTrue(ContinuationTable.candidates("丶", wholeWordOnly = true).isEmpty())
     }
+
+    @Test
+    fun `级联回退突破单行条数瓶颈且保持长上下文首选领先`() {
+        val singleRow = ContinuationTable.candidates("今天天气", wholeWordOnly = true)
+        val cascaded = ContinuationTable.candidatesCascading("今天天气", limit = 16, wholeWordOnly = true)
+        assertTrue(cascaded.size > singleRow.size, "级联回退应补齐更多续写候选：single=${singleRow.size}, cascaded=${cascaded.size}")
+        if (singleRow.isNotEmpty()) {
+            assertEquals(singleRow.first().text, cascaded.first().text)
+        }
+        assertTrue(cascaded.zipWithNext().all { (a, b) -> a.probability >= b.probability })
+    }
 }

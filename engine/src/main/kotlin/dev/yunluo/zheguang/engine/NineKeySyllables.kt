@@ -29,9 +29,9 @@ object NineKeySyllables {
 
     /**
      * 词库里拼不出候选的音节：t9 方案 `erase` 掉的 `m` / `n`，
-     * 和运行词库里没有任何拼法的 `lue` / `ng` / `hm`（词库写的是 `lve`）。
+     * 和运行词库里没有任何拼法的 `lue` / `nue` / `ng` / `hm`（词库写的是 `lve` / `nve`）。
      */
-    private val ERASED: Set<String> = setOf("m", "n", "lue", "ng", "hm")
+    private val ERASED: Set<String> = setOf("m", "n", "lue", "nue", "ng", "hm")
 
     /** 有效音节（已去重、排除拼不出候选的音节）。 */
     private val ACTIVE_SYLLABLES: List<String> = Syllables.ALL

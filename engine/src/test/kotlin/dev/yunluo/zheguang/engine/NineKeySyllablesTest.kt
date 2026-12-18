@@ -132,8 +132,9 @@ class NineKeySyllablesTest {
 
     @Test
     fun syllablesWithoutAnySpellingInTheDictionaryAreNotOffered() {
-        // lue / ng / hm 在运行词库里一个拼法都没有（词库写的是 lve），点了候选整栏会空
+        // lue / nue / ng / hm 在运行词库里一个拼法都没有（词库写的是 lve / nve），点了候选整栏会空
         assertEquals(listOf("jue", "lve", "ju", "ku", "lu", "lv"), NineKeySyllables.readings("583").map { it.letters })
+        assertEquals(listOf("nve", "mu", "nu", "nv", "ou", "o"), NineKeySyllables.readings("683").map { it.letters })
         assertEquals(listOf("mi", "ni", "o"), NineKeySyllables.readings("64").map { it.letters })
     }
 

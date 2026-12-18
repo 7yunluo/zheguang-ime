@@ -16,8 +16,23 @@ object ToolBarShortcuts {
     /** 存进设置的前缀：带前缀时即使一个都没有也算「用户自己清空了」。 */
     const val PREFIX = "v1:"
 
-    /** 深浅色那种跟状态走的入口，标签由视图层按当前主题给。 */
+    /** 简繁切换入口标识，键面随状态显示「简」或「繁」。 */
+    const val TRADITIONAL = "tool_traditional"
+
+    /** 双拼切换入口标识，键面随状态显示「全」或当前双拼方案首字。 */
+    const val DOUBLE_PINYIN = "tool_double_pinyin"
+
+    /** 深浅色那种跟状态走的入口，图标与名称由当前主题决定。 */
     const val NIGHT = "tool_night"
+
+    /** 工具栏动态入口的当前状态，用来让快捷工具栏、定制面板与工具菜单显示一致。 */
+    data class State(
+        val traditional: Boolean = false,
+        val doublePinyin: Boolean = false,
+        /** 开启双拼时的方案短名，取第一个字显示；为空时退回「双」。 */
+        val doublePinyinScheme: String = "",
+        val dark: Boolean = false,
+    )
 
     /** 工具栏左端固定的「工具」入口标识。 */
     const val MENU = "tool_menu"
@@ -48,8 +63,8 @@ object ToolBarShortcuts {
         Shortcut("tool_language", "更多语言", KeyIcon.LANGUAGE, "语言"),
         Shortcut("tool_instant_translate", "即时翻译", KeyIcon.INSTANT_TRANSLATE, "翻译"),
         Shortcut("tool_screen_translate", "识屏翻译", KeyIcon.SCREEN_TRANSLATE, "识屏"),
-        Shortcut("tool_traditional", "简繁切换", KeyIcon.TRANSLATE, "简繁"),
-        Shortcut("tool_double_pinyin", "双拼切换", null, "双拼"),
+        Shortcut(TRADITIONAL, "简繁切换", null, "简"),
+        Shortcut(DOUBLE_PINYIN, "双拼切换", null, "全"),
         Shortcut("tool_quick_phrase", "快捷短语", KeyIcon.PHRASE, "短语"),
         Shortcut(NIGHT, "深浅色", KeyIcon.NIGHT, "深浅"),
         Shortcut("tool_sound", "音效与震动", KeyIcon.SOUND, "音效"),
@@ -66,6 +81,25 @@ object ToolBarShortcuts {
     fun find(id: String): Shortcut? = all.firstOrNull { it.id == id }
 
     fun labelOf(id: String): String = find(id)?.label ?: id
+
+    /** 解析某入口在当前 [state] 下的菜单名称。 */
+    fun labelOf(id: String, state: State): String = when (id) {
+        NIGHT -> if (state.dark) "浅色模式" else "深色模式"
+        else -> labelOf(id)
+    }
+
+    /** 解析某入口在当前 [state] 下键面应显示的图标（为空时画 [cellLabelOf]）。 */
+    fun iconOf(id: String, state: State = State()): KeyIcon? = when (id) {
+        NIGHT -> if (state.dark) KeyIcon.LIGHT else KeyIcon.NIGHT
+        else -> find(id)?.icon
+    }
+
+    /** 解析某入口在当前 [state] 下键面应显示的短文字（无图标时画这个）。 */
+    fun cellLabelOf(id: String, state: State = State()): String = when (id) {
+        TRADITIONAL -> if (state.traditional) "繁" else "简"
+        DOUBLE_PINYIN -> if (state.doublePinyin) state.doublePinyinScheme.take(1).ifEmpty { "双" } else "全"
+        else -> find(id)?.cellLabel ?: id
+    }
 
     /**
      * 设置里的字符串还原成入口列表。

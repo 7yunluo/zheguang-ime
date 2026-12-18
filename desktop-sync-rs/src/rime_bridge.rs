@@ -14,9 +14,26 @@ use crate::sync_merge;
 use crate::user_dict_repo::UserDictRepository;
 use crate::user_words;
 
-pub const PHRASE_FILE: &str = "custom_phrase.txt";
-pub const USER_WORDS_FILE: &str = "zheguang_synced.txt";
-pub const QUICK_PHRASE_FILE: &str = "quick_phrase.txt";
+pub const PHRASE_PREFIX: &str = "custom_phrase";
+pub const USER_WORDS_PREFIX: &str = "zheguang_synced";
+pub const QUICK_PHRASE_PREFIX: &str = "quick_phrase";
+
+pub fn table_db_name(prefix: &str, suffix: &str) -> String {
+    format!("{}_{}", prefix, suffix)
+}
+
+pub fn table_file_name(prefix: &str, suffix: &str) -> String {
+    format!("{}_{}.txt", prefix, suffix)
+}
+
+pub fn exported_table_files() -> Vec<String> {
+    let mut files = Vec::with_capacity(rime_tables::TABLE_TARGETS.len() * 2);
+    for target in rime_tables::TABLE_TARGETS {
+        files.push(table_file_name(PHRASE_PREFIX, target.suffix));
+        files.push(table_file_name(USER_WORDS_PREFIX, target.suffix));
+    }
+    files
+}
 
 const USER_DB_SUFFIX: &str = ".userdb";
 
@@ -112,45 +129,53 @@ fn collect_db_files(dir: &Path, out: &mut Vec<PathBuf>) {
 pub fn export(repo: &UserDictRepository, out: &mut dyn FnMut(&str)) -> Result<usize> {
     let entries = repo.user_entries();
     let resolved = rime_tables::resolve(&entries);
-    let quick_path = paths::user_dir().join(QUICK_PHRASE_FILE);
-    if resolved.words.is_empty() && !quick_path.is_file() {
+    let has_any_quick = rime_tables::TABLE_TARGETS
+        .iter()
+        .any(|t| paths::user_dir().join(table_file_name(QUICK_PHRASE_PREFIX, t.suffix)).is_file());
+    if resolved.words.is_empty() && !has_any_quick {
         out("用户词库里没有能写进 rime 表的词");
         return Ok(0);
     }
     paths::ensure_dir(&paths::user_dir())?;
-    let quick_rows = quick_phrase_rows();
-    let mut phrase_rows = rime_tables::phrase_rows(&resolved.words);
-    phrase_rows.extend(quick_rows.iter().cloned());
-    let user_rows = rime_tables::user_rows(&resolved.words);
+    let mut total_rows = 0usize;
+    for target in rime_tables::TABLE_TARGETS {
+        let quick_rows = quick_phrase_rows(target.suffix);
+        let mut phrase_rows = rime_tables::rows_for_target(&resolved.words, target.scheme);
+        phrase_rows.extend(quick_rows.iter().cloned());
+        let user_rows = rime_tables::rows_for_target(&resolved.words, target.scheme);
 
-    let phrase_path = paths::user_dir().join(PHRASE_FILE);
-    let user_words_path = paths::user_dir().join(USER_WORDS_FILE);
-    paths::write_text(
-        &phrase_path,
-        &rime_tables::format_table("custom_phrase", &phrase_rows),
-        false,
-    )?;
-    paths::write_text(
-        &user_words_path,
-        &rime_tables::format_table("zheguang_synced", &user_rows),
-        false,
-    )?;
+        let phrase_db = table_db_name(PHRASE_PREFIX, target.suffix);
+        let user_db = table_db_name(USER_WORDS_PREFIX, target.suffix);
+        let phrase_path = paths::user_dir().join(table_file_name(PHRASE_PREFIX, target.suffix));
+        let user_words_path =
+            paths::user_dir().join(table_file_name(USER_WORDS_PREFIX, target.suffix));
+        paths::write_text(
+            &phrase_path,
+            &rime_tables::format_table(&phrase_db, &phrase_rows),
+            false,
+        )?;
+        paths::write_text(
+            &user_words_path,
+            &rime_tables::format_table(&user_db, &user_rows),
+            false,
+        )?;
+        total_rows += phrase_rows.len() + user_rows.len();
+    }
     out(&format!(
-        "已写 {}（{} 行，其中快捷短语 {} 行）与 {}（{} 行）",
-        phrase_path.display(),
-        phrase_rows.len(),
-        quick_rows.len(),
-        user_words_path.display(),
-        user_rows.len()
+        "已按方案写入 {}_* 与 {}_*（共 {} 个方案，{} 行）",
+        PHRASE_PREFIX,
+        USER_WORDS_PREFIX,
+        rime_tables::TABLE_TARGETS.len(),
+        total_rows
     ));
     if resolved.skipped > 0 {
         out(&format!("有 {} 条推不出拼音，已跳过", resolved.skipped));
     }
-    Ok(phrase_rows.len() + user_rows.len())
+    Ok(total_rows)
 }
 
-fn quick_phrase_rows() -> Vec<RimeRow> {
-    let file = paths::user_dir().join(QUICK_PHRASE_FILE);
+fn quick_phrase_rows(suffix: &str) -> Vec<RimeRow> {
+    let file = paths::user_dir().join(table_file_name(QUICK_PHRASE_PREFIX, suffix));
     let Ok(content) = fs::read_to_string(&file) else {
         return Vec::new();
     };

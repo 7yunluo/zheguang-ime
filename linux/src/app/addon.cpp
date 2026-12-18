@@ -78,6 +78,7 @@
 #include "core/text.h"
 #include "core/typing_stats.h"
 #include "core/user_words.h"
+#include "core/word_pairs.h"
 #include "engine/rime_engine.h"
 
 namespace {
@@ -743,6 +744,7 @@ class ZheGuangEngine : public InputMethodEngineV2 {
     joinDeployThread();
     stopClipboardWatcher();
     stopAutoSync();
+    zg::WordPairs::instance().flush(/*force=*/true);
     flushStats();
   }
 
@@ -821,6 +823,10 @@ class ZheGuangEngine : public InputMethodEngineV2 {
         } else if (settings_.switchBehavior == "commit_preview") {
           commitPreview(ic, state);
         }
+      }
+      if (shouldCommit) {
+        zg::WordPairs::instance().clearActiveContext();
+        zg::WordPairs::instance().flush(/*force=*/true);
       }
     }
     reset(entry, event);
@@ -1915,6 +1921,11 @@ zg::AssembleOptions ZheGuangEngine::assembleOptions(const std::string &input) co
   options.rareChars = settings_.rareChars;
   options.mixed = settings_.mixedInput;
   options.mixedPinyinValid = readsAsPinyin(input);
+  options.contextReorder = settings_.contextReorder;
+  if (settings_.contextReorder) {
+    options.precedingContext = zg::WordPairs::instance().activeRecentContext();
+    options.precedingWord = zg::WordPairs::instance().activeLastWord();
+  }
   options.blocked.insert(settings_.blockedWords.begin(),
                          settings_.blockedWords.end());
   return options;
@@ -2013,6 +2024,9 @@ void ZheGuangEngine::recordCommit(const std::string &text, bool asWord) {
   if (text.empty()) {
     return;
   }
+  // 静默推测：后台静默记录纯汉字词对并按批节流落盘，不弹任何额外上屏联想框
+  zg::WordPairs::instance().onCommittedText(text);
+  zg::WordPairs::instance().flush(/*force=*/false);
   if (engine().externalGrammarActive()) {
     ++commitsSinceGrammarTrim_;
     if (commitsSinceGrammarTrim_ >= kGrammarTrimEveryCommits) {
@@ -2498,6 +2512,7 @@ void ZheGuangEngine::update(InputContext *ic, ZheGuangState *state) {
         candidate.text = item.text;
         candidate.comment = item.comment;
         candidate.index = item.index;
+        candidate.corrected = item.correctedConsumed > 0;
         raw.push_back(candidate);
       }
       zg::AssembleOptions options = assembleOptions(input);

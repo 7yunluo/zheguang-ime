@@ -14,8 +14,8 @@ object NineKeyDigits {
 
     private const val DIGITS = "22233344455566677778889999"
 
-    /** t9 方案里给了也拼不出候选的音节：方案 erase 掉的 m / n，和词库里没有拼法的 lue / ng / hm。 */
-    private val ERASED: Set<String> = setOf("m", "n", "lue", "ng", "hm")
+    /** t9 方案里给了也拼不出候选的音节：方案 erase 掉的 m / n，和词库里没有拼法的 lue / nue / ng / hm。 */
+    private val ERASED: Set<String> = setOf("m", "n", "lue", "nue", "ng", "hm")
 
     /** 一个数字码最多能装几个字母的音节。 */
     private const val MAX_SYLLABLE_DIGITS = 6

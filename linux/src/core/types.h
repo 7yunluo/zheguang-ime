@@ -10,12 +10,13 @@
 
 namespace zg {
 
-/** 一条候选：词面、拼音注释、rime 侧全局序号（用来回指选词），以及是否算生僻。 */
+/** 一条候选：词面、拼音注释、rime 侧全局序号（用来回指选词）、是否算生僻，以及是否由内核纠错产出。 */
 struct Candidate {
   std::string text;
   std::string comment;
   int index = -1;
   bool rare = false;
+  bool corrected = false;
 };
 
 using Candidates = std::vector<Candidate>;

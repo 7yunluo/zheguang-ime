@@ -50,7 +50,7 @@ object BarCandidates {
      * @param blocked 长按删掉的词，只摘掉这几条，其他候选顺序不变
      * @param phrases 打出来的编码正好是快捷短语的名字，这几条摆在最前
      * @param syllables 音节数由调用方给定（粤拼这类非拼音方案），大于 0 时不再按拼音算
-     * @param partitionRare 是否把常用字表外的候选挪到末尾；方言字表不同时关掉
+     * @param partitionRare 是否把常用字表外的候选挪到末尾；默认关闭，与电脑端 pipeline.cpp 对齐
      * @param symbol 快速打符号命中的符号，摆在第二位，首选还是引擎自己的第一条
      */
     fun assemble(
@@ -66,7 +66,7 @@ object BarCandidates {
         blocked: Set<String> = emptySet(),
         phrases: List<String> = emptyList(),
         syllables: Int = 0,
-        partitionRare: Boolean = true,
+        partitionRare: Boolean = false,
         symbol: String? = null,
         learnedEnglish: List<String> = emptyList(),
     ): List<String> {
@@ -90,21 +90,23 @@ object BarCandidates {
             )
         }
         val shaped = shape(texts, input, fullPinyin, nineDigits, syllables)
-        val partitioned = if (partitionRare) {
-            CandidateOrder.partition(shaped, commonChars, userWords)
-        } else {
-            shaped
-        }
         val trimmed = trimNative(
-            withoutBlocked(partitioned, blocked),
+            withoutBlocked(shaped, blocked),
             input,
             fullPinyin,
             nineDigits,
             syllables,
             userWords,
         )
+        // 生僻字后置默认不做（对齐电脑端 pipeline.cpp）：rime 的权重排序已经把生僻字排在后面，
+        // 再按常用字表重切会把含生僻字的用户词拼出的整句推到末尾
+        val partitioned = if (partitionRare) {
+            CandidateOrder.partition(trimmed, commonChars, userWords)
+        } else {
+            trimmed
+        }
         val ordered = MixedCandidates.place(
-            trimmed,
+            partitioned,
             latin,
             input,
             nineDigits,

@@ -25,7 +25,17 @@ class WordPairs private constructor(
                 evictSmallestPrefix(counts)
             }
             val row = counts.getOrPut(from) { HashMap() }
-            if (row.size >= MAX_NEXT && !row.containsKey(next)) return
+            if (row.size >= MAX_NEXT && !row.containsKey(next)) {
+                val victim = row.minByOrNull { it.value }
+                if (victim != null) {
+                    if (victim.value > 1) {
+                        for (entry in row.entries) {
+                            entry.setValue((entry.value - 1).coerceAtLeast(1))
+                        }
+                    }
+                    row.remove(victim.key)
+                }
+            }
             row[next] = (row[next] ?: 0) + 1
         }
     }
@@ -73,13 +83,13 @@ class WordPairs private constructor(
 
     companion object {
         /** 一个前缀最多记几个后继词。 */
-        const val MAX_NEXT = 6
+        const val MAX_NEXT = 16
 
         /** 一次最多给几个联想候选。 */
-        const val MAX_CANDIDATES = 6
+        const val MAX_CANDIDATES = 12
 
         /** 最多保留几个前缀。 */
-        const val MAX_PREFIXES = 2_000
+        const val MAX_PREFIXES = 12_000
 
         fun empty(): WordPairs = WordPairs(HashMap())
 

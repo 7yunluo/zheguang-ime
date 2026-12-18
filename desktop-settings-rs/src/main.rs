@@ -38,7 +38,7 @@ use crate::model::{
 };
 use crate::paths::{
     config_dir, default_hardware_device_name, grammar_models_dir, home_dir, persistent_device_id,
-    phrases_file_path, quick_phrase_table_path, self_exe_dir, set_home_override,
+    phrases_file_path, quick_phrase_table_paths, self_exe_dir, set_home_override,
     settings_file_path, skins_dir, sync_config_file_path, sync_state_file_path, typing_stats_dir,
     update_state_file_path, updates_cache_dir, user_avatar_file_path, user_dir,
 };
@@ -3350,6 +3350,33 @@ fn spawn_async_cli_or_sync(
 
 thread_local! {
     static UI_STATE: RefCell<Option<Rc<RefCell<AppState>>>> = const { RefCell::new(None) };
+}
+
+/// Release the native (Direct2D/DirectWrite/GDI) preview resources before the process
+/// starts shutting down.
+///
+/// `UI_STATE` is a thread-local, so `AppState` — and the D2D renderer it owns — is
+/// normally dropped by thread-local destructors, which run from inside `ExitProcess`
+/// after `LdrShutdownProcess`. Releasing COM objects there makes `d2d1.dll` raise
+/// exception `0x0000087A` while the DLL is already detaching, and the process is
+/// reported by WER as a crash in `KERNELBASE.dll` with exception `0x87a` immediately
+/// after the settings window is closed. Dropping them here, while the process is still
+/// healthy, keeps that teardown handled.
+#[cfg(windows)]
+fn shutdown_native_preview() {
+    UI_STATE.with(|cell| {
+        let state = cell.borrow().clone();
+        let Some(state) = state else {
+            return;
+        };
+        let Ok(mut state) = state.try_borrow_mut() else {
+            return;
+        };
+        let Ok(mut preview) = state.d2d_preview.try_borrow_mut() else {
+            return;
+        };
+        preview.shutdown();
+    });
 }
 
 fn handle_async_done(ui: &AppWindow, state: &mut AppState, res: AsyncCommandOutput) {
@@ -6952,10 +6979,12 @@ fn main() -> Result<(), slint::PlatformError> {
             };
 
             if is_empty {
-                write_empty_quick_phrase_table(&quick_phrase_table_path());
+                for table_path in quick_phrase_table_paths() {
+                    write_empty_quick_phrase_table(&table_path);
+                }
                 {
                     let mut st = st_rc.borrow_mut();
-                    append_output(&win, &mut st, "$ 已清空 quick_phrase.txt");
+                    append_output(&win, &mut st, "$ 已清空 quick_phrase_*.txt");
                     show_toast(&win, &mut st, "短语表已清空并应用");
                 }
                 if !is_server_process_running() {
@@ -7149,5 +7178,12 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     }
 
-    ui.run()
+    let res = ui.run();
+    // Release the native preview resources while the process is still healthy. They are
+    // otherwise dropped by thread-local destructors inside ExitProcess, which makes
+    // d2d1.dll raise 0x0000087A and the app crash in KERNELBASE.dll right after the
+    // window is closed.
+    #[cfg(windows)]
+    shutdown_native_preview();
+    res
 }

@@ -38,6 +38,7 @@ object KeyIconRes {
         KeyIcon.SCREEN_TRANSLATE -> R.drawable.ic_tool_screen_translate
         KeyIcon.PHRASE -> R.drawable.ic_tool_quick_phrase
         KeyIcon.NIGHT -> R.drawable.ic_dark
+        KeyIcon.LIGHT -> R.drawable.ic_light
         KeyIcon.SOUND -> R.drawable.ic_volume
         KeyIcon.HANDWRITING -> R.drawable.ic_draw
         KeyIcon.FLOATING -> R.drawable.ic_tool_floating

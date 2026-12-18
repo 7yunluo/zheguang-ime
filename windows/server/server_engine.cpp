@@ -28,6 +28,7 @@
 #include "core/syllable.h"
 #include "core/text.h"
 #include "core/user_words.h"
+#include "core/word_pairs.h"
 #include "engine/rime_engine.h"
 #include "skin_settings.h"
 
@@ -44,6 +45,10 @@ constexpr int64_t kGrammarIdleTrimMs = 15000;
 constexpr size_t kProbeCacheMaxEntries = 256;
 constexpr uint32_t kSymBackSpace = 0xFF08u;
 constexpr uint32_t kSymReturn = 0xFF0Du;
+
+bool isWireRectZero(const zg::ipc::WireRect& r) {
+  return r.left == 0 && r.top == 0 && r.right == 0 && r.bottom == 0;
+}
 
 bool isHanWord(const std::string& word) {
   return !word.empty() &&
@@ -277,9 +282,18 @@ bool needsStartupDeploy(const std::string& sharedDir,
 
   static const char* const kUserInputs[] = {
       "default.custom.yaml",
-      "custom_phrase.txt",
-      "zheguang_synced.txt",
-      "quick_phrase.txt",
+      "custom_phrase_pinyin.txt",
+      "custom_phrase_flypy.txt",
+      "custom_phrase_ziranma.txt",
+      "custom_phrase_microsoft.txt",
+      "zheguang_synced_pinyin.txt",
+      "zheguang_synced_flypy.txt",
+      "zheguang_synced_ziranma.txt",
+      "zheguang_synced_microsoft.txt",
+      "quick_phrase_pinyin.txt",
+      "quick_phrase_flypy.txt",
+      "quick_phrase_ziranma.txt",
+      "quick_phrase_microsoft.txt",
       "mixed_en.txt",
       "mixed_pinyin.txt",
       "mixed_flypy.txt",
@@ -813,6 +827,11 @@ zg::AssembleOptions ServerEngine::assembleOptions(const std::string& input) cons
   options.rareChars = settings_.rareChars;
   options.mixed = settings_.mixedInput;
   options.mixedPinyinValid = readsAsPinyin(input);
+  options.contextReorder = settings_.contextReorder;
+  if (settings_.contextReorder) {
+    options.precedingContext = zg::WordPairs::instance().activeRecentContext();
+    options.precedingWord = zg::WordPairs::instance().activeLastWord();
+  }
   options.blocked.insert(settings_.blockedWords.begin(), settings_.blockedWords.end());
   return options;
 }
@@ -976,6 +995,7 @@ void ServerEngine::updateSessionAndPopup(SessionState& s, bool& outShowPopup,
           candidate.text = item.text;
           candidate.comment = item.comment;
           candidate.index = item.index;
+          candidate.corrected = item.correctedConsumed > 0;
           raw.push_back(std::move(candidate));
         }
         const std::string activeCode = zg::appendedCode(snapshot.preedit, input);
@@ -1657,6 +1677,8 @@ void ServerEngine::recordCommit(const std::string& text, bool asWord) {
   if (text.empty()) {
     return;
   }
+  // 静默推测：后台静默记录纯汉字词对（遇到标点/英文/数字自动断句清上文），不弹额外预测窗
+  zg::WordPairs::instance().onCommittedText(text);
   auto& rime = zg::RimeEngine::instance();
   if (rime.externalGrammarActive()) {
     ++commitsSinceGrammarTrim_;
@@ -1675,6 +1697,7 @@ void ServerEngine::recordCommit(const std::string& text, bool asWord) {
 }
 
 void ServerEngine::flushStats() {
+  zg::WordPairs::instance().flush(/*force=*/true);
   if (!statsSession_.hasPending()) {
     return;
   }
@@ -1864,7 +1887,8 @@ void ServerEngine::onIdleTick() {
   const bool composing = composingAnywhere();
   maybeReloadSettings(false);
 
-  if (!composing && statsSession_.hasPending() &&
+  if (!composing &&
+      (statsSession_.hasPending() || zg::WordPairs::instance().hasPendingFlush()) &&
       (lastActivityMs_ == 0 || now - lastActivityMs_ >= kStatsFlushIdleMs)) {
     flushStats();
   }
@@ -1929,6 +1953,7 @@ void ServerEngine::onConnectionDisconnected(uint64_t connectionId) {
     if (activeSessionId_ == sid) {
       activeSessionId_ = 0;
       activeCleared = true;
+      zg::WordPairs::instance().clearActiveContext();
       popup_->hide();
     }
   }
@@ -2264,6 +2289,7 @@ std::vector<uint8_t> ServerEngine::handleRequest(uint64_t connectionId,
       }
       if (activeSessionId_ == hdr.sessionId) {
         activeSessionId_ = 0;
+        zg::WordPairs::instance().clearActiveContext();
         popup_->hide();
       }
       sessions_.remove(hdr.sessionId);
@@ -2309,12 +2335,13 @@ std::vector<uint8_t> ServerEngine::handleRequest(uint64_t connectionId,
       if (s == nullptr) {
         return encodeFrame(OP_FOCUS, kFlagError, hdr.sessionId, {});
       }
+      const bool wasFocused = s->focused;
       s->focused = (req.focused & kFocusFlagFocused) != 0;
       if (s->focused) {
         s->clientPopup = (req.focused & kFocusFlagClientPopup) != 0;
       }
-      s->caretRect = req.caret;
       if (!s->focused) {
+        s->caretRect = {};
         s->tapModVk = 0;
         s->smartPunct.reset();
         if (activeSessionId_ == s->sessionId) {
@@ -2324,8 +2351,16 @@ std::vector<uint8_t> ServerEngine::handleRequest(uint64_t connectionId,
           publishTrayMenuState();
         }
       } else {
+        if (activeSessionId_ != 0 && activeSessionId_ != s->sessionId) {
+          zg::WordPairs::instance().clearActiveContext();
+        }
+        if (!wasFocused || !isWireRectZero(req.caret)) {
+          s->caretRect = req.caret;
+        }
         maybeReloadSettings(false);
-        s->smartPunct.reset();
+        if (!wasFocused) {
+          s->smartPunct.reset();
+        }
         activeSessionId_ = s->sessionId;
         // Prewarm immediately when the user switches to / focuses an input box so
         // the upcoming first keystroke hits a hot session, index, and DPI-matched popup.
@@ -2450,9 +2485,7 @@ std::vector<uint8_t> ServerEngine::handleRequest(uint64_t connectionId,
       lastActivityMs_ = zg::monotonicMs();
       idleGrammarTrimmed_ = false;
       syncBridge_->onKeyActivity();
-      if ((ev.mods & (kModCtrl | kModAlt | kModSuper)) == 0 ||
-          ev.caret.left != 0 || ev.caret.top != 0 ||
-          ev.caret.right != 0 || ev.caret.bottom != 0) {
+      if (!isWireRectZero(ev.caret)) {
         s->caretRect = ev.caret;
       }
       s->focused = true;

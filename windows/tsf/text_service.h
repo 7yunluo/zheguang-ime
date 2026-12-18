@@ -22,12 +22,15 @@ class TextService final : public ITfTextInputProcessorEx,
                           public ITfThreadMgrEventSink,
                           public ITfKeyEventSink,
                           public ITfCompositionSink,
+                          public ITfTextLayoutSink,
                           public ITfCompartmentEventSink,
                           public ITfDisplayAttributeProvider,
                           public ITfFunctionProvider,
                           public ITfFnConfigure {
  public:
   static constexpr UINT WM_ZG_PENDING_COMMIT = WM_APP + 77;
+  static constexpr UINT WM_ZG_CARET_MOVE = WM_APP + 78;
+  static constexpr UINT WM_ZG_REFRESH_CARET = WM_APP + 79;
 
   TextService();
   ~TextService();
@@ -68,6 +71,10 @@ class TextService final : public ITfTextInputProcessorEx,
   IFACEMETHODIMP OnCompositionTerminated(TfEditCookie ecWrite,
                                          ITfComposition* pComposition) override;
 
+  // ITfTextLayoutSink
+  IFACEMETHODIMP OnLayoutChange(ITfContext* pic, TfLayoutCode lCode,
+                                ITfContextView* pView) override;
+
   // ITfCompartmentEventSink
   IFACEMETHODIMP OnChange(REFGUID rguid) override;
 
@@ -87,11 +94,20 @@ class TextService final : public ITfTextInputProcessorEx,
 
   // Internal helpers shared across TSF components
   ITfComposition* composition() const { return composition_; }
+  bool hasTransientCompositionFor(ITfContext* context) const {
+    return transientComposition_ != nullptr &&
+           (context == nullptr || transientCompCtx_ == context);
+  }
   ITfCompositionSink* compositionSink() { return static_cast<ITfCompositionSink*>(this); }
+  TfClientId clientId() const { return clientId_; }
   void setComposition(ITfComposition* comp);
   void clearCompositionPtr();
+  void setTransientComposition(ITfComposition* comp, ITfContext* context);
+  ITfComposition* detachTransientComposition(ITfContext* expectedContext);
+  void clearTransientCompositionPtr();
   TfGuidAtom displayAttrAtom() const { return displayAttrAtom_; }
   void toggleAsciiModeFromLangBar();
+  void scheduleSyntheticCaretMove(int32_t cursorBackSteps);
 
  private:
   struct CachedKeyResult {
@@ -108,6 +124,8 @@ class TextService final : public ITfTextInputProcessorEx,
 
   void adviseSinks();
   void unadviseSinks();
+  void adviseLayoutSink(ITfContext* context);
+  void unadviseLayoutSink();
   void initLangBar();
   void uninitLangBar();
   void registerDisplayAttributeAtom();
@@ -121,6 +139,8 @@ class TextService final : public ITfTextInputProcessorEx,
   void updateHostBand(ITfContext* context);
   void syncClientPopup();
   void handlePopupMouse(const zg::ipc::PopupMouseRequest& req);
+  bool refreshCaretPosition(ITfContext* context, bool requireExact);
+  void scheduleCaretRefresh();
   void applyResponse(ITfContext* context, const zg::ipc::KeyEventResponse& resp,
                      bool asyncFallback);
 
@@ -134,6 +154,8 @@ class TextService final : public ITfTextInputProcessorEx,
   TfClientId clientId_ = TF_CLIENTID_NULL;
   bool uiLess_ = false;
   ITfComposition* composition_ = nullptr;
+  ITfComposition* transientComposition_ = nullptr;
+  ITfContext* transientCompCtx_ = nullptr;
   TfGuidAtom displayAttrAtom_ = TF_INVALID_GUIDATOM;
 
   LangBarButton* langBarButton_ = nullptr;
@@ -153,11 +175,16 @@ class TextService final : public ITfTextInputProcessorEx,
   DWORD compEmptyCookie_ = TF_INVALID_COOKIE;
   DWORD compOpenCloseCookie_ = TF_INVALID_COOKIE;
   DWORD compConversionCookie_ = TF_INVALID_COOKIE;
+  ITfContext* layoutSinkCtx_ = nullptr;
+  DWORD layoutSinkCookie_ = TF_INVALID_COOKIE;
 
   HWND notifyHwnd_ = nullptr;
   HWND hostHwnd_ = nullptr;
   DWORD hostBand_ = kZbidDesktop;
   bool clientPopup_ = false;
+  bool popupVisible_ = false;
+  bool lastKeyCaretExact_ = false;
+  zg::ipc::WireRect lastSentCaret_{};
   PopupProxyWindow popupProxy_;
   IpcClient ipc_;
   CachedKeyResult cachedKey_{};

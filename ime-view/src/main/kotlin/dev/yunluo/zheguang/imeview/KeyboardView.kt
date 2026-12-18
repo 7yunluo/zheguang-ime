@@ -1691,7 +1691,10 @@ class KeyboardView @JvmOverloads constructor(
                 icon.draw(canvas)
             } else {
                 textPaint.color = if (key.spec.active) skin.candidateHighlight else skin.toolIcon
-                textPaint.textSize = scaledTextSize(13f * density * iconScale, available * 0.65f)
+                val singleChar = key.spec.label.length == 1
+                val baseSp = if (singleChar) 17f else 13f
+                val maxRatio = if (singleChar) 0.72f else 0.65f
+                textPaint.textSize = scaledTextSize(baseSp * density * iconScale, available * maxRatio)
                 textPaint.getFontMetrics(fmCache)
                 canvas.drawText(key.spec.label, cx, cy - (fmCache.ascent + fmCache.descent) / 2f, textPaint)
             }

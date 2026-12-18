@@ -5,6 +5,7 @@ package dev.yunluo.zheguang.core
 
 import java.io.InputStream
 import java.util.zip.GZIPInputStream
+import kotlin.math.pow
 
 /**
  * 联想底表：1–4 字上下文 → 最常接的几个词，带条件概率。
@@ -95,6 +96,73 @@ object ContinuationTable {
             if (result.isNotEmpty()) return result
         }
         return emptyList()
+    }
+
+    /** Stupid-Backoff 回退系数（Brants et al. 2007 推荐区间 ~0.4）。 */
+    private const val STUPID_BACKOFF = 0.42f
+
+    /** 整词上文在多字后缀候选不足时回退到 1 字后缀的保守折减系数。 */
+    private const val WHOLE_WORD_SINGLE_CHAR_BACKOFF = 0.08f
+
+    /**
+     * 级联 Stupid-Backoff 查询：从 4 字后缀平滑回退合并至短后缀，兼顾长上文精准度与候选丰富度。
+     *
+     * `assoc_cont.tsv.gz` 单行最多只有 6 个词（常仅 2–4 个）；级联回退让精确长后缀的高概率词稳居前列，
+     * 同时由 3/2 字后缀补齐第 5–20 个合理续写词，避免预测栏词数匮乏。
+     */
+    fun candidatesCascading(
+        text: String,
+        limit: Int = 20,
+        wholeWordOnly: Boolean = false,
+        singleCharLimit: Int = 12,
+    ): List<Word> {
+        val table = rows ?: return emptyList()
+        if (limit <= 0) return emptyList()
+        var tailStart = text.length
+        while (tailStart > 0 && text[tailStart - 1] in '一'..'鿿') tailStart--
+        val tailLen = text.length - tailStart
+        if (tailLen == 0) return emptyList()
+        val longest = minOf(MAX_CONTEXT, tailLen)
+        val bestByWord = LinkedHashMap<String, Float>(limit * 2)
+        var matchedLongest = -1
+
+        for (length in longest downTo 1) {
+            if (length == 1 && wholeWordOnly) {
+                // 整词上文：仅当 2–4 字后缀合计不足以撑满首屏时，才用极低权重从末字补尾槽候选
+                if (longest < 2 || bestByWord.size >= 8) break
+            }
+            val row = table.indexOf(text, text.length - length, length)
+            if (row < 0) continue
+            val first = table.start[row]
+            val count = table.start[row + 1] - first
+            if (count <= 0) continue
+
+            if (matchedLongest < 0) matchedLongest = length
+            val dropped = (matchedLongest - length).coerceAtLeast(0)
+            val backoff = if (length == 1 && wholeWordOnly) {
+                WHOLE_WORD_SINGLE_CHAR_BACKOFF
+            } else {
+                STUPID_BACKOFF.pow(dropped)
+            }
+            val rowCap = if (length == 1 && singleCharLimit > 0) minOf(limit, singleCharLimit) else limit
+            var takenInRow = 0
+            for (index in first until first + count) {
+                val word = table.wordAt(index)
+                val prob = table.probabilityAt(index) * backoff
+                val prev = bestByWord[word]
+                if (prev == null || prob > prev) {
+                    bestByWord[word] = prob
+                }
+                takenInRow++
+                if (takenInRow >= rowCap) break
+            }
+            if (bestByWord.size >= limit && length <= 2) break
+        }
+        if (bestByWord.isEmpty()) return emptyList()
+        return bestByWord.entries
+            .sortedByDescending { it.value }
+            .take(limit)
+            .map { Word(it.key, it.value) }
     }
 
     private fun Rows.indexOf(query: String, qFrom: Int, qLen: Int): Int {

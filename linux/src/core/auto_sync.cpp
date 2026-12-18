@@ -325,6 +325,18 @@ std::vector<std::string> autoSyncWatchPaths() {
 std::vector<std::string> rimeTablePaths() {
   const std::filesystem::path user = utf8Path(userDir());
   return {
+      pathToUtf8(user / "custom_phrase_pinyin.txt"),
+      pathToUtf8(user / "custom_phrase_flypy.txt"),
+      pathToUtf8(user / "custom_phrase_ziranma.txt"),
+      pathToUtf8(user / "custom_phrase_microsoft.txt"),
+      pathToUtf8(user / "zheguang_synced_pinyin.txt"),
+      pathToUtf8(user / "zheguang_synced_flypy.txt"),
+      pathToUtf8(user / "zheguang_synced_ziranma.txt"),
+      pathToUtf8(user / "zheguang_synced_microsoft.txt"),
+      pathToUtf8(user / "quick_phrase_pinyin.txt"),
+      pathToUtf8(user / "quick_phrase_flypy.txt"),
+      pathToUtf8(user / "quick_phrase_ziranma.txt"),
+      pathToUtf8(user / "quick_phrase_microsoft.txt"),
       pathToUtf8(user / "custom_phrase.txt"),
       pathToUtf8(user / "zheguang_synced.txt"),
       pathToUtf8(user / "quick_phrase.txt"),

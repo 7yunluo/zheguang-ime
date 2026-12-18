@@ -25,7 +25,7 @@ struct Settings {
   std::string correctionStrength = "careful";  // 纠错强度：never / careful / standard / eager
   bool rareChars = false;                  // 生僻字候选
   bool mixedInput = true;                  // 中英混输
-  bool contextReorder = false;             // 根据上下文重排候选词（Rime contextual_suggestions）
+  bool contextReorder = true;              // 根据上下文重排候选词（Rime contextual_suggestions + 词对静默推测）
   bool capitalEnglishCompose = true;       // 中文模式下按 Shift 输入大写字母进入英文单词模式
   bool chinesePunct = true;                // 中文标点
 #if defined(_WIN32) || defined(__APPLE__)

@@ -33,7 +33,7 @@ internal class ToolBarCustomizeView(
     context: Context,
     private val skin: KeyboardSkin,
     private val font: KeyboardFont,
-    private val dark: Boolean,
+    private val toolState: ToolBarShortcuts.State,
     /** 工具栏最左边那颗用不用应用封面图标。 */
     private val appIcon: Boolean,
     ids: List<String>,
@@ -116,32 +116,37 @@ internal class ToolBarCustomizeView(
         )
         grid.submit(
             ToolBarShortcuts.all.map { shortcut ->
+                val icon = ToolBarShortcuts.iconOf(shortcut.id, toolState)
+                val cellLabel = ToolBarShortcuts.cellLabelOf(shortcut.id, toolState)
                 PanelEntryGrid.Entry(
                     id = shortcut.id,
-                    label = labelOf(shortcut.id),
-                    iconRes = KeyIconRes.of(shortcut.icon),
+                    label = ToolBarShortcuts.labelOf(shortcut.id, toolState),
+                    iconRes = KeyIconRes.of(icon),
                     selected = shortcut.id in tools,
-                    circleText = if (shortcut.icon == null) shortcut.cellLabel.take(1) else "",
+                    circleText = if (icon == null) cellLabel.take(1) else "",
                 )
             },
         )
     }
 
-    /** 深浅色那条跟着当前主题叫，其余用入口自己的名字。 */
-    private fun labelOf(id: String): String =
-        if (id == ToolBarShortcuts.NIGHT) {
-            if (dark) "浅色模式" else "深色模式"
-        } else {
-            ToolBarShortcuts.labelOf(id)
-        }
-
     /** 可拖动的工具：圆形键底，图标居中，右上角一颗 ×。 */
     private fun toolCell(id: String, index: Int): View {
-        val shortcut = ToolBarShortcuts.find(id) ?: return View(context)
+        ToolBarShortcuts.find(id) ?: return View(context)
+        val icon = ToolBarShortcuts.iconOf(id, toolState)
+        val cellLabel = ToolBarShortcuts.cellLabelOf(id, toolState)
         val ring = circleCell()
+        val isText = KeyIconRes.of(icon) == 0
         ring.addView(
-            iconView(id, shortcut.icon, shortcut.cellLabel),
-            FrameLayout.LayoutParams(panelDp(ICON_DP), panelDp(ICON_DP), Gravity.CENTER),
+            iconView(id, icon, cellLabel),
+            if (isText) {
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    Gravity.CENTER,
+                )
+            } else {
+                FrameLayout.LayoutParams(panelDp(ICON_DP), panelDp(ICON_DP), Gravity.CENTER)
+            },
         )
         // 叉摆在圆的右上角里面一点，整颗都在圆内，不会被裁
         val close = closeBadge()
@@ -199,8 +204,9 @@ internal class ToolBarCustomizeView(
             text = label
             setTextColor(skin.toolIcon)
             gravity = Gravity.CENTER
+            includeFontPadding = false
             maxLines = 1
-            font.applyTo(this, 11f)
+            font.applyTo(this, if (label.length == 1) 15f else 11f)
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }
     }
@@ -308,14 +314,17 @@ internal class ToolBarCustomizeView(
 
     /** 按撤回那一格的图标做一个盖在面板上的临时视图，位置对齐原格子。 */
     private fun flightGhost(id: String, cell: View): View? {
-        val shortcut = ToolBarShortcuts.find(id) ?: return null
+        ToolBarShortcuts.find(id) ?: return null
         if (cell.width <= 0) return null
+        val icon = ToolBarShortcuts.iconOf(id, toolState)
+        val cellLabel = ToolBarShortcuts.cellLabelOf(id, toolState)
         val start = IntArray(2)
         cell.getLocationInWindow(start)
         val mine = IntArray(2)
         getLocationInWindow(mine)
-        val size = panelDp(ICON_DP)
-        val ghost = iconView(id, shortcut.icon, shortcut.cellLabel).apply { alpha = 0.95f }
+        val isText = KeyIconRes.of(icon) == 0
+        val size = panelDp(if (isText) RING_DP else ICON_DP)
+        val ghost = iconView(id, icon, cellLabel).apply { alpha = 0.95f }
         addView(ghost, LayoutParams(size, size))
         ghost.x = start[0] - mine[0] + cell.width / 2f - size / 2f
         ghost.y = start[1] - mine[1] + cell.height / 2f - size / 2f

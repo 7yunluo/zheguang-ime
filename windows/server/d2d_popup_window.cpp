@@ -938,8 +938,24 @@ void D2dPopupWindow::releaseDib() {
 void D2dPopupWindow::queryMonitorForCaret(const ipc::WireRect& caret,
                                           UINT& outDpi,
                                           RECT& outWorkArea) const {
-  POINT pt{caret.left, caret.top};
-  HMONITOR mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+  HMONITOR mon = nullptr;
+  if (caret.left == 0 && caret.top == 0 && caret.right == 0 && caret.bottom == 0) {
+    HWND fg = GetForegroundWindow();
+    if (fg != nullptr) {
+      mon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
+    }
+    if (mon == nullptr) {
+      mon = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTONEAREST);
+    }
+  } else {
+    RECT caretRc{
+        caret.left,
+        caret.top,
+        std::max<LONG>(caret.right, caret.left + 1),
+        std::max<LONG>(caret.bottom, caret.top + 1),
+    };
+    mon = MonitorFromRect(&caretRc, MONITOR_DEFAULTTONEAREST);
+  }
   UINT dx = 96;
   UINT dy = 96;
   if (mon != nullptr && SUCCEEDED(GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &dx, &dy)) &&
@@ -1150,13 +1166,24 @@ bool D2dPopupWindow::paintAndCommit(bool notifyExternal) {
   blend.SourceConstantAlpha = layout_.windowAlpha;
   blend.AlphaFormat = AC_SRC_ALPHA;
 
+  const RECT targetRc{ptDst.x, ptDst.y, ptDst.x + std::max<LONG>(1, sz.cx),
+                      ptDst.y + std::max<LONG>(1, sz.cy)};
+  HMONITOR targetMon = MonitorFromRect(&targetRc, MONITOR_DEFAULTTONEAREST);
+  HMONITOR curMon = MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST);
+  if (!visible_ && targetMon != nullptr && curMon != targetMon) {
+    // Move the hidden layered window to the destination monitor before UpdateLayeredWindow
+    // so Windows updates its per-monitor DPI association on the very first show.
+    SetWindowPos(hwnd_, HWND_TOPMOST, ptDst.x, ptDst.y, sz.cx, sz.cy,
+                 SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+  }
+
   if (!UpdateLayeredWindow(hwnd_, nullptr, &ptDst, &sz, memDc_, &ptSrc, 0, &blend,
                            ULW_ALPHA)) {
     return false;
   }
   if (!visible_) {
-    SetWindowPos(hwnd_, HWND_TOPMOST, 0, 0, 0, 0,
-                 SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+    SetWindowPos(hwnd_, HWND_TOPMOST, ptDst.x, ptDst.y, sz.cx, sz.cy,
+                 SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW);
     visible_ = true;
   } else if (needsTopmostRaise(hwnd_)) {
     SetWindowPos(hwnd_, HWND_TOPMOST, 0, 0, 0, 0,

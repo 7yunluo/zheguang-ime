@@ -76,4 +76,23 @@ class ContextReorderTest {
         val candidates = listOf("是", "吃饭", "词")
         assertEquals(candidates, reorder(candidates, mapOf("吃饭" to 1.0)))
     }
+
+    @Test
+    fun `跨读音同字数整词在强上文预测下前移且不越过置顶词`() {
+        val localSpellings = mapOf(
+            "专词" to "fa zhi",
+            "负责" to "fu ze",
+            "发自" to "fa zi",
+            "发展" to "fa zhan",
+            "发" to "fa",
+        )
+        val ordered = ContextReorder.reorderWithWholeWordBoost(
+            candidates = listOf("专词", "负责", "发自", "发展", "发"),
+            expectedSyllables = 2,
+            pinned = setOf("专词"),
+            spellingOf = { localSpellings[it].orEmpty() },
+            evidence = { if (it == "发展") 0.35 else 0.0 },
+        )
+        assertEquals(listOf("专词", "发展", "负责", "发自", "发"), ordered)
+    }
 }

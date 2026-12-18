@@ -53,6 +53,8 @@ class CandidatePanelView(
 
     private var cellWidth = 0
     private var columns = MIN_COLUMNS
+    private var pendingRows: List<List<Pair<String, Int>>> = emptyList()
+    private var renderedRows = 0
 
     init {
         val radius = skin.boardCornerRadiusDp * density
@@ -99,6 +101,9 @@ class CandidatePanelView(
         scroll.isVerticalScrollBarEnabled = true
         scroll.clipToPadding = false
         scroll.setPadding(dp(GRID_MARGIN_DP), 0, dp(GRID_MARGIN_DP), dp(GRID_MARGIN_DP))
+        scroll.setOnScrollChangeListener { _, _, scrollY, _, _ ->
+            maybeAppendMoreRows(scrollY)
+        }
         scroll.addView(
             grid,
             LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT),
@@ -182,6 +187,8 @@ class CandidatePanelView(
 
     private fun populate() {
         grid.removeAllViews()
+        pendingRows = emptyList()
+        renderedRows = 0
         val shown = if (singleMode) singleCandidates else allCandidates
         if (cellWidth <= 0) return
         if (shown.isEmpty()) {
@@ -200,7 +207,6 @@ class CandidatePanelView(
             )
             return
         }
-        val halfGap = dp(CELL_GAP_DP / 2)
         val paint = TextView(context).apply {
             skin.applyToTextView(this, candidateBaseSizeSp())
         }.paint
@@ -223,19 +229,31 @@ class CandidatePanelView(
         }
         if (current.isNotEmpty()) rows.add(current)
 
-        var first = true
-        for (row in rows) {
+        pendingRows = rows
+        appendRows(INITIAL_ROWS)
+        scroll.scrollTo(0, 0)
+        // 大屏面板首屏高度可能已经接近尾部，布局完补查一次是否需要续铺
+        post { maybeAppendMoreRows(scroll.scrollY) }
+    }
+
+    /** 按需追加一批行视图，避免大音节全量生僻字一次构建上千个格子造成卡顿。 */
+    private fun appendRows(count: Int) {
+        if (renderedRows >= pendingRows.size || count <= 0) return
+        val halfGap = dp(CELL_GAP_DP / 2)
+        val end = (renderedRows + count).coerceAtMost(pendingRows.size)
+        for (rowIndex in renderedRows until end) {
+            val row = pendingRows[rowIndex]
             val line = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
             var filled = 0
-            for ((word, span) in row) {
+            for ((colIndex, entry) in row.withIndex()) {
+                val (word, span) = entry
                 line.addView(
-                    chip(word, first),
+                    chip(word, rowIndex == 0 && colIndex == 0),
                     LinearLayout.LayoutParams(0, dp(CELL_HEIGHT_DP), span.toFloat()).apply {
                         setMargins(halfGap, halfGap, halfGap, halfGap)
                     },
                 )
                 filled += span
-                first = false
             }
             // 补齐到整行，保证每行列宽一致
             if (filled < columns) {
@@ -254,7 +272,14 @@ class CandidatePanelView(
                 ),
             )
         }
-        scroll.scrollTo(0, 0)
+        renderedRows = end
+    }
+
+    private fun maybeAppendMoreRows(scrollY: Int) {
+        if (renderedRows >= pendingRows.size || scroll.height <= 0) return
+        if (grid.height - (scrollY + scroll.height) <= dp(LOAD_AHEAD_DP)) {
+            appendRows(BATCH_ROWS)
+        }
     }
 
     /** 这个词要占几格：按文字宽度四舍五入到整格，最多占满一行。 */
@@ -340,5 +365,9 @@ class CandidatePanelView(
         const val CELL_PADDING_DP = 6
         const val BADGE_DP = 11
         const val BADGE_INSET_DP = 5
+        /** 展开面板首次渲染的行数，其余行随滚动分批追加。 */
+        const val INITIAL_ROWS = 24
+        const val BATCH_ROWS = 20
+        const val LOAD_AHEAD_DP = 240
     }
 }

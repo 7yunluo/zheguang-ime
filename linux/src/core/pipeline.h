@@ -34,6 +34,9 @@ struct AssembleOptions {
   bool omission = true;       // 纠错：漏键
   std::string correctionStrength = "careful";  // 纠错强度：never / careful / standard / eager
   bool hasNativeCorrection = false;  // librime 内核本轮已带 \x02 纠错结果
+  bool contextReorder = true;        // 开启基于上文词对的静默推测重排（不弹独立联想窗）
+  std::string precedingContext;      // 本会话刚上屏的连续中文上文（最多末 16 字）
+  std::string precedingWord;         // 上一次刚上屏的中文词
 };
 
 /** 纠错时用来向引擎要某个编码的候选（返回空表示这编码没有词）。 */

@@ -25,6 +25,8 @@ mkdir -p "$TMP_HOME/data"
 cp "$REPO_ROOT/core/src/main/resources/han_s2t.tsv.gz" "$TMP_HOME/data/"
 cp "$REPO_ROOT/core/src/main/resources/han_t2s.tsv.gz" "$TMP_HOME/data/"
 cp "$REPO_ROOT/core/src/main/resources/symbol_names.tsv" "$TMP_HOME/data/"
+cp "$REPO_ROOT/core/src/main/resources/assoc_zh.tsv.gz" "$TMP_HOME/data/"
+cp "$REPO_ROOT/core/src/main/resources/assoc_char.tsv.gz" "$TMP_HOME/data/"
 cp "$REPO_ROOT/engine/src/main/resources/rare_chars.tsv.gz" "$TMP_HOME/data/"
 cp "$REPO_ROOT/engine/src/main/resources/common_chars.txt" "$TMP_HOME/data/"
 

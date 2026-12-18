@@ -322,6 +322,44 @@ void testSentenceComposition() {
   CHECK(!afterRemove.empty() && afterRemove.front().text == "不是秒");
 }
 
+void testHybridPromotionRules() {
+  zg::UserWords &words = zg::UserWords::instance();
+  CHECK(zg::WordSet::instance().loaded());
+
+  // 1. 单字锁首：自动学习非首选单字「喵」可参与整句，但单敲 miao 绝不抢占单字首选置顶
+  CHECK(words.learn("喵", "miao", "zheguang_pinyin", /*wasFirstSlot=*/false,
+                    /*persist=*/false));
+  CHECK(words.priorityFor("miao", "zheguang_pinyin").empty());
+  words.remove("喵", false);
+
+  // 2. 词典外自造新词（如「晢珖」）：首次学习立即置顶
+  CHECK(!zg::WordSet::instance().contains("晢珖"));
+  CHECK(words.learnPinyin("晢珖", "zhe guang", /*wasFirstSlot=*/false,
+                          /*persist=*/false));
+  CHECK(words.priorityFor("zheguang", "zheguang_pinyin") ==
+        (std::vector<std::string>{"晢珖"}));
+  words.remove("晢珖", false);
+
+  // 3. 系统已有词（如「时常」）：默认首槽上屏无竞争时不污染词库；单次选第 2 槽不立即篡改首选；短时连续第 2 次选中才触发置顶
+  CHECK(zg::WordSet::instance().contains("时常"));
+  CHECK(!words.learnPinyin("时常", "shi chang", /*wasFirstSlot=*/true,
+                           /*persist=*/false));
+  CHECK(words.learnPinyin("时常", "shi chang", /*wasFirstSlot=*/false,
+                          /*persist=*/false));
+  // 仅选 1 次：不置顶（fixture 里已有手动词「市场」count=3，时常不应排上去）
+  CHECK(words.priorityFor("shichang", "zheguang_pinyin") ==
+        (std::vector<std::string>{"市场"}));
+  // 短时间内第 2 次主动选「时常」：触发 burst 准入，且 2 + 2.5 = 4.5 > 3（「市场」）
+  CHECK(words.learnPinyin("时常", "shi chang", /*wasFirstSlot=*/false,
+                          /*persist=*/false));
+  CHECK(words.priorityFor("shichang", "zheguang_pinyin") ==
+        (std::vector<std::string>{"时常", "市场"}));
+  // 未满 3 次时不允许末音节单声母（shich）提前抢位
+  CHECK(words.priorityFor("shich", "zheguang_pinyin") ==
+        (std::vector<std::string>{"市场"}));
+  words.remove("时常", false);
+}
+
 void testRemovePersisted(const std::filesystem::path &root) {
   zg::UserWords &words = zg::UserWords::instance();
   CHECK(words.contains("测试"));
@@ -350,6 +388,7 @@ int main() {
   testFuzzyPriority();
   testRecentLearning();
   testSentenceComposition();
+  testHybridPromotionRules();
   testRemovePersisted(root);
 
   std::filesystem::remove_all(root);

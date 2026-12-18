@@ -108,8 +108,14 @@ pub fn phrases_file_path() -> PathBuf {
     config_dir().join("phrases.tsv")
 }
 
-pub fn quick_phrase_table_path() -> PathBuf {
-    user_dir().join("quick_phrase.txt")
+pub fn quick_phrase_table_paths() -> Vec<PathBuf> {
+    let dir = user_dir();
+    vec![
+        dir.join("quick_phrase_pinyin.txt"),
+        dir.join("quick_phrase_flypy.txt"),
+        dir.join("quick_phrase_ziranma.txt"),
+        dir.join("quick_phrase_microsoft.txt"),
+    ]
 }
 
 pub fn typing_stats_dir() -> PathBuf {

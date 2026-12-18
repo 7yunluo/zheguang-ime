@@ -828,7 +828,7 @@ object ZgSettings {
     const val DEFAULT_CORRECTION_OMISSION_ENABLED = true
     const val DEFAULT_FUZZY_PINYIN_ENABLED = false
     val DEFAULT_GRAMMAR_MODEL: String = GrammarModelId.DEFAULT.code
-    const val DEFAULT_CONTEXT_REORDER_ENABLED = false
+    const val DEFAULT_CONTEXT_REORDER_ENABLED = true
     const val DEFAULT_EMOJI_SPELL_ENABLED = true
     const val DEFAULT_TRADITIONAL_ENABLED = false
     const val DEFAULT_MIXED_INPUT_ENABLED = true

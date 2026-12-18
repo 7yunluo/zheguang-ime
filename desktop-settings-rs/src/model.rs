@@ -128,7 +128,7 @@ impl Default for CoreInputSettings {
             correction_strength: "careful".into(),
             rare_chars: false,
             mixed_input: true,
-            context_reorder: false,
+            context_reorder: true,
             capital_english_compose: true,
             chinese_punct: true,
             auto_pair: cfg!(any(windows, target_os = "macos")),
@@ -1051,7 +1051,15 @@ pub fn save_phrases_to_file(path: &Path, items: &[QuickPhraseItem]) -> bool {
 }
 
 pub fn write_empty_quick_phrase_table(table_path: &Path) -> bool {
-    write_file_atomically(table_path, "# Rime table\n#@db_name\tquick_phrase\n")
+    let db_name = table_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("quick_phrase");
+    write_file_atomically(
+        table_path,
+        &format!("# Rime table\n#@db_name\t{}\n", db_name),
+    )
 }
 
 fn format_epoch_millis_local(millis: i64) -> String {
@@ -1448,9 +1456,9 @@ custom_plugin_flag=hello_world\n";
     }
 
     #[test]
-    fn context_reorder_defaults_false_and_roundtrips() {
+    fn context_reorder_defaults_true_and_roundtrips() {
         let def = AppSettingsState::default();
-        assert!(!def.core.context_reorder);
+        assert!(def.core.context_reorder);
 
         let parsed = parse_app_settings_content("context_reorder=1\n");
         assert!(parsed.core.context_reorder);

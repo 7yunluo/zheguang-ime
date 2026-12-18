@@ -72,9 +72,49 @@ class ToolBarShortcutsTest {
 
     @Test
     fun `没有图标的入口用短标签画键面`() {
-        val spec = ToolBarShortcuts.keySpecs(listOf("tool_double_pinyin"))[1]
-        assertNull(spec.icon)
-        assertEquals("双拼", spec.label)
+        val doublePinyin = ToolBarShortcuts.keySpecs(listOf(ToolBarShortcuts.DOUBLE_PINYIN))[1]
+        assertNull(doublePinyin.icon)
+        assertEquals("全", doublePinyin.label)
+
+        val traditional = ToolBarShortcuts.keySpecs(listOf(ToolBarShortcuts.TRADITIONAL))[1]
+        assertNull(traditional.icon)
+        assertEquals("简", traditional.label)
+    }
+
+    @Test
+    fun `动态状态按简繁、双拼和深浅色同步快捷工具栏与菜单显示`() {
+        val darkOn = ToolBarShortcuts.State(
+            traditional = true,
+            doublePinyin = true,
+            doublePinyinScheme = "小鹤",
+            dark = true,
+        )
+        assertNull(ToolBarShortcuts.iconOf(ToolBarShortcuts.TRADITIONAL, darkOn))
+        assertEquals("繁", ToolBarShortcuts.cellLabelOf(ToolBarShortcuts.TRADITIONAL, darkOn))
+        assertNull(ToolBarShortcuts.iconOf(ToolBarShortcuts.DOUBLE_PINYIN, darkOn))
+        assertEquals("小", ToolBarShortcuts.cellLabelOf(ToolBarShortcuts.DOUBLE_PINYIN, darkOn))
+        assertEquals(KeyIcon.LIGHT, ToolBarShortcuts.iconOf(ToolBarShortcuts.NIGHT, darkOn))
+        assertEquals("浅色模式", ToolBarShortcuts.labelOf(ToolBarShortcuts.NIGHT, darkOn))
+
+        val emptyScheme = ToolBarShortcuts.State(doublePinyin = true, doublePinyinScheme = "")
+        assertEquals("双", ToolBarShortcuts.cellLabelOf(ToolBarShortcuts.DOUBLE_PINYIN, emptyScheme))
+
+        val lightOff = ToolBarShortcuts.State()
+        assertEquals("简", ToolBarShortcuts.cellLabelOf(ToolBarShortcuts.TRADITIONAL, lightOff))
+        assertEquals("全", ToolBarShortcuts.cellLabelOf(ToolBarShortcuts.DOUBLE_PINYIN, lightOff))
+        assertEquals(KeyIcon.NIGHT, ToolBarShortcuts.iconOf(ToolBarShortcuts.NIGHT, lightOff))
+        assertEquals("深色模式", ToolBarShortcuts.labelOf(ToolBarShortcuts.NIGHT, lightOff))
+
+        val layout = KeyboardLayouts.qwerty(
+            showToolbar = true,
+            tools = listOf(ToolBarShortcuts.TRADITIONAL, ToolBarShortcuts.DOUBLE_PINYIN, ToolBarShortcuts.NIGHT),
+        ).withToolState(darkOn)
+        val shortcuts = layout.rows.first().filter { it.action == KeyAction.TOOL_SHORTCUT }
+        assertNull(shortcuts[0].icon)
+        assertEquals("繁", shortcuts[0].label)
+        assertNull(shortcuts[1].icon)
+        assertEquals("小", shortcuts[1].label)
+        assertEquals(KeyIcon.LIGHT, shortcuts[2].icon)
     }
 
     @Test

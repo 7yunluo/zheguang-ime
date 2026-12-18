@@ -91,6 +91,25 @@ uint16_t translateAsciiChar(WPARAM wParam, LPARAM lParam, const BYTE (&keyState)
   return 0;
 }
 
+bool isFallbackPunctVk(WPARAM vk, bool shift) {
+  switch (vk) {
+    case VK_OEM_1:
+    case VK_OEM_PLUS:
+    case VK_OEM_COMMA:
+    case VK_OEM_MINUS:
+    case VK_OEM_PERIOD:
+    case VK_OEM_2:
+    case VK_OEM_3:
+    case VK_OEM_4:
+    case VK_OEM_5:
+    case VK_OEM_6:
+    case VK_OEM_7:
+      return true;
+    default:
+      return shift && vk >= 0x30u && vk <= 0x39u;
+  }
+}
+
 }  // namespace
 
 IFACEMETHODIMP TextService::OnSetFocus(BOOL fForeground) {
@@ -98,8 +117,12 @@ IFACEMETHODIMP TextService::OnSetFocus(BOOL fForeground) {
   tapModVk_ = 0;
   tapModAborted_ = false;
   if (!fForeground) {
+    unadviseLayoutSink();
     lastFocusedDim_ = nullptr;
     hasKeyActivitySinceReset_ = false;
+    popupVisible_ = false;
+    lastKeyCaretExact_ = false;
+    lastSentCaret_ = {};
     popupProxy_.hide();
     if (focusSentActive_) {
       focusSentActive_ = false;
@@ -233,13 +256,15 @@ HRESULT TextService::handleTestKey(ITfContext* pic, WPARAM wParam, LPARAM lParam
     ev.charCode = 0;
   }
 
+  bool readExactCaret = false;
   if (!isKeyUp && !isTapMod && !hasShortcutMod) {
     // Only ASCII punctuation needs surrounding text (decimal dot, ellipsis, closing-pair skip).
     const bool needSurrounding =
-        ev.charCode >= 0x21 && ev.charCode <= 0x7E &&
-        !((ev.charCode >= 'a' && ev.charCode <= 'z') ||
-          (ev.charCode >= 'A' && ev.charCode <= 'Z') ||
-          (ev.charCode >= '0' && ev.charCode <= '9'));
+        (ev.charCode >= 0x21 && ev.charCode <= 0x7E &&
+         !((ev.charCode >= 'a' && ev.charCode <= 'z') ||
+           (ev.charCode >= 'A' && ev.charCode <= 'Z') ||
+           (ev.charCode >= '0' && ev.charCode <= '9'))) ||
+        (ev.charCode == 0 && isFallbackPunctVk(wParam, shift));
     ReadContextSession::Result ctxInfo;
     auto* readSession =
         new (std::nothrow) ReadContextSession(this, pic, &ctxInfo, needSurrounding);
@@ -253,8 +278,10 @@ HRESULT TextService::handleTestKey(ITfContext* pic, WPARAM wParam, LPARAM lParam
     ev.surroundingBeforeUTF8 = std::move(ctxInfo.surroundingBeforeUTF8);
     ev.surroundingAfterUTF8 = std::move(ctxInfo.surroundingAfterUTF8);
     ev.hasSelection = ctxInfo.hasSelection ? 1 : 0;
+    readExactCaret = ctxInfo.exactCaret;
   }
 
+  adviseLayoutSink(pic);
   const bool wasClientPopup = clientPopup_;
   updateHostBand(pic);
   if (clientPopup_ != wasClientPopup && ipc_.isConnected()) {
@@ -267,6 +294,14 @@ HRESULT TextService::handleTestKey(ITfContext* pic, WPARAM wParam, LPARAM lParam
   }
   focusSentActive_ = true;
   hasKeyActivitySinceReset_ = true;
+  popupVisible_ = (resp.showPopup != 0);
+  if (!isKeyUp && !isTapMod && !hasShortcutMod) {
+    lastKeyCaretExact_ = readExactCaret;
+    if (ev.caret.left != 0 || ev.caret.top != 0 ||
+        ev.caret.right != 0 || ev.caret.bottom != 0) {
+      lastSentCaret_ = ev.caret;
+    }
+  }
 
   if (clientPopup_) {
     if (resp.showPopup != 0) {
@@ -312,7 +347,13 @@ HRESULT TextService::handleKey(ITfContext* pic, WPARAM wParam, LPARAM lParam,
     cachedKey_ = {};
     *pfEaten = (resp.eaten != 0) ? TRUE : FALSE;
     if (*pfEaten) {
+      const bool hadComp = (composition_ != nullptr);
       applyResponse(pic, resp, /*asyncFallback=*/false);
+      if (resp.showPopup != 0 && (!lastKeyCaretExact_ || (!hadComp && composition_ != nullptr))) {
+        if (!refreshCaretPosition(pic, /*requireExact=*/true)) {
+          scheduleCaretRefresh();
+        }
+      }
     }
     return S_OK;
   }
@@ -324,7 +365,13 @@ HRESULT TextService::handleKey(ITfContext* pic, WPARAM wParam, LPARAM lParam,
     const zg::ipc::KeyEventResponse resp = std::move(cachedKey_.resp);
     cachedKey_ = {};
     *pfEaten = TRUE;
+    const bool hadComp = (composition_ != nullptr);
     applyResponse(pic, resp, /*asyncFallback=*/false);
+    if (resp.showPopup != 0 && (!lastKeyCaretExact_ || (!hadComp && composition_ != nullptr))) {
+      if (!refreshCaretPosition(pic, /*requireExact=*/true)) {
+        scheduleCaretRefresh();
+      }
+    }
   }
   return S_OK;
 }

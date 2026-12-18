@@ -54,6 +54,10 @@ void testConvert() {
   expectEqual(zg::convertPunctuation("<>", true), "《》", "书名号");
   expectEqual(zg::convertPunctuation("()", true), "（）", "圆括号");
   expectEqual(zg::convertPunctuation("~", true), "～", "波浪号");
+  expectEqual(zg::convertPunctuation("$", true), "￥", "人民币符号");
+  expectEqual(zg::convertPunctuation("^", true), "……", "省略号");
+  expectEqual(zg::convertPunctuation("_", true), "——", "破折号");
+  expectEqual(zg::convertPunctuation("`", true), "·", "反引号转间隔号");
   expectEqual(zg::convertPunctuation("你好,世界!", true), "你好，世界！", "整段转换");
   expectEqual(zg::convertPunctuation("abc123", true), "abc123", "没标点的不动");
 

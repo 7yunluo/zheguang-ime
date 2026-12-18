@@ -62,6 +62,8 @@ speller:
     - erase/^m$/
     # j/q/x/y 后的 ü 兼收 u、v 两种写法（ju/jv、jue/jve、juan/jvan、jun/jvn）
     - derive/^([jqxy])u/$1v/
+    # lve/nve 兼收全拼常见的 lue/nue 写法
+    - derive/^([nl])ve$/$1ue/
     # 简拼：音节取首字母
     - abbrev/^([a-z]).+$/$1/
     # 简拼：zh/ch/sh 取双字母
@@ -91,14 +93,14 @@ translator:
   user_phrase_blocks_sentence: false
   user_dict_sentence_credibility: -3.0
   initial_quality: 1.0
-  # 用上文（已上屏内容）给候选重新打分
+  # 用上文（已上屏内容）给候选重新打分（由上文调序开关经 custom.yaml 默认开启）
   contextual_suggestions: false
   # 候选注释里显示的拼写提示音节数上限
   spelling_hints: 9
   # 单音节候选也要给出拼写提示，供部分选字换算消耗的按键数
   always_show_comments: true
   # 整句候选个数上限
-  max_sentences: 4
+  max_sentences: 1
   # 组句时每个音节段参与的同音词个数
   max_homophones: 8
 
@@ -160,6 +162,6 @@ traditional:
 predictor:
   db: predict.db
   # 一次最多给几个联想候选
-  max_candidates: 8
+  max_candidates: 16
   # 连续联想几次，选中一个联想词后还能接着联想
   max_iterations: 3

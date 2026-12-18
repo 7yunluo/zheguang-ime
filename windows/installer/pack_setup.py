@@ -21,6 +21,8 @@ DATA_FILES = (
     ("core/src/main/resources/han_t2s.tsv.gz", "han_t2s.tsv.gz"),
     ("core/src/main/resources/han_s2t.tsv.gz", "han_s2t.tsv.gz"),
     ("core/src/main/resources/symbol_names.tsv", "symbol_names.tsv"),
+    ("core/src/main/resources/assoc_zh.tsv.gz", "assoc_zh.tsv.gz"),
+    ("core/src/main/resources/assoc_char.tsv.gz", "assoc_char.tsv.gz"),
     ("engine/src/main/resources/rare_chars.tsv.gz", "rare_chars.tsv.gz"),
     ("engine/src/main/resources/common_chars.txt", "common_chars.txt"),
 )

@@ -61,6 +61,24 @@ int main() {
           zg::punctuationOutput("|", true, true, true).text == "|");
     check("关掉中文标点竖线原样",
           zg::punctuationOutput("|", false, false, true).text == "|");
+    check("中文反引号是间隔号",
+          zg::punctuationOutput("`", false, true, true).text == "·");
+    check("中文美元符是人民币符号",
+          zg::punctuationOutput("$", false, true, true).text == "￥");
+    check("中文脱字符是省略号",
+          zg::punctuationOutput("^", false, true, true).text == "……");
+    check("中文下划线是破折号",
+          zg::punctuationOutput("_", false, true, true).text == "——");
+    check("英文模式美元符原样",
+          zg::punctuationOutput("$", true, true, true).text == "$");
+    check("英文模式脱字符原样",
+          zg::punctuationOutput("^", true, true, true).text == "^");
+    check("英文模式下划线原样",
+          zg::punctuationOutput("_", true, true, true).text == "_");
+    check("英文模式反引号原样",
+          zg::punctuationOutput("`", true, true, true).text == "`");
+    check("关掉中文标点脱字符原样",
+          zg::punctuationOutput("^", false, false, true).text == "^");
   }
   {  // 中文双引号与单引号成对补全
     auto dbl = zg::punctuationOutput("\"", false, true, true);

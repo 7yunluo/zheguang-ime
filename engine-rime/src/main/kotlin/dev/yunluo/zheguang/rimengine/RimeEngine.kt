@@ -1056,6 +1056,7 @@ class RimeEngine private constructor(
         entries: List<RimePhraseTable.Entry>,
         refresh: Boolean = false,
         shouldYield: () -> Boolean = { false },
+        scriptEntries: List<RimePhraseTable.Entry> = entries,
     ): Int {
         val schema = synchronized(this) {
             if (session == 0L) "" else currentSchema
@@ -1063,7 +1064,7 @@ class RimeEngine private constructor(
         if (schema.isEmpty()) return RimeUserWords.NOT_APPLICABLE
         val startedAt = SystemClock.elapsedRealtime()
         val written = synchronized(userWordsLock) {
-            RimeUserWords.sync(userDataDir, schema, entries, refresh, shouldYield)
+            RimeUserWords.sync(userDataDir, schema, entries, refresh, shouldYield, scriptEntries)
         }
         if (written == RimeUserWords.YIELDED) {
             synchronized(this) { clearProbeCaches() }
@@ -1085,14 +1086,14 @@ class RimeEngine private constructor(
         return written
     }
 
-    /** 即时补写一条刚学到的用户词进当前方案 userdb 与组句用户词典，下一键就能组进整句。 */
-    fun upsertUserWord(entry: RimePhraseTable.Entry): Int {
+    /** 即时补写一条刚学到的用户词进当前方案 userdb（当 [pinToTop] 为真时）与组句用户词典。 */
+    fun upsertUserWord(entry: RimePhraseTable.Entry, pinToTop: Boolean = true): Int {
         val schema = synchronized(this) {
             if (session == 0L) "" else currentSchema
         }
         if (schema.isEmpty()) return RimeUserWords.NOT_APPLICABLE
         val written = synchronized(userWordsLock) {
-            RimeUserWords.upsert(userDataDir, schema, entry)
+            RimeUserWords.upsert(userDataDir, schema, entry, pinToTop)
         }
         if (written > 0) {
             synchronized(this) { clearProbeCaches() }
@@ -1558,7 +1559,7 @@ class RimeEngine private constructor(
 internal object RimeAssets {
 
     /** 随包配置的版本；内容变了就抬一号，下次启动整批重拷。 */
-    internal const val VERSION = 96
+    internal const val VERSION = 99
     private const val TAG = "ZheGuangRime"
 
     /** 完整性检查要看的文件，缺一个就认为这份副本不可用。 */

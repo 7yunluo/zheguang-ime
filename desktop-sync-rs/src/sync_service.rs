@@ -514,10 +514,10 @@ impl<'a> SyncService<'a> {
 }
 
 fn rime_tables_exist() -> bool {
-    paths::user_dir().join(rime_bridge::PHRASE_FILE).is_file()
-        && paths::user_dir()
-            .join(rime_bridge::USER_WORDS_FILE)
-            .is_file()
+    let dir = paths::user_dir();
+    rime_bridge::exported_table_files()
+        .iter()
+        .all(|name| dir.join(name).is_file())
 }
 
 fn load_base_manifest(out: &mut dyn FnMut(&str)) -> Option<SyncManifest> {

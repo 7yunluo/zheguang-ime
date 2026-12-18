@@ -69,6 +69,8 @@ struct TestEnvGuard {
     copyTable(ZG_TEST_CORE_DATA_DIR, "han_t2s.tsv.gz");
     copyTable(ZG_TEST_CORE_DATA_DIR, "han_s2t.tsv.gz");
     copyTable(ZG_TEST_CORE_DATA_DIR, "symbol_names.tsv");
+    copyTable(ZG_TEST_CORE_DATA_DIR, "assoc_zh.tsv.gz");
+    copyTable(ZG_TEST_CORE_DATA_DIR, "assoc_char.tsv.gz");
     copyTable(ZG_TEST_ENGINE_DATA_DIR, "rare_chars.tsv.gz");
     copyTable(ZG_TEST_ENGINE_DATA_DIR, "common_chars.txt");
 
@@ -360,6 +362,16 @@ int runTests() {
     const uint64_t s = sendHello(eng, 4);
     auto pOpen = sendKey(eng, 4, s, '(', '9', kModShift);
     ZG_CHECK(pOpen.commitTextUTF8 == "（）" && pOpen.cursorBackSteps == 1);
+
+    // Chinese keyboard symbol shortcuts (including Shift+digit fallback when charCode == 0)
+    auto pYuan = sendKey(eng, 4, s, '$', '4', kModShift);
+    ZG_CHECK(pYuan.eaten == 1 && pYuan.commitTextUTF8 == "￥");
+    auto pEllipsisKey = sendKey(eng, 4, s, 0, '6', kModShift);
+    ZG_CHECK(pEllipsisKey.eaten == 1 && pEllipsisKey.commitTextUTF8 == "……");
+    auto pDash = sendKey(eng, 4, s, '_', VK_OEM_MINUS, kModShift);
+    ZG_CHECK(pDash.eaten == 1 && pDash.commitTextUTF8 == "——");
+    auto pBacktick = sendKey(eng, 4, s, '`', VK_OEM_3, 0);
+    ZG_CHECK(pBacktick.eaten == 1 && pBacktick.commitTextUTF8 == "·");
 
     auto pDigit = sendKey(eng, 4, s, '.', VK_OEM_PERIOD, 0, "11", "");
     ZG_CHECK(pDigit.commitTextUTF8 == "." && pDigit.cursorBackSteps == 0);

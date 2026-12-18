@@ -21,14 +21,15 @@ object UserWordCode {
     /** 全拼：音节直接拼起来。 */
     fun full(syllables: List<String>): String = syllables.joinToString("")
 
-    /** 全拼置顶码：整串音节码与末音节单声母码。 */
-    fun fullCodes(pinyin: String): List<String> = fullCodes(syllables(pinyin))
+    /** 全拼置顶码：整串音节码，以及（允许时）末音节单声母码。 */
+    fun fullCodes(pinyin: String, allowTrailingInitial: Boolean = true): List<String> =
+        fullCodes(syllables(pinyin), allowTrailingInitial)
 
-    /** 全拼置顶码：整串音节码与末音节单声母码。 */
-    fun fullCodes(syllables: List<String>): List<String> {
+    /** 全拼置顶码：整串音节码，以及（允许时）末音节单声母码。 */
+    fun fullCodes(syllables: List<String>, allowTrailingInitial: Boolean = true): List<String> {
         val joined = full(syllables)
         if (joined.isEmpty()) return emptyList()
-        if (syllables.size < 2 || !validSyllables(syllables)) return listOf(joined)
+        if (!allowTrailingInitial || syllables.size < 2 || !validSyllables(syllables)) return listOf(joined)
         val initial = Syllables.initialOf(syllables.last())
         if (initial.isEmpty()) return listOf(joined)
         val prefix = syllables.dropLast(1).joinToString("")
@@ -56,15 +57,22 @@ object UserWordCode {
     fun double(syllables: List<String>, scheme: DoublePinyinScheme): String =
         DoublePinyin.encode(syllables, scheme)
 
-    /** 双拼置顶码：整串双拼码与末音节单声母码。 */
-    fun doubleCodes(pinyin: String, scheme: DoublePinyinScheme): List<String> =
-        doubleCodes(syllables(pinyin), scheme)
+    /** 双拼置顶码：整串双拼码，以及（允许时）末音节单声母码。 */
+    fun doubleCodes(
+        pinyin: String,
+        scheme: DoublePinyinScheme,
+        allowTrailingInitial: Boolean = true,
+    ): List<String> = doubleCodes(syllables(pinyin), scheme, allowTrailingInitial)
 
-    /** 双拼置顶码：整串双拼码与末音节单声母码。 */
-    fun doubleCodes(syllables: List<String>, scheme: DoublePinyinScheme): List<String> {
+    /** 双拼置顶码：整串双拼码，以及（允许时）末音节单声母码。 */
+    fun doubleCodes(
+        syllables: List<String>,
+        scheme: DoublePinyinScheme,
+        allowTrailingInitial: Boolean = true,
+    ): List<String> {
         val code = double(syllables, scheme)
         if (code.isEmpty()) return emptyList()
-        if (syllables.size < 2 || code.length != syllables.size * 2 || !validSyllables(syllables)) {
+        if (!allowTrailingInitial || syllables.size < 2 || code.length != syllables.size * 2 || !validSyllables(syllables)) {
             return listOf(code)
         }
         return listOf(code, code.dropLast(1))

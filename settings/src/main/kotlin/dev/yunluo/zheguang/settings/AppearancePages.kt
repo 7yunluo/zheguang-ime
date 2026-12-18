@@ -2250,7 +2250,7 @@ private fun ToolbarIconCell(
                         } else {
                             Text(
                                 text = shortcut.cellLabel,
-                                fontSize = 12.sp,
+                                fontSize = if (shortcut.cellLabel.length == 1) 18.sp else 12.sp,
                                 color = MiuixTheme.colorScheme.onSurface,
                             )
                         }

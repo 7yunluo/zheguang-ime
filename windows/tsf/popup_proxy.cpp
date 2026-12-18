@@ -367,12 +367,21 @@ bool PopupProxyWindow::present(HWND ownerHwnd,
   blend.SourceConstantAlpha = frame.windowAlpha;
   blend.AlphaFormat = AC_SRC_ALPHA;
 
+  const RECT targetRc{ptDst.x, ptDst.y, ptDst.x + std::max<LONG>(1, sz.cx),
+                      ptDst.y + std::max<LONG>(1, sz.cy)};
+  HMONITOR targetMon = MonitorFromRect(&targetRc, MONITOR_DEFAULTTONEAREST);
+  HMONITOR curMon = MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST);
+  if (!visible_ && targetMon != nullptr && curMon != targetMon) {
+    SetWindowPos(hwnd_, HWND_TOPMOST, ptDst.x, ptDst.y, sz.cx, sz.cy,
+                 SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+  }
+
   if (!UpdateLayeredWindow(hwnd_, nullptr, &ptDst, &sz, memDc_, &ptSrc, 0, &blend, ULW_ALPHA)) {
     return false;
   }
   if (!visible_) {
-    SetWindowPos(hwnd_, HWND_TOPMOST, 0, 0, 0, 0,
-                 SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+    SetWindowPos(hwnd_, HWND_TOPMOST, ptDst.x, ptDst.y, sz.cx, sz.cy,
+                 SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW);
     visible_ = true;
   } else if (needsTopmostRaise(hwnd_, actualBand_)) {
     SetWindowPos(hwnd_, HWND_TOPMOST, 0, 0, 0, 0,
