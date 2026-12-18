@@ -21,6 +21,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <iomanip>
+#include <mutex>
 #include <random>
 #include <sstream>
 
@@ -475,12 +476,13 @@ std::string effectiveDeviceName(const Settings &settings) {
 }
 
 std::string persistentDeviceId() {
-  const std::string idPath = dataDir() + "/device_id.txt";
+  const std::string idPath = deviceIdFilePath();
   const std::string existing = sanitizeName(readFile(idPath));
   if (!existing.empty()) {
     return existing;
   }
-  const std::string clipPath = dataDir() + "/sync/clipboard.properties";
+  const std::string clipPath =
+      pathToUtf8(utf8Path(userDataDir()) / "sync" / "clipboard.properties");
   const std::string clipData = readFile(clipPath);
   if (!clipData.empty()) {
     for (const auto &line : splitKeepEmpty(clipData, '\n')) {
@@ -493,6 +495,16 @@ std::string persistentDeviceId() {
           return found;
         }
       }
+    }
+  }
+  static std::mutex fallbackMu;
+  static std::string fallbackPath;
+  static std::string fallbackId;
+  {
+    std::lock_guard<std::mutex> lock(fallbackMu);
+    if (fallbackPath == idPath && !fallbackId.empty()) {
+      writeFile(idPath, fallbackId + "\n");
+      return fallbackId;
     }
   }
   uint32_t rnd = 0;
@@ -517,7 +529,11 @@ std::string persistentDeviceId() {
 #endif
   oss << std::hex << std::setfill('0') << std::setw(8) << mixed;
   const std::string generated = oss.str();
-  writeFile(idPath, generated + "\n");
+  if (!writeFile(idPath, generated + "\n")) {
+    std::lock_guard<std::mutex> lock(fallbackMu);
+    fallbackPath = idPath;
+    fallbackId = generated;
+  }
   return generated;
 }
 

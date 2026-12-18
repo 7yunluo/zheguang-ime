@@ -73,6 +73,42 @@ object Paths {
     /** 输入统计的存放目录（与 linux/src/core/paths.cpp 的 typingStatsDir 对齐）。 */
     fun typingStatsRoot(): Path = dataDir().resolve("typing_stats")
 
+    /** 持久化本机设备 ID 文件（与桌面输入法及设置端共用 `<home>/data/device_id.txt`）。 */
+    fun deviceIdFile(): Path = dataDir().resolve("device_id.txt")
+
+    /** 读取或生成持久化本机设备 ID，与 `clipboard.properties` 保持一致。 */
+    fun persistentDeviceId(): String {
+        val file = deviceIdFile()
+        if (Files.isRegularFile(file)) {
+            val existing = runCatching { Files.readString(file, Charsets.UTF_8) }.getOrDefault("")
+                .replace('\t', ' ').replace('\n', ' ').replace('\r', ' ').trim().take(48).trim()
+            if (existing.isNotEmpty()) return existing
+        }
+        val clipFile = clipboardStateFile()
+        if (Files.isRegularFile(clipFile)) {
+            val found = runCatching {
+                Files.readAllLines(clipFile, Charsets.UTF_8)
+                    .mapNotNull { line ->
+                        val idx = line.indexOf('=')
+                        if (idx > 0 && line.take(idx).trim() == "device_id") {
+                            line.substring(idx + 1).replace('\t', ' ').replace('\n', ' ').replace('\r', ' ').trim().take(48).trim()
+                        } else {
+                            null
+                        }
+                    }
+                    .firstOrNull { it.isNotEmpty() }
+            }.getOrNull()
+            if (!found.isNullOrEmpty()) {
+                runCatching { writeText(file, "$found\n") }
+                return found
+            }
+        }
+        val prefix = if (isWindows) "win-" else "linux-"
+        val generated = prefix + java.util.UUID.randomUUID().toString().take(8)
+        runCatching { writeText(file, "$generated\n") }
+        return generated
+    }
+
     /** 同步状态与基线。 */
     fun syncDir(): Path = dataDir().resolve("sync")
 

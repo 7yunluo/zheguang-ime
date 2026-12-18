@@ -97,6 +97,7 @@ export component AppWindow inherits Window {
     in-out property <string> selected-device-id: "";
     in-out property <bool> selected-device-is-current: false;
     in-out property <string> pending-delete-device-name: "";
+    in-out property <string> pending-delete-device-detail: "";
     in-out property <string> selected-device-speed: "0 字/分";
     in-out property <string> selected-device-tier: "微光";
     in-out property <string> selected-device-day-label: "今日字数";
@@ -1209,6 +1210,7 @@ export component AppWindow inherits Window {
                             selected-device-id: root.selected-device-id;
                             selected-device-is-current: root.selected-device-is-current;
                             pending-delete-device-name: root.pending-delete-device-name;
+                            pending-delete-device-detail: root.pending-delete-device-detail;
                             selected-device-speed: root.selected-device-speed;
                             selected-device-tier: root.selected-device-tier;
                             selected-device-day-label: root.selected-device-day-label;

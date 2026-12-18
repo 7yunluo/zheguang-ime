@@ -574,9 +574,15 @@ internal class ClipboardSyncService(
             }
         }
         if (state.deviceId.isBlank()) {
-            val prefix = if (Paths.isWindows) "win-" else "linux-"
-            state.deviceId = prefix + UUID.randomUUID().toString().take(8)
+            state.deviceId = Paths.persistentDeviceId()
             saveState(state)
+        } else {
+            val idFile = Paths.deviceIdFile()
+            val hasShared = Files.isRegularFile(idFile) &&
+                runCatching { Files.readString(idFile, Charsets.UTF_8).trim().isNotEmpty() }.getOrDefault(false)
+            if (!hasShared) {
+                runCatching { Paths.writeText(idFile, "${state.deviceId.trim()}\n") }
+            }
         }
         return state
     }

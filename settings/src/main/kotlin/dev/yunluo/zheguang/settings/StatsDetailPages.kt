@@ -310,7 +310,7 @@ internal fun StatsTodayPage(refresh: Int, twoPane: Boolean = false) {
         CenteredDialog(
             show = true,
             title = "删除设备统计",
-            summary = "确认移除设备「${deleteTarget.device}」的分设备统计记录？仅删除该设备在统计列表中的记录，不影响你的总输入字数与输入等级。",
+            summary = "确认移除设备「${deleteTarget.device}」（累计 ${deleteTarget.total.committed} 字）的分设备统计记录？仅删除该设备在统计列表中的记录，不影响你的总输入字数与输入等级。",
             onDismissRequest = { pendingDeleteDevice = null },
         ) {
             Row(
@@ -344,11 +344,14 @@ internal fun StatsTodayPage(refresh: Int, twoPane: Boolean = false) {
     }
 }
 
+private fun deviceSummaryKey(item: DeviceStatsSummary): String =
+    if (item.deviceId.isNotEmpty()) "id:${item.deviceId}" else "name:${item.device}"
+
 private fun isCurrentDeviceSummary(
     item: DeviceStatsSummary,
     currentDeviceId: String,
     currentDeviceName: String,
-): Boolean = if (currentDeviceId.isNotEmpty() && item.deviceId.isNotEmpty()) {
+): Boolean = if (currentDeviceId.isNotEmpty()) {
     item.deviceId == currentDeviceId
 } else {
     item.device == currentDeviceName
@@ -368,8 +371,7 @@ private fun DeviceStatsSection(
 ) {
     var selectedDevice by rememberSaveable { mutableStateOf("") }
     val activeDevice = remember(summaries, selectedDevice, currentDeviceId, currentDeviceName) {
-        summaries.firstOrNull { (it.deviceId.ifEmpty { it.device }) == selectedDevice }
-            ?: summaries.firstOrNull { it.device == selectedDevice }
+        summaries.firstOrNull { deviceSummaryKey(it) == selectedDevice }
             ?: summaries.firstOrNull { isCurrentDeviceSummary(it, currentDeviceId, currentDeviceName) }
             ?: summaries.first()
     }
@@ -389,8 +391,8 @@ private fun DeviceStatsSection(
                 if (index > 0) {
                     HorizontalDivider()
                 }
-                val itemKey = item.deviceId.ifEmpty { item.device }
-                val activeKey = activeDevice.deviceId.ifEmpty { activeDevice.device }
+                val itemKey = deviceSummaryKey(item)
+                val activeKey = deviceSummaryKey(activeDevice)
                 val isSelected = itemKey == activeKey
                 val isCurrentDevice = isCurrentDeviceSummary(item, currentDeviceId, currentDeviceName)
                 val speed = item.recentCharsPerMinute

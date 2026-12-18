@@ -4,7 +4,7 @@
 // 1:1 Rust port of linux/src/core/typing_stats.{h,cpp} + StatsSnapshot.
 
 use chrono::{Datelike, Duration, Local, NaiveDate};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
@@ -80,6 +80,12 @@ pub fn format_typing_duration(ms: i64) -> String {
 pub struct KeyPair {
     pub typed: String,
     pub intended: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct DeviceKey {
+    pub name: String,
+    pub device_id: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -165,7 +171,7 @@ pub struct TypingStats {
     pub key_counts: BTreeMap<String, i32>,
     pub word_counts: BTreeMap<String, i32>,
     pub typos: BTreeMap<KeyPair, i32>,
-    pub devices: BTreeMap<String, DeviceTypingStats>,
+    pub devices: BTreeMap<DeviceKey, DeviceTypingStats>,
 }
 
 impl TypingStats {
@@ -249,9 +255,9 @@ impl TypingStats {
             for (k, &v) in &day.typos {
                 *acc.typos.entry(k.clone()).or_insert(0) += v;
             }
-            for (name, dev) in &day.devices {
-                if !name.is_empty() && !dev.is_empty() {
-                    acc.devices.entry(name.clone()).or_default().add_assign(dev);
+            for (key, dev) in &day.devices {
+                if !key.name.is_empty() && !dev.is_empty() {
+                    acc.devices.entry(key.clone()).or_default().add_assign(dev);
                 }
             }
         }
@@ -329,11 +335,11 @@ impl TypingStats {
                             ),
                         };
                         if !dev.is_empty() {
-                            stats
-                                .devices
-                                .entry(name.to_string())
-                                .or_default()
-                                .add_assign(&dev);
+                            let key = DeviceKey {
+                                name: name.to_string(),
+                                device_id: dev.device_id.clone(),
+                            };
+                            stats.devices.entry(key).or_default().add_assign(&dev);
                         }
                     }
                 }
@@ -514,17 +520,39 @@ impl StatsSnapshot {
         let cur_id = crate::paths::sanitize_device_id(current_device_id);
         let cur_name = current_device_name.trim();
 
-        // Map known names -> stable device_id so pre-upgrade days fold into the same device.
-        let mut name_to_id: BTreeMap<String, String> = BTreeMap::new();
+        // Map names -> unique stable device_id so pre-upgrade empty-ID days fold into their device
+        // without ambiguously guessing when multiple distinct device_ids share the same name.
+        let mut candidates_by_name: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         if !cur_id.is_empty() && !cur_name.is_empty() {
-            name_to_id.insert(cur_name.to_string(), cur_id.clone());
+            candidates_by_name
+                .entry(cur_name.to_string())
+                .or_default()
+                .insert(cur_id.clone());
         }
         for day in self.by_date.values() {
-            for (name, ds) in &day.devices {
-                let clean = name.trim();
-                let id = crate::paths::sanitize_device_id(&ds.device_id);
+            for (dev_key, ds) in &day.devices {
+                let clean = dev_key.name.trim();
+                let id = {
+                    let s = crate::paths::sanitize_device_id(&ds.device_id);
+                    if !s.is_empty() {
+                        s
+                    } else {
+                        crate::paths::sanitize_device_id(&dev_key.device_id)
+                    }
+                };
                 if !clean.is_empty() && !id.is_empty() && !ds.is_empty() {
-                    name_to_id.insert(clean.to_string(), id);
+                    candidates_by_name
+                        .entry(clean.to_string())
+                        .or_default()
+                        .insert(id);
+                }
+            }
+        }
+        let mut name_to_id: BTreeMap<String, String> = BTreeMap::new();
+        for (name, ids) in candidates_by_name {
+            if ids.len() == 1 {
+                if let Some(only_id) = ids.into_iter().next() {
+                    name_to_id.insert(name, only_id);
                 }
             }
         }
@@ -559,13 +587,20 @@ impl StatsSnapshot {
             let in_month = matches!((parsed, month_start, today_local), (Some(dl), Some(ms), Some(tl)) if dl >= ms && dl <= tl);
 
             let mut day_by_group: BTreeMap<String, (String, DeviceTypingStats)> = BTreeMap::new();
-            for (name, ds) in &day.devices {
-                let clean = name.trim();
+            for (dev_key, ds) in &day.devices {
+                let clean = dev_key.name.trim();
                 if clean.is_empty() || ds.is_empty() {
                     continue;
                 }
                 let id = {
-                    let raw_id = crate::paths::sanitize_device_id(&ds.device_id);
+                    let raw_id = {
+                        let s = crate::paths::sanitize_device_id(&ds.device_id);
+                        if !s.is_empty() {
+                            s
+                        } else {
+                            crate::paths::sanitize_device_id(&dev_key.device_id)
+                        }
+                    };
                     if !raw_id.is_empty() {
                         raw_id
                     } else {
@@ -643,6 +678,7 @@ impl StatsSnapshot {
                 .then_with(|| b.recent_7_days.committed.cmp(&a.recent_7_days.committed))
                 .then_with(|| b.total.committed.cmp(&a.total.committed))
                 .then_with(|| a.device_name.cmp(&b.device_name))
+                .then_with(|| a.device_id.cmp(&b.device_id))
         });
         list
     }
@@ -836,6 +872,44 @@ pub fn clear_stats_dir(stats_dir: &Path) {
     }
 }
 
+fn any_other_device_id_has_name(stats_dir: &Path, name: &str, excluded_id: &str) -> bool {
+    if name.is_empty() || excluded_id.is_empty() {
+        return false;
+    }
+    let Ok(entries) = fs::read_dir(stats_dir) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path
+            .file_name()
+            .map(|n| n.to_string_lossy().ends_with(".txt"))
+            .unwrap_or(false)
+        {
+            continue;
+        }
+        let Ok(content) = fs::read_to_string(&path) else {
+            continue;
+        };
+        if !content.contains("device\t") {
+            continue;
+        }
+        for raw_line in content.split('\n') {
+            let line = raw_line.strip_suffix('\r').unwrap_or(raw_line).trim();
+            let fields: Vec<&str> = line.split('\t').collect();
+            if fields.first() == Some(&"device") && fields.len() >= 7 {
+                let dev_name = fields[1].trim();
+                let dev_id =
+                    crate::paths::sanitize_device_id(fields.get(7).copied().unwrap_or(""));
+                if dev_name == name && !dev_id.is_empty() && dev_id != excluded_id {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 pub fn rename_device_in_stats_dir(
     stats_dir: &Path,
     old_name: &str,
@@ -851,6 +925,7 @@ pub fn rename_device_in_stats_dir(
     {
         return false;
     }
+    let other_id_shares_old_name = any_other_device_id_has_name(stats_dir, old_clean, &id_clean);
     let Ok(entries) = fs::read_dir(stats_dir) else {
         return false;
     };
@@ -871,7 +946,7 @@ pub fn rename_device_in_stats_dir(
             continue;
         }
         let mut non_device_lines = Vec::new();
-        let mut devices: BTreeMap<String, DeviceTypingStats> = BTreeMap::new();
+        let mut devices: BTreeMap<DeviceKey, DeviceTypingStats> = BTreeMap::new();
         let mut touched = false;
         for raw_line in content.split('\n') {
             let line = raw_line.strip_suffix('\r').unwrap_or(raw_line).trim();
@@ -883,16 +958,26 @@ pub fn rename_device_in_stats_dir(
                 let mut dev_name = fields[1].trim().to_string();
                 let mut dev_id =
                     crate::paths::sanitize_device_id(fields.get(7).copied().unwrap_or(""));
-                let match_id = !id_clean.is_empty() && dev_id == id_clean;
-                let match_name = !old_clean.is_empty() && dev_name == old_clean;
-                if match_id || match_name {
-                    if dev_name != new_clean || (!id_clean.is_empty() && dev_id != id_clean) {
+                let should_rename = if !id_clean.is_empty() {
+                    if !dev_id.is_empty() {
+                        dev_id == id_clean
+                    } else {
+                        !old_clean.is_empty() && dev_name == old_clean && !other_id_shares_old_name
+                    }
+                } else {
+                    dev_id.is_empty() && !old_clean.is_empty() && dev_name == old_clean
+                };
+                if should_rename {
+                    let next_id = if !id_clean.is_empty() {
+                        id_clean.clone()
+                    } else {
+                        dev_id.clone()
+                    };
+                    if dev_name != new_clean || dev_id != next_id {
                         touched = true;
                     }
                     dev_name = new_clean.to_string();
-                    if !id_clean.is_empty() {
-                        dev_id = id_clean.clone();
-                    }
+                    dev_id = next_id;
                 }
                 let ds = DeviceTypingStats {
                     committed: fields[2].trim().parse::<i32>().unwrap_or(0).max(0),
@@ -900,10 +985,14 @@ pub fn rename_device_in_stats_dir(
                     typing_ms: fields[4].trim().parse::<i64>().unwrap_or(0).max(0),
                     deletes: fields[5].trim().parse::<i32>().unwrap_or(0).max(0),
                     commits: fields[6].trim().parse::<i32>().unwrap_or(0).max(0),
-                    device_id: dev_id,
+                    device_id: dev_id.clone(),
                 };
                 if !dev_name.is_empty() && !ds.is_empty() {
-                    devices.entry(dev_name).or_default().add_assign(&ds);
+                    let key = DeviceKey {
+                        name: dev_name,
+                        device_id: dev_id,
+                    };
+                    devices.entry(key).or_default().add_assign(&ds);
                 }
             } else {
                 non_device_lines.push(line.to_string());
@@ -918,23 +1007,28 @@ pub fn rename_device_in_stats_dir(
             out.push_str(&l);
             out.push('\n');
         }
-        for (name, ds) in devices {
-            if !name.is_empty() && !ds.is_empty() {
-                if ds.device_id.is_empty() {
+        for (key, ds) in devices {
+            if !key.name.is_empty() && !ds.is_empty() {
+                let clean_id = if !ds.device_id.is_empty() {
+                    &ds.device_id
+                } else {
+                    &key.device_id
+                };
+                if clean_id.is_empty() {
                     out.push_str(&format!(
                         "device\t{}\t{}\t{}\t{}\t{}\t{}\n",
-                        name, ds.committed, ds.keystrokes, ds.typing_ms, ds.deletes, ds.commits
+                        key.name, ds.committed, ds.keystrokes, ds.typing_ms, ds.deletes, ds.commits
                     ));
                 } else {
                     out.push_str(&format!(
                         "device\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
-                        name,
+                        key.name,
                         ds.committed,
                         ds.keystrokes,
                         ds.typing_ms,
                         ds.deletes,
                         ds.commits,
-                        ds.device_id
+                        clean_id
                     ));
                 }
             }
@@ -950,6 +1044,8 @@ pub fn delete_device_in_stats_dir(stats_dir: &Path, device_name: &str, device_id
     if target_name.is_empty() && target_id.is_empty() {
         return false;
     }
+    let other_id_shares_target_name =
+        any_other_device_id_has_name(stats_dir, target_name, &target_id);
     let Ok(entries) = fs::read_dir(stats_dir) else {
         return false;
     };
@@ -970,7 +1066,7 @@ pub fn delete_device_in_stats_dir(stats_dir: &Path, device_name: &str, device_id
             continue;
         }
         let mut non_device_lines = Vec::new();
-        let mut devices: BTreeMap<String, DeviceTypingStats> = BTreeMap::new();
+        let mut devices: BTreeMap<DeviceKey, DeviceTypingStats> = BTreeMap::new();
         let mut removed = false;
         for raw_line in content.split('\n') {
             let line = raw_line.strip_suffix('\r').unwrap_or(raw_line).trim();
@@ -982,9 +1078,18 @@ pub fn delete_device_in_stats_dir(stats_dir: &Path, device_name: &str, device_id
                 let dev_name = fields[1].trim().to_string();
                 let dev_id =
                     crate::paths::sanitize_device_id(fields.get(7).copied().unwrap_or(""));
-                let match_id = !target_id.is_empty() && dev_id == target_id;
-                let match_name = !target_name.is_empty() && dev_name == target_name;
-                if match_id || match_name {
+                let should_delete = if !target_id.is_empty() {
+                    if !dev_id.is_empty() {
+                        dev_id == target_id
+                    } else {
+                        !target_name.is_empty()
+                            && dev_name == target_name
+                            && !other_id_shares_target_name
+                    }
+                } else {
+                    dev_id.is_empty() && !target_name.is_empty() && dev_name == target_name
+                };
+                if should_delete {
                     removed = true;
                     continue;
                 }
@@ -994,10 +1099,14 @@ pub fn delete_device_in_stats_dir(stats_dir: &Path, device_name: &str, device_id
                     typing_ms: fields[4].trim().parse::<i64>().unwrap_or(0).max(0),
                     deletes: fields[5].trim().parse::<i32>().unwrap_or(0).max(0),
                     commits: fields[6].trim().parse::<i32>().unwrap_or(0).max(0),
-                    device_id: dev_id,
+                    device_id: dev_id.clone(),
                 };
                 if !dev_name.is_empty() && !ds.is_empty() {
-                    devices.entry(dev_name).or_default().add_assign(&ds);
+                    let key = DeviceKey {
+                        name: dev_name,
+                        device_id: dev_id,
+                    };
+                    devices.entry(key).or_default().add_assign(&ds);
                 }
             } else {
                 non_device_lines.push(line.to_string());
@@ -1012,23 +1121,28 @@ pub fn delete_device_in_stats_dir(stats_dir: &Path, device_name: &str, device_id
             out.push_str(&l);
             out.push('\n');
         }
-        for (name, ds) in devices {
-            if !name.is_empty() && !ds.is_empty() {
-                if ds.device_id.is_empty() {
+        for (key, ds) in devices {
+            if !key.name.is_empty() && !ds.is_empty() {
+                let clean_id = if !ds.device_id.is_empty() {
+                    &ds.device_id
+                } else {
+                    &key.device_id
+                };
+                if clean_id.is_empty() {
                     out.push_str(&format!(
                         "device\t{}\t{}\t{}\t{}\t{}\t{}\n",
-                        name, ds.committed, ds.keystrokes, ds.typing_ms, ds.deletes, ds.commits
+                        key.name, ds.committed, ds.keystrokes, ds.typing_ms, ds.deletes, ds.commits
                     ));
                 } else {
                     out.push_str(&format!(
                         "device\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
-                        name,
+                        key.name,
                         ds.committed,
                         ds.keystrokes,
                         ds.typing_ms,
                         ds.deletes,
                         ds.commits,
-                        ds.device_id
+                        clean_id
                     ));
                 }
             }
@@ -1138,6 +1252,86 @@ mod tests {
         let devices = snap.summarize_devices("2026-11-18", "", "");
         assert_eq!(devices.len(), 1);
         assert_eq!(devices[0].device_name, "B650M AORUS");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn duplicate_name_devices_delete_and_rename_only_target_id() {
+        let dir = std::env::temp_dir().join(format!("zg_dev_dup_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        // Same day has TWO distinct devices with the SAME name, plus a legacy empty-ID entry
+        fs::write(
+            dir.join("2026-12-17.txt"),
+            "committed\t350\nkeystrokes\t700\ntypingMs\t70000\ndeletes\t7\ncommits\t70\n\
+             device\tB650M AORUS ELITE AX ICE\t200\t400\t40000\t4\t40\twin-11111111\n\
+             device\tB650M AORUS ELITE AX ICE\t100\t200\t20000\t2\t20\twin-22222222\n\
+             device\tB650M AORUS ELITE AX ICE\t50\t100\t10000\t1\t10\n",
+        )
+        .unwrap();
+        // Another day has a third duplicate-name ID and a single upgraded phone (legacy + ID)
+        fs::write(
+            dir.join("2026-12-18.txt"),
+            "committed\t180\nkeystrokes\t360\ntypingMs\t36000\ndeletes\t3\ncommits\t30\n\
+             device\tB650M AORUS ELITE AX ICE\t80\t160\t16000\t1\t15\twin-33333333\n\
+             device\tXiaomi 18\t100\t200\t20000\t2\t15\tandroid-99999999\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("2026-12-16.txt"),
+            "committed\t60\nkeystrokes\t120\ntypingMs\t12000\ndeletes\t1\ncommits\t10\n\
+             device\tXiaomi 18\t60\t120\t12000\t1\t10\n",
+        )
+        .unwrap();
+
+        let snap0 = load_stats_snapshot(&dir, "2026-12-18");
+        let devs0 = snap0.summarize_devices("2026-12-18", "win-11111111", "B650M AORUS ELITE AX ICE");
+        // Expect: win-11111111 (200), win-22222222 (100), win-33333333 (80), legacy B650M "" (50), Xiaomi 18 (160)
+        assert_eq!(devs0.len(), 5);
+
+        // Deleting ONE duplicate-name device (win-22222222) MUST NOT delete win-11111111, win-33333333, or legacy ""
+        assert!(delete_device_in_stats_dir(
+            &dir,
+            "B650M AORUS ELITE AX ICE",
+            "win-22222222"
+        ));
+        let snap1 = load_stats_snapshot(&dir, "2026-12-18");
+        let devs1 = snap1.summarize_devices("2026-12-18", "win-11111111", "B650M AORUS ELITE AX ICE");
+        assert_eq!(devs1.len(), 4);
+        assert!(devs1.iter().any(|d| d.device_id == "win-11111111" && d.total.committed == 200));
+        assert!(!devs1.iter().any(|d| d.device_id == "win-22222222"));
+        assert!(devs1.iter().any(|d| d.device_id == "win-33333333" && d.total.committed == 80));
+        assert!(devs1
+            .iter()
+            .any(|d| d.device_id.is_empty() && d.device_name == "B650M AORUS ELITE AX ICE" && d.total.committed == 50));
+
+        // Deleting the legacy empty-ID duplicate MUST ONLY delete the empty-ID entry
+        assert!(delete_device_in_stats_dir(&dir, "B650M AORUS ELITE AX ICE", ""));
+        let snap2 = load_stats_snapshot(&dir, "2026-12-18");
+        let devs2 = snap2.summarize_devices("2026-12-18", "win-11111111", "B650M AORUS ELITE AX ICE");
+        assert_eq!(devs2.len(), 3);
+        assert!(devs2.iter().any(|d| d.device_id == "win-11111111" && d.total.committed == 200));
+        assert!(devs2.iter().any(|d| d.device_id == "win-33333333" && d.total.committed == 80));
+
+        // Renaming win-11111111 MUST ONLY rename win-11111111, leaving win-33333333 untouched
+        assert!(rename_device_in_stats_dir(
+            &dir,
+            "B650M AORUS ELITE AX ICE",
+            "书房台式机",
+            "win-11111111"
+        ));
+        let snap3 = load_stats_snapshot(&dir, "2026-12-18");
+        let devs3 = snap3.summarize_devices("2026-12-18", "win-11111111", "书房台式机");
+        assert_eq!(devs3.len(), 3);
+        assert!(devs3.iter().any(|d| d.device_id == "win-11111111" && d.device_name == "书房台式机" && d.total.committed == 200));
+        assert!(devs3.iter().any(|d| d.device_id == "win-33333333" && d.device_name == "B650M AORUS ELITE AX ICE" && d.total.committed == 80));
+
+        // Deleting single upgraded Xiaomi 18 removes BOTH its ID'd day and its folded legacy day
+        assert!(delete_device_in_stats_dir(&dir, "Xiaomi 18", "android-99999999"));
+        let snap4 = load_stats_snapshot(&dir, "2026-12-18");
+        let devs4 = snap4.summarize_devices("2026-12-18", "win-11111111", "书房台式机");
+        assert_eq!(devs4.len(), 2);
+        assert!(!devs4.iter().any(|d| d.device_name == "Xiaomi 18"));
         let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -65,6 +65,14 @@ object TypingStatsSync {
         local: TypingStats?,
         remote: TypingStats?,
         unknownBase: Boolean = false,
+    ): TypingStats? = mergeDayWithPreferredNames(base, local, remote, unknownBase, null)
+
+    private fun mergeDayWithPreferredNames(
+        base: TypingStats?,
+        local: TypingStats?,
+        remote: TypingStats?,
+        unknownBase: Boolean,
+        preferredNames: Map<String, String>?,
     ): TypingStats? {
         val b = if (unknownBase) null else base?.takeUnless { it.isBlankForSync }?.canonical()
         val l = local?.takeUnless { it.isBlankForSync }?.canonical()
@@ -77,7 +85,7 @@ object TypingStatsSync {
         if (l == null) return r
         if (r == null) return l
 
-        if (unknownBase) return maxDay(l, r)
+        if (unknownBase) return maxDay(l, r, preferredNames)
 
         val date = l.date.ifEmpty { r.date }.ifEmpty { b?.date.orEmpty() }
         return TypingStats(
@@ -91,8 +99,57 @@ object TypingStatsSync {
             commits = mergeInt(b?.commits, l.commits, r.commits),
             touches = mergeTouchMap(b?.touches.orEmpty(), l.touches, r.touches),
             typos = mergeCountMap(b?.typos.orEmpty(), l.typos, r.typos),
-            devices = mergeDeviceMap(b?.devices.orEmpty(), l.devices, r.devices),
+            devices = mergeDeviceMap(b?.devices.orEmpty(), l.devices, r.devices, preferredNames),
         ).canonical().takeUnless { it.isBlankForSync }
+    }
+
+    private fun collectLatestNamesById(
+        sortedDates: List<String>,
+        lMap: Map<String, TypingStats>,
+        rMap: Map<String, TypingStats>,
+    ): Map<String, String> {
+        val latest = LinkedHashMap<String, String>()
+        for (date in sortedDates) {
+            val lById = LinkedHashMap<String, Pair<String, Int>>()
+            lMap[date]?.devices?.forEach { (k, raw) ->
+                val clean = sanitizeDeviceName(k.name)
+                val id = sanitizeDeviceId(raw.deviceId).ifEmpty { sanitizeDeviceId(k.deviceId) }
+                if (clean.isNotEmpty() && id.isNotEmpty() && !raw.isEmpty) {
+                    val prev = lById[id]
+                    if (prev == null || raw.committed >= prev.second) {
+                        lById[id] = clean to raw.committed
+                    }
+                }
+            }
+            val rById = LinkedHashMap<String, Pair<String, Int>>()
+            rMap[date]?.devices?.forEach { (k, raw) ->
+                val clean = sanitizeDeviceName(k.name)
+                val id = sanitizeDeviceId(raw.deviceId).ifEmpty { sanitizeDeviceId(k.deviceId) }
+                if (clean.isNotEmpty() && id.isNotEmpty() && !raw.isEmpty) {
+                    val prev = rById[id]
+                    if (prev == null || raw.committed >= prev.second) {
+                        rById[id] = clean to raw.committed
+                    }
+                }
+            }
+            val ids = LinkedHashSet<String>(lById.size + rById.size)
+            ids.addAll(lById.keys)
+            ids.addAll(rById.keys)
+            for (id in ids) {
+                val lv = lById[id]
+                val rv = rById[id]
+                when {
+                    lv != null && rv == null -> latest[id] = lv.first
+                    lv == null && rv != null -> latest[id] = rv.first
+                    lv != null && rv != null -> when {
+                        lv.first == rv.first -> latest[id] = lv.first
+                        rv.second > lv.second -> latest[id] = rv.first
+                        lv.second > rv.second -> latest[id] = lv.first
+                    }
+                }
+            }
+        }
+        return latest
     }
 
     /** 三路合并整月（或任意多天列表），按日期升序；[unknownBase] 见 [mergeDay]。 */
@@ -110,16 +167,22 @@ object TypingStatsSync {
         dates.addAll(lMap.keys)
         dates.addAll(rMap.keys)
         if (dates.isEmpty()) return emptyList()
-        val merged = ArrayList<TypingStats>(dates.size)
-        for (date in dates.sorted()) {
-            val day = mergeDay(bMap[date], lMap[date], rMap[date], unknownBase) ?: continue
+        val sortedDates = dates.sorted()
+        val preferredNames = collectLatestNamesById(sortedDates, lMap, rMap)
+        val merged = ArrayList<TypingStats>(sortedDates.size)
+        for (date in sortedDates) {
+            val day = mergeDayWithPreferredNames(bMap[date], lMap[date], rMap[date], unknownBase, preferredNames) ?: continue
             merged.add(day)
         }
         return merged
     }
 
     /** 不知道基线时的合并：次数逐项取大，触点取点多的一侧（一样多取本机）。 */
-    private fun maxDay(l: TypingStats, r: TypingStats): TypingStats? = TypingStats(
+    private fun maxDay(
+        l: TypingStats,
+        r: TypingStats,
+        preferredNames: Map<String, String>?,
+    ): TypingStats? = TypingStats(
         date = l.date.ifEmpty { r.date },
         committed = maxOf(l.committed, r.committed),
         keystrokes = maxOf(l.keystrokes, r.keystrokes),
@@ -130,30 +193,51 @@ object TypingStatsSync {
         commits = maxOf(l.commits, r.commits),
         touches = maxTouchMap(l.touches, r.touches),
         typos = maxCountMap(l.typos, r.typos),
-        devices = maxDeviceMap(l.devices, r.devices),
+        devices = maxDeviceMap(l.devices, r.devices, preferredNames),
     ).canonical().takeUnless { it.isBlankForSync }
 
     private data class NamedDevice(val name: String, val stats: DeviceTypingStats)
 
+    private data class DeviceCounterSig(
+        val committed: Int,
+        val keystrokes: Int,
+        val typingMs: Long,
+        val deletes: Int,
+        val commits: Int,
+    )
+
+    private fun counterSigOf(s: DeviceTypingStats): DeviceCounterSig =
+        DeviceCounterSig(s.committed, s.keystrokes, s.typingMs, s.deletes, s.commits)
+
     private fun indexDevicesByIdentity(
-        vararg maps: Map<String, DeviceTypingStats>,
+        vararg maps: Map<DeviceKey, DeviceTypingStats>,
     ): List<Map<String, NamedDevice>> {
-        // 先收集所有出现过的「设备名 → deviceId」，让升级前无 ID 的记录与同设备带 ID 的记录对齐到同一键。
-        val nameToId = LinkedHashMap<String, String>()
+        // 仅当某个设备名只对应唯一一个非空 deviceId 时，才把升级前无 ID 的旧记录对齐过去，避免同名多设备时误归并。
+        val idsByName = LinkedHashMap<String, LinkedHashSet<String>>()
         for (m in maps) {
-            for ((name, raw) in m) {
-                val clean = sanitizeDeviceName(name)
-                val id = sanitizeDeviceId(raw.deviceId)
+            for ((rawKey, raw) in m) {
+                val clean = sanitizeDeviceName(rawKey.name)
+                val id = sanitizeDeviceId(raw.deviceId).ifEmpty { sanitizeDeviceId(rawKey.deviceId) }
                 if (clean.isNotEmpty() && id.isNotEmpty() && !raw.isEmpty) {
-                    nameToId[clean] = id
+                    idsByName.getOrPut(clean) { LinkedHashSet() }.add(id)
                 }
+            }
+        }
+        val nameToId = LinkedHashMap<String, String>()
+        for ((name, ids) in idsByName) {
+            if (ids.size == 1) {
+                nameToId[name] = ids.first()
             }
         }
         return maps.map { m ->
             val out = LinkedHashMap<String, NamedDevice>(m.size)
-            for ((name, raw) in m) {
-                val clean = sanitizeDeviceName(name)
-                val c = raw.canonical()
+            for ((rawKey, raw) in m) {
+                val clean = sanitizeDeviceName(rawKey.name)
+                var c = raw.canonical()
+                if (c.deviceId.isEmpty()) {
+                    val keyId = sanitizeDeviceId(rawKey.deviceId)
+                    if (keyId.isNotEmpty()) c = c.copy(deviceId = keyId)
+                }
                 if (clean.isEmpty() || c.isEmpty) continue
                 val id = c.deviceId.ifEmpty { nameToId[clean].orEmpty() }
                 val key = if (id.isNotEmpty()) "id:$id" else "name:$clean"
@@ -170,26 +254,64 @@ object TypingStatsSync {
         }
     }
 
+    private fun findUpgradedLegacyDuplicates(
+        withIdSide: Map<String, NamedDevice>,
+        legacySide: Map<String, NamedDevice>,
+    ): Set<String> {
+        val idBySig = HashMap<DeviceCounterSig, Int>()
+        for ((k, v) in withIdSide) {
+            if (k.startsWith("id:") && !legacySide.containsKey(k) && v.stats.committed > 0) {
+                val sig = counterSigOf(v.stats)
+                idBySig[sig] = (idBySig[sig] ?: 0) + 1
+            }
+        }
+        val legacyBySig = HashMap<DeviceCounterSig, ArrayList<String>>()
+        for ((k, v) in legacySide) {
+            if (k.startsWith("name:") && !withIdSide.containsKey(k) && v.stats.committed > 0) {
+                legacyBySig.getOrPut(counterSigOf(v.stats)) { ArrayList() }.add(k)
+            }
+        }
+        val skip = HashSet<String>()
+        for ((sig, keys) in legacyBySig) {
+            if (keys.size == 1 && idBySig[sig] == 1) {
+                skip.add(keys.first())
+            }
+        }
+        return skip
+    }
+
     private fun maxDeviceMap(
-        local: Map<String, DeviceTypingStats>,
-        remote: Map<String, DeviceTypingStats>,
-    ): Map<String, DeviceTypingStats> {
+        local: Map<DeviceKey, DeviceTypingStats>,
+        remote: Map<DeviceKey, DeviceTypingStats>,
+        preferredNames: Map<String, String>?,
+    ): Map<DeviceKey, DeviceTypingStats> {
         if (remote.isEmpty()) return normalizeDeviceMap(local)
         if (local.isEmpty()) return normalizeDeviceMap(remote)
         val (lIdx, rIdx) = indexDevicesByIdentity(local, remote)
+        val skipRemoteLegacy = findUpgradedLegacyDuplicates(lIdx, rIdx)
+        val skipLocalLegacy = findUpgradedLegacyDuplicates(rIdx, lIdx)
+
         val keys = LinkedHashSet<String>(lIdx.size + rIdx.size)
         keys.addAll(lIdx.keys)
         keys.addAll(rIdx.keys)
-        val merged = LinkedHashMap<String, DeviceTypingStats>(keys.size)
+        val merged = LinkedHashMap<DeviceKey, DeviceTypingStats>(keys.size)
         for (key in keys) {
-            val l = lIdx[key]
-            val r = rIdx[key]
+            val l = if (key in skipLocalLegacy) null else lIdx[key]
+            val r = if (key in skipRemoteLegacy) null else rIdx[key]
             val chosen = when {
                 l == null -> r
                 r == null -> l
                 else -> {
-                    val name = if (r.stats.committed > l.stats.committed) r.name else l.name
                     val id = l.stats.deviceId.ifEmpty { r.stats.deviceId }
+                    val pref = preferredNames?.get(id)
+                    val name = when {
+                        l.name == r.name -> l.name
+                        r.stats.committed > l.stats.committed -> r.name
+                        l.stats.committed > r.stats.committed -> l.name
+                        pref == r.name -> r.name
+                        pref == l.name -> l.name
+                        else -> l.name
+                    }
                     NamedDevice(
                         name = name,
                         stats = DeviceTypingStats(
@@ -204,24 +326,26 @@ object TypingStatsSync {
                 }
             }
             if (chosen != null && !chosen.stats.isEmpty) {
-                merged[chosen.name] = merged[chosen.name]?.plus(chosen.stats) ?: chosen.stats
+                val devKey = DeviceKey(chosen.name, chosen.stats.deviceId)
+                merged[devKey] = merged[devKey]?.plus(chosen.stats) ?: chosen.stats
             }
         }
         return normalizeDeviceMap(merged)
     }
 
     private fun mergeDeviceMap(
-        base: Map<String, DeviceTypingStats>,
-        local: Map<String, DeviceTypingStats>,
-        remote: Map<String, DeviceTypingStats>,
-    ): Map<String, DeviceTypingStats> {
+        base: Map<DeviceKey, DeviceTypingStats>,
+        local: Map<DeviceKey, DeviceTypingStats>,
+        remote: Map<DeviceKey, DeviceTypingStats>,
+        preferredNames: Map<String, String>?,
+    ): Map<DeviceKey, DeviceTypingStats> {
         val (bIdx, lIdx, rIdx) = indexDevicesByIdentity(base, local, remote)
         val keys = LinkedHashSet<String>(bIdx.size + lIdx.size + rIdx.size)
         keys.addAll(bIdx.keys)
         keys.addAll(lIdx.keys)
         keys.addAll(rIdx.keys)
         if (keys.isEmpty()) return emptyMap()
-        val merged = LinkedHashMap<String, DeviceTypingStats>(keys.size)
+        val merged = LinkedHashMap<DeviceKey, DeviceTypingStats>(keys.size)
         for (key in keys) {
             val b = bIdx[key]
             val l = lIdx[key]
@@ -234,14 +358,17 @@ object TypingStatsSync {
                 l == null -> r
                 r == null -> l
                 else -> {
+                    val id = l.stats.deviceId.ifEmpty { r.stats.deviceId }.ifEmpty { b?.stats?.deviceId.orEmpty() }
+                    val pref = preferredNames?.get(id)
                     val name = when {
                         l.name == r.name -> l.name
                         b != null && l.name != b.name && r.name == b.name -> l.name
                         b != null && r.name != b.name && l.name == b.name -> r.name
                         r.stats.committed > l.stats.committed -> r.name
+                        l.stats.committed > r.stats.committed -> l.name
+                        pref == r.name -> r.name
                         else -> l.name
                     }
-                    val id = l.stats.deviceId.ifEmpty { r.stats.deviceId }.ifEmpty { b?.stats?.deviceId.orEmpty() }
                     NamedDevice(
                         name = name,
                         stats = DeviceTypingStats(
@@ -256,7 +383,8 @@ object TypingStatsSync {
                 }
             }
             if (chosen != null && !chosen.stats.isEmpty) {
-                merged[chosen.name] = merged[chosen.name]?.plus(chosen.stats) ?: chosen.stats
+                val devKey = DeviceKey(chosen.name, chosen.stats.deviceId)
+                merged[devKey] = merged[devKey]?.plus(chosen.stats) ?: chosen.stats
             }
         }
         return normalizeDeviceMap(merged)

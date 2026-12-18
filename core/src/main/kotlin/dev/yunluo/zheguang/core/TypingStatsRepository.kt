@@ -35,62 +35,138 @@ class TypingStatsRepository(private val root: File) {
         }
     }
 
+    private fun anyOtherDeviceIdHasName(allDates: List<String>, name: String, excludedId: String): Boolean {
+        if (name.isEmpty() || excludedId.isEmpty()) return false
+        for (date in allDates) {
+            val stats = read(date)
+            for ((k, v) in stats.devices) {
+                val rowId = sanitizeDeviceId(v.deviceId).ifEmpty { sanitizeDeviceId(k.deviceId) }
+                if (k.name == name && rowId.isNotEmpty() && rowId != excludedId) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
     /**
-     * 设备改名后，把本地历史统计文件里旧设备名 [oldName]（或同 [deviceId]）的数据迁移并合并到新设备名 [newName] 下。
+     * 设备改名后，把本地历史统计文件里本设备（按 [deviceId] 精确匹配；仅当无同名其它设备 ID 时附带迁移旧无 ID 记录）
+     * 的数据迁移并合并到新设备名 [newName] 下，避免误改同名其它设备。
      */
     fun renameDevice(oldName: String, newName: String, deviceId: String = ""): Unit = locked {
         val from = sanitizeDeviceName(oldName)
         val to = sanitizeDeviceName(newName)
         val cleanId = sanitizeDeviceId(deviceId)
         if (to.isEmpty() || (from.isEmpty() && cleanId.isEmpty()) || (from == to && cleanId.isEmpty())) return@locked
-        for (date in dates()) {
+        val allDates = dates()
+        val otherIdSharesOldName = anyOtherDeviceIdHasName(allDates, from, cleanId)
+        for (date in allDates) {
             val stats = read(date)
             if (stats.devices.isEmpty()) continue
             var touched = false
-            var moved = DeviceTypingStats()
-            val nextDevices = LinkedHashMap<String, DeviceTypingStats>(stats.devices.size)
+            val nextDevices = LinkedHashMap<DeviceKey, DeviceTypingStats>(stats.devices.size)
             for ((k, v) in stats.devices) {
-                val matchesById = cleanId.isNotEmpty() && v.deviceId == cleanId
-                val matchesByName = from.isNotEmpty() && k == from
-                if (matchesById || matchesByName) {
-                    moved = moved.plus(v)
-                    if (k != to || (cleanId.isNotEmpty() && v.deviceId != cleanId)) {
-                        touched = true
+                val rowName = sanitizeDeviceName(k.name)
+                val rowId = sanitizeDeviceId(v.deviceId).ifEmpty { sanitizeDeviceId(k.deviceId) }
+                val shouldRename = if (cleanId.isNotEmpty()) {
+                    if (rowId.isNotEmpty()) {
+                        rowId == cleanId
+                    } else {
+                        from.isNotEmpty() && rowName == from && !otherIdSharesOldName
                     }
                 } else {
-                    nextDevices[k] = v
+                    rowId.isEmpty() && from.isNotEmpty() && rowName == from
+                }
+                val nextName = if (shouldRename) to else rowName
+                val nextId = if (shouldRename && cleanId.isNotEmpty()) cleanId else rowId
+                if (shouldRename && (rowName != nextName || rowId != nextId)) {
+                    touched = true
+                }
+                val stamped = v.copy(deviceId = nextId)
+                if (nextName.isNotEmpty() && !stamped.isEmpty) {
+                    val nextKey = DeviceKey(nextName, nextId)
+                    nextDevices[nextKey] = nextDevices[nextKey]?.plus(stamped) ?: stamped
                 }
             }
-            if (!touched || moved.isEmpty) continue
-            val existingTo = nextDevices[to]
-            val mergedTo = (existingTo?.plus(moved) ?: moved).copy(
-                deviceId = cleanId.ifEmpty { moved.deviceId }.ifEmpty { existingTo?.deviceId.orEmpty() },
-            )
-            nextDevices[to] = mergedTo
-            writeAtomically(fileOf(date), format(stats.copy(devices = nextDevices).trimmed()))
+            if (!touched) continue
+            writeAtomically(fileOf(date), format(stats.copy(devices = normalizeDeviceMap(nextDevices, preferLaterName = true)).trimmed()))
         }
     }
 
     /**
-     * 从本地历史统计中删除指定设备（按 [deviceId] 或 [deviceName] 匹配）的分设备统计记录；保留天级总量与输入等级。
+     * 同步前确保本地所有归属本机稳定 [deviceId] 的历史记录都使用最新设备名 [deviceName]，
+     * 绝不修改其它 deviceId 或无 deviceId 的记录。
+     */
+    fun syncOwnDeviceName(deviceId: String, deviceName: String): Boolean = locked {
+        val cleanId = sanitizeDeviceId(deviceId)
+        val cleanName = sanitizeDeviceName(deviceName)
+        if (cleanId.isEmpty() || cleanName.isEmpty()) return@locked false
+        var anyModified = false
+        for (date in dates()) {
+            val stats = read(date)
+            if (stats.devices.isEmpty()) continue
+            var touched = false
+            val nextDevices = LinkedHashMap<DeviceKey, DeviceTypingStats>(stats.devices.size)
+            for ((k, v) in stats.devices) {
+                val rowName = sanitizeDeviceName(k.name)
+                val rowId = sanitizeDeviceId(v.deviceId).ifEmpty { sanitizeDeviceId(k.deviceId) }
+                val nextName = if (rowId == cleanId) {
+                    if (rowName != cleanName) touched = true
+                    cleanName
+                } else {
+                    rowName
+                }
+                val stamped = v.copy(deviceId = rowId)
+                if (nextName.isNotEmpty() && !stamped.isEmpty) {
+                    val nextKey = DeviceKey(nextName, rowId)
+                    nextDevices[nextKey] = nextDevices[nextKey]?.plus(stamped) ?: stamped
+                }
+            }
+            if (!touched) continue
+            anyModified = true
+            writeAtomically(fileOf(date), format(stats.copy(devices = normalizeDeviceMap(nextDevices, preferLaterName = true)).trimmed()))
+        }
+        anyModified
+    }
+
+    /**
+     * 从本地历史统计中删除指定设备的分设备统计记录；保留天级总量与输入等级。
+     *
+     * 传入非空 [deviceId] 时仅删除该 ID 的记录（若无其它设备 ID 共用同名，同时清理已归并到它的旧无 ID 记录），
+     * 绝不会连带删除同名但不同 [deviceId] 的其它设备；传入空 [deviceId] 时仅删除无 ID 且同名的旧记录。
      */
     fun deleteDevice(deviceName: String, deviceId: String = ""): Boolean = locked {
         val targetName = sanitizeDeviceName(deviceName)
         val targetId = sanitizeDeviceId(deviceId)
         if (targetName.isEmpty() && targetId.isEmpty()) return@locked false
+        val allDates = dates()
+        val otherIdSharesTargetName = anyOtherDeviceIdHasName(allDates, targetName, targetId)
         var anyModified = false
-        for (date in dates()) {
+        for (date in allDates) {
             val stats = read(date)
             if (stats.devices.isEmpty()) continue
-            val nextDevices = LinkedHashMap<String, DeviceTypingStats>(stats.devices.size)
+            val nextDevices = LinkedHashMap<DeviceKey, DeviceTypingStats>(stats.devices.size)
             var removedHere = false
             for ((k, v) in stats.devices) {
-                val matchId = targetId.isNotEmpty() && v.deviceId == targetId
-                val matchName = targetName.isNotEmpty() && k == targetName
-                if (matchId || matchName) {
+                val rowName = sanitizeDeviceName(k.name)
+                val rowId = sanitizeDeviceId(v.deviceId).ifEmpty { sanitizeDeviceId(k.deviceId) }
+                val shouldDelete = if (targetId.isNotEmpty()) {
+                    if (rowId.isNotEmpty()) {
+                        rowId == targetId
+                    } else {
+                        targetName.isNotEmpty() && rowName == targetName && !otherIdSharesTargetName
+                    }
+                } else {
+                    rowId.isEmpty() && targetName.isNotEmpty() && rowName == targetName
+                }
+                if (shouldDelete) {
                     removedHere = true
                 } else {
-                    nextDevices[k] = v
+                    val kept = v.copy(deviceId = rowId)
+                    if (rowName.isNotEmpty() && !kept.isEmpty) {
+                        val key = DeviceKey(rowName, rowId)
+                        nextDevices[key] = nextDevices[key]?.plus(kept) ?: kept
+                    }
                 }
             }
             if (!removedHere) continue
@@ -255,7 +331,7 @@ class TypingStatsRepository(private val root: File) {
             val words = LinkedHashMap<String, Int>()
             val touches = LinkedHashMap<String, List<TouchPoint>>()
             val typos = LinkedHashMap<KeyPair, Int>()
-            val devices = LinkedHashMap<String, DeviceTypingStats>()
+            val devices = LinkedHashMap<DeviceKey, DeviceTypingStats>()
             for (line in text.lineSequence()) {
                 if (line.isBlank()) continue
                 val fields = line.split('\t')
@@ -300,7 +376,8 @@ class TypingStatsRepository(private val root: File) {
                             deviceId = sanitizeDeviceId(fields.getOrNull(7).orEmpty()),
                         ).canonical()
                         if (name.isNotEmpty() && !devStats.isEmpty) {
-                            devices[name] = devices[name]?.plus(devStats) ?: devStats
+                            val key = DeviceKey(name, devStats.deviceId)
+                            devices[key] = devices[key]?.plus(devStats) ?: devStats
                         }
                     }
                 }
@@ -342,7 +419,7 @@ class TypingStatsRepository(private val root: File) {
                     .append(pair.intended.replace('\t', ' ')).append('\t').append(count).append('\n')
             }
             for ((device, d) in canonical.devices) {
-                val clean = sanitizeDeviceName(device)
+                val clean = sanitizeDeviceName(device.name)
                 if (clean.isEmpty() || d.isEmpty) continue
                 append("device\t").append(clean)
                     .append('\t').append(d.committed)
@@ -350,7 +427,7 @@ class TypingStatsRepository(private val root: File) {
                     .append('\t').append(d.typingMs)
                     .append('\t').append(d.deletes)
                     .append('\t').append(d.commits)
-                val cleanId = sanitizeDeviceId(d.deviceId)
+                val cleanId = sanitizeDeviceId(d.deviceId).ifEmpty { sanitizeDeviceId(device.deviceId) }
                 if (cleanId.isNotEmpty()) {
                     append('\t').append(cleanId)
                 }

@@ -19,7 +19,10 @@ use crate::rime_tables;
 use crate::sync_bundle;
 use crate::sync_merge;
 use crate::sync_shards::{self, AutoReadResult, SyncDictManifest, SyncManifest, SyncMeta};
-use crate::typing_stats::{self, DeviceTypingStats, KeyPair, TouchPoint, TypingStats, Utf16Key};
+use crate::typing_stats::{
+    self, DeviceKey, DeviceTypingStats, KeyPair, TouchPoint, TypingStats, TypingStatsRepository,
+    Utf16Key,
+};
 use crate::user_words::{self, UserWordEntry};
 use crate::webdav_client;
 
@@ -133,7 +136,10 @@ fn typing_stats_merge_and_shard_roundtrip() {
             2,
         )]),
         devices: BTreeMap::from([(
-            Utf16Key("Xiaomi 18 fold".to_string()),
+            DeviceKey {
+                name: "Xiaomi 18 fold".to_string(),
+                device_id: "android-11112222".to_string(),
+            },
             DeviceTypingStats {
                 committed: 100,
                 keystrokes: 220,
@@ -147,7 +153,10 @@ fn typing_stats_merge_and_shard_roundtrip() {
     let mut day_b = day_a.clone();
     day_a.committed = 150;
     day_a.devices.insert(
-        Utf16Key("Xiaomi 18 fold".to_string()),
+        DeviceKey {
+            name: "Xiaomi 18 fold".to_string(),
+            device_id: "android-11112222".to_string(),
+        },
         DeviceTypingStats {
             committed: 150,
             keystrokes: 220,
@@ -159,7 +168,10 @@ fn typing_stats_merge_and_shard_roundtrip() {
     );
     day_b.committed = 130;
     day_b.devices.insert(
-        Utf16Key("B650M AORUS".to_string()),
+        DeviceKey {
+            name: "B650M AORUS".to_string(),
+            device_id: "win-aabbccdd".to_string(),
+        },
         DeviceTypingStats {
             committed: 30,
             keystrokes: 60,
@@ -175,7 +187,10 @@ fn typing_stats_merge_and_shard_roundtrip() {
     };
     let mut base_fixed = base;
     base_fixed.devices.insert(
-        Utf16Key("Xiaomi 18 fold".to_string()),
+        DeviceKey {
+            name: "Xiaomi 18 fold".to_string(),
+            device_id: "android-11112222".to_string(),
+        },
         DeviceTypingStats {
             committed: 100,
             keystrokes: 220,
@@ -188,11 +203,23 @@ fn typing_stats_merge_and_shard_roundtrip() {
     let merged = typing_stats::merge_day(Some(&base_fixed), Some(&day_a), Some(&day_b), false).unwrap();
     assert_eq!(merged.committed, 180);
     assert_eq!(
-        merged.devices.get(&Utf16Key("Xiaomi 18 fold".to_string())).map(|d| d.committed),
+        merged
+            .devices
+            .get(&DeviceKey {
+                name: "Xiaomi 18 fold".to_string(),
+                device_id: "android-11112222".to_string(),
+            })
+            .map(|d| d.committed),
         Some(150)
     );
     assert_eq!(
-        merged.devices.get(&Utf16Key("B650M AORUS".to_string())).map(|d| d.committed),
+        merged
+            .devices
+            .get(&DeviceKey {
+                name: "B650M AORUS".to_string(),
+                device_id: "win-aabbccdd".to_string(),
+            })
+            .map(|d| d.committed),
         Some(30)
     );
 
@@ -207,7 +234,10 @@ fn typing_stats_merge_and_shard_roundtrip() {
     let mut renamed_local = base_fixed.clone();
     renamed_local.devices.clear();
     renamed_local.devices.insert(
-        Utf16Key("我的折叠屏".to_string()),
+        DeviceKey {
+            name: "我的折叠屏".to_string(),
+            device_id: "android-11112222".to_string(),
+        },
         DeviceTypingStats {
             committed: 140,
             keystrokes: 260,
@@ -219,7 +249,10 @@ fn typing_stats_merge_and_shard_roundtrip() {
     );
     let mut remote_old = base_fixed.clone();
     remote_old.devices.insert(
-        Utf16Key("Xiaomi 18 fold".to_string()),
+        DeviceKey {
+            name: "Xiaomi 18 fold".to_string(),
+            device_id: "android-11112222".to_string(),
+        },
         DeviceTypingStats {
             committed: 120,
             keystrokes: 240,
@@ -232,15 +265,215 @@ fn typing_stats_merge_and_shard_roundtrip() {
     let merged_rename = typing_stats::merge_day(Some(&base_fixed), Some(&renamed_local), Some(&remote_old), false).unwrap();
     assert_eq!(merged_rename.devices.len(), 1);
     assert_eq!(
-        merged_rename.devices.get(&Utf16Key("我的折叠屏".to_string())).map(|d| d.committed),
+        merged_rename
+            .devices
+            .get(&DeviceKey {
+                name: "我的折叠屏".to_string(),
+                device_id: "android-11112222".to_string(),
+            })
+            .map(|d| d.committed),
         Some(160)
     );
     let merged_rename_unknown = typing_stats::merge_day(None, Some(&renamed_local), Some(&remote_old), true).unwrap();
     assert_eq!(merged_rename_unknown.devices.len(), 1);
     assert_eq!(
-        merged_rename_unknown.devices.get(&Utf16Key("我的折叠屏".to_string())).map(|d| d.committed),
+        merged_rename_unknown
+            .devices
+            .get(&DeviceKey {
+                name: "我的折叠屏".to_string(),
+                device_id: "android-11112222".to_string(),
+            })
+            .map(|d| d.committed),
         Some(140)
     );
+}
+
+#[test]
+fn typing_stats_same_name_distinct_ids_and_unknown_base_rename_dedup() {
+    // 1. Two distinct device_ids with the same name on the same day survive merge & shard roundtrip
+    let local = TypingStats {
+        date: "2026-12-18".to_string(),
+        committed: 100,
+        keystrokes: 200,
+        typing_ms: 30_000,
+        deletes: 2,
+        commits: 20,
+        devices: BTreeMap::from([(
+            DeviceKey {
+                name: "B650M AORUS".to_string(),
+                device_id: "win-11111111".to_string(),
+            },
+            DeviceTypingStats {
+                committed: 100,
+                keystrokes: 200,
+                typing_ms: 30_000,
+                deletes: 2,
+                commits: 20,
+                device_id: "win-11111111".to_string(),
+            },
+        )]),
+        ..Default::default()
+    };
+    let remote = TypingStats {
+        date: "2026-12-18".to_string(),
+        committed: 60,
+        keystrokes: 120,
+        typing_ms: 18_000,
+        deletes: 1,
+        commits: 12,
+        devices: BTreeMap::from([(
+            DeviceKey {
+                name: "B650M AORUS".to_string(),
+                device_id: "win-22222222".to_string(),
+            },
+            DeviceTypingStats {
+                committed: 60,
+                keystrokes: 120,
+                typing_ms: 18_000,
+                deletes: 1,
+                commits: 12,
+                device_id: "win-22222222".to_string(),
+            },
+        )]),
+        ..Default::default()
+    };
+    let merged = typing_stats::merge_day(None, Some(&local), Some(&remote), false).unwrap();
+    assert_eq!(merged.devices.len(), 2);
+    let enc = sync_shards::encode_stats_shard(&[merged.clone()]).unwrap();
+    let dec = sync_shards::decode_stats_shard(&enc).unwrap();
+    assert_eq!(dec.len(), 1);
+    assert_eq!(dec[0].devices.len(), 2);
+
+    // 2. unknownBase merge deduplicates a renamed+stamped device against its legacy empty-ID twin
+    let renamed_with_id = TypingStats {
+        date: "2026-12-10".to_string(),
+        committed: 500,
+        keystrokes: 1000,
+        typing_ms: 300_000,
+        deletes: 10,
+        commits: 100,
+        devices: BTreeMap::from([(
+            DeviceKey {
+                name: "书房台式机".to_string(),
+                device_id: "win-11111111".to_string(),
+            },
+            DeviceTypingStats {
+                committed: 500,
+                keystrokes: 1000,
+                typing_ms: 300_000,
+                deletes: 10,
+                commits: 100,
+                device_id: "win-11111111".to_string(),
+            },
+        )]),
+        ..Default::default()
+    };
+    let legacy_no_id = TypingStats {
+        date: "2026-12-10".to_string(),
+        committed: 500,
+        keystrokes: 1000,
+        typing_ms: 300_000,
+        deletes: 10,
+        commits: 100,
+        devices: BTreeMap::from([(
+            DeviceKey {
+                name: "B650M AORUS".to_string(),
+                device_id: String::new(),
+            },
+            DeviceTypingStats {
+                committed: 500,
+                keystrokes: 1000,
+                typing_ms: 300_000,
+                deletes: 10,
+                commits: 100,
+                device_id: String::new(),
+            },
+        )]),
+        ..Default::default()
+    };
+    let deduped = typing_stats::merge_day(None, Some(&renamed_with_id), Some(&legacy_no_id), true).unwrap();
+    assert_eq!(deduped.devices.len(), 1);
+    assert!(deduped.devices.contains_key(&DeviceKey {
+        name: "书房台式机".to_string(),
+        device_id: "win-11111111".to_string(),
+    }));
+
+    // 3. unknownBase month merge propagates latest day's renamed name onto earlier equal-count days
+    let old_day_local = TypingStats {
+        date: "2026-12-10".to_string(),
+        committed: 500,
+        keystrokes: 1000,
+        typing_ms: 300_000,
+        deletes: 10,
+        commits: 100,
+        devices: BTreeMap::from([(
+            DeviceKey {
+                name: "B650M AORUS".to_string(),
+                device_id: "win-11111111".to_string(),
+            },
+            DeviceTypingStats {
+                committed: 500,
+                keystrokes: 1000,
+                typing_ms: 300_000,
+                deletes: 10,
+                commits: 100,
+                device_id: "win-11111111".to_string(),
+            },
+        )]),
+        ..Default::default()
+    };
+    let new_day_remote = TypingStats {
+        date: "2026-12-18".to_string(),
+        committed: 120,
+        keystrokes: 240,
+        typing_ms: 40_000,
+        deletes: 2,
+        commits: 24,
+        devices: BTreeMap::from([(
+            DeviceKey {
+                name: "书房台式机".to_string(),
+                device_id: "win-11111111".to_string(),
+            },
+            DeviceTypingStats {
+                committed: 120,
+                keystrokes: 240,
+                typing_ms: 40_000,
+                deletes: 2,
+                commits: 24,
+                device_id: "win-11111111".to_string(),
+            },
+        )]),
+        ..Default::default()
+    };
+    let merged_month = typing_stats::merge_month(
+        &[],
+        &[old_day_local],
+        &[renamed_with_id.clone(), new_day_remote],
+        true,
+    );
+    assert_eq!(merged_month.len(), 2);
+    assert!(merged_month[0].devices.contains_key(&DeviceKey {
+        name: "书房台式机".to_string(),
+        device_id: "win-11111111".to_string(),
+    }));
+
+    // 4. sync_own_device_name updates only exact device_id without touching sibling IDs
+    let dir = std::env::temp_dir().join(format!("zg_sync_own_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let repo = TypingStatsRepository::new(dir.clone());
+    repo.apply_month("2026-12", &[merged]).unwrap();
+    assert!(repo.sync_own_device_name("win-11111111", "主力电脑").unwrap());
+    let after = repo.read("2026-12-18");
+    assert_eq!(after.devices.len(), 2);
+    assert!(after.devices.contains_key(&DeviceKey {
+        name: "主力电脑".to_string(),
+        device_id: "win-11111111".to_string(),
+    }));
+    assert!(after.devices.contains_key(&DeviceKey {
+        name: "B650M AORUS".to_string(),
+        device_id: "win-22222222".to_string(),
+    }));
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

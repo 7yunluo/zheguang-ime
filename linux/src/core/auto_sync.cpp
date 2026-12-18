@@ -318,6 +318,7 @@ std::vector<std::string> autoSyncWatchPaths() {
   return {
       pathToUtf8(user / "zheguang_user.userdb"),  // rime 自己学到的词
       pathToUtf8(home / "data" / "userdict"),     // 手动词、学习词、导入的用户词库
+      typingStatsDir(),                           // 每日输入统计（含设备改名与删除）
       syncConfigFilePath(),
   };
 }

@@ -168,6 +168,50 @@ bool writeFileAtomically(const std::string &path, const std::string &content) {
   return true;
 }
 
+struct NamedDeviceEntry {
+  std::string name;
+  DeviceTypingStats stats;
+};
+
+std::map<DeviceKey, DeviceTypingStats> normalizeDeviceEntries(
+    const std::vector<NamedDeviceEntry> &entries, bool preferLaterName) {
+  std::map<std::string, NamedDeviceEntry> byIdentity;
+  for (const auto &raw : entries) {
+    const std::string name = trim(replaceTabs(raw.name));
+    DeviceTypingStats stats = raw.stats;
+    stats.committed = std::max(0, stats.committed);
+    stats.keystrokes = std::max(0, stats.keystrokes);
+    stats.typingMs = std::max<int64_t>(0, stats.typingMs);
+    stats.deletes = std::max(0, stats.deletes);
+    stats.commits = std::max(0, stats.commits);
+    stats.deviceId = trim(replaceTabs(stats.deviceId));
+    if (name.empty() || stats.isEmpty()) {
+      continue;
+    }
+    const std::string groupKey =
+        !stats.deviceId.empty() ? ("id:" + stats.deviceId) : ("name:" + name);
+    auto it = byIdentity.find(groupKey);
+    if (it == byIdentity.end()) {
+      byIdentity.emplace(groupKey, NamedDeviceEntry{name, std::move(stats)});
+    } else {
+      const std::string keepName =
+          preferLaterName
+              ? name
+              : (it->second.stats.committed > stats.committed ? it->second.name
+                                                              : name);
+      it->second.stats = it->second.stats.plus(stats);
+      it->second.name = keepName;
+    }
+  }
+
+  std::map<DeviceKey, DeviceTypingStats> out;
+  for (auto &kv : byIdentity) {
+    const DeviceKey key{kv.second.name, kv.second.stats.deviceId};
+    out[key] = out[key].plus(kv.second.stats);
+  }
+  return out;
+}
+
 }  // namespace
 
 int DeviceTypingStats::charsPerMinute() const {
@@ -270,35 +314,23 @@ TypingStats TypingStats::plus(const TypingStats &other) const {
   for (const auto &kv : other.typos) {
     merged.typos[kv.first] += kv.second;
   }
-  std::map<std::string, std::string> idToName;
-  auto insertDevice = [&](const std::string &rawName,
-                          const DeviceTypingStats &rawStats) {
-    const std::string clean = trim(replaceTabs(rawName));
-    if (clean.empty() || rawStats.isEmpty()) {
-      return;
-    }
-    DeviceTypingStats stats = rawStats;
-    stats.deviceId = trim(replaceTabs(stats.deviceId));
-    if (!stats.deviceId.empty()) {
-      auto idIt = idToName.find(stats.deviceId);
-      if (idIt != idToName.end() && idIt->second != clean) {
-        const std::string prevName = idIt->second;
-        auto prevIt = merged.devices.find(prevName);
-        if (prevIt != merged.devices.end()) {
-          stats = prevIt->second.plus(stats);
-          merged.devices.erase(prevIt);
-        }
-      }
-      idToName[stats.deviceId] = clean;
-    }
-    merged.devices[clean] = merged.devices[clean].plus(stats);
-  };
+  std::vector<NamedDeviceEntry> allDevices;
+  allDevices.reserve(devices.size() + other.devices.size());
   for (const auto &kv : devices) {
-    insertDevice(kv.first, kv.second);
+    DeviceTypingStats stats = kv.second;
+    if (stats.deviceId.empty()) {
+      stats.deviceId = kv.first.deviceId;
+    }
+    allDevices.push_back(NamedDeviceEntry{kv.first.name, std::move(stats)});
   }
   for (const auto &kv : other.devices) {
-    insertDevice(kv.first, kv.second);
+    DeviceTypingStats stats = kv.second;
+    if (stats.deviceId.empty()) {
+      stats.deviceId = kv.first.deviceId;
+    }
+    allDevices.push_back(NamedDeviceEntry{kv.first.name, std::move(stats)});
   }
+  merged.devices = normalizeDeviceEntries(allDevices, /*preferLaterName=*/true);
   return merged;
 }
 
@@ -319,7 +351,7 @@ TypingStats TypingStats::withDevice(const std::string &deviceName,
     return *this;
   }
   TypingStats out = *this;
-  out.devices[clean] = own;
+  out.devices[DeviceKey{clean, own.deviceId}] = own;
   return out;
 }
 
@@ -351,13 +383,16 @@ TypingStats TypingStats::trimmed(int maxKeys, int maxWords, int maxTouches,
   for (const auto &kv : topTypos(maxTypos)) {
     out.typos[kv.first] = kv.second;
   }
-  out.devices.clear();
+  std::vector<NamedDeviceEntry> allDevices;
+  allDevices.reserve(devices.size());
   for (const auto &kv : devices) {
-    const std::string clean = trim(replaceTabs(kv.first));
-    if (!clean.empty() && !kv.second.isEmpty()) {
-      out.devices[clean] = out.devices[clean].plus(kv.second);
+    DeviceTypingStats stats = kv.second;
+    if (stats.deviceId.empty()) {
+      stats.deviceId = kv.first.deviceId;
     }
+    allDevices.push_back(NamedDeviceEntry{kv.first.name, std::move(stats)});
   }
+  out.devices = normalizeDeviceEntries(allDevices, /*preferLaterName=*/false);
   return out;
 }
 
@@ -607,35 +642,60 @@ void TypingStatsRepository::renameDevice(const std::string &oldName,
       (from == to && cleanId.empty())) {
     return;
   }
-  for (const auto &date : dates()) {
+  const auto allDates = dates();
+  bool otherIdSharesOldName = false;
+  if (!cleanId.empty() && !from.empty()) {
+    for (const auto &date : allDates) {
+      const TypingStats stats = read(date);
+      for (const auto &kv : stats.devices) {
+        const std::string rowId =
+            !kv.second.deviceId.empty() ? kv.second.deviceId : kv.first.deviceId;
+        if (kv.first.name == from && !rowId.empty() && rowId != cleanId) {
+          otherIdSharesOldName = true;
+          break;
+        }
+      }
+      if (otherIdSharesOldName) {
+        break;
+      }
+    }
+  }
+  for (const auto &date : allDates) {
     TypingStats stats = read(date);
     if (stats.devices.empty()) {
       continue;
     }
     bool touched = false;
-    DeviceTypingStats moved;
-    std::map<std::string, DeviceTypingStats> nextDevices;
+    std::vector<NamedDeviceEntry> nextEntries;
+    nextEntries.reserve(stats.devices.size());
     for (const auto &kv : stats.devices) {
-      const bool matchId = !cleanId.empty() && kv.second.deviceId == cleanId;
-      const bool matchName = !from.empty() && kv.first == from;
-      if (matchId || matchName) {
-        moved = moved.plus(kv.second);
-        if (kv.first != to || (!cleanId.empty() && kv.second.deviceId != cleanId)) {
+      const std::string rowName = kv.first.name;
+      const std::string rowId = trim(replaceTabs(
+          !kv.second.deviceId.empty() ? kv.second.deviceId : kv.first.deviceId));
+      const bool shouldRename =
+          !cleanId.empty()
+              ? (!rowId.empty()
+                     ? (rowId == cleanId)
+                     : (!from.empty() && rowName == from && !otherIdSharesOldName))
+              : (rowId.empty() && !from.empty() && rowName == from);
+      DeviceTypingStats nextStats = kv.second;
+      std::string nextName = rowName;
+      if (shouldRename) {
+        const std::string nextId = !cleanId.empty() ? cleanId : rowId;
+        if (rowName != to || rowId != nextId) {
           touched = true;
         }
+        nextName = to;
+        nextStats.deviceId = nextId;
       } else {
-        nextDevices[kv.first] = kv.second;
+        nextStats.deviceId = rowId;
       }
+      nextEntries.push_back(NamedDeviceEntry{std::move(nextName), std::move(nextStats)});
     }
-    if (!touched || moved.isEmpty()) {
+    if (!touched) {
       continue;
     }
-    DeviceTypingStats mergedTo = nextDevices[to].plus(moved);
-    if (!cleanId.empty()) {
-      mergedTo.deviceId = cleanId;
-    }
-    nextDevices[to] = mergedTo;
-    stats.devices = std::move(nextDevices);
+    stats.devices = normalizeDeviceEntries(nextEntries, /*preferLaterName=*/true);
     writeFileAtomically(fileOf(date), format(stats.trimmed()));
   }
 }
@@ -647,21 +707,50 @@ bool TypingStatsRepository::deleteDevice(const std::string &deviceName,
   if (targetName.empty() && targetId.empty()) {
     return false;
   }
+  const auto allDates = dates();
+  bool otherIdSharesTargetName = false;
+  if (!targetId.empty() && !targetName.empty()) {
+    for (const auto &date : allDates) {
+      const TypingStats stats = read(date);
+      for (const auto &kv : stats.devices) {
+        const std::string rowId =
+            !kv.second.deviceId.empty() ? kv.second.deviceId : kv.first.deviceId;
+        if (kv.first.name == targetName && !rowId.empty() && rowId != targetId) {
+          otherIdSharesTargetName = true;
+          break;
+        }
+      }
+      if (otherIdSharesTargetName) {
+        break;
+      }
+    }
+  }
   bool anyModified = false;
-  for (const auto &date : dates()) {
+  for (const auto &date : allDates) {
     TypingStats stats = read(date);
     if (stats.devices.empty()) {
       continue;
     }
-    std::map<std::string, DeviceTypingStats> nextDevices;
+    std::map<DeviceKey, DeviceTypingStats> nextDevices;
     bool removedHere = false;
     for (const auto &kv : stats.devices) {
-      const bool matchId = !targetId.empty() && kv.second.deviceId == targetId;
-      const bool matchName = !targetName.empty() && kv.first == targetName;
-      if (matchId || matchName) {
+      const std::string rowName = kv.first.name;
+      const std::string rowId = trim(replaceTabs(
+          !kv.second.deviceId.empty() ? kv.second.deviceId : kv.first.deviceId));
+      const bool shouldDelete =
+          !targetId.empty()
+              ? (!rowId.empty()
+                     ? (rowId == targetId)
+                     : (!targetName.empty() && rowName == targetName &&
+                        !otherIdSharesTargetName))
+              : (rowId.empty() && !targetName.empty() && rowName == targetName);
+      if (shouldDelete) {
         removedHere = true;
       } else {
-        nextDevices[kv.first] = kv.second;
+        DeviceTypingStats kept = kv.second;
+        kept.deviceId = rowId;
+        const DeviceKey key{rowName, rowId};
+        nextDevices[key] = nextDevices[key].plus(kept);
       }
     }
     if (!removedHere) {
@@ -807,7 +896,8 @@ TypingStats TypingStatsRepository::parse(const std::string &date,
       if (fields.size() >= 7) dev.commits = std::max(0, std::atoi(fields[6].c_str()));
       if (fields.size() >= 8) dev.deviceId = trim(replaceTabs(fields[7]));
       if (!devName.empty() && !dev.isEmpty()) {
-        stats.devices[devName] = stats.devices[devName].plus(dev);
+        const DeviceKey key{devName, dev.deviceId};
+        stats.devices[key] = stats.devices[key].plus(dev);
       }
     }
   }
@@ -845,11 +935,12 @@ std::string TypingStatsRepository::format(const TypingStats &stats) {
         << replaceTabs(kv.first.intended) << "\t" << kv.second << "\n";
   }
   for (const auto &kv : stats.devices) {
-    const std::string clean = trim(replaceTabs(kv.first));
+    const std::string clean = trim(replaceTabs(kv.first.name));
     if (clean.empty() || kv.second.isEmpty()) {
       continue;
     }
-    const std::string cleanId = trim(replaceTabs(kv.second.deviceId));
+    const std::string cleanId = trim(replaceTabs(
+        !kv.second.deviceId.empty() ? kv.second.deviceId : kv.first.deviceId));
     out << "device\t" << clean << "\t" << kv.second.committed << "\t"
         << kv.second.keystrokes << "\t" << kv.second.typingMs << "\t"
         << kv.second.deletes << "\t" << kv.second.commits;

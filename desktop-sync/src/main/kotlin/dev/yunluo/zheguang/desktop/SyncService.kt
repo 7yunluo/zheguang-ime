@@ -57,6 +57,8 @@ internal class SyncService(
         out("同步前先收 rime 自己学的词")
         val imported = RimeBridge.importFromRime(repo, out)
 
+        runCatching { statsRepo.syncOwnDeviceName(Paths.persistentDeviceId(), Workspace.deviceName()) }
+
         val localManifest = repo.syncManifest(meta())
             .copy(statsMonths = statsRepo.syncStatsManifest())
         val baseManifest = loadBaseManifest()

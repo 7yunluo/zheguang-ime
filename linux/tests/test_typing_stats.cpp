@@ -5,6 +5,7 @@
 #include <string>
 
 #include "core/paths.h"
+#include "core/settings.h"
 #include "core/typing_stats.h"
 
 namespace {
@@ -90,14 +91,15 @@ int main() {
     check("写入第二天", repo.merge(day2, "Xiaomi 18 Fold", "android-aabbccdd"));
 
     const auto loaded1 = repo.read("2026-11-16");
+    const zg::DeviceKey pcKey{"B650M AORUS ELITE AX ICE", "win-11223344"};
     check("读回第一天字数", loaded1.committed == 6);
     check("读回第一天速度", loaded1.charsPerMinute() == 60);
     check("读回第一天改错", loaded1.topTypos().size() == 1);
     check("读回第一天按设备统计",
-          loaded1.devices.count("B650M AORUS ELITE AX ICE") == 1 &&
-              loaded1.devices.at("B650M AORUS ELITE AX ICE").committed == 6 &&
-              loaded1.devices.at("B650M AORUS ELITE AX ICE").deviceId == "win-11223344" &&
-              loaded1.devices.at("B650M AORUS ELITE AX ICE").charsPerMinute() == 60);
+          loaded1.devices.count(pcKey) == 1 &&
+              loaded1.devices.at(pcKey).committed == 6 &&
+              loaded1.devices.at(pcKey).deviceId == "win-11223344" &&
+              loaded1.devices.at(pcKey).charsPerMinute() == 60);
     // 同一天若以新名字 + 同 deviceId 再次 merge，应自动折叠为新名字而不产生两条设备
     zg::TypingStats extra;
     extra.date = "2026-11-16";
@@ -106,32 +108,82 @@ int main() {
     extra.typingMs = 2000;
     check("同 deviceId 改名合并", repo.merge(extra, "我的电脑", "win-11223344"));
     const auto folded = repo.read("2026-11-16");
+    const zg::DeviceKey myPcKey{"我的电脑", "win-11223344"};
     check("改名后只保留一条设备",
-          folded.devices.size() == 1 && folded.devices.count("我的电脑") == 1 &&
-              folded.devices.at("我的电脑").committed == 8);
+          folded.devices.size() == 1 && folded.devices.count(myPcKey) == 1 &&
+              folded.devices.at(myPcKey).committed == 8);
     repo.renameDevice("我的电脑", "书房台式机", "win-11223344");
     const auto renamed1 = repo.read("2026-11-16");
+    const zg::DeviceKey studyPcKey{"书房台式机", "win-11223344"};
     check("设备重命名迁移",
-          renamed1.devices.size() == 1 && renamed1.devices.count("书房台式机") == 1 &&
-              renamed1.devices.at("书房台式机").committed == 8 &&
-              renamed1.devices.at("书房台式机").deviceId == "win-11223344");
+          renamed1.devices.size() == 1 && renamed1.devices.count(studyPcKey) == 1 &&
+              renamed1.devices.at(studyPcKey).committed == 8 &&
+              renamed1.devices.at(studyPcKey).deviceId == "win-11223344");
     check("删除手机设备成功", repo.deleteDevice("Xiaomi 18 Fold", "android-aabbccdd"));
     const auto afterDel2 = repo.read("2026-11-17");
     check("删除设备后分设备表为空但保留天总量",
           afterDel2.devices.empty() && afterDel2.committed == 800);
+
+    // 同名不同 deviceId 共存时，删除或重命名只影响目标 deviceId
+    zg::TypingStats dupA;
+    dupA.date = "2026-11-18";
+    dupA.committed = 50;
+    dupA.keystrokes = 100;
+    dupA.typingMs = 15000;
+    zg::TypingStats dupB = dupA;
+    dupB.committed = 30;
+    check("同名设备 A 写入", repo.merge(dupA, "B650M AORUS", "win-11111111"));
+    check("同名设备 B 写入", repo.merge(dupB, "B650M AORUS", "win-22222222"));
+    const auto bothDup = repo.read("2026-11-18");
+    check("同一天同名不同 ID 共存", bothDup.devices.size() == 2);
+    check("仅删除同名设备 B", repo.deleteDevice("B650M AORUS", "win-22222222"));
+    const auto afterDelB = repo.read("2026-11-18");
+    check("删除 B 后 A 完整保留",
+          afterDelB.devices.size() == 1 &&
+              afterDelB.devices.count(zg::DeviceKey{"B650M AORUS", "win-11111111"}) == 1);
+    check("再写入同名设备 C", repo.merge(dupB, "B650M AORUS", "win-33333333"));
+    repo.renameDevice("B650M AORUS", "工作台式机", "win-11111111");
+    const auto afterRenA = repo.read("2026-11-18");
+    check("重命名 A 不影响同名 C",
+          afterRenA.devices.size() == 2 &&
+              afterRenA.devices.count(zg::DeviceKey{"工作台式机", "win-11111111"}) == 1 &&
+              afterRenA.devices.count(zg::DeviceKey{"B650M AORUS", "win-33333333"}) == 1);
+
     check("日期列表排序",
           repo.dates() ==
-              std::vector<std::string>{"2026-11-16", "2026-11-17"});
-    check("累计字数 808", repo.totalCommitted() == 808);
+              std::vector<std::string>{"2026-11-16", "2026-11-17", "2026-11-18"});
+    check("累计字数 918", repo.totalCommitted() == 918);
 
     const auto level = zg::TypingLevelProgress::of(repo.totalCommitted());
-    check("808 字升到 Lv.2 初笔",
-          level.number == 2 && level.title == "初笔" && level.intoLevel == 8 &&
+    check("918 字升到 Lv.2 初笔",
+          level.number == 2 && level.title == "初笔" && level.intoLevel == 118 &&
               level.span == 2400);
 
     repo.clear();
     check("清空后累计为 0", repo.totalCommitted() == 0);
     std::filesystem::remove_all(tempPath, ec);
+  }
+
+  // 验证 persistentDeviceId 落在 <home>/data/device_id.txt（而非只读系统 dataDir）且多次调用稳定一致
+  {
+    const std::filesystem::path homePath =
+        std::filesystem::temp_directory_path() / "zg-device-id-test";
+    std::error_code homeEc;
+    std::filesystem::remove_all(homePath, homeEc);
+    std::filesystem::create_directories(homePath, homeEc);
+#ifdef _WIN32
+    _putenv_s("ZHEGUANG_HOME", zg::pathToUtf8(homePath).c_str());
+#else
+    setenv("ZHEGUANG_HOME", zg::pathToUtf8(homePath).c_str(), 1);
+#endif
+    const std::string id1 = zg::persistentDeviceId();
+    const std::string id2 = zg::persistentDeviceId();
+    const std::string expectedFile = zg::pathToUtf8(homePath / "data" / "device_id.txt");
+    check("persistentDeviceId 非空且两次调用一致", !id1.empty() && id1 == id2);
+    check("device_id.txt 写入用户可写目录",
+          std::filesystem::is_regular_file(zg::utf8Path(expectedFile), homeEc) &&
+              zg::readFile(expectedFile).find(id1) != std::string::npos);
+    std::filesystem::remove_all(homePath, homeEc);
   }
 
   if (failures == 0) {

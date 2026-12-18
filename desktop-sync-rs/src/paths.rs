@@ -162,6 +162,10 @@ pub fn typing_stats_root() -> PathBuf {
     data_dir().join("typing_stats")
 }
 
+pub fn device_id_file() -> PathBuf {
+    data_dir().join("device_id.txt")
+}
+
 pub fn sync_dir() -> PathBuf {
     data_dir().join("sync")
 }
@@ -300,6 +304,42 @@ pub fn sanitize_device_name(raw: &str) -> String {
 
 pub fn sanitize_device_id(raw: &str) -> String {
     sanitize_device_name(raw)
+}
+
+/// Persistent per-installation device ID shared with ZheGuangServer / fcitx5 / desktop-settings-rs.
+/// Stored in `<home>/data/device_id.txt` and seeded from `clipboard.properties` if present.
+pub fn persistent_device_id() -> String {
+    let path = device_id_file();
+    if let Ok(raw) = fs::read_to_string(&path) {
+        let clean = sanitize_device_id(&raw);
+        if !clean.is_empty() {
+            return clean;
+        }
+    }
+    let clip_path = clipboard_state_file();
+    if let Ok(raw) = fs::read_to_string(&clip_path) {
+        for line in raw.lines() {
+            if let Some((k, v)) = line.trim().split_once('=') {
+                if k.trim() == "device_id" {
+                    let clean = sanitize_device_id(v);
+                    if !clean.is_empty() {
+                        let _ = write_text(&path, &format!("{clean}\n"), false);
+                        return clean;
+                    }
+                }
+            }
+        }
+    }
+    let prefix = if IS_WINDOWS {
+        "win-"
+    } else if IS_MACOS {
+        "mac-"
+    } else {
+        "linux-"
+    };
+    let generated = format!("{}{}", prefix, crate::crypto::random_uuid_prefix8());
+    let _ = write_text(&path, &format!("{generated}\n"), false);
+    generated
 }
 
 pub fn is_placeholder_hardware_name(raw: &str) -> bool {

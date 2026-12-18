@@ -41,6 +41,25 @@ impl PartialOrd for KeyPair {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct DeviceKey {
+    pub name: String,
+    pub device_id: String,
+}
+
+impl Ord for DeviceKey {
+    fn cmp(&self, other: &Self) -> Ordering {
+        cmp_utf16(&self.name, &other.name)
+            .then_with(|| cmp_utf16(&self.device_id, &other.device_id))
+    }
+}
+
+impl PartialOrd for DeviceKey {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DeviceTypingStats {
     pub committed: i32,
@@ -101,7 +120,7 @@ pub struct TypingStats {
     pub commits: i32,
     pub touches: BTreeMap<Utf16Key, Vec<TouchPoint>>,
     pub typos: BTreeMap<KeyPair, i32>,
-    pub devices: BTreeMap<Utf16Key, DeviceTypingStats>,
+    pub devices: BTreeMap<DeviceKey, DeviceTypingStats>,
 }
 
 /// Wrapper so BTreeMap orders strings by UTF-16 code units (matching Kotlin `toSortedMap()`).
@@ -182,7 +201,7 @@ impl TypingStats {
             devices: t
                 .devices
                 .into_iter()
-                .filter(|(k, v)| !k.0.is_empty() && !v.is_empty())
+                .filter(|(k, v)| !k.name.is_empty() && !v.is_empty())
                 .collect(),
         }
     }
@@ -349,8 +368,12 @@ pub fn parse_day(date: &str, text: &str) -> TypingStats {
                 }
                 .canonical();
                 if !name.is_empty() && !dev_stats.is_empty() {
+                    let key = DeviceKey {
+                        name,
+                        device_id: dev_stats.device_id.clone(),
+                    };
                     devices
-                        .entry(Utf16Key(name))
+                        .entry(key)
                         .and_modify(|cur: &mut DeviceTypingStats| *cur = cur.plus(&dev_stats))
                         .or_insert(dev_stats);
                 }
@@ -426,11 +449,18 @@ pub fn format_day(stats: &TypingStats) -> String {
         ));
     }
     for (device, d) in &c.devices {
-        let clean = paths::sanitize_device_name(&device.0);
+        let clean = paths::sanitize_device_name(&device.name);
         if clean.is_empty() || d.is_empty() {
             continue;
         }
-        let clean_id = paths::sanitize_device_id(&d.device_id);
+        let clean_id = {
+            let s = paths::sanitize_device_id(&d.device_id);
+            if !s.is_empty() {
+                s
+            } else {
+                paths::sanitize_device_id(&device.device_id)
+            }
+        };
         if clean_id.is_empty() {
             out.push_str(&format!(
                 "device\t{}\t{}\t{}\t{}\t{}\t{}\n",
@@ -499,6 +529,16 @@ pub fn merge_day(
     remote: Option<&TypingStats>,
     unknown_base: bool,
 ) -> Option<TypingStats> {
+    merge_day_with_preferred_names(base, local, remote, unknown_base, None)
+}
+
+fn merge_day_with_preferred_names(
+    base: Option<&TypingStats>,
+    local: Option<&TypingStats>,
+    remote: Option<&TypingStats>,
+    unknown_base: bool,
+    preferred_names: Option<&HashMap<String, String>>,
+) -> Option<TypingStats> {
     let b = if unknown_base {
         None
     } else {
@@ -527,7 +567,7 @@ pub fn merge_day(
         (Some(le), None) => Some(le),
         (Some(le), Some(re)) => {
             if unknown_base {
-                return max_day(&le, &re);
+                return max_day(&le, &re, preferred_names);
             }
             let date = if !le.date.is_empty() {
                 le.date.clone()
@@ -575,6 +615,7 @@ pub fn merge_day(
                     b.as_ref().map(|x| &x.devices).unwrap_or(&empty_dev_map),
                     &le.devices,
                     &re.devices,
+                    preferred_names,
                 ),
             }
             .canonical();
@@ -585,6 +626,90 @@ pub fn merge_day(
             }
         }
     }
+}
+
+fn collect_latest_names_by_id(
+    dates: &[&str],
+    l_map: &HashMap<&str, &TypingStats>,
+    r_map: &HashMap<&str, &TypingStats>,
+) -> HashMap<String, String> {
+    let mut latest: HashMap<String, String> = HashMap::new();
+    for &date in dates {
+        let mut l_by_id: HashMap<String, (String, i32)> = HashMap::new();
+        if let Some(day) = l_map.get(date) {
+            for (k, raw) in &day.devices {
+                let clean = paths::sanitize_device_name(&k.name);
+                let id = {
+                    let s = paths::sanitize_device_id(&raw.device_id);
+                    if !s.is_empty() {
+                        s
+                    } else {
+                        paths::sanitize_device_id(&k.device_id)
+                    }
+                };
+                if !clean.is_empty() && !id.is_empty() && !raw.is_empty() {
+                    l_by_id
+                        .entry(id)
+                        .and_modify(|(n, c)| {
+                            if raw.committed >= *c {
+                                *n = clean.clone();
+                                *c = raw.committed;
+                            }
+                        })
+                        .or_insert((clean, raw.committed));
+                }
+            }
+        }
+        let mut r_by_id: HashMap<String, (String, i32)> = HashMap::new();
+        if let Some(day) = r_map.get(date) {
+            for (k, raw) in &day.devices {
+                let clean = paths::sanitize_device_name(&k.name);
+                let id = {
+                    let s = paths::sanitize_device_id(&raw.device_id);
+                    if !s.is_empty() {
+                        s
+                    } else {
+                        paths::sanitize_device_id(&k.device_id)
+                    }
+                };
+                if !clean.is_empty() && !id.is_empty() && !raw.is_empty() {
+                    r_by_id
+                        .entry(id)
+                        .and_modify(|(n, c)| {
+                            if raw.committed >= *c {
+                                *n = clean.clone();
+                                *c = raw.committed;
+                            }
+                        })
+                        .or_insert((clean, raw.committed));
+                }
+            }
+        }
+        let mut ids: Vec<&String> = l_by_id.keys().chain(r_by_id.keys()).collect();
+        ids.sort();
+        ids.dedup();
+        for id in ids {
+            match (l_by_id.get(id), r_by_id.get(id)) {
+                (Some((ln, _)), None) => {
+                    latest.insert(id.clone(), ln.clone());
+                }
+                (None, Some((rn, _))) => {
+                    latest.insert(id.clone(), rn.clone());
+                }
+                (Some((ln, lc)), Some((rn, rc))) => {
+                    if ln == rn {
+                        latest.insert(id.clone(), ln.clone());
+                    } else if rc > lc {
+                        latest.insert(id.clone(), rn.clone());
+                    } else if lc > rc {
+                        latest.insert(id.clone(), ln.clone());
+                    }
+                }
+                (None, None) => {}
+            }
+        }
+    }
+    latest
 }
 
 pub fn merge_month(
@@ -607,13 +732,15 @@ pub fn merge_month(
         }
     }
     dates.sort_by(|a, b| cmp_utf16(a, b));
+    let preferred_names = collect_latest_names_by_id(&dates, &l_map, &r_map);
     let mut merged = Vec::with_capacity(dates.len());
     for date in dates {
-        if let Some(day) = merge_day(
+        if let Some(day) = merge_day_with_preferred_names(
             b_map.get(date).copied(),
             l_map.get(date).copied(),
             r_map.get(date).copied(),
             unknown_base,
+            Some(&preferred_names),
         ) {
             merged.push(day);
         }
@@ -621,7 +748,11 @@ pub fn merge_month(
     merged
 }
 
-fn max_day(l: &TypingStats, r: &TypingStats) -> Option<TypingStats> {
+fn max_day(
+    l: &TypingStats,
+    r: &TypingStats,
+    preferred_names: Option<&HashMap<String, String>>,
+) -> Option<TypingStats> {
     let date = if !l.date.is_empty() {
         l.date.clone()
     } else {
@@ -638,7 +769,7 @@ fn max_day(l: &TypingStats, r: &TypingStats) -> Option<TypingStats> {
         commits: l.commits.max(r.commits),
         touches: max_touch_map(&l.touches, &r.touches),
         typos: max_count_map(&l.typos, &r.typos),
-        devices: max_device_map(&l.devices, &r.devices),
+        devices: max_device_map(&l.devices, &r.devices, preferred_names),
     }
     .canonical();
     if merged.is_blank_for_sync() {
@@ -655,73 +786,98 @@ struct NamedDevice {
 }
 
 fn normalize_device_map(
-    source: &BTreeMap<Utf16Key, DeviceTypingStats>,
-) -> BTreeMap<Utf16Key, DeviceTypingStats> {
+    source: &BTreeMap<DeviceKey, DeviceTypingStats>,
+) -> BTreeMap<DeviceKey, DeviceTypingStats> {
     if source.is_empty() {
         return BTreeMap::new();
     }
-    let mut by_name: BTreeMap<Utf16Key, DeviceTypingStats> = BTreeMap::new();
-    let mut id_to_name: HashMap<String, String> = HashMap::new();
-    for (raw_name, raw_stats) in source {
-        let clean = paths::sanitize_device_name(&raw_name.0);
-        let c = raw_stats.canonical();
+    let mut by_identity: BTreeMap<Utf16Key, NamedDevice> = BTreeMap::new();
+    for (raw_key, raw_stats) in source {
+        let clean = paths::sanitize_device_name(&raw_key.name);
+        let mut c = raw_stats.canonical();
+        if c.device_id.is_empty() {
+            c.device_id = paths::sanitize_device_id(&raw_key.device_id);
+        }
         if clean.is_empty() || c.is_empty() {
             continue;
         }
-        if !c.device_id.is_empty() {
-            if let Some(prev_name) = id_to_name.get(&c.device_id).cloned() {
-                if prev_name != clean {
-                    let prev_stats = by_name.remove(&Utf16Key(prev_name.clone()));
-                    let combined = prev_stats
-                        .as_ref()
-                        .map(|p| p.plus(&c))
-                        .unwrap_or_else(|| c.clone());
-                    let keep_name = if prev_stats
-                        .as_ref()
-                        .is_some_and(|p| p.committed > c.committed)
-                    {
-                        prev_name
-                    } else {
-                        clean.clone()
-                    };
-                    id_to_name.insert(c.device_id.clone(), keep_name.clone());
-                    by_name
-                        .entry(Utf16Key(keep_name))
-                        .and_modify(|cur| *cur = cur.plus(&combined))
-                        .or_insert(combined);
-                    continue;
-                }
-            } else {
-                id_to_name.insert(c.device_id.clone(), clean.clone());
-            }
-        }
-        by_name
-            .entry(Utf16Key(clean))
-            .and_modify(|cur| *cur = cur.plus(&c))
-            .or_insert(c);
+        let id_key = if !c.device_id.is_empty() {
+            format!("id:{}", c.device_id)
+        } else {
+            format!("name:{clean}")
+        };
+        let entry = NamedDevice {
+            name: clean,
+            stats: c,
+        };
+        by_identity
+            .entry(Utf16Key(id_key))
+            .and_modify(|prev| {
+                let keep_name = if prev.stats.committed > entry.stats.committed {
+                    prev.name.clone()
+                } else {
+                    entry.name.clone()
+                };
+                prev.stats = prev.stats.plus(&entry.stats);
+                prev.name = keep_name;
+            })
+            .or_insert(entry);
     }
-    by_name
+
+    let mut out: BTreeMap<DeviceKey, DeviceTypingStats> = BTreeMap::new();
+    for dev in by_identity.into_values() {
+        let key = DeviceKey {
+            name: dev.name,
+            device_id: dev.stats.device_id.clone(),
+        };
+        out.entry(key)
+            .and_modify(|cur| *cur = cur.plus(&dev.stats))
+            .or_insert(dev.stats);
+    }
+    out
 }
 
 fn index_devices_by_identity(
-    maps: &[&BTreeMap<Utf16Key, DeviceTypingStats>],
+    maps: &[&BTreeMap<DeviceKey, DeviceTypingStats>],
 ) -> Vec<BTreeMap<Utf16Key, NamedDevice>> {
-    let mut name_to_id: HashMap<String, String> = HashMap::new();
+    // Only map empty-ID legacy entries to a device_id when that name maps to ONE unambiguous device_id.
+    let mut ids_by_name: HashMap<String, HashSet<String>> = HashMap::new();
     for m in maps {
-        for (name, raw) in *m {
-            let clean = paths::sanitize_device_name(&name.0);
-            let id = paths::sanitize_device_id(&raw.device_id);
+        for (raw_key, raw) in *m {
+            let clean = paths::sanitize_device_name(&raw_key.name);
+            let id = {
+                let s = paths::sanitize_device_id(&raw.device_id);
+                if !s.is_empty() {
+                    s
+                } else {
+                    paths::sanitize_device_id(&raw_key.device_id)
+                }
+            };
             if !clean.is_empty() && !id.is_empty() && !raw.is_empty() {
-                name_to_id.insert(clean, id);
+                ids_by_name.entry(clean).or_default().insert(id);
             }
         }
     }
+    let name_to_id: HashMap<String, String> = ids_by_name
+        .into_iter()
+        .filter_map(|(name, ids)| {
+            if ids.len() == 1 {
+                ids.into_iter().next().map(|id| (name, id))
+            } else {
+                None
+            }
+        })
+        .collect();
+
     maps.iter()
         .map(|m| {
             let mut out: BTreeMap<Utf16Key, NamedDevice> = BTreeMap::new();
-            for (name, raw) in *m {
-                let clean = paths::sanitize_device_name(&name.0);
+            for (raw_key, raw) in *m {
+                let clean = paths::sanitize_device_name(&raw_key.name);
                 let mut c = raw.canonical();
+                if c.device_id.is_empty() {
+                    c.device_id = paths::sanitize_device_id(&raw_key.device_id);
+                }
                 if clean.is_empty() || c.is_empty() {
                     continue;
                 }
@@ -756,10 +912,43 @@ fn index_devices_by_identity(
         .collect()
 }
 
+fn device_counter_sig(s: &DeviceTypingStats) -> (i32, i32, i64, i32, i32) {
+    (s.committed, s.keystrokes, s.typing_ms, s.deletes, s.commits)
+}
+
+fn find_upgraded_legacy_duplicates(
+    with_id_side: &BTreeMap<Utf16Key, NamedDevice>,
+    legacy_side: &BTreeMap<Utf16Key, NamedDevice>,
+) -> HashSet<Utf16Key> {
+    let mut id_by_sig: HashMap<(i32, i32, i64, i32, i32), usize> = HashMap::new();
+    for (k, v) in with_id_side {
+        if k.0.starts_with("id:") && !legacy_side.contains_key(k) && v.stats.committed > 0 {
+            *id_by_sig.entry(device_counter_sig(&v.stats)).or_insert(0) += 1;
+        }
+    }
+    let mut legacy_by_sig: HashMap<(i32, i32, i64, i32, i32), Vec<Utf16Key>> = HashMap::new();
+    for (k, v) in legacy_side {
+        if k.0.starts_with("name:") && !with_id_side.contains_key(k) && v.stats.committed > 0 {
+            legacy_by_sig
+                .entry(device_counter_sig(&v.stats))
+                .or_default()
+                .push(k.clone());
+        }
+    }
+    let mut skip = HashSet::new();
+    for (sig, keys) in legacy_by_sig {
+        if keys.len() == 1 && id_by_sig.get(&sig).copied() == Some(1) {
+            skip.insert(keys.into_iter().next().unwrap());
+        }
+    }
+    skip
+}
+
 fn max_device_map(
-    local: &BTreeMap<Utf16Key, DeviceTypingStats>,
-    remote: &BTreeMap<Utf16Key, DeviceTypingStats>,
-) -> BTreeMap<Utf16Key, DeviceTypingStats> {
+    local: &BTreeMap<DeviceKey, DeviceTypingStats>,
+    remote: &BTreeMap<DeviceKey, DeviceTypingStats>,
+    preferred_names: Option<&HashMap<String, String>>,
+) -> BTreeMap<DeviceKey, DeviceTypingStats> {
     if remote.is_empty() {
         return normalize_device_map(local);
     }
@@ -769,27 +958,50 @@ fn max_device_map(
     let indexed = index_devices_by_identity(&[local, remote]);
     let l_idx = &indexed[0];
     let r_idx = &indexed[1];
+    let skip_remote_legacy = find_upgraded_legacy_duplicates(l_idx, r_idx);
+    let skip_local_legacy = find_upgraded_legacy_duplicates(r_idx, l_idx);
+
     let mut keys: Vec<&Utf16Key> = l_idx.keys().chain(r_idx.keys()).collect();
     keys.sort();
     keys.dedup();
     let mut out = BTreeMap::new();
     for k in keys {
-        let l = l_idx.get(k);
-        let r = r_idx.get(k);
+        let l = if skip_local_legacy.contains(k) {
+            None
+        } else {
+            l_idx.get(k)
+        };
+        let r = if skip_remote_legacy.contains(k) {
+            None
+        } else {
+            r_idx.get(k)
+        };
         let chosen = match (l, r) {
             (None, None) => None,
             (Some(lv), None) => Some(lv.clone()),
             (None, Some(rv)) => Some(rv.clone()),
             (Some(lv), Some(rv)) => {
-                let name = if rv.stats.committed > lv.stats.committed {
-                    rv.name.clone()
-                } else {
-                    lv.name.clone()
-                };
                 let device_id = if !lv.stats.device_id.is_empty() {
                     lv.stats.device_id.clone()
                 } else {
                     rv.stats.device_id.clone()
+                };
+                let name = if lv.name == rv.name {
+                    lv.name.clone()
+                } else if rv.stats.committed > lv.stats.committed {
+                    rv.name.clone()
+                } else if lv.stats.committed > rv.stats.committed {
+                    lv.name.clone()
+                } else if let Some(pref) = preferred_names.and_then(|m| m.get(&device_id)) {
+                    if pref == &rv.name {
+                        rv.name.clone()
+                    } else if pref == &lv.name {
+                        lv.name.clone()
+                    } else {
+                        lv.name.clone()
+                    }
+                } else {
+                    lv.name.clone()
                 };
                 Some(NamedDevice {
                     name,
@@ -807,7 +1019,11 @@ fn max_device_map(
         };
         if let Some(dev) = chosen {
             if !dev.stats.is_empty() {
-                out.entry(Utf16Key(dev.name))
+                let key = DeviceKey {
+                    name: dev.name,
+                    device_id: dev.stats.device_id.clone(),
+                };
+                out.entry(key)
                     .and_modify(|cur: &mut DeviceTypingStats| *cur = cur.plus(&dev.stats))
                     .or_insert(dev.stats);
             }
@@ -817,10 +1033,11 @@ fn max_device_map(
 }
 
 fn merge_device_map(
-    base: &BTreeMap<Utf16Key, DeviceTypingStats>,
-    local: &BTreeMap<Utf16Key, DeviceTypingStats>,
-    remote: &BTreeMap<Utf16Key, DeviceTypingStats>,
-) -> BTreeMap<Utf16Key, DeviceTypingStats> {
+    base: &BTreeMap<DeviceKey, DeviceTypingStats>,
+    local: &BTreeMap<DeviceKey, DeviceTypingStats>,
+    remote: &BTreeMap<DeviceKey, DeviceTypingStats>,
+    preferred_names: Option<&HashMap<String, String>>,
+) -> BTreeMap<DeviceKey, DeviceTypingStats> {
     let indexed = index_devices_by_identity(&[base, local, remote]);
     let b_idx = &indexed[0];
     let l_idx = &indexed[1];
@@ -845,6 +1062,15 @@ fn merge_device_map(
             (_, None, Some(rv)) => Some(rv.clone()),
             (_, Some(lv), None) => Some(lv.clone()),
             (b_opt, Some(lv), Some(rv)) => {
+                let device_id = if !lv.stats.device_id.is_empty() {
+                    lv.stats.device_id.clone()
+                } else if !rv.stats.device_id.is_empty() {
+                    rv.stats.device_id.clone()
+                } else {
+                    b_opt
+                        .map(|x| x.stats.device_id.clone())
+                        .unwrap_or_default()
+                };
                 let name = if lv.name == rv.name {
                     lv.name.clone()
                 } else if let Some(bv) = b_opt {
@@ -854,22 +1080,29 @@ fn merge_device_map(
                         rv.name.clone()
                     } else if rv.stats.committed > lv.stats.committed {
                         rv.name.clone()
+                    } else if lv.stats.committed > rv.stats.committed {
+                        lv.name.clone()
+                    } else if let Some(pref) = preferred_names.and_then(|m| m.get(&device_id)) {
+                        if pref == &rv.name {
+                            rv.name.clone()
+                        } else {
+                            lv.name.clone()
+                        }
                     } else {
                         lv.name.clone()
                     }
                 } else if rv.stats.committed > lv.stats.committed {
                     rv.name.clone()
+                } else if lv.stats.committed > rv.stats.committed {
+                    lv.name.clone()
+                } else if let Some(pref) = preferred_names.and_then(|m| m.get(&device_id)) {
+                    if pref == &rv.name {
+                        rv.name.clone()
+                    } else {
+                        lv.name.clone()
+                    }
                 } else {
                     lv.name.clone()
-                };
-                let device_id = if !lv.stats.device_id.is_empty() {
-                    lv.stats.device_id.clone()
-                } else if !rv.stats.device_id.is_empty() {
-                    rv.stats.device_id.clone()
-                } else {
-                    b_opt
-                        .map(|x| x.stats.device_id.clone())
-                        .unwrap_or_default()
                 };
                 Some(NamedDevice {
                     name,
@@ -907,7 +1140,11 @@ fn merge_device_map(
         };
         if let Some(dev) = chosen {
             if !dev.stats.is_empty() {
-                out.entry(Utf16Key(dev.name))
+                let key = DeviceKey {
+                    name: dev.name,
+                    device_id: dev.stats.device_id.clone(),
+                };
+                out.entry(key)
                     .and_modify(|cur: &mut DeviceTypingStats| *cur = cur.plus(&dev.stats))
                     .or_insert(dev.stats);
             }
@@ -1205,6 +1442,53 @@ impl TypingStatsRepository {
             paths::write_text(&self.file_of(&day.date), &format_day(day), false)?;
         }
         Ok(())
+    }
+
+    pub fn sync_own_device_name(&self, device_id: &str, device_name: &str) -> io::Result<bool> {
+        let clean_id = paths::sanitize_device_id(device_id);
+        let clean_name = paths::sanitize_device_name(device_name);
+        if clean_id.is_empty() || clean_name.is_empty() {
+            return Ok(false);
+        }
+        let mut any_changed = false;
+        for date in self.dates() {
+            let mut day = self.read(&date);
+            if day.devices.is_empty() {
+                continue;
+            }
+            let mut touched = false;
+            let mut next: BTreeMap<DeviceKey, DeviceTypingStats> = BTreeMap::new();
+            for (k, mut ds) in day.devices {
+                let row_id = if !ds.device_id.is_empty() {
+                    paths::sanitize_device_id(&ds.device_id)
+                } else {
+                    paths::sanitize_device_id(&k.device_id)
+                };
+                ds.device_id = row_id.clone();
+                let next_name = if row_id == clean_id {
+                    if k.name != clean_name {
+                        touched = true;
+                    }
+                    clean_name.clone()
+                } else {
+                    k.name
+                };
+                let next_key = DeviceKey {
+                    name: next_name,
+                    device_id: row_id,
+                };
+                next.entry(next_key)
+                    .and_modify(|cur| *cur = cur.plus(&ds))
+                    .or_insert(ds);
+            }
+            if !touched {
+                continue;
+            }
+            any_changed = true;
+            day.devices = normalize_device_map(&next);
+            paths::write_text(&self.file_of(&date), &format_day(&day), false)?;
+        }
+        Ok(any_changed)
     }
 
     pub fn sync_stats_manifest(&self) -> Vec<SyncStatsManifest> {

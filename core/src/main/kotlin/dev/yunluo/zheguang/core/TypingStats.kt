@@ -37,6 +37,17 @@ data class KeyPair(val typed: String, val intended: String) : Comparable<KeyPair
 /** 一个键所有落点相对键中心的平均偏移，单位是键宽 / 键高的比例。 */
 data class TouchOffset(val dx: Float, val dy: Float, val samples: Int)
 
+/** 单日按设备统计的复合键（允许同名但 deviceId 不同的设备共存）。 */
+data class DeviceKey(
+    val name: String,
+    val deviceId: String = "",
+) : Comparable<DeviceKey> {
+    override fun compareTo(other: DeviceKey): Int {
+        val c = name.compareTo(other.name)
+        return if (c != 0) c else deviceId.compareTo(other.deviceId)
+    }
+}
+
 /**
  * 单台设备在一天（或一段时间）内的输入统计。
  *
@@ -156,7 +167,7 @@ data class TypingStats(
     val commits: Int = 0,
     val touches: Map<String, List<TouchPoint>> = emptyMap(),
     val typos: Map<KeyPair, Int> = emptyMap(),
-    val devices: Map<String, DeviceTypingStats> = emptyMap(),
+    val devices: Map<DeviceKey, DeviceTypingStats> = emptyMap(),
 ) {
 
     /** 没有任何输入记录。 */
@@ -231,7 +242,7 @@ data class TypingStats(
             commits = commits,
             deviceId = sanitizeDeviceId(deviceId),
         ).canonical()
-        return if (own.isEmpty) this else copy(devices = mapOf(clean to own))
+        return if (own.isEmpty) this else copy(devices = mapOf(DeviceKey(clean, own.deviceId) to own))
     }
 
     /** 只留计数最高的若干键、词与改错，每键只留最近的落点，用于落盘前限制文件大小。 */
@@ -257,7 +268,7 @@ data class TypingStats(
             wordCounts = t.wordCounts.filterValues { it > 0 }.toSortedMap(),
             touches = t.touches.filterValues { it.isNotEmpty() }.toSortedMap(),
             typos = t.typos.filterValues { it > 0 }.toSortedMap(),
-            devices = t.devices.filter { (k, v) -> k.isNotEmpty() && !v.isEmpty }.toSortedMap(),
+            devices = t.devices.filter { (k, v) -> k.name.isNotEmpty() && !v.isEmpty }.toSortedMap(),
         )
     }
 
@@ -314,18 +325,24 @@ data class TypingStats(
             val cleanCurName = sanitizeDeviceName(currentDeviceName)
             val sortedDays = days.sortedBy { it.date }
 
-            // 先从最新日期往旧日期建立「设备名 → 稳定 deviceId」的映射，让升级前的旧记录自动归并到对应设备。
-            val nameToId = LinkedHashMap<String, String>()
+            // 仅当某个设备名只对应唯一一个非空 deviceId 时，才把升级前无 ID 的旧记录归并过去，避免同名多设备时误归并。
+            val candidatesByName = LinkedHashMap<String, LinkedHashSet<String>>()
             if (cleanCurId.isNotEmpty() && cleanCurName.isNotEmpty()) {
-                nameToId[cleanCurName] = cleanCurId
+                candidatesByName.getOrPut(cleanCurName) { LinkedHashSet() }.add(cleanCurId)
             }
             for (day in sortedDays) {
-                for ((name, d) in day.devices) {
-                    val clean = sanitizeDeviceName(name)
-                    val id = sanitizeDeviceId(d.deviceId)
+                for ((devKey, d) in day.devices) {
+                    val clean = sanitizeDeviceName(devKey.name)
+                    val id = sanitizeDeviceId(d.deviceId).ifEmpty { sanitizeDeviceId(devKey.deviceId) }
                     if (clean.isNotEmpty() && id.isNotEmpty() && !d.isEmpty) {
-                        nameToId[clean] = id
+                        candidatesByName.getOrPut(clean) { LinkedHashSet() }.add(id)
                     }
+                }
+            }
+            val nameToId = LinkedHashMap<String, String>()
+            for ((name, ids) in candidatesByName) {
+                if (ids.size == 1) {
+                    nameToId[name] = ids.first()
                 }
             }
 
@@ -358,11 +375,12 @@ data class TypingStats(
                 val inMonth = parsedDate != null && monthStart != null && !parsedDate.isBefore(monthStart) && !parsedDate.isAfter(todayLocal)
                 // 同一天里如果因旧数据同时存在同组的多条，先按组合并再计一次 activeDays
                 val dayByGroup = LinkedHashMap<String, Pair<String, DeviceTypingStats>>()
-                for ((name, raw) in day.devices) {
-                    val clean = sanitizeDeviceName(name)
+                for ((devKey, raw) in day.devices) {
+                    val clean = sanitizeDeviceName(devKey.name)
                     val d = raw.canonical()
                     if (clean.isEmpty() || d.isEmpty) continue
-                    val id = d.deviceId.ifEmpty { nameToId[clean].orEmpty() }
+                    val rawId = d.deviceId.ifEmpty { sanitizeDeviceId(devKey.deviceId) }
+                    val id = rawId.ifEmpty { nameToId[clean].orEmpty() }
                     val key = if (id.isNotEmpty()) "id:$id" else "name:$clean"
                     val prev = dayByGroup[key]
                     dayByGroup[key] = if (prev == null) {
@@ -418,7 +436,8 @@ data class TypingStats(
                 compareByDescending<DeviceStatsSummary> { it.selectedDay.committed }
                     .thenByDescending { it.recent7Days.committed }
                     .thenByDescending { it.total.committed }
-                    .thenBy { it.device },
+                    .thenBy { it.device }
+                    .thenBy { it.deviceId },
             )
         }
     }
@@ -430,79 +449,75 @@ internal fun sanitizeDeviceName(raw: String): String =
 internal fun sanitizeDeviceId(raw: String): String =
     raw.replace('\t', ' ').replace('\n', ' ').replace('\r', ' ').trim().take(48).trim()
 
-/** 规整单天按设备表：清理空名/空值，并把同 deviceId 的条目归并成一条（优先保留字数更高或排在后面的设备名）。 */
+/** 规整单天按设备表：清理空名/空值，保留同名但不同 deviceId 的设备与无 ID 旧记录，只归并相同非空 deviceId 或相同无 ID 名条目。 */
 internal fun normalizeDeviceMap(
-    source: Map<String, DeviceTypingStats>,
-): Map<String, DeviceTypingStats> {
+    source: Map<DeviceKey, DeviceTypingStats>,
+    preferLaterName: Boolean = false,
+): Map<DeviceKey, DeviceTypingStats> {
     if (source.isEmpty()) return emptyMap()
-    val byName = LinkedHashMap<String, DeviceTypingStats>(source.size)
-    val idToName = LinkedHashMap<String, String>()
-    for ((rawName, rawStats) in source) {
-        val clean = sanitizeDeviceName(rawName)
-        val c = rawStats.canonical()
-        if (clean.isEmpty() || c.isEmpty) continue
-        val id = c.deviceId
-        if (id.isNotEmpty()) {
-            val prevName = idToName[id]
-            if (prevName != null && prevName != clean) {
-                val prevStats = byName.remove(prevName)
-                val combined = prevStats?.plus(c) ?: c
-                val keepName = if (prevStats != null && prevStats.committed > c.committed) prevName else clean
-                byName[keepName] = byName[keepName]?.plus(combined) ?: combined
-                idToName[id] = keepName
-                continue
-            }
-            idToName[id] = clean
+    val byIdentity = LinkedHashMap<String, Pair<String, DeviceTypingStats>>(source.size)
+    for ((rawKey, rawStats) in source) {
+        val clean = sanitizeDeviceName(rawKey.name)
+        var c = rawStats.canonical()
+        if (c.deviceId.isEmpty()) {
+            val keyId = sanitizeDeviceId(rawKey.deviceId)
+            if (keyId.isNotEmpty()) c = c.copy(deviceId = keyId)
         }
-        byName[clean] = byName[clean]?.plus(c) ?: c
+        if (clean.isEmpty() || c.isEmpty) continue
+        val idKey = if (c.deviceId.isNotEmpty()) "id:${c.deviceId}" else "name:$clean"
+        val prev = byIdentity[idKey]
+        byIdentity[idKey] = if (prev == null) {
+            clean to c
+        } else {
+            val keepName = when {
+                preferLaterName -> clean
+                prev.second.committed > c.committed -> prev.first
+                else -> clean
+            }
+            keepName to prev.second.plus(c)
+        }
     }
-    return byName
+
+    val out = LinkedHashMap<DeviceKey, DeviceTypingStats>(byIdentity.size)
+    for ((name, stats) in byIdentity.values) {
+        val key = DeviceKey(name, stats.deviceId)
+        out[key] = out[key]?.plus(stats) ?: stats
+    }
+    return out
 }
 
-/** 把两张按设备统计表相加，同 deviceId 的条目会折叠到较新的设备名（来自 [b]）下。 */
+/** 把两张按设备统计表相加，同非空 deviceId 的条目会折叠到较新的设备名（来自 [b]）下，同名不同 deviceId 及无 ID 记录保持独立。 */
 internal fun mergeDevices(
-    a: Map<String, DeviceTypingStats>,
-    b: Map<String, DeviceTypingStats>,
-): Map<String, DeviceTypingStats> {
+    a: Map<DeviceKey, DeviceTypingStats>,
+    b: Map<DeviceKey, DeviceTypingStats>,
+): Map<DeviceKey, DeviceTypingStats> {
     if (b.isEmpty()) return normalizeDeviceMap(a)
     if (a.isEmpty()) return normalizeDeviceMap(b)
-    val merged = LinkedHashMap<String, DeviceTypingStats>(a.size + b.size)
-    val idToName = LinkedHashMap<String, String>()
-    for ((name, raw) in a) {
-        val clean = sanitizeDeviceName(name)
-        val stats = raw.canonical()
-        if (clean.isEmpty() || stats.isEmpty) continue
-        if (stats.deviceId.isNotEmpty()) {
-            val prevName = idToName[stats.deviceId]
-            if (prevName != null && prevName != clean) {
-                val prev = merged.remove(prevName)
-                val combined = prev?.plus(stats) ?: stats
-                merged[clean] = merged[clean]?.plus(combined) ?: combined
-                idToName[stats.deviceId] = clean
-                continue
+    val byIdentity = LinkedHashMap<String, Pair<String, DeviceTypingStats>>(a.size + b.size)
+    for (src in listOf(a, b)) {
+        for ((rawKey, rawStats) in src) {
+            val clean = sanitizeDeviceName(rawKey.name)
+            var c = rawStats.canonical()
+            if (c.deviceId.isEmpty()) {
+                val keyId = sanitizeDeviceId(rawKey.deviceId)
+                if (keyId.isNotEmpty()) c = c.copy(deviceId = keyId)
             }
-            idToName[stats.deviceId] = clean
-        }
-        merged[clean] = merged[clean]?.plus(stats) ?: stats
-    }
-    for ((name, raw) in b) {
-        val clean = sanitizeDeviceName(name)
-        val stats = raw.canonical()
-        if (clean.isEmpty() || stats.isEmpty) continue
-        if (stats.deviceId.isNotEmpty()) {
-            val prevName = idToName[stats.deviceId]
-            if (prevName != null && prevName != clean) {
-                val prev = merged.remove(prevName)
-                val combined = prev?.plus(stats) ?: stats
-                merged[clean] = merged[clean]?.plus(combined) ?: combined
-                idToName[stats.deviceId] = clean
-                continue
+            if (clean.isEmpty() || c.isEmpty) continue
+            val idKey = if (c.deviceId.isNotEmpty()) "id:${c.deviceId}" else "name:$clean"
+            val prev = byIdentity[idKey]
+            byIdentity[idKey] = if (prev == null) {
+                clean to c
+            } else {
+                clean to prev.second.plus(c)
             }
-            idToName[stats.deviceId] = clean
         }
-        merged[clean] = merged[clean]?.plus(stats) ?: stats
     }
-    return merged
+    val out = LinkedHashMap<DeviceKey, DeviceTypingStats>(byIdentity.size)
+    for ((name, stats) in byIdentity.values) {
+        val key = DeviceKey(name, stats.deviceId)
+        out[key] = out[key]?.plus(stats) ?: stats
+    }
+    return out
 }
 
 /** 按次数从多到少排序计数表，次数相同时按键名排序。 */

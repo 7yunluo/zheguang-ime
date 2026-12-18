@@ -25,6 +25,8 @@ std::string sharedDir();
 std::string userDir();
 /** 应用层要读的数据表（繁简、生僻字、音节、快捷短语等）。 */
 std::string dataDir();
+/** 用户可写数据目录：<home>/data（设备 ID、输入统计、同步状态等）。 */
+std::string userDataDir();
 /**
  * 数据表 <name> 的实际路径：dataDir 里有就用它，没有就回落到系统安装目录。
  * 用户目录里可能只有旧版装进去的几张表（比如没有后来加的 symbol_names.tsv），
@@ -38,6 +40,8 @@ std::string systemDataDir();
 std::string configDir();
 /** 插件开关文件（settings.conf）。 */
 std::string settingsFilePath();
+/** 持久化本机设备 ID 文件：<home>/data/device_id.txt。 */
+std::string deviceIdFilePath();
 /** 每日输入统计目录：<home>/data/typing_stats。 */
 std::string typingStatsDir();
 /** 本地剪贴板历史文件：<home>/data/clipboard/history.json。 */

@@ -699,15 +699,19 @@ impl ClipboardSyncService {
             state.salt = values.get("salt").cloned().unwrap_or_default();
         }
         if state.device_id.trim().is_empty() {
-            let prefix = if paths::IS_WINDOWS {
-                "win-"
-            } else if paths::IS_MACOS {
-                "mac-"
-            } else {
-                "linux-"
-            };
-            state.device_id = format!("{}{}", prefix, crypto::random_uuid_prefix8());
+            state.device_id = paths::persistent_device_id();
             let _ = self.save_state(&state);
+        } else {
+            let id_file = paths::device_id_file();
+            let has_shared = fs::read_to_string(&id_file)
+                .map(|s| !paths::sanitize_device_id(&s).is_empty())
+                .unwrap_or(false);
+            if !has_shared {
+                let clean = paths::sanitize_device_id(&state.device_id);
+                if !clean.is_empty() {
+                    let _ = paths::write_text(&id_file, &format!("{clean}\n"), false);
+                }
+            }
         }
         state
     }

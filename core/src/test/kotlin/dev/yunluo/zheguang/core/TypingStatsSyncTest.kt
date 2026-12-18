@@ -326,14 +326,15 @@ class TypingStatsSyncTest {
 
             val merged3Way = TypingStatsSync.mergeDay(base = baseDay, local = localDay, remote = remoteDay)!!
             assertEquals(1, merged3Way.devices.size)
-            assertTrue(merged3Way.devices.containsKey("书房台式机"))
-            assertEquals(160, merged3Way.devices["书房台式机"]!!.committed)
-            assertEquals("win-aabbccdd", merged3Way.devices["书房台式机"]!!.deviceId)
+            val key3Way = DeviceKey("书房台式机", "win-aabbccdd")
+            assertTrue(merged3Way.devices.containsKey(key3Way))
+            assertEquals(160, merged3Way.devices[key3Way]!!.committed)
+            assertEquals("win-aabbccdd", merged3Way.devices[key3Way]!!.deviceId)
 
             val mergedUnknown = TypingStatsSync.mergeDay(base = null, local = localDay, remote = remoteDay, unknownBase = true)!!
             assertEquals(1, mergedUnknown.devices.size)
-            assertTrue(mergedUnknown.devices.containsKey("书房台式机"))
-            assertEquals(140, mergedUnknown.devices["书房台式机"]!!.committed)
+            assertTrue(mergedUnknown.devices.containsKey(key3Way))
+            assertEquals(140, mergedUnknown.devices[key3Way]!!.committed)
 
             // 删除手机设备：只移除该设备的分设备统计，不破坏当日总字数，且剩余 1 台设备
             assertTrue(repo.deleteDevice("Xiaomi 18", "android-11223344"))
@@ -341,6 +342,90 @@ class TypingStatsSyncTest {
             assertEquals(1, afterDelete.size)
             assertEquals("书房台式机", afterDelete[0].device)
             assertEquals(180, repo.read("2026-11-24").committed)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `同名不同 deviceId 设备删一不删全、改名不串号且未知基线合并去重`() {
+        val dir = Files.createTempDirectory("stats-dup-devices").toFile()
+        try {
+            val repo = TypingStatsRepository(dir)
+            // 同一天里三台同名设备（两台不同 ID + 一台旧无 ID）
+            repo.merge(
+                TypingStats(date = "2026-12-17", committed = 200, keystrokes = 400, typingMs = 40_000L, commits = 40),
+                device = "B650M AORUS ELITE AX ICE",
+                deviceId = "win-11111111",
+            )
+            repo.merge(
+                TypingStats(date = "2026-12-17", committed = 100, keystrokes = 200, typingMs = 20_000L, commits = 20),
+                device = "B650M AORUS ELITE AX ICE",
+                deviceId = "win-22222222",
+            )
+            repo.merge(
+                TypingStats(date = "2026-12-17", committed = 50, keystrokes = 100, typingMs = 10_000L, commits = 10),
+                device = "B650M AORUS ELITE AX ICE",
+                deviceId = "",
+            )
+            // 另一天有第三个同名 ID
+            repo.merge(
+                TypingStats(date = "2026-12-18", committed = 80, keystrokes = 160, typingMs = 16_000L, commits = 16),
+                device = "B650M AORUS ELITE AX ICE",
+                deviceId = "win-33333333",
+            )
+
+            assertEquals(3, repo.read("2026-12-17").devices.size)
+            assertEquals(4, repo.summarizeDevices("2026-12-18", "2026-12-18", "win-11111111", "B650M AORUS ELITE AX ICE").size)
+
+            // 删掉 win-22222222，只删这一个，其余三个同名设备完整保留
+            assertTrue(repo.deleteDevice("B650M AORUS ELITE AX ICE", "win-22222222"))
+            val afterDel1 = repo.summarizeDevices("2026-12-18", "2026-12-18", "win-11111111", "B650M AORUS ELITE AX ICE")
+            assertEquals(3, afterDel1.size)
+            assertTrue(afterDel1.any { it.deviceId == "win-11111111" && it.total.committed == 200 })
+            assertFalse(afterDel1.any { it.deviceId == "win-22222222" })
+            assertTrue(afterDel1.any { it.deviceId == "win-33333333" && it.total.committed == 80 })
+            assertTrue(afterDel1.any { it.deviceId.isEmpty() && it.total.committed == 50 })
+
+            // 删掉空 ID 旧记录，只删空 ID，不碰带 ID 的同名设备
+            assertTrue(repo.deleteDevice("B650M AORUS ELITE AX ICE", ""))
+            val afterDelLegacy = repo.summarizeDevices("2026-12-18", "2026-12-18", "win-11111111", "B650M AORUS ELITE AX ICE")
+            assertEquals(2, afterDelLegacy.size)
+
+            // 重命名 win-11111111，绝不误改同名 win-33333333
+            repo.renameDevice("B650M AORUS ELITE AX ICE", "书房台式机", "win-11111111")
+            val afterRename = repo.summarizeDevices("2026-12-18", "2026-12-18", "win-11111111", "书房台式机")
+            assertEquals(2, afterRename.size)
+            assertTrue(afterRename.any { it.deviceId == "win-11111111" && it.device == "书房台式机" && it.total.committed == 200 })
+            assertTrue(afterRename.any { it.deviceId == "win-33333333" && it.device == "B650M AORUS ELITE AX ICE" && it.total.committed == 80 })
+
+            // syncOwnDeviceName 只改匹配 deviceId 的条目
+            assertTrue(repo.syncOwnDeviceName("win-11111111", "主力工作站"))
+            assertTrue(repo.read("2026-12-17").devices.containsKey(DeviceKey("主力工作站", "win-11111111")))
+            assertTrue(repo.read("2026-12-18").devices.containsKey(DeviceKey("B650M AORUS ELITE AX ICE", "win-33333333")))
+
+            // unknownBase 合并：本地改名并补齐 deviceId、远端仍是旧名无 ID 且计数完全一致时，应去重不复制
+            val renamedWithId = TypingStats(date = "2026-12-10", committed = 500, keystrokes = 1000, typingMs = 300_000L, deletes = 10, commits = 100)
+                .withDevice("书房台式机", "win-11111111")
+            val legacyNoId = TypingStats(date = "2026-12-10", committed = 500, keystrokes = 1000, typingMs = 300_000L, deletes = 10, commits = 100)
+                .withDevice("B650M AORUS ELITE AX ICE", "")
+            val deduped = TypingStatsSync.mergeDay(null, renamedWithId, legacyNoId, unknownBase = true)!!
+            assertEquals(1, deduped.devices.size)
+            assertTrue(deduped.devices.containsKey(DeviceKey("书房台式机", "win-11111111")))
+
+            // unknownBase 整月合并：同月较新日期已改名，旧日期字数相等时也跟随采用新名
+            val oldDayLocal = TypingStats(date = "2026-12-10", committed = 500, keystrokes = 1000, typingMs = 300_000L, deletes = 10, commits = 100)
+                .withDevice("B650M AORUS ELITE AX ICE", "win-11111111")
+            val newerDayRemote = TypingStats(date = "2026-12-18", committed = 120, keystrokes = 240, typingMs = 40_000L, deletes = 2, commits = 24)
+                .withDevice("书房台式机", "win-11111111")
+            val mergedMonth = TypingStatsSync.mergeMonth(
+                base = emptyList(),
+                local = listOf(oldDayLocal),
+                remote = listOf(renamedWithId, newerDayRemote),
+                unknownBase = true,
+            )
+            assertEquals(2, mergedMonth.size)
+            assertTrue(mergedMonth[0].devices.containsKey(DeviceKey("书房台式机", "win-11111111")))
         } finally {
             dir.deleteRecursively()
         }

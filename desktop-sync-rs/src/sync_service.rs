@@ -82,6 +82,12 @@ impl<'a> SyncService<'a> {
         out("同步前先收 rime 自己学的词");
         let imported = rime_bridge::import_from_rime(self.repo, out)?;
 
+        // Ensure all historical stats tagged with this machine's device_id reflect its latest name
+        // before computing the manifest, so renames always propagate cleanly across devices.
+        let _ = self
+            .stats_repo
+            .sync_own_device_name(&paths::persistent_device_id(), &paths::device_name());
+
         let mut local_manifest = self.repo.sync_manifest(self.meta());
         local_manifest.stats_months = self.stats_repo.sync_stats_manifest();
         let base_manifest = load_base_manifest(out);

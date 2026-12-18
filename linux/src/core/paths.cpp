@@ -320,8 +320,10 @@ std::string sharedDir() {
 
 std::string userDir() { return homeDir() + kSep + "user"; }
 
+std::string userDataDir() { return homeDir() + kSep + "data"; }
+
 std::string dataDir() {
-  const std::string userData = homeDir() + kSep + "data";
+  const std::string userData = userDataDir();
   std::error_code ec;
   const std::filesystem::path base = utf8Path(userData);
   for (const char *marker : {"han_s2t.tsv.gz", "han_t2s.tsv.gz",
@@ -359,12 +361,14 @@ std::string configDir() {
 
 std::string settingsFilePath() { return configDir() + kSep + "settings.conf"; }
 
+std::string deviceIdFilePath() { return userDataDir() + kSep + "device_id.txt"; }
+
 std::string typingStatsDir() {
-  return homeDir() + kSep + "data" + kSep + "typing_stats";
+  return userDataDir() + kSep + "typing_stats";
 }
 
 std::string clipboardHistoryFilePath() {
-  return homeDir() + kSep + "data" + kSep + "clipboard" + kSep + "history.json";
+  return userDataDir() + kSep + "clipboard" + kSep + "history.json";
 }
 
 void ensureWordTables(const std::string &userDir) {

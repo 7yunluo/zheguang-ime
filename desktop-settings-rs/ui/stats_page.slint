@@ -364,6 +364,7 @@ export component StatsPage inherits VerticalLayout {
     in property <string> selected-device-id: "";
     in property <bool> selected-device-is-current: false;
     in property <string> pending-delete-device-name: "";
+    in property <string> pending-delete-device-detail: "";
     in property <string> selected-device-speed: "0 字/分";
     in property <string> selected-device-tier: "微光";
     in property <string> selected-device-day-label: "今日字数";
@@ -1437,7 +1438,7 @@ export component StatsPage inherits VerticalLayout {
 
                     dev-row-ta := TouchArea {
                         mouse-cursor: pointer;
-                        clicked => { root.select-device-stat(item.device-id != "" ? item.device-id : item.device-name); }
+                        clicked => { root.select-device-stat(item.device-key); }
                     }
 
                     VerticalLayout {
@@ -1575,7 +1576,7 @@ export component StatsPage inherits VerticalLayout {
                     spacing: 8px;
 
                     Text {
-                        text: "确认删除设备「" + root.pending-delete-device-name + "」的统计记录？仅从按设备统计中移除该设备，不影响你的总输入字数与输入等级。";
+                        text: "确认删除设备「" + root.pending-delete-device-name + "」" + root.pending-delete-device-detail + "的统计记录？仅从按设备统计中移除该设备，不影响你的总输入字数与输入等级。";
                         color: Theme.on-surface;
                         font-size: 12.5px;
                         wrap: word-wrap;

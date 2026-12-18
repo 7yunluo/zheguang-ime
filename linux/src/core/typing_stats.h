@@ -35,6 +35,19 @@ struct KeyPair {
   }
 };
 
+/** 单日按设备统计的复合键（允许同名但 deviceId 不同的设备共存）。 */
+struct DeviceKey {
+  std::string name;
+  std::string deviceId;
+
+  bool operator<(const DeviceKey &other) const {
+    return name != other.name ? name < other.name : deviceId < other.deviceId;
+  }
+  bool operator==(const DeviceKey &other) const {
+    return name == other.name && deviceId == other.deviceId;
+  }
+};
+
 /** 单台设备在一天（或一段时间）内的输入统计。 */
 struct DeviceTypingStats {
   int committed = 0;
@@ -72,7 +85,7 @@ struct TypingStats {
   int commits = 0;
   std::map<std::string, std::vector<TouchPoint>> touches;
   std::map<KeyPair, int> typos;
-  std::map<std::string, DeviceTypingStats> devices;
+  std::map<DeviceKey, DeviceTypingStats> devices;
 
   static constexpr int64_t kMinSpeedMs = 5000;
   static constexpr int64_t kIdleGapMs = 2000;

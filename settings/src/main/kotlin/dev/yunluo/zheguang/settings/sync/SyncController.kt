@@ -513,6 +513,7 @@ internal object SyncController {
             try {
                 val repo = repository(app)
                 val statsRepo = TypingStatsStore.repository(app)
+                runCatching { statsRepo.syncOwnDeviceName(deviceId(app), currentDeviceName(app)) }
                 val localManifest = repo.syncManifest(autoMeta(app))
                     .copy(statsMonths = statsRepo.syncStatsManifest())
                 val localHash = localManifest.fingerprint()

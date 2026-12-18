@@ -1867,15 +1867,18 @@ fn sync_stats_details(
         .max()
         .unwrap_or(1)
         .max(1);
-    fn device_key(d: &crate::typing_stats::DeviceStatsSummary) -> &str {
-        if !d.device_id.is_empty() {
-            d.device_id.as_str()
+    fn device_key_of(device_id: &str, device_name: &str) -> String {
+        if !device_id.is_empty() {
+            format!("id:{device_id}")
         } else {
-            d.device_name.as_str()
+            format!("name:{device_name}")
         }
     }
+    let device_key = |d: &crate::typing_stats::DeviceStatsSummary| -> String {
+        device_key_of(&d.device_id, &d.device_name)
+    };
     let is_current_dev = |d: &crate::typing_stats::DeviceStatsSummary| -> bool {
-        if !current_device_id.is_empty() && !d.device_id.is_empty() {
+        if !current_device_id.is_empty() {
             d.device_id == current_device_id
         } else {
             d.device_name == current_device
@@ -1887,7 +1890,7 @@ fn sync_stats_details(
         .and_then(|sel| {
             device_summaries
                 .iter()
-                .find(|d| device_key(d) == sel || d.device_name == sel)
+                .find(|d| device_key(d) == sel)
                 .map(device_key)
         })
         .or_else(|| {
@@ -1897,7 +1900,7 @@ fn sync_stats_details(
                 .map(device_key)
         })
         .or_else(|| device_summaries.first().map(device_key))
-        .unwrap_or("");
+        .unwrap_or_default();
     let is_today_sel = sel_date == snap.today_date;
     let day_prefix = if is_today_sel { "今日" } else { "当日" };
 
@@ -1907,12 +1910,14 @@ fn sync_stats_details(
         .map(|(i, ds)| {
             let dcpm = ds.recent_chars_per_minute();
             let dtier = speed_tier_of(dcpm);
+            let dkey = device_key(ds);
             DeviceStatItem {
                 rank: (i + 1) as i32,
+                device_key: SharedString::from(&dkey),
                 device_name: SharedString::from(&ds.device_name),
                 device_id: SharedString::from(&ds.device_id),
                 is_current: is_current_dev(ds),
-                selected: device_key(ds) == active_device_key,
+                selected: dkey == active_device_key,
                 speed_text: SharedString::from(format!("{dcpm} 字/分")),
                 speed_tier: SharedString::from(dtier.title),
                 today_chars_text: SharedString::from(format!("{day_prefix} {} 字", ds.today.committed)),
@@ -1925,16 +1930,23 @@ fn sync_stats_details(
         })
         .collect();
     ui.set_device_stats(ModelRc::new(VecModel::from(dev_items)));
+    let pending_delete_match = state.pending_delete_device.as_ref().and_then(|(n, id)| {
+        device_summaries.iter().find(|d| {
+            if !id.is_empty() {
+                d.device_id == *id
+            } else {
+                d.device_id.is_empty() && d.device_name == *n
+            }
+        })
+    });
     ui.set_pending_delete_device_name(
-        state
-            .pending_delete_device
-            .as_ref()
-            .filter(|(n, id)| {
-                device_summaries.iter().any(|d| {
-                    (!id.is_empty() && d.device_id == *id) || d.device_name == *n
-                })
-            })
-            .map(|(n, _)| SharedString::from(n))
+        pending_delete_match
+            .map(|d| SharedString::from(&d.device_name))
+            .unwrap_or_default(),
+    );
+    ui.set_pending_delete_device_detail(
+        pending_delete_match
+            .map(|d| SharedString::from(format!("（累计 {} 字）", d.total.committed)))
             .unwrap_or_default(),
     );
 
@@ -4727,8 +4739,8 @@ fn main() -> Result<(), slint::PlatformError> {
                 if old_eff != new_eff {
                     let _ = rename_device_in_stats_dir(&typing_stats_dir(), &old_eff, &new_eff, &self_id);
                     st.stats_snap = load_stats_snapshot(&typing_stats_dir(), &default_today());
-                    if st.selected_device_stat.as_deref() == Some(old_eff.as_str()) {
-                        st.selected_device_stat = Some(self_id.clone());
+                    if st.selected_device_stat.as_deref() == Some(format!("name:{old_eff}").as_str()) {
+                        st.selected_device_stat = Some(format!("id:{self_id}"));
                     }
                     let weak_sweep = win.as_weak();
                     let st_sweep = Rc::clone(&st_rc);
@@ -4777,8 +4789,8 @@ fn main() -> Result<(), slint::PlatformError> {
                 if old_eff != new_eff {
                     let _ = rename_device_in_stats_dir(&typing_stats_dir(), &old_eff, &new_eff, &self_id);
                     st.stats_snap = load_stats_snapshot(&typing_stats_dir(), &default_today());
-                    if st.selected_device_stat.as_deref() == Some(old_eff.as_str()) {
-                        st.selected_device_stat = Some(self_id.clone());
+                    if st.selected_device_stat.as_deref() == Some(format!("name:{old_eff}").as_str()) {
+                        st.selected_device_stat = Some(format!("id:{self_id}"));
                     }
                     let weak_sweep = win.as_weak();
                     let st_sweep = Rc::clone(&st_rc);
@@ -4852,9 +4864,12 @@ fn main() -> Result<(), slint::PlatformError> {
             };
             let _ = delete_device_in_stats_dir(&typing_stats_dir(), &dev_name, &dev_id);
             st.stats_snap = load_stats_snapshot(&typing_stats_dir(), &default_today());
-            if st.selected_device_stat.as_deref() == Some(dev_name.as_str())
-                || (!dev_id.is_empty() && st.selected_device_stat.as_deref() == Some(dev_id.as_str()))
-            {
+            let del_key = if !dev_id.is_empty() {
+                format!("id:{dev_id}")
+            } else {
+                format!("name:{dev_name}")
+            };
+            if st.selected_device_stat.as_deref() == Some(del_key.as_str()) {
                 st.selected_device_stat = None;
             }
             sync_stats_to_ui(&win, &st);
