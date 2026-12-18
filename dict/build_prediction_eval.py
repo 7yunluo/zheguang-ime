@@ -4,8 +4,8 @@
 
 """生成联想整链路评测夹具 `eval/fixtures/prediction_cases.tsv`。
 
-探针来自 LCCC 的**留出段**：随包连续表的训练上限是前 600 万轮（见 `assoc_cont.tsv.json` 的
-`corpus_limit`），这里只从 610 万轮往后取样，训练里没见过的句子才有意义。
+探针来自 LCCC 的留出段。随包连续表默认使用前 600 万段对话（见 `next_words.bin.json` 的
+`corpus_limit`），这里默认从第 610 万段对话开始取样。
 
 每行一条探针：`id / context / last_word / pinyin / target / split`。
 `context` 是已经打出来的文字，`target` 是真正接下去的这个词，`last_word` 与它的拼音一并写出来，
@@ -32,7 +32,7 @@ OUTPUT = ROOT / "eval" / "fixtures" / "prediction_cases.tsv"
 
 # 连续表的训练上限；探针必须取在它之后
 TRAIN_LIMIT = 6_000_000
-# 上文最长几个字：服务层查表取末尾 6 字，更长的不用
+# 评测保留到 8 字，模型可以利用连续表 4 字后缀以外的上文。
 MAX_CONTEXT = 8
 # 词的上下限：太长的词拼音码不好回放，也太少见
 MIN_WORD = 1
@@ -95,19 +95,19 @@ def main() -> int:
     if not args.corpus.is_file():
         print(f"缺语料：{args.corpus}", file=sys.stderr)
         return 2
+    if not TRAIN_LIMIT < args.start <= args.end or args.limit <= 0:
+        parser.error(f"需要 {TRAIN_LIMIT} < start <= end，且 limit 为正数")
     readings = load_pinyin()
     probes: list[tuple[str, str, str, str, str, str]] = []
     seen: set[tuple[str, str]] = set()
     index = 0
     scanned = 0
-    with gzip.open(args.corpus, "rt", encoding="utf-8", errors="ignore") as handle:
-        for line in handle:
-            if index >= args.end:
-                break
-            for utterance in utterances(line):
-                index += 1
-                if index < args.start:
-                    continue
+    # 和 build_next_words.encode 一致，一行对应一段对话，可能包含多句。
+    with gzip.open(args.corpus, "rb") as handle:
+        for index, line in enumerate(handle, start=1):
+            if index < args.start:
+                continue
+            for utterance in utterances(line.decode("utf-8", errors="ignore")):
                 scanned += 1
                 tokens = [token for token in str(utterance).split(" ") if token]
                 if len(tokens) < 2 or not all(is_han(token) for token in tokens):
@@ -138,7 +138,7 @@ def main() -> int:
                 )
                 if len(probes) >= args.limit:
                     break
-            if len(probes) >= args.limit:
+            if len(probes) >= args.limit or index >= args.end:
                 break
 
     args.output.parent.mkdir(parents=True, exist_ok=True)

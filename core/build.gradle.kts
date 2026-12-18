@@ -102,6 +102,9 @@ val generateEditionConfig = tasks.register("generateEditionConfig") {
 
 kotlin.sourceSets["main"].kotlin.srcDir(generateEditionConfig)
 
+// 历史 TSV 留给离线对照工具。运行时只加载二进制连续表。
+sourceSets["main"].resources.exclude("assoc_cont.tsv.gz", "assoc_cont.tsv.json")
+
 dependencies {
     // 输入框里「=」结尾的算式求值
     implementation("net.objecthunter:exp4j:0.4.8")

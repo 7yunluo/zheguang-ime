@@ -137,6 +137,13 @@ object SentenceGuessEngine {
         lastRanking?.let {
             if (it.context == context && it.words == words) return it.scores
         }
+        val scores = scoreBatch(context, words)
+        if (scores != null) lastRanking = Ranking(context, words, scores)
+        return scores
+    }
+
+    /** 联想在后台调用，复用同一推理会话，避免覆盖组字候选栏的缓存。 */
+    fun scoreBatch(context: String, words: List<String>): FloatArray? {
         val target = remote
         if (target == null || !rankingReady) {
             appContext?.let(::warmupRanking)
@@ -152,9 +159,7 @@ object SentenceGuessEngine {
                 rankingBusy.set(false)
             }
         }
-        val scores = runCatching { pending.get(RANK_BUDGET_MS, TimeUnit.MILLISECONDS) }.getOrNull()
-        if (scores != null) lastRanking = Ranking(context, words, scores)
-        return scores
+        return runCatching { pending.get(RANK_BUDGET_MS, TimeUnit.MILLISECONDS) }.getOrNull()
     }
 
     fun clearRanking() {

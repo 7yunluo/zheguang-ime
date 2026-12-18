@@ -11,6 +11,7 @@ import dev.yunluo.zheguang.core.BertVocab
 import dev.yunluo.zheguang.core.HanVariant
 import dev.yunluo.zheguang.core.HanziReadings
 import dev.yunluo.zheguang.core.OrtHeaderValidator
+import dev.yunluo.zheguang.core.PredictionRanker
 import dev.yunluo.zheguang.core.RerankerVocab
 import dev.yunluo.zheguang.core.SentenceGuessModels
 import dev.yunluo.zheguang.engine.Correction
@@ -146,7 +147,7 @@ internal class SentenceGuessInference(private val context: Context) {
 
     @Synchronized
     fun rank(context: String, words: List<String>): FloatArray? {
-        if (words.size !in 2..8 || !loadReranker()) return null
+        if (words.size !in 2..PredictionRanker.MAX_NEXT_WORDS || !loadReranker()) return null
         val rv = rerankerVocab ?: return null
         if (words.any { word ->
                 word.length !in 1..SentenceGuessModels.MAX_CANDIDATE_CHARS ||

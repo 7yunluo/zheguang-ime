@@ -43,6 +43,17 @@ class ContinuationTableTest {
     }
 
     @Test
+    fun `完整句首和长句末尾使用不同的搭配`() {
+        val start = ContinuationTable.candidatesCascading("我觉得")
+        val suffix = ContinuationTable.candidatesCascading("我觉得", sentenceStart = false)
+        assertTrue(start.isNotEmpty() && suffix.isNotEmpty())
+        assertTrue(start != suffix, "句首记录应当改变后继的概率分布")
+        assertEquals(suffix, ContinuationTable.candidatesCascading("。我觉得"))
+        assertEquals(start.size, start.distinctBy { it.text }.size)
+        assertEquals(start.take(3), ContinuationTable.candidatesCascading("我觉得", limit = 3))
+    }
+
+    @Test
     fun `级联回退突破单行条数瓶颈且保持长上下文首选领先`() {
         val singleRow = ContinuationTable.candidates("今天天气", wholeWordOnly = true)
         val cascaded = ContinuationTable.candidatesCascading("今天天气", limit = 16, wholeWordOnly = true)

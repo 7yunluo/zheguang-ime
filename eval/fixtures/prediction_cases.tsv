@@ -1,2402 +1,2402 @@
-# LCCC 留出段（第 6100000–6107750 轮）采样，共 2400 条探针
+# LCCC 留出段（第 6100000–6103273 轮）采样，共 2400 条探针
 # id	context	last_word	pinyin	target	split	target_pinyin
-p0001	有钱人就系钟意	钟意	zhong yi	远离	tune	yuan li
-p0002	穷人没钱	没钱	mei qian	出	tune	chu
-p0003	感恩哈哈	哈哈	ha ha	感恩	tune	gan en
-p0004	认真就输	输	shu	了	final	le
-p0005	但是不认真就	就	jiu	输定	tune	shu ding
-p0006	谢谢	谢谢	xie xie	夸奖	tune	kua jiang
-p0007	我已经不吃不喝睡	睡	shui	三天	final	san tian
-p0008	也得吃点	点	dian	啊	final	a
-p0009	这叫强迫症	强迫症	qiang po zheng	懂不懂	final	dong bu dong
-p0010	我天天都	都	dou	早起	final	zao qi
-p0011	不然就叫	叫	jiao	杨	tune	yang
-p0012	我怕	我怕	wo pa	还	tune	hai
-p0013	好多女生都	都	dou	会	final	hui
-p0014	会还哭呀我	我	wo	也	final	ye
-p0015	好高考	高考	gao kao	超神	tune	chao shen
-p0016	小王	小王	xiao wang	紫	tune	zi
-p0017	你是	是	shi	小	tune	xiao
-p0018	小绿是	小绿是	xiao lv shi	森莫	tune	sen mo
-p0019	眼睛好	好	hao	漂亮	tune	piao liang
-p0020	延安的	的	de	老乡	final	lao xiang
-p0021	看到我怎么	怎么	zen me	了	final	le
-p0022	你不心痛也	也	ye	不	tune	bu
-p0023	把你很优秀	优秀	you xiu	哦	final	o
-p0024	热到	热到	re dao	睡不着	tune	shui bu zhe
-p0025	好像昨晚	昨晚	zuo wan	凉快	final	liang kuai
-p0026	同样那么	那么	na me	热	final	re
-p0027	你回家	回家	hui jia	了	final	le
-p0028	怎么	怎么	zen me	还	tune	hai
-p0029	你怎么也	也	ye	没有	final	mei you
-p0030	可以啊但	但	dan	我	tune	wo
-p0031	你有手指	手指	shou zhi	么	final	me
-p0032	当然	当然	dang ran	有	tune	you
-p0033	你不是机器人么	么	me	怎么	final	zen me
-p0034	我看现在	现在	xian zai	只有	final	zhi you
-p0035	全都	全都	quan dou	是	final	shi
-p0036	真的假	真的假	zhen de jia	的	final	de
-p0037	数学	数学	shu xue	确实	final	que shi
-p0038	取得好	好	hao	成绩	final	cheng ji
-p0039	没有没有	没有	mei you	大一	final	da yi
-p0040	看来你知识点	知识点	zhi shi dian	还是	final	hai shi
-p0041	反正我	我	wo	数学	tune	shu xue
-p0042	英语	英语	ying yu	是	tune	shi
-p0043	我们	我们	wo men	见到	final	jian dao
-p0044	此话	此话	ci hua	怎讲	final	zen jiang
-p0045	你忘记	忘记	wang ji	艾特	final	ai te
-p0046	你在	在	zai	干嘛	final	gan ma
-p0047	哦哦哦那你快	快	kuai	忙	tune	mang
-p0048	回来	回来	hui lai	啊	tune	a
-p0049	我觉得易烊	烊	yang	千玺	tune	qian xi
-p0050	你不选岳云鹏	选岳云鹏	xuan yue yun peng	吗	final	ma
-p0051	为什么	为什么	wei shen me	要选	tune	yao xuan
-p0052	刚刚	刚刚	gang gang	卖	tune	mai
-p0053	真是手慢	手慢	shou man	无	final	wu
-p0054	推理界	界	jie	的	final	de
-p0055	这名词解释还不	不	bu	懂	final	dong
-p0056	识叹	识叹	shi tan	喝	tune	he
-p0057	毕业	毕业	bi ye	照够	final	zhao gou
-p0058	嘉士伯是啤酒后劲	后劲	hou jin	最大	tune	zui da
-p0059	你男票	男票	nan piao	么	tune	me
-p0060	没有	没有	mei you	男票	final	nan piao
-p0061	哈哈	哈哈	ha ha	那	final	na
-p0062	欢迎	欢迎	huan ying	回来	final	hui lai
-p0063	然后就再	再	zai	返程	tune	fan cheng
-p0064	原来是这样	这样	zhei yang	下次	final	xia ci
-p0065	数字	数字	shu zi	油画	tune	you hua
-p0066	可以告诉我怎么	怎么	zen me	能	final	neng
-p0067	都可以电脑	电脑	dian nao	投完	tune	tou wan
-p0068	谢谢朋友	朋友	peng you	祝福	tune	zhu fu
-p0069	我晒过	晒过	shai guo	你	final	ni
-p0070	我还以为	以为	yi wei	又	tune	you
-p0071	刚刚就在	在	zai	吵架	final	chao jia
-p0072	崇明好玩	好玩	hao wan	吗	final	ma
-p0073	崇明	崇明	chong ming	是	final	shi
-p0074	快回去	快回去	kuai hui qu	睡觉	final	shui jue
-p0075	哇哦这就厉害	厉害	li hai	了	final	le
-p0076	但是感觉太晚了	了	le	宵夜	tune	xiao ye
-p0077	请人要工资	工资	gong zi	耶	tune	ye
-p0078	那吃完	完	wan	早点	tune	zao dian
-p0079	追风筝	风筝	feng zheng	的	final	de
-p0080	灯不会为	为	wei	你	tune	ni
-p0081	自带应援	应援	ying yuan	棒	final	bang
-p0082	来深圳	深圳	shen zhen	了	final	le
-p0083	火焰	火焰	huo yan	雪糕	tune	xue gao
-p0084	一般	一般	yi ban	味道	tune	wei dao
-p0085	我看	看	kan	你	tune	ni
-p0086	其实	其实	qi shi	我	final	wo
-p0087	我是熬不住了太惨	惨	can	了	final	le
-p0088	有什么	什么	shen me	对策	tune	dui ce
-p0089	你会想	想	xiang	我	tune	wo
-p0090	嗯对	对	dui	的	tune	de
-p0091	好的猫粮狗	粮狗	liang gou	粮	final	liang
-p0092	上次去赣州买	买	mai	了	final	le
-p0093	我自己都不敢相信	不敢相信	bu gan xiang xin	买	final	mai
-p0094	爱好	爱好	ai hao	是	tune	shi
-p0095	导游	导游	dao you	专业	tune	zhuan ye
-p0096	导游也	也	ye	能	final	neng
-p0097	可是你	你	ni	问	tune	wen
-p0098	我还	还	hai	想	final	xiang
-p0099	年底了要	要	yao	注意	tune	zhu yi
-p0100	你咋	咋	za	认识	final	ren shi
-p0101	总统	总统	zong tong	又	tune	you
-p0102	哪里	哪里	na li	有	tune	you
-p0103	总统	总统	zong tong	卖得	final	mai de
-p0104	就是	就是	jiu shi	萌萌	tune	meng meng
-p0105	你给我	我	wo	买	final	mai
-p0106	果子怎么	怎么	zen me	社长	final	she chang
-p0107	我都在	在	zai	刷屏	final	shua ping
-p0108	请问	请问	qing wen	怎么	final	zen me
-p0109	你的	的	de	照片	tune	zhao pian
-p0110	因为难看的我都	都	dou	坚决	tune	jian jue
-p0111	要开始	开始	kai shi	练车	tune	lian che
-p0112	外地人少	少	shao	参合	tune	can he
-p0113	外地人要检举	检举	jian ju	你们	final	ni men
-p0114	你什么星座	星座	xing zuo	阿	tune	a
-p0115	今天几点	几点	ji dian	回来	tune	hui lai
-p0116	明天	明天	ming tian	啊	tune	a
-p0117	好像和	和	he	狮子	final	shi zi
-p0118	我爸	我爸	wo ba	巨蟹	tune	ju xie
-p0119	你爸我也	也	ye	巨蟹	final	ju xie
-p0120	我会笑	笑	xiao	着	tune	zhe
-p0121	我鹿啊好	好	hao	想	final	xiang
-p0122	晚安晚安	晚安	wan an	早点	tune	zao dian
-p0123	什么情况怎么	怎么	zen me	幸福	final	xing fu
-p0124	原来如此	原来如此	yuan lai ru ci	哈哈哈	final	ha ha ha
-p0125	下个月要来武汉	武汉	wu han	啊啊啊	tune	a a a
-p0126	毛不易很喜欢	喜欢	xi huan	你	tune	ni
-p0127	不是说	说	shuo	晚上	tune	wan shang
-p0128	你消息	消息	xiao xi	真	final	zhen
-p0129	是你	你	ni	自己	final	zi ji
-p0130	到农村和	和	he	老人	final	lao ren
-p0131	这么	这么	zhei me	潮	final	chao
-p0132	是不是不是	不是	bu shi	从小	final	cong xiao
-p0133	是的	的	de	没错	final	mei cuo
-p0134	突如其来的赞美	赞美	zan mei	是	final	shi
-p0135	想回家过年了	了	le	哼哼	tune	heng heng
-p0136	去北京	北京	bei jing	干嘛	final	gan ma
-p0137	怎么	怎么	zen me	不	final	bu
-p0138	我们就	就	jiu	当试	final	dang shi
-p0139	哈哈哈	哈哈哈	ha ha ha	其他	final	qi ta
-p0140	你堵车	堵车	du che	啦	final	la
-p0141	那不是	不是	bu shi	半天	tune	ban tian
-p0142	我刚掐指算了	算了	suan le	一卦	tune	yi gua
-p0143	可以	可以	ke yi	求	final	qiu
-p0144	我找找不	不	bu	知道	final	zhi dao
-p0145	麻烦	麻烦	ma fan	你	final	ni
-p0146	你在家	在家	zai jia	啦	tune	la
-p0147	哪你来安慰	安慰	an wei	我	final	wo
-p0148	又去哪里	哪里	na li	玩	final	wan
-p0149	是该	该	gai	好好	final	hao hao
-p0150	修图软件跟	跟	gen	相机	final	xiang ji
-p0151	就是手机	手机	shou ji	拍	final	pai
-p0152	修图软件	软件	ruan jian	嘞	final	lei
-p0153	没救	没救	mei jiu	了	tune	le
-p0154	选个小炮打团	打团	da tuan	对线	final	dui xian
-p0155	无话可说	无话可说	wu hua ke shuo	了	final	le
-p0156	魔卡少女樱	樱	ying	的	final	de
-p0157	嗯嗯拜个	拜个	bai ge	早年	final	zao nian
-p0158	同乐	同乐	tong le	同乐	final	tong le
-p0159	你愿意和我一起	一起	yi qi	吗	final	ma
-p0160	我愿意看你	你	ni	摔跤	tune	shuai jiao
-p0161	父爱	父爱	fu ai	如	tune	ru
-p0162	那我岂不是	不是	bu shi	只有	final	zhi you
-p0163	哈哈哈别	别	bie	你	final	ni
-p0164	哈哈大家	大家	da jia	一起	final	yi qi
-p0165	会撩	撩	liao	哦	tune	o
-p0166	有的	的	de	亲	final	qin
-p0167	多少	多少	duo shao	钱	tune	qian
-p0168	随意	随意	sui yi	没人管	final	mei ren guan
-p0169	那就不用去	去	qu	了	tune	le
-p0170	我怕	我怕	wo pa	小	tune	xiao
-p0171	但是都是男装的号	号	hao	呀	tune	ya
-p0172	今晚	今晚	jin wan	的	final	de
-p0173	以后	以后	yi hou	的	final	de
-p0174	再补就炸	炸	zha	了	final	le
-p0175	女朋友啧啧	啧啧	ze ze	啧	tune	ze
-p0176	科长	科长	ke chang	跟	final	gen
-p0177	那这个	这个	zhei ge	价位	final	jia wei
-p0178	那卖我	我	wo	吧	final	ba
-p0179	你不	不	bu	看车	final	kan che
-p0180	期待续集	续集	xu ji	猫叔	tune	mao shu
-p0181	照顾	照顾	zhao gu	吗	final	ma
-p0182	想知道怎么包	包	bao	的	final	de
-p0183	怎么	怎么	zen me	包	tune	bao
-p0184	六安	六安	liu an	修	final	xiu
-p0185	回北京	北京	bei jing	了	tune	le
-p0186	这么	这么	zhei me	早就	final	zao jiu
-p0187	有点	有点	you dian	事情	final	shi qing
-p0188	你终于到	到	dao	了	tune	le
-p0189	你赶紧	赶紧	gan jin	的	final	de
-p0190	这家酒楼海鲜	海鲜	hai xian	不错	final	bu cuo
-p0191	谁想见	想见	xiang jian	我	tune	wo
-p0192	你说的是最后一张	一张	yi zhang	吗	final	ma
-p0193	明明第八张你飞	飞	fei	起来	tune	qi lai
-p0194	咖啡会不会	不会	bu hui	喝错	tune	he cuo
-p0195	羡慕有	有	you	星巴克	final	xing ba ke
-p0196	可是每天喝并	并	bing	喝	tune	he
-p0197	我刚	我刚	wo gang	吃	final	chi
-p0198	看你吃的语序	语序	yu xu	都	tune	dou
-p0199	哈哈哈人间	人间	ren jian	有	tune	you
-p0200	没有我	我	wo	的	final	de
-p0201	那你说的什么	什么	shen me	鬼话	tune	gui hua
-p0202	你又不是	不是	bu shi	听不懂	final	ting bu dong
-p0203	爷您	您	nin	终于	final	zhong yu
-p0204	我去超市购物	购物	gou wu	去	final	qu
-p0205	咋不叫	叫	jiao	我	tune	wo
-p0206	总莫	总莫	zong mo	了	final	le
-p0207	看着别人秀恩爱	恩爱	en ai	好	tune	hao
-p0208	谁和	和	he	你	final	ni
-p0209	你可以	可以	ke yi	来	final	lai
-p0210	海南	海南	hai nan	很近	final	hen jin
-p0211	来呀	呀	ya	哈哈哈	tune	ha ha ha
-p0212	我一直	一直	yi zhi	没看	tune	mei kan
-p0213	叮看上去有点不	不	bu	一样	final	yi yang
-p0214	美图相机	相机	xiang ji	哇	tune	wa
-p0215	底子	底子	di zi	也	final	ye
-p0216	我的也光了还能活	能活	neng huo	吗	tune	ma
-p0217	幸亏没把杆子扔	扔	reng	了	final	le
-p0218	超级	超级	chao ji	喜欢	tune	xi huan
-p0219	似的	似的	si de	似的	final	si de
-p0220	针脚真的	真的	zhen de	很	final	hen
-p0221	前面是	是	shi	大	tune	da
-p0222	是不是炒鸡	炒鸡	chao ji	感动	tune	gan dong
-p0223	已经够	够	gou	肥	tune	fei
-p0224	皇上虽然我	我	wo	没有	tune	mei you
-p0225	闭着眼睛科三都能	能	neng	过	tune	guo
-p0226	闭眼睛真不让	不让	bu rang	过	tune	guo
-p0227	你咋	咋	za	没	final	mei
-p0228	看电视	看电视	kan dian shi	不如	tune	bu ru
-p0229	美金	美金	mei jin	吗	final	ma
-p0230	我能	我能	wo neng	不能	tune	bu neng
-p0231	我记得有个东西叫	叫	jiao	大黄蜂	tune	da huang feng
-p0232	一个大黄蜂多少	多少	duo shao	钱	final	qian
-p0233	好暖心	好暖心	hao nuan xin	好暖心	final	hao nuan xin
-p0234	估计不够交几爷子	交几爷子	jiao ji ye zi	罚款	tune	fa kuan
-p0235	但是得看谁错	谁错	shei cuo	在	final	zai
-p0236	你一定是	是	shi	抿嘴	tune	min zui
-p0237	我刚去听	听	ting	完	tune	wan
-p0238	祝福	祝福	zhu fu	你	tune	ni
-p0239	你这真真的	真的	zhen de	太狠	tune	tai hen
-p0240	土都	土都	tu dou	吃不起	final	chi bu qi
-p0241	我也学	学	xue	不会	tune	bu hui
-p0242	来过几次	几次	ji ci	的	final	de
-p0243	好想你啊	啊	a	老公	tune	lao gong
-p0244	求原图行	行	xing	不	tune	bu
-p0245	水逆太讨厌	讨厌	tao yan	了	tune	le
-p0246	哈哈哈鸡年	鸡年	ji nian	继续	tune	ji xu
-p0247	本命年了	了	le	吧	final	ba
-p0248	对啊好忧伤老	老	lao	了	final	le
-p0249	深深	深深	shen shen	早安	tune	zao an
-p0250	人多	人多	ren duo	不	tune	bu
-p0251	打卡低头照的	的	de	我	tune	wo
-p0252	也太低	低	di	了	tune	le
-p0253	我解释	解释	jie shi	不了	final	bu le
-p0254	可以	可以	ke yi	可以	tune	ke yi
-p0255	告白	告白	gao bai	气球	final	qi qiu
-p0256	卖个	卖个	mai ge	萌	tune	meng
-p0257	喵喵	喵	miao	呜	tune	wu
-p0258	说句	说句	shuo ju	脏话	tune	zang hua
-p0259	你先	先	xian	讲	tune	jiang
-p0260	我要去	去	qu	北京	tune	bei jing
-p0261	清穿	清穿	qing chuan	小说	tune	xiao shuo
-p0262	你加快脚步	加快脚步	jia kuai jiao bu	噢	final	o
-p0263	不会滑雪	滑雪	hua xue	撬	final	qiao
-p0264	嘿嘿嘿嘿嘿嘿我	我	wo	接受	final	jie shou
-p0265	他前脚刚	刚	gang	走	final	zou
-p0266	单身	单身	dan shen	起来	final	qi lai
-p0267	我不是泼妇只能说	说	shuo	是	tune	shi
-p0268	所以提醒你	你	ni	解释	final	jie shi
-p0269	不要羡慕不要	不要	bu yao	嫉妒	final	ji du
-p0270	点个	点个	dian ge	赞	final	zan
-p0271	每天叫醒	叫醒	jiao xing	我	tune	wo
-p0272	一路的哈哈哈哈哈	哈哈	ha ha	都	tune	dou
-p0273	待机的话掉不了	不了	bu le	多少	final	duo shao
-p0274	你也	也	ye	可以	tune	ke yi
-p0275	辣条	辣条	la tiao	姑娘	tune	gu niang
-p0276	一日为友终生	终生	zhong sheng	是友	tune	shi you
-p0277	没看都跟	跟	gen	你	tune	ni
-p0278	我能	我能	wo neng	怎么办	final	zen me ban
-p0279	继续好	好	hao	朋友	final	peng you
-p0280	师友开心	开心	kai xin	大悦	final	da yue
-p0281	请客	请客	qing ke	请客	final	qing ke
-p0282	是考试通过了要	要	yao	请客	final	qing ke
-p0283	是不是	是不是	shi bu shi	很小	tune	hen xiao
-p0284	每次嘭	嘭	peng	嘭	tune	peng
-p0285	这边没喝的所以	所以	suo yi	自带	final	zi dai
-p0286	这么	这么	zhei me	寒酸	tune	han suan
-p0287	男朋友怕	怕	pa	是	tune	shi
-p0288	四舍五入	四舍五入	si she wu ru	差不多	tune	cha bu duo
-p0289	我还进一取整	取整	qu zheng	哦	final	o
-p0290	你咋	咋	za	这么	tune	zhei me
-p0291	挨个	挨个	ai ge	打电话	tune	da dian hua
-p0292	哈哈确实	确实	que shi	我	final	wo
-p0293	我上课	上课	shang ke	静音	final	jing yin
-p0294	你怎么	怎么	zen me	知道	final	zhi dao
-p0295	鸭梨	鸭梨	ya li	啊	final	a
-p0296	人家	人家	ren jia	有	final	you
-p0297	所以洗完	洗完	xi wan	澡	final	zao
-p0298	孩子你和	和	he	我	tune	wo
-p0299	嘻嘻	嘻嘻	xi xi	是	final	shi
-p0300	嘿嘿	嘿嘿	hei hei	是	tune	shi
-p0301	茜请我吃饭	吃饭	chi fan	安抚	final	an fu
-p0302	等我领了	了	le	工资	tune	gong zi
-p0303	本来也是少女吗	吗	ma	今儿	tune	jin er
-p0304	舔毛	毛	mao	是	tune	shi
-p0305	你跟	跟	gen	它	tune	ta
-p0306	那我	我	wo	该	tune	gai
-p0307	多多	多多	duo duo	爱	final	ai
-p0308	啊啊啊	啊啊啊	a a a	好	tune	hao
-p0309	早上就好	好	hao	了	tune	le
-p0310	怎么	怎么	zen me	称	final	cheng
-p0311	你是	是	shi	为了	tune	wei le
-p0312	是不是	是不是	shi bu shi	今天	final	jin tian
-p0313	不是我俩没勾搭啊	啊	a	并且	final	bing qie
-p0314	你咋总	总	zong	在	tune	zai
-p0315	你属狗	属狗	shu gou	阿	final	a
-p0316	呵呵呵呵我	我	wo	的	final	de
-p0317	有本事发说说	说	shuo	问	tune	wen
-p0318	又没写	写	xie	名字	tune	ming zi
-p0319	猫科	猫科	mao ke	还分	final	hai fen
-p0320	之前我爸妈让	让	rang	我	final	wo
-p0321	你有	有	you	男朋友	final	nan peng you
-p0322	奶茶跟	跟	gen	你	final	ni
-p0323	铠的	的	de	辫子	tune	bian zi
-p0324	一大几表示	表示	biao shi	不服	tune	bu fu
-p0325	要答完啦只是都是	是	shi	回来	final	hui lai
-p0326	你诽谤	诽谤	fei bang	我	tune	wo
-p0327	皮裤素	裤素	ku su	亮点	tune	liang dian
-p0328	谢谢烟	烟	yan	总	tune	zong
-p0329	因为	因为	yin wei	要	final	yao
-p0330	那你	你	ni	把	final	ba
-p0331	大狗哥喝点茶	茶	cha	消消	final	xiao xiao
-p0332	好多人都差点	差点	cha dian	认不出来	final	ren bu chu lai
-p0333	等你来	来	lai	就	tune	jiu
-p0334	北京	北京	bei jing	啊	tune	a
-p0335	那你可以	可以	ke yi	没回开	final	mei hui kai
-p0336	我还是希望	希望	xi wang	你	tune	ni
-p0337	我颖宝最	最	zui	可爱	tune	ke ai
-p0338	原来	原来	yuan lai	是	final	shi
-p0339	中间	中间	zhong jian	戴眼镜	final	dai yan jing
-p0340	今天被袭	袭	xi	胸	tune	xiong
-p0341	我才第八集	第八集	di ba ji	呢	tune	ne
-p0342	我在	在	zai	等	final	deng
-p0343	带我带	带	dai	我	tune	wo
-p0344	召唤师峡谷带我	我	wo	啊	tune	a
-p0345	土狗航怎么	怎么	zen me	也	tune	ye
-p0346	有人排位	排位	pai wei	吗	final	ma
-p0347	哪里找来的	的	de	截图	final	jie tu
-p0348	我游戏里还有	还有	hai you	很多	tune	hen duo
-p0349	午餐香香午安	午安	wu an	吉祥	final	ji xiang
-p0350	凭什么	什么	shen me	啊	tune	a
-p0351	瘦出新	出新	chu xin	高度	final	gao du
-p0352	瘦成	瘦成	shou cheng	我	tune	wo
-p0353	不管嘛反正	反正	fan zheng	瘦	tune	shou
-p0354	打了	了	le	好久	final	hao jiu
-p0355	你再说	再说	zai shuo	一次	tune	yi ci
-p0356	可以	可以	ke yi	的	final	de
-p0357	来拿	拿	na	啊	final	a
-p0358	幸福	幸福	xing fu	的	final	de
-p0359	哈哈每只幸福的	的	de	狗狗	tune	gou gou
-p0360	你家豆豆身后	身后	shen hou	是	final	shi
-p0361	天生丽质难	难	nan	自弃	final	zi qi
-p0362	谁的	的	de	身边	final	shen bian
-p0363	当然大	大	da	毛毛	final	mao mao
-p0364	双十	双十	shuang shi	一	tune	yi
-p0365	也是	是	shi	见	tune	jian
-p0366	就算瘦成竹竿我	我	wo	也	tune	ye
-p0367	我觉得还是不要	不要	bu yao	太瘦	tune	tai shou
-p0368	刚刚求了个不咋	咋	za	地	final	de
-p0369	因为你上的是	是	shi	大学	tune	da xue
-p0370	我上的	的	de	是	final	shi
-p0371	这新郎官有点	有点	you dian	眼熟	tune	yan shu
-p0372	走不出来这段时间	段时间	duan shi jian	真的	tune	zhen de
-p0373	我会掉肌肉	肌肉	ji rou	的	final	de
-p0374	坐等照片	照片	zhao pian	看	final	kan
-p0375	应该有两	两	liang	小时	final	xiao shi
-p0376	最近	最近	zui jin	没	final	mei
-p0377	最近	最近	zui jin	坑	tune	keng
-p0378	为什么黑痘印	印	yin	永远	final	yong yuan
-p0379	那就是	就是	jiu shi	疤	final	ba
-p0380	又没人让	让	rang	你	final	ni
-p0381	我的意思是	是	shi	这个	tune	zhei ge
-p0382	今年的月全食	月全食	yue quan shi	还	final	hai
-p0383	发完	发完	fa wan	就	final	jiu
-p0384	吃个糖	糖	tang	就	final	jiu
-p0385	合影我	我	wo	有	tune	you
-p0386	一张	一张	yi zhang	一千	final	yi qian
-p0387	去给我热锅包肉	锅包肉	guo bao rou	去	tune	qu
-p0388	已经	已经	yi jing	在	tune	zai
-p0389	你是	是	shi	怎么	final	zen me
-p0390	我棒	棒	bang	啊	final	a
-p0391	一条条	一条条	yi tiao tiao	找	final	zhao
-p0392	刚好	刚好	gang hao	看见	final	kan jian
-p0393	那你厉害	厉害	li hai	了	final	le
-p0394	高光是	光是	guang shi	我	tune	wo
-p0395	太羡慕你	你	ni	了	tune	le
-p0396	那就存起来	起来	qi lai	炒菜	final	chao cai
-p0397	来来来问	问	wen	我	tune	wo
-p0398	你还没说你	你	ni	的	final	de
-p0399	我不能让你	你	ni	开心	final	kai xin
-p0400	你这赖皮	赖皮	lai pi	哦	tune	o
-p0401	搭讪你	你	ni	要	final	yao
-p0402	又放假	放假	fang jia	了	tune	le
-p0403	来佛山	佛山	fo shan	了	final	le
-p0404	找到	找到	zhao dao	工作	final	gong zuo
-p0405	好滴	好滴	hao di	啦	final	la
-p0406	以前全校都	都	dou	找	final	zhao
-p0407	一加五	五	wu	等于	tune	deng yu
-p0408	谢谢	谢谢	xie xie	亲爱	tune	qin ai
-p0409	你在	在	zai	哪	tune	na
-p0410	能约	约	yue	你	final	ni
-p0411	起的	的	de	真早	tune	zhen zao
-p0412	放假	放假	fang jia	嘛	tune	ma
-p0413	没呢	呢	ne	过年	tune	guo nian
-p0414	三倍工资安慰一下	一下	yi xia	吧	final	ba
-p0415	哈哈哈哈哈你	你	ni	也	tune	ye
-p0416	为什么我	我	wo	都	final	dou
-p0417	到底哪点不好	不好	bu hao	我	final	wo
-p0418	你不好	不好	bu hao	我	tune	wo
-p0419	和男朋友看	看	kan	的	final	de
-p0420	不我拒绝上海的事	事	shi	精	tune	jing
-p0421	有的你要	要	yao	的话	final	de hua
-p0422	你们在	在	zai	哪点	final	na dian
-p0423	羡慕	羡慕	xian mu	嫉妒	tune	ji du
-p0424	对啊他们军训嘛	嘛	ma	天天	tune	tian tian
-p0425	马老师	老师	lao shi	你	final	ni
-p0426	哈哈哈	哈哈哈	ha ha ha	她	final	ta
-p0427	对啊他很坏	坏	huai	的	tune	de
-p0428	腮帮子	腮帮子	sai bang zi	太	tune	tai
-p0429	有你大相煎	煎	jian	何太急	final	he tai ji
-p0430	为虾米要	要	yao	顺便	tune	shun bian
-p0431	这妞是我	我	wo	的	final	de
-p0432	吃过东西	东西	dong xi	了	tune	le
-p0433	早餐	早餐	zao can	不能不	tune	bu neng bu
-p0434	买阿根廷	阿根廷	a gen ting	让	tune	rang
-p0435	常在怎么	怎么	zen me	了	final	le
-p0436	肯定是	是	shi	六月份	tune	liu yue fen
-p0437	今天维港下好久	好久	hao jiu	毛毛雨	final	mao mao yu
-p0438	对对我	我	wo	现在	tune	xian zai
-p0439	你要去	去	qu	三亚	final	san ya
-p0440	别这样说啊	啊	a	姐	final	jie
-p0441	姐你懂的真多	真多	zhen duo	嘿嘿	tune	hei hei
-p0442	真的没有广西的	的	de	好看	final	hao kan
-p0443	又让我	我	wo	遇见	tune	yu jian
-p0444	要玩	玩	wan	萝卜	tune	luo bu
-p0445	你充其量也	也	ye	只能	final	zhi neng
-p0446	我让他们玩给我	我	wo	看	final	kan
-p0447	快脱单	脱单	tuo dan	吧	final	ba
-p0448	谁是	是	shi	网红	final	wang hong
-p0449	你这实习	实习	shi xi	是	tune	shi
-p0450	苏州	苏州	su zhou	的	tune	de
-p0451	没网所以	所以	suo yi	赶紧	tune	gan jin
-p0452	那你	你	ni	就是	tune	jiu shi
-p0453	那也	也	ye	也	tune	ye
-p0454	二狗子你	你	ni	变	tune	bian
-p0455	我天你昨晚是	是	shi	做	final	zuo
-p0456	看小	看小	kan xiao	美好	tune	mei hao
-p0457	哎哟这一颗少女	少女	shao nv	心	final	xin
-p0458	再游一次	一次	yi ci	大明湖	tune	da ming hu
-p0459	今晚上趁	趁	chen	人少	final	ren shao
-p0460	是啊散步	散步	san bu	的	tune	de
-p0461	早上起来觉得要散	要散	yao san	架子	final	jia zi
-p0462	好想	好想	hao xiang	睡个	tune	shui ge
-p0463	你好准备护理唇部	唇部	chun bu	了	tune	le
-p0464	还呵呵呵呵	呵呵	he he	你	final	ni
-p0465	你不服来打	打	da	我	tune	wo
-p0466	要不要换个地	地	de	我们	tune	wo men
-p0467	请叫我	我	wo	雷锋	final	lei feng
-p0468	不会做菜可以	可以	ke yi	不用	final	bu yong
-p0469	宝宝	宝宝	bao bao	你	tune	ni
-p0470	变可爱	可爱	ke ai	了	final	le
-p0471	官网有数据	数据	shu ju	的	tune	de
-p0472	就是	就是	jiu shi	这么	final	zhei me
-p0473	讨厌让	让	rang	我	tune	wo
-p0474	我最爱的煎蛋	煎蛋	jian dan	怎么	final	zen me
-p0475	下次把水煮蛋给	给	gei	你	final	ni
-p0476	一共十个	十个	shi ge	穿	final	chuan
-p0477	可能是	是	shi	职工	final	zhi gong
-p0478	自营买的大	大	da	可	tune	ke
-p0479	美颜	美颜	mei yan	了	final	le
-p0480	皮怎么变	变	bian	这么	final	zhei me
-p0481	不及	不及	bu ji	你	tune	ni
-p0482	怎么会	会	hui	呢	tune	ne
-p0483	我也	也	ye	感冒	tune	gan mao
-p0484	你在宣读紧	紧	jin	大家	tune	da jia
-p0485	所以你	你	ni	快	final	kuai
-p0486	可怜的	的	de	娃	tune	wa
-p0487	殿下派	派	pai	人	tune	ren
-p0488	和我俊	我俊	wo jun	同款	tune	tong kuan
-p0489	毕业了你就见不到	不到	bu dao	我	tune	wo
-p0490	无缘对面	对面	dui mian	手难	tune	shou nan
-p0491	看来	看来	kan lai	不想	final	bu xiang
-p0492	怎么	怎么	zen me	可能	tune	ke neng
-p0493	那好吧	吧	ba	那	tune	na
-p0494	好样的这些	这些	zhei xie	年	tune	nian
-p0495	可歌可泣	可歌可泣	ke ge ke qi	在	final	zai
-p0496	毕竟颜值	颜值	yan zhi	担当	tune	dan dang
-p0497	颜值跟鲜不鲜	鲜不鲜	xian bu xian	无关	final	wu guan
-p0498	我的	的	de	签名	final	qian ming
-p0499	不哭	哭	ku	哈	tune	ha
-p0500	怎么看都是	是	shi	一个	tune	yi ge
-p0501	我现在感冒都难	难	nan	治愈	final	zhi yu
-p0502	行了就	就	jiu	这	tune	zhei
-p0503	生病了就好好	好好	hao hao	吃药	tune	chi yao
-p0504	马上就好起来	起来	qi lai	了	final	le
-p0505	米狗	狗	gou	的	final	de
-p0506	必须	必须	bi xu	有	tune	you
-p0507	跳进去接受	接受	jie shou	洗礼	final	xi li
-p0508	难道俺很	很	hen	肮脏	tune	ang zang
-p0509	难道	难道	nan dao	不冷	final	bu leng
-p0510	你最近怎么不晒	不晒	bu shai	女朋友	final	nv peng you
-p0511	可是我忧愁	忧愁	you chou	不断	final	bu duan
-p0512	我怕你	你	ni	回	final	hui
-p0513	看样子	看样子	kan yang zi	还	final	hai
-p0514	必须	必须	bi xu	没有	tune	mei you
-p0515	说的	的	de	这么	tune	zhei me
-p0516	反正	反正	fan zheng	也	tune	ye
-p0517	肯德基	肯德基	ken de ji	放	tune	fang
-p0518	放两天味道	味道	wei dao	更好	tune	geng hao
-p0519	那你	你	ni	瘦	final	shou
-p0520	嗯我	我	wo	室友	tune	shi you
-p0521	哈哈肯定特想	特想	te xiang	家里	final	jia li
-p0522	老铁	老铁	lao tie	厉害	tune	li hai
-p0523	给你刷皇冠老铁没	没	mei	毛病	final	mao bing
-p0524	我家	我家	wo jia	附近	final	fu jin
-p0525	感叹	感叹	gan tan	有钱	final	you qian
-p0526	哪里显示我	我	wo	有钱	tune	you qian
-p0527	每次	每次	mei ci	只	tune	zhi
-p0528	每年的几月份	几月份	ji yue fen	营业	tune	ying ye
-p0529	这个	这个	zhei ge	可以	tune	ke yi
-p0530	您犯了什么	什么	shen me	戒条	final	jie tiao
-p0531	偶尔还是会犯错的	的	de	嘛	tune	ma
-p0532	肯定每天	每天	mei tian	都	tune	dou
-p0533	就是	就是	jiu shi	就是	tune	jiu shi
-p0534	回来	回来	hui lai	给	final	gei
-p0535	哈哈哪里要	要	yao	攻略	tune	gong lve
-p0536	就是	就是	jiu shi	要	final	yao
-p0537	好嘛其实没	没	mei	啥	tune	sha
-p0538	你的	的	de	铃声	tune	ling sheng
-p0539	一觉醒	觉醒	jue xing	了	final	le
-p0540	感觉青岛没有	没有	mei you	春天	final	chun tian
-p0541	能见七个	七个	qi ge	小时	tune	xiao shi
-p0542	那也很	很	hen	不错	final	bu cuo
-p0543	会的	的	de	谢谢	final	xie xie
-p0544	爬完山	完山	wan shan	下来	tune	xia lai
-p0545	在这里	这里	zhei li	等	tune	deng
-p0546	啊哈哈哈	哈哈哈	ha ha ha	哈哈哈	tune	ha ha ha
-p0547	衣服他穿的	的	de	不	tune	bu
-p0548	初稿	初稿	chu gao	还	final	hai
-p0549	我们明天	明天	ming tian	就要	tune	jiu yao
-p0550	崔老师	老师	lao shi	好	tune	hao
-p0551	请不要	不要	bu yao	忽略	final	hu lve
-p0552	形容词只起修饰	修饰	xiu shi	作用	tune	zuo yong
-p0553	那你还不	不	bu	赶紧	final	gan jin
-p0554	我们吃住	住	zhu	饮	tune	yin
-p0555	你至少	至少	zhi shao	不老	final	bu lao
-p0556	我也	也	ye	想	tune	xiang
-p0557	毕竟在商丘上学的	的	de	跟	tune	gen
-p0558	有冷笑话	话	hua	吗	tune	ma
-p0559	你想听笑话	笑话	xiao hua	吗	tune	ma
-p0560	太阳不是	不是	bu shi	有	tune	you
-p0561	你要得这个病也得	得	de	看	tune	kan
-p0562	也可能没有直接	直接	zhi jie	关系	tune	guan xi
-p0563	我也要睡觉	睡觉	shui jue	去	tune	qu
-p0564	预约	预约	yu yue	个	tune	ge
-p0565	彩膜贴坏	坏	huai	赔不起	final	pei bu qi
-p0566	那也不能	不能	bu neng	这样	tune	zhei yang
-p0567	哈哈哈哈	哈哈哈哈	ha ha ha ha	那	tune	na
-p0568	那不是新	新	xin	女友	final	nv you
-p0569	小时候	小时候	xiao shi hou	呆呆	final	dai dai
-p0570	难道不	不	bu	可爱	final	ke ai
-p0571	他们	他们	ta men	错	final	cuo
-p0572	辛苦辛苦	辛苦	xin ku	辛苦	final	xin ku
-p0573	要血命	要血命	yao xie ming	啊	final	a
-p0574	今天	今天	jin tian	晚上	tune	wan shang
-p0575	请带我	我	wo	一起	final	yi qi
-p0576	旧时光在	在	zai	这里	final	zhei li
-p0577	南门	南门	nan men	好多	final	hao duo
-p0578	笑而不语	不语	bu yu	是	tune	shi
-p0579	我爱死	死	si	你	tune	ni
-p0580	感谢	感谢	gan xie	芸	final	yun
-p0581	黑色的还是好看	好看	hao kan	啊	final	a
-p0582	哇天啊	啊	a	小天使	tune	xiao tian shi
-p0583	陛下把你	你	ni	喀嚓	final	ka ca
-p0584	给你	你	ni	小花	tune	xiao hua
-p0585	给你亲亲好	好	hao	不	tune	bu
-p0586	好我接受	接受	jie shou	了	tune	le
-p0587	听不懂地球歌	歌	ge	没关系	tune	mei guan xi
-p0588	主要是	是	shi	太能	tune	tai neng
-p0589	哎要半个	半个	ban ge	月	final	yue
-p0590	谢谢	谢谢	xie xie	妹子	final	mei zi
-p0591	滋滋滋	滋	zi	哈哈哈	tune	ha ha ha
-p0592	和你	你	ni	吃	tune	chi
-p0593	可怜	可怜	ke lian	的	tune	de
-p0594	我不来大姨妈	大姨妈	da yi ma	好	tune	hao
-p0595	一阵无	无	wu	联系	final	lian xi
-p0596	哈哈哈被	被	bei	你	tune	ni
-p0597	来来来看不到	看不到	kan bu dao	照片	final	zhao pian
-p0598	你到底还是	还是	hai shi	爱上	final	ai shang
-p0599	内心一样邪恶	邪恶	xie e	黑暗	tune	hei an
-p0600	然后	然后	ran hou	就	tune	jiu
-p0601	来把	把	ba	我	tune	wo
-p0602	链子	链子	lian zi	好看	final	hao kan
-p0603	真的是太	太	tai	美好	final	mei hao
-p0604	早安微笑	微笑	wei xiao	送给	final	song gei
-p0605	表示很开心	开心	kai xin	的	final	de
-p0606	开心就	就	jiu	好	tune	hao
-p0607	胖十斤要	要	yao	不要	final	bu yao
-p0608	室友	室友	shi you	帅	final	shuai
-p0609	回来	回来	hui lai	吧	final	ba
-p0610	你来	来	lai	给	final	gei
-p0611	你男朋友会	会	hui	吃醋	tune	chi cu
-p0612	你想太多	多	duo	了	final	le
-p0613	都没拉俩	没拉俩	mei la lia	句	final	ju
-p0614	啥时候	啥时候	sha shi hou	都	tune	dou
-p0615	任何时候	时候	shi hou	啊	final	a
-p0616	过两天	两天	liang tian	考试	final	kao shi
-p0617	你咋	咋	za	不	final	bu
-p0618	全家	全家	quan jia	都	tune	dou
-p0619	八点半早茶我也	也	ye	是	final	shi
-p0620	我想	我想	wo xiang	碎觉	tune	sui jue
-p0621	喜欢	喜欢	xi huan	你	tune	ni
-p0622	晚安我要睡	睡	shui	了	tune	le
-p0623	长春求	求	qiu	翻牌	tune	fan pai
-p0624	嘻嘻嘻	嘻	xi	辛苦	final	xin ku
-p0625	开的有点慢	慢	man	啊	tune	a
-p0626	会员	会员	hui yuan	你好	tune	ni hao
-p0627	猛猛	猛猛	meng meng	走	final	zou
-p0628	没见过	过	guo	你	final	ni
-p0629	我的	的	de	天呐	tune	tian na
-p0630	为什么不想	不想	bu xiang	我	tune	wo
-p0631	因为你	你	ni	在	tune	zai
-p0632	我孤独的	的	de	在	final	zai
-p0633	终究是	是	shi	要	final	yao
-p0634	有钱了就	就	jiu	休息	final	xiu xi
-p0635	你会发现	发现	fa xian	停不下来	final	ting bu xia lai
-p0636	节目	节目	jie mu	本身	final	ben shen
-p0637	不累	不累	bu lei	啊	tune	a
-p0638	探好	探好	tan hao	了	final	le
-p0639	嵩山	嵩山	song shan	少林	tune	shao lin
-p0640	老师你	你	ni	这	tune	zhei
-p0641	我肥来	我肥来	wo fei lai	啦	tune	la
-p0642	班主	班主	ban zhu	肿	tune	zhong
-p0643	你好像一下成	成	cheng	了	final	le
-p0644	哪天	哪天	na tian	给	tune	gei
-p0645	你给我	我	wo	写	final	xie
-p0646	真的是	是	shi	男朋友	final	nan peng you
-p0647	那你叫	叫	jiao	个	tune	ge
-p0648	哈哈我也	也	ye	觉得	final	jue de
-p0649	穿厚	穿厚	chuan hou	点	final	dian
-p0650	徒孙你要	要	yao	走	tune	zou
-p0651	明天中午	中午	zhong wu	飞机	final	fei ji
-p0652	要过来接你	你	ni	嘛	tune	ma
-p0653	红枣姜那个不如	不如	bu ru	这个	final	zhei ge
-p0654	最近更博	更博	geng bo	怎么	final	zen me
-p0655	不上课	上课	shang ke	蝴蝶结	tune	hu die jie
-p0656	七中	七中	qi zhong	如何	final	ru he
-p0657	颜色很浅收到之后	之后	zhi hou	反正	final	fan zheng
-p0658	犹太人人口基数	人口基数	ren kou ji shu	了解	final	le jie
-p0659	犹太人	犹太人	you tai ren	亡	final	wang
-p0660	你说我就	就	jiu	知道	tune	zhi dao
-p0661	安卓	安卓	an zhuo	的	tune	de
-p0662	下载完了	了	le	怎么弄	tune	zen me nong
-p0663	垃圾垃圾	垃圾	la ji	小	tune	xiao
-p0664	为啥	为啥	wei sha	失眠	tune	shi mian
-p0665	能勾引你	你	ni	么	final	me
-p0666	好呀	呀	ya	快乐	tune	kuai le
-p0667	福州	福州	fu zhou	今天	tune	jin tian
-p0668	都飘	飘	piao	到	final	dao
-p0669	所有的乌云都飘	飘	piao	到	tune	dao
-p0670	可能因为黑的有	有	you	吸引力	final	xi yin li
-p0671	绝密	绝密	jue mi	者	tune	zhe
-p0672	这是火星	火星	huo xing	语	final	yu
-p0673	恭喜	恭喜	gong xi	你	final	ni
-p0674	底层	底层	di ceng	是	final	shi
-p0675	看来后台	后台	hou tai	员工	tune	yuan gong
-p0676	测试	测试	ce shi	一下	final	yi xia
-p0677	你看大家	大家	da jia	都	final	dou
-p0678	那你	你	ni	教伦家	final	jiao lun jia
-p0679	我一般都是	是	shi	轻推	tune	qing tui
-p0680	也许	也许	ye xu	吧	final	ba
-p0681	孩儿	孩儿	hai er	这么	final	zhei me
-p0682	为什么	为什么	wei shen me	是	tune	shi
-p0683	猴馍多少	多少	duo shao	钱	final	qian
-p0684	是不是快要做妈妈	妈妈	ma ma	了	final	le
-p0685	我准备	准备	zhun bei	出家	tune	chu jia
-p0686	是不是晚上	晚上	wan shang	没	tune	mei
-p0687	开会之后	之后	zhi hou	更心	tune	geng xin
-p0688	那完蛋	完蛋	wan dan	了	tune	le
-p0689	脑壳遭门	遭门	zao men	夹	final	jia
-p0690	就是不	不	bu	知道	tune	zhi dao
-p0691	为什么没有	没有	mei you	男票	tune	nan piao
-p0692	不够	不够	bu gou	优秀	tune	you xiu
-p0693	哇心凉	心凉	xin liang	了	tune	le
-p0694	欢迎	欢迎	huan ying	来到	final	lai dao
-p0695	分手后还一起打	打	da	王者	tune	wang zhe
-p0696	后来	后来	hou lai	呢	final	ne
-p0697	后来	后来	hou lai	说来话长	final	shuo lai hua chang
-p0698	吃得胖才	胖才	pang cai	是	final	shi
-p0699	还嫌我	我	wo	不够	tune	bu gou
-p0700	元旦	元旦	yuan dan	快乐	final	kuai le
-p0701	我们的头像	头像	tou xiang	一样	tune	yi yang
-p0702	你伯伯的店会被你	你	ni	搞	final	gao
-p0703	瞎说什么大	大	da	实话	tune	shi hua
-p0704	前浪	前浪	qian lang	死	final	si
-p0705	先找好工作啊	啊	a	要是	final	yao shi
-p0706	还有一星期出成绩	成绩	cheng ji	但是	tune	dan shi
-p0707	什么	什么	shen me	店	tune	dian
-p0708	那里好多	好多	hao duo	烤鱼	final	kao yu
-p0709	宝宝	宝宝	bao bao	最	tune	zui
-p0710	巴县	巴县	ba xian	中学	tune	zhong xue
-p0711	是啊这几天	几天	ji tian	都	tune	dou
-p0712	好多僧人	僧人	seng ren	哦	final	o
-p0713	你说	说	shuo	呢	tune	ne
-p0714	好不好	好不好	hao bu hao	看	final	kan
-p0715	你终于要毕业	毕业	bi ye	了	tune	le
-p0716	后悔	后悔	hou hui	终生	tune	zhong sheng
-p0717	就读我的签名	签名	qian ming	吧	final	ba
-p0718	哈哈大概是捞不	不	bu	上去	final	shang qu
-p0719	加油没事难免	难免	nan mian	的	final	de
-p0720	我从以前	以前	yi qian	头发	tune	tou fa
-p0721	大衣	大衣	da yi	什么	final	shen me
-p0722	好好	好好	hao hao	待	final	dai
-p0723	有没有去过	去过	qu guo	棉湖	tune	mian hu
-p0724	看来	看来	kan lai	是	tune	shi
-p0725	我真的感叹	感叹	gan tan	活生生	tune	huo sheng sheng
-p0726	坑了一代人不	不	bu	说	final	shuo
-p0727	啥你在讲	讲	jiang	什么	final	shen me
-p0728	我觉得我	我	wo	老	final	lao
-p0729	醒酒要醒一天还会	还会	hai hui	头疼	final	tou teng
-p0730	着啥急	急	ji	大哥	final	da ge
-p0731	我怎么	怎么	zen me	没	tune	mei
-p0732	五一	五一	wu yi	去	final	qu
-p0733	五一刚回来	刚回来	gang hui lai	估计	tune	gu ji
-p0734	一听	一听	yi ting	就	tune	jiu
-p0735	哈哈比一般	一般	yi ban	的	tune	de
-p0736	求秀	求秀	qiu xiu	紫卡	final	zi ka
-p0737	昨天也被蚊子	蚊子	wen zi	咬得	final	yao de
-p0738	俩胖子	胖子	pang zi	的	final	de
-p0739	人家喜欢	喜欢	xi huan	的	tune	de
-p0740	谁说北京	北京	bei jing	过年	tune	guo nian
-p0741	不回	不回	bu hui	的	tune	de
-p0742	你看这个西瓜她又	又	you	大又圆	final	da you yuan
-p0743	我觉得	觉得	jue de	可以	tune	ke yi
-p0744	镇江充满回忆	回忆	hui yi	的	tune	de
-p0745	西津渡小酒吧里	里	li	的	tune	de
-p0746	啊哟	啊哟	a yo	会	tune	hui
-p0747	蹭热度跟	跟	gen	关注	final	guan zhu
-p0748	很假很假还	还	hai	喝茶	tune	he cha
-p0749	染了好像有一年了	了	le	你	tune	ni
-p0750	感觉没	没	mei	这么	tune	zhei me
-p0751	下次给	给	gei	你	final	ni
-p0752	怎么	怎么	zen me	了	final	le
-p0753	你和	和	he	同胞	tune	tong bao
-p0754	就是	就是	jiu shi	你	final	ni
-p0755	明明	明明	ming ming	那么	final	na me
-p0756	电饭煲啊我	我	wo	不	final	bu
-p0757	那个	那个	na ge	东西	tune	dong xi
-p0758	容量略	略	lve	小	tune	xiao
-p0759	老胡身体	身体	shen ti	好	tune	hao
-p0760	反正我是直	直	zhi	的	final	de
-p0761	那就好	那就好	na jiu hao	那就好	final	na jiu hao
-p0762	注意身体	身体	shen ti	吖	tune	a
-p0763	恩恩	恩恩	en en	我会	final	wo hui
-p0764	同志	同志	tong zhi	啊	final	a
-p0765	始终是回	回	hui	不到	final	bu dao
-p0766	像破碎的	的	de	玻璃	final	bo li
-p0767	总有	总有	zong you	裂痕	tune	lie hen
-p0768	相信	相信	xiang xin	自己	final	zi ji
-p0769	我要	我要	wo yao	掀	final	xian
-p0770	你认出哪张是	是	shi	我	final	wo
-p0771	今天	今天	jin tian	去	tune	qu
-p0772	你的来厦门玩就是	就是	jiu shi	换个	final	huan ge
-p0773	台词	台词	tai ci	萌片	final	meng pian
-p0774	我穿	穿	chuan	的	final	de
-p0775	万年	万年	wan nian	校服	final	xiao fu
-p0776	辛苦	辛苦	xin ku	了	tune	le
-p0777	当然不会啦	啦	la	亲爱	final	qin ai
-p0778	发点度假	度假	du jia	照片	final	zhao pian
-p0779	不想	不想	bu xiang	显摆	tune	xian bai
-p0780	女的	的	de	买得起	tune	mai de qi
-p0781	把香烧上	上	shang	吧	tune	ba
-p0782	我不在乎你的重点	重点	zhong dian	啊	final	a
-p0783	你比以前	以前	yi qian	胖太多	tune	pang tai duo
-p0784	等明天考完六级	六级	liu ji	就	final	jiu
-p0785	能不拆穿我	我	wo	么	final	me
-p0786	春天在那小朋友的	的	de	眼睛	final	yan jing
-p0787	闭嘴	闭嘴	bi zui	弱智	tune	ruo zhi
-p0788	那是因为我喜欢你	你	ni	呀	final	ya
-p0789	只不过觉得资助了	了	le	这么	tune	zhei me
-p0790	还有蜂蜜	蜂蜜	feng mi	奶绿	final	nai lv
-p0791	我地八点	八点	ba dian	几	tune	ji
-p0792	好呀	呀	ya	好	final	hao
-p0793	出门能接送	接送	jie song	上下班	tune	shang xia ban
-p0794	反正一	一	yi	我	final	wo
-p0795	你头发扎进去的好	好	hao	不	tune	bu
-p0796	你最好	最好	zui hao	别剪	tune	bie jian
-p0797	剪一点点就	就	jiu	好	final	hao
-p0798	我又	又	you	是	final	shi
-p0799	这是	这是	zhei shi	为什么	final	wei shen me
-p0800	因为	因为	yin wei	快乐	tune	kuai le
-p0801	剪了呀哈哈哈哈哈	哈哈	ha ha	回	final	hui
-p0802	想见	想见	xiang jian	你	tune	ni
-p0803	萍姐最	最	zui	厉害	tune	li hai
-p0804	蟹蟹	蟹	xie	哥	tune	ge
-p0805	萍姐是	是	shi	我	final	wo
-p0806	吓哭我	我	wo	了	tune	le
-p0807	正儿八经	正儿八经	zheng er ba jing	要	tune	yao
-p0808	这是一个阴影	阴影	yin ying	了	final	le
-p0809	学霸	学霸	xue ba	不	tune	bu
-p0810	这个阴影很大	很大	hen da	的	final	de
-p0811	服务员	服务员	fu wu yuan	是不是	tune	shi bu shi
-p0812	讲究的	的	de	吃法	final	chi fa
-p0813	感觉用尽了	了	le	这辈子	tune	zhei bei zi
-p0814	肠子	肠子	chang zi	都悔青	tune	dou hui qing
-p0815	还有	还有	hai you	机会	final	ji hui
-p0816	整天	整天	zheng tian	出去	tune	chu qu
-p0817	我明天估计	估计	gu ji	见华仔	final	jian hua zai
-p0818	啥时候见	见	jian	我	final	wo
-p0819	哈哈哈哈哈	哈哈	ha ha	夏天	final	xia tian
-p0820	中我等	等	deng	你	final	ni
-p0821	唉等	等	deng	着	tune	zhe
-p0822	求求你	你	ni	攒钱	tune	zan qian
-p0823	我现在	现在	xian zai	自己	tune	zi ji
-p0824	要回村	回村	hui cun	了	final	le
-p0825	成功着陆了	了	le	吗	tune	ma
-p0826	不要	不要	bu yao	躺	tune	tang
-p0827	呵呵是	是	shi	什么	tune	shen me
-p0828	哈哈哈我第一眼	第一眼	di yi yan	看成	tune	kan cheng
-p0829	我替路	路	lu	总	final	zong
-p0830	貌似	貌似	mao si	很	final	hen
-p0831	哦我说	说	shuo	我	tune	wo
-p0832	这不是期待	期待	qi dai	呀	final	ya
-p0833	羡慕能出差	出差	chu cha	的	final	de
-p0834	今天	今天	jin tian	到	tune	dao
-p0835	找到请圈	请圈	qing quan	我	tune	wo
-p0836	已经不	不	bu	顺眼	tune	shun yan
-p0837	高速公路很	很	hen	给	tune	gei
-p0838	晚上	晚上	wan shang	跑步	tune	pao bu
-p0839	你还	还	hai	真是	tune	zhen shi
-p0840	你高估了我对你的	的	de	理解	final	li jie
-p0841	亲亲	亲亲	qin qin	抱抱	final	bao bao
-p0842	我被护肤	护肤	hu fu	的	tune	de
-p0843	你漂亮	漂亮	piao liang	所以	final	suo yi
-p0844	星期天你	你	ni	懂	tune	dong
-p0845	阴历	阴历	yin li	三月	final	san yue
-p0846	谢谢	谢谢	xie xie	支持	tune	zhi chi
-p0847	应该的啊	啊	a	朋友	tune	peng you
-p0848	我周一	周一	zhou yi	到	final	dao
-p0849	如此早	早	zao	叫	final	jiao
-p0850	哈哈哈	哈哈哈	ha ha ha	一直	tune	yi zhi
-p0851	不会游泳的人	人	ren	泳衣	final	yong yi
-p0852	很美哟	很美哟	hen mei yo	海洋	final	hai yang
-p0853	本可以	可以	ke yi	相遇	tune	xiang yu
-p0854	偶遇	偶遇	ou yu	你	tune	ni
-p0855	传说皮肤	皮肤	pi fu	不能	tune	bu neng
-p0856	黑人	黑人	hei ren	问号	tune	wen hao
-p0857	男生还好不过女生	女生	nv sheng	就是	final	jiu shi
-p0858	我就是那个心灵	心灵	xin ling	脆弱	tune	cui ruo
-p0859	你这样笑说明你	你	ni	现在	tune	xian zai
-p0860	你好聪明的	的	de	说	final	shuo
-p0861	但我内心还是	还是	hai shi	好	final	hao
-p0862	大赞支持	支持	zhi chi	自己	tune	zi ji
-p0863	阴天	阴天	yin tian	晴天	tune	qing tian
-p0864	下次	下次	xia ci	会	final	hui
-p0865	外拍就是	就是	jiu shi	美	final	mei
-p0866	哈哈快睡吧	快睡吧	kuai shui ba	晚安	final	wan an
-p0867	当然	当然	dang ran	啊	tune	a
-p0868	今天	今天	jin tian	回家	tune	hui jia
-p0869	喜欢	喜欢	xi huan	这	final	zhei
-p0870	这么	这么	zhei me	贵	tune	gui
-p0871	你去瞅瞅	瞅	chou	我	tune	wo
-p0872	那要瘦成	瘦成	shou cheng	球形	final	qiu xing
-p0873	转发送	送	song	妹子	tune	mei zi
-p0874	哈哈	哈哈	ha ha	开玩笑	final	kai wan xiao
-p0875	生快	生快	sheng kuai	生快	tune	sheng kuai
-p0876	你不	不	bu	也	tune	ye
-p0877	一晚	晚	wan	一千	tune	yi qian
-p0878	来我家	我家	wo jia	免费	tune	mian fei
-p0879	工作	工作	gong zuo	啊	final	a
-p0880	那也	也	ye	是	tune	shi
-p0881	心疼	心疼	xin teng	博主	tune	bo zhu
-p0882	说人话	说人话	shuo ren hua	吴	final	wu
-p0883	哎多希望	希望	xi wang	去	final	qu
-p0884	不知道为什么	为什么	wei shen me	我	final	wo
-p0885	真的要	要	yao	学学	tune	xue xue
-p0886	头像肥肠有	有	you	深意	final	shen yi
-p0887	因为我	我	wo	三点	final	san dian
-p0888	下次撞到	到	dao	你	final	ni
-p0889	撞到	到	dao	估计	final	gu ji
-p0890	你应该相信我	我	wo	的	tune	de
-p0891	阴历还是	还是	hai shi	阳历	tune	yang li
-p0892	我明天	明天	ming tian	煎蛋	tune	jian dan
-p0893	没煎	煎	jian	了	final	le
-p0894	蛋蛋	蛋蛋	dan dan	的	tune	de
-p0895	最近我好倒霉	倒霉	dao mei	啊	final	a
-p0896	恭喜	恭喜	gong xi	啊	tune	a
-p0897	这给你	你	ni	明白	tune	ming bai
-p0898	毕竟	毕竟	bi jing	是	tune	shi
-p0899	交给	交给	jiao gei	我	final	wo
-p0900	拜拜我在新华书店	新华书店	xin hua shu dian	学习	final	xue xi
-p0901	口可口	可口	ke kou	可	final	ke
-p0902	我们肇庆	肇庆	zhao qing	见	tune	jian
-p0903	很快	很快	hen kuai	啦	tune	la
-p0904	时刻	时刻	shi ke	准备	final	zhun bei
-p0905	都那天	那天	na tian	去	tune	qu
-p0906	我们会散	会散	hui san	吗	final	ma
-p0907	那我不	不	bu	允许	final	yun xu
-p0908	又一个	一个	yi ge	长发	final	chang fa
-p0909	没得事	没得事	mei de shi	头发	tune	tou fa
-p0910	凑个	凑个	cou ge	热闹	tune	re nao
-p0911	哦哦哦哦	哦哦哦	o o o	哦	final	o
-p0912	本命年的你要穿	穿	chuan	红	tune	hong
-p0913	怀我	我	wo	女儿	final	nv er
-p0914	之间	之间	zhi jian	呢	tune	ne
-p0915	不要	不要	bu yao	为	final	wei
-p0916	你是	是	shi	在	tune	zai
-p0917	一次拔一边	一边	yi bian	一次	final	yi ci
-p0918	不晓得说的是	是	shi	这个	tune	zhei ge
-p0919	明显不	不	bu	科学	tune	ke xue
-p0920	陌生	陌生	mo sheng	狗	tune	gou
-p0921	原来	原来	yuan lai	群众	tune	qun zhong
-p0922	可不	可不	ke bu	么	tune	me
-p0923	我喝完酒就	就	jiu	乐	tune	le
-p0924	因为你	你	ni	还是	final	hai shi
-p0925	因为	因为	yin wei	你	final	ni
-p0926	可是跑起来很	很	hen	轻盈	final	qing ying
-p0927	因为喜欢所以甘愿	甘愿	gan yuan	更何况	tune	geng he kuang
-p0928	亮仔你处处	处处	chu chu	留情	final	liu qing
-p0929	其实就你和	和	he	她	tune	ta
-p0930	哎哟好花心啊好	好	hao	伤心	final	shang xin
-p0931	带我	我	wo	回家吧	final	hui jia ba
-p0932	清明	清明	qing ming	用	tune	yong
-p0933	然后	然后	ran hou	变大肥	tune	bian da fei
-p0934	暑假	暑假	shu jia	再	final	zai
-p0935	踩翻广州	广州	guang zhou	啊	final	a
-p0936	真系踩去广州	广州	guang zhou	啊	tune	a
-p0937	一如胖子	胖子	pang zi	深似海	tune	shen si hai
-p0938	哥们	哥们	ge men	你	tune	ni
-p0939	下载天天播放器	播放器	bo fang qi	然后	final	ran hou
-p0940	生日快乐	生日快乐	sheng ri kuai le	小宝宝	tune	xiao bao bao
-p0941	我感	我感	wo gan	啊	final	a
-p0942	云画	云画	yun hua	的	final	de
-p0943	那你疯什么	什么	shen me	啊	final	a
-p0944	刷存在	存在	cun zai	感	tune	gan
-p0945	把你刷出来了	了	le	也	final	ye
-p0946	阔以	阔以	kuo yi	有	final	you
-p0947	是那个戴眼镜	戴眼镜	dai yan jing	的	final	de
-p0948	霸气	霸气	ba qi	撒	final	sa
-p0949	拿不到了	了	le	已经	final	yi jing
-p0950	你们还没	没	mei	放假	final	fang jia
-p0951	六级阿简直	简直	jian zhi	心急如焚	tune	xin ji ru fen
-p0952	孩子	孩子	hai zi	加油	tune	jia you
-p0953	不要紧考完了好好	好好	hao hao	耍耍	final	shua shua
-p0954	告诉我你	你	ni	经历	tune	jing li
-p0955	经历了坐最后一班	一班	yi ban	地铁	final	de tie
-p0956	人很少还有座位	座位	zuo wei	啊	tune	a
-p0957	可以躺	躺	tang	着	tune	zhe
-p0958	和小伙子一起吃饭	吃饭	chi fan	嘛	tune	ma
-p0959	哈哈这不是统一	统一	tong yi	制服	tune	zhi fu
-p0960	你为啥这俩	这俩	zhei lia	号	tune	hao
-p0961	因为我闲的	的	de	没事干	tune	mei shi gan
-p0962	我以为毛不易	不易	bu yi	发博	final	fa bo
-p0963	小名	小名	xiao ming	毛小倩	tune	mao xiao qian
-p0964	小乔模型又改了吗	吗	ma	还	tune	hai
-p0965	又改回去	改回去	gai hui qu	了	tune	le
-p0966	盆友你好	你好	ni hao	哈	tune	ha
-p0967	我要	我要	wo yao	喝米奶	final	he mi nai
-p0968	我要	我要	wo yao	两份	tune	liang fen
-p0969	正义的小	小	xiao	骑士	final	qi shi
-p0970	搞的我还道歉	道歉	dao qian	哎	final	ai
-p0971	哇新鲜的小	小	xiao	哥哥	tune	ge ge
-p0972	辣鸡手快打错了	了	le	哈哈哈哈	tune	ha ha ha ha
-p0973	谢谢	谢谢	xie xie	小队长	tune	xiao dui chang
-p0974	可以要	要	yao	不要	final	bu yao
-p0975	你想	想	xiang	看	final	kan
-p0976	不敢	不敢	bu gan	看	final	kan
-p0977	我啥时候	啥时候	sha shi hou	生	tune	sheng
-p0978	哎呀看她那么多人	多人	duo ren	骂	final	ma
-p0979	哈哈哈我还	还	hai	以为	final	yi wei
-p0980	哈哈哈哈想太多	想太多	xiang tai duo	啦	tune	la
-p0981	没想到早日	早日	zao ri	分手	final	fen shou
-p0982	大概是一块难甩的	的	de	橡皮糖	final	xiang pi tang
-p0983	哈哈哈哈好	好	hao	可怜	final	ke lian
-p0984	同感	同感	tong gan	同感	tune	tong gan
-p0985	算不上冒火觉得	觉得	jue de	自己	final	zi ji
-p0986	亲这是	是	shi	什么	final	shen me
-p0987	敬业	敬业	jing ye	吗	tune	ma
-p0988	当然	当然	dang ran	啦	tune	la
-p0989	为什么春秋	春秋	chun qiu	的	tune	de
-p0990	今天	今天	jin tian	吧	tune	ba
-p0991	我好笨啊	啊	a	感觉	final	gan jue
-p0992	谢谢	谢谢	xie xie	大家	tune	da jia
-p0993	要说是	是	shi	我	final	wo
-p0994	今晚可以	可以	ke yi	睡	tune	shui
-p0995	哈哈哈哈	哈哈哈哈	ha ha ha ha	好烦	tune	hao fan
-p0996	感同身受	感同身受	gan tong shen shou	啦	final	la
-p0997	我也就在昆明	昆明	kun ming	吃	tune	chi
-p0998	不认识路	路	lu	回去	final	hui qu
-p0999	那为什么那么	那么	na me	累	tune	lei
-p1000	下水井盖是什么	什么	shen me	意思	final	yi si
-p1001	为什么不叫	叫	jiao	我	final	wo
-p1002	肯定	肯定	ken ding	去	final	qu
-p1003	这楼的大家今晚都	都	dou	好	tune	hao
-p1004	啊啊啊啊好	好	hao	梦	final	meng
-p1005	好淡	好淡	hao dan	哈哈哈哈	tune	ha ha ha ha
-p1006	不淡呀	呀	ya	哈哈	tune	ha ha
-p1007	部分地区普快停了	快停了	kuai ting le	还有	final	hai you
-p1008	开始不知道是	是	shi	自助	tune	zi zhu
-p1009	很会吃	吃	chi	哦	final	o
-p1010	永远都讲不	不	bu	完	final	wan
-p1011	要的就是	就是	jiu shi	这	tune	zhei
-p1012	我倒是	是	shi	宁愿	final	ning yuan
-p1013	我读大学	大学	da xue	来谈	final	lai tan
-p1014	觉得在家待着就是	就是	jiu shi	虚掷	tune	xu zhi
-p1015	反正	反正	fan zheng	都	final	dou
-p1016	欢迎	欢迎	huan ying	我弟	tune	wo di
-p1017	蹭石柱子上了	了	le	么	tune	me
-p1018	曾墙角	墙角	qiang jiao	了	tune	le
-p1019	弯拐	弯拐	wan guai	小	final	xiao
-p1020	明天还有	还有	hai you	一天	tune	yi tian
-p1021	我都不想看到他	他	ta	再放	final	zai fang
-p1022	眼神	眼神	yan shen	不好	final	bu hao
-p1023	我要	我要	wo yao	减肉	tune	jian rou
-p1024	刘海是自己	自己	zi ji	剪	final	jian
-p1025	美的不要	不要	bu yao	不要	tune	bu yao
-p1026	我为何不太	不太	bu tai	明白	final	ming bai
-p1027	哈哈哈哈哈哈	哈哈哈	ha ha ha	哈哈哈	final	ha ha ha
-p1028	起不来	起不来	qi bu lai	怎么办	tune	zen me ban
-p1029	你不是	不是	bu shi	要	tune	yao
-p1030	暑假	暑假	shu jia	刚	tune	gang
-p1031	十一人	人	ren	巨多	final	ju duo
-p1032	想吃衢州的	的	de	小吃	final	xiao chi
-p1033	回来次数	次数	ci shu	太多	final	tai duo
-p1034	你要	要	yao	相信	tune	xiang xin
-p1035	车模	车模	che mo	了解	final	le jie
-p1036	你啥时候能不	不	bu	讹	final	e
-p1037	每天	每天	mei tian	还	tune	hai
-p1038	生活好	好	hao	艰难	tune	jian nan
-p1039	在想儿你咋这么	这么	zhei me	可爱	tune	ke ai
-p1040	可爱	可爱	ke ai	吧	tune	ba
-p1041	相当	相当	xiang dang	可爱	tune	ke ai
-p1042	第二张我以为是	是	shi	脚趾头	final	jiao zhi tou
-p1043	天了噜你都	都	dou	会	final	hui
-p1044	然后发现并	并	bing	不好	tune	bu hao
-p1045	为啥	为啥	wei sha	哈哈哈哈	final	ha ha ha ha
-p1046	那个丝带超烦	超烦	chao fan	的	final	de
-p1047	你希望	希望	xi wang	回到	final	hui dao
-p1048	讨厌	讨厌	tao yan	你	tune	ni
-p1049	晚安好吵的	的	de	炮	final	pao
-p1050	喜番	喜番	xi fan	吗	final	ma
-p1051	岂止	岂止	qi zhi	喜欢	tune	xi huan
-p1052	不约	不约	bu yue	我	final	wo
-p1053	约你的时候你没空	没空	mei kong	啊	final	a
-p1054	存金币而已要	要	yao	那么	final	na me
-p1055	喜欢周杰伦八年	八年	ba nian	的	tune	de
-p1056	不吃青椒不吃	不吃	bu chi	香菜	final	xiang cai
-p1057	不挑食很棒	很棒	hen bang	啊	tune	a
-p1058	哈哈哈嫌弃	嫌弃	xian qi	哦	final	o
-p1059	不跟长得	长得	chang de	丑	tune	chou
-p1060	傻妹子别不理我	我	wo	呀	tune	ya
-p1061	没空	没空	mei kong	你	final	ni
-p1062	哈哈	哈哈	ha ha	加油	tune	jia you
-p1063	我瑶	我瑶	wo yao	漂亮	final	piao liang
-p1064	留二	留二	liu er	的	final	de
-p1065	在哪里带飞	带飞	dai fei	啊	final	a
-p1066	留学生食堂	食堂	shi tang	呀	tune	ya
-p1067	同年	同年	tong nian	同月同日	tune	tong yue tong ri
-p1068	富婆	富婆	fu po	你好	final	ni hao
-p1069	为何	为何	wei he	不好	final	bu hao
-p1070	又捉住	捉住	zhuo zhu	一只	tune	yi zhi
-p1071	其实带点	带点	dai dian	强迫症	tune	qiang po zheng
-p1072	哈哈我争取向	向	xiang	你	final	ni
-p1073	我是女逗比不要	不要	bu yao	学	final	xue
-p1074	带去	去	qu	宠物店	tune	chong wu dian
-p1075	新家	新家	xin jia	吗	tune	ma
-p1076	不是要卖	卖	mai	了	final	le
-p1077	你搬家	搬家	ban jia	了	tune	le
-p1078	同白	同白	tong bai	夫人	tune	fu ren
-p1079	情敌你好哈哈哈	哈哈哈	ha ha ha	哈哈	final	ha ha
-p1080	那是一直的烦恼	烦恼	fan nao	好	final	hao
-p1081	歪妖妖灵吗这	这	zhei	不是	final	bu shi
-p1082	对这趟是去	去	qu	托儿所	final	tuo er suo
-p1083	天天	天天	tian tian	喝	tune	he
-p1084	喝完这杯	这杯	zhei bei	还有	tune	hai you
-p1085	喝完这杯再来	来	lai	一杯	final	yi bei
-p1086	恺哥	哥	ge	我	tune	wo
-p1087	怎么	怎么	zen me	瘦	tune	shou
-p1088	现在	现在	xian zai	的	tune	de
-p1089	我竟然可以	可以	ke yi	唱出	tune	chang chu
-p1090	兄弟我们最好不要	不要	bu yao	沟通	final	gou tong
-p1091	我好久没	好久没	hao jiu mei	出去	tune	chu qu
-p1092	肯德基	肯德基	ken de ji	算	final	suan
-p1093	哈哈	哈哈	ha ha	互捧	tune	hu peng
-p1094	永不	永不	yong bu	分家	tune	fen jia
-p1095	真的	真的	zhen de	呀	final	ya
-p1096	还以为	以为	yi wei	你	final	ni
-p1097	所以心情	心情	xin qing	不大好	tune	bu da hao
-p1098	红叶来	来	lai	一片	tune	yi pian
-p1099	过来拿被我摔坏	摔坏	shuai huai	了	tune	le
-p1100	听上去就好幸福的	的	de	说	final	shuo
-p1101	嘻嘻哪有	哪有	na you	啦	tune	la
-p1102	长大很	很	hen	辛苦	tune	xin ku
-p1103	我还是	还是	hai shi	宝宝	final	bao bao
-p1104	我怎么	怎么	zen me	不	final	bu
-p1105	说的好像你	你	ni	很	final	hen
-p1106	快去堂客们中	中	zhong	杀出	tune	sha chu
-p1107	不服	不服	bu fu	不行	final	bu xing
-p1108	追璐璐	追璐璐	zhui lu lu	秘籍	tune	mi ji
-p1109	太好追了	了	le	是不是	final	shi bu shi
-p1110	想要和男二在	男二在	nan er zai	一起	tune	yi qi
-p1111	哈哈哈哈哈我	我	wo	自从	final	zi cong
-p1112	我都没有	没有	mei you	看	final	kan
-p1113	诶你怎么去上海	上海	shang hai	啦	final	la
-p1114	真的是	是	shi	为	final	wei
-p1115	还可以	可以	ke yi	哈哈	tune	ha ha
-p1116	不用	不用	bu yong	解释	final	jie shi
-p1117	差不多	差不多	cha bu duo	吧	tune	ba
-p1118	自带	自带	zi dai	发光	final	fa guang
-p1119	哈哈哈哈	哈哈哈哈	ha ha ha ha	可以	tune	ke yi
-p1120	那你们	你们	ni men	真的	tune	zhen de
-p1121	给大姚当	当	dang	后卫	tune	hou wei
-p1122	没有	没有	mei you	办法	final	ban fa
-p1123	没事	没事	mei shi	没事	final	mei shi
-p1124	满满的都	都	dou	是	tune	shi
-p1125	哥们你	你	ni	还好	tune	hai hao
-p1126	被攻击	攻击	gong ji	几个	tune	ji ge
-p1127	因为你说	说	shuo	的	tune	de
-p1128	美得很我	我	wo	才	tune	cai
-p1129	不要桑心为了你	你	ni	的	final	de
-p1130	现在	现在	xian zai	是	final	shi
-p1131	你们都是	是	shi	神人	tune	shen ren
-p1132	吹头琴	琴	qin	的	final	de
-p1133	一副	一副	yi fu	你	final	ni
-p1134	那是必须滴啊就	就	jiu	这门	tune	zhei men
-p1135	又回家	回家	hui jia	了	final	le
-p1136	你感觉	感觉	gan jue	的	tune	de
-p1137	我被	被	bei	我	tune	wo
-p1138	哎哟巧	巧	qiao	了	final	le
-p1139	可是我的舍友	舍友	she you	们	tune	men
-p1140	那你真	真	zhen	幸运	tune	xing yun
-p1141	表嫉妒	嫉妒	ji du	了	tune	le
-p1142	他要是愿意我可是	可是	ke shi	一点	final	yi dian
-p1143	不要脸我这会儿	这会儿	zhei hui er	想	final	xiang
-p1144	昨天有没有	有没有	you mei you	淋湿	final	lin shi
-p1145	打电话问下	问下	wen xia	吧	final	ba
-p1146	我也不知道你百度	百度	bai du	一下	tune	yi xia
-p1147	你师姐真是	真是	zhen shi	苗条	tune	miao tiao
-p1148	我们收到	收到	shou dao	了	final	le
-p1149	瞎说这	这	zhei	都	tune	dou
-p1150	啊哈	啊哈	a ha	哈哈哈哈	tune	ha ha ha ha
-p1151	吓哭	吓哭	xia ku	了	final	le
-p1152	这个	这个	zhei ge	有	tune	you
-p1153	失恋	失恋	shi lian	啦	final	la
-p1154	为什么	为什么	wei shen me	第一	final	di yi
-p1155	那不然就是	就是	jiu shi	单恋	tune	dan lian
-p1156	你旁边的小姑娘	小姑娘	xiao gu niang	是	final	shi
-p1157	就是这个	这个	zhei ge	头像	tune	tou xiang
-p1158	打一架吧	吧	ba	哈哈哈哈	tune	ha ha ha ha
-p1159	哈哈哈看	看	kan	了	tune	le
-p1160	木有就觉得我智商	智商	zhi shang	有时候	final	you shi hou
-p1161	还能不能	不能	bu neng	愉快	final	yu kuai
-p1162	都是你培养出来	出来	chu lai	的	final	de
-p1163	要啊要	要	yao	啊	final	a
-p1164	给嘛给	给	gei	嘛	tune	ma
-p1165	耳机	耳机	er ji	啊	final	a
-p1166	我就是当耳套	耳套	er tao	的	tune	de
-p1167	不过绿茶好看又	又	you	搞笑	tune	gao xiao
-p1168	是的啊其实	其实	qi shi	都	final	dou
-p1169	哈哈	哈哈	ha ha	不会	final	bu hui
-p1170	好的	的	de	好	final	hao
-p1171	哪个	哪个	na ge	错误	final	cuo wu
-p1172	自己	自己	zi ji	看	final	kan
-p1173	还是	还是	hai shi	看不出来	tune	kan bu chu lai
-p1174	女生做信号员	员	yuan	啊	tune	a
-p1175	我穿	穿	chuan	长袖	final	chang xiu
-p1176	短裤	短裤	duan ku	不合理	final	bu he li
-p1177	短袖才	才	cai	不合理	final	bu he li
-p1178	今天你	你	ni	惨	final	can
-p1179	怎么会	会	hui	的	final	de
-p1180	马上就要	就要	jiu yao	年轻	final	nian qing
-p1181	爱国富强换友善	友善	you shan	和谐	final	he xie
-p1182	换吗富强	富强	fu qiang	换	final	huan
-p1183	明天还有	还有	hai you	演出	final	yan chu
-p1184	颜值	颜值	yan zhi	演技	final	yan ji
-p1185	必须	必须	bi xu	的	final	de
-p1186	美了美了奥小眉毛	眉毛	mei mao	不错	tune	bu cuo
-p1187	现在画眉	画眉	hua mei	技术	tune	ji shu
-p1188	不错	不错	bu cuo	奥	final	ao
-p1189	现在在家	在家	zai jia	爱来	tune	ai lai
-p1190	在啊药	药	yao	这边	final	zhei bian
-p1191	还有	还有	hai you	谁	final	shei
-p1192	过来我给你弄	弄	nong	好吃	final	hao chi
-p1193	什么	什么	shen me	明信片	tune	ming xin pian
-p1194	简直	简直	jian zhi	不能	tune	bu neng
-p1195	我想锤你可以	可以	ke yi	吗	final	ma
-p1196	我要叫我	我	wo	家长	tune	jia chang
-p1197	你一个人还	还	hai	打	tune	da
-p1198	弱你	你	ni	条命	tune	tiao ming
-p1199	正在	正在	zheng zai	答辩	final	da bian
-p1200	可是是英语专业要	要	yao	用	final	yong
-p1201	心疼	心疼	xin teng	我	final	wo
-p1202	大写加粗	加粗	jia cu	的	tune	de
-p1203	这个点才起床还	还	hai	好意思	tune	hao yi si
-p1204	老板	老板	lao ban	不哭	tune	bu ku
-p1205	校服	校服	xiao fu	酷炫	final	ku xuan
-p1206	车子	车子	che zi	学完	final	xue wan
-p1207	真是不知道会	会	hui	下雨	final	xia yu
-p1208	乐奈没听	听	ting	过	final	guo
-p1209	情人节	情人节	qing ren jie	要	final	yao
-p1210	刚下班那么晚	晚	wan	哦	tune	o
-p1211	我去我	我	wo	出差	final	chu cha
-p1212	出差是什么概念我	我	wo	不	tune	bu
-p1213	就是不	不	bu	在	final	zai
-p1214	那不是	不是	bu shi	的	final	de
-p1215	英语	英语	ying yu	考证	final	kao zheng
-p1216	想你	你	ni	了	tune	le
-p1217	它是把红豆打碎	打碎	da sui	了	final	le
-p1218	汉语	汉语	han yu	博大精深	final	bo da jing shen
-p1219	及时	及时	ji shi	抢拍	final	qiang pai
-p1220	哈哈	哈哈	ha ha	开学	tune	kai xue
-p1221	不忙	不忙	bu mang	不忙	tune	bu mang
-p1222	不忙	不忙	bu mang	就	final	jiu
-p1223	我认识	认识	ren shi	你	tune	ni
-p1224	真的	真的	zhen de	啊	tune	a
-p1225	红瓶子哪买的呀	呀	ya	好	tune	hao
-p1226	专柜	专柜	zhuan gui	应该	tune	ying gai
-p1227	我就想问回不	不	bu	回来	tune	hui lai
-p1228	不关我事	不关我事	bu guan wo shi	的	tune	de
-p1229	大半夜看到	看到	kan dao	真是	final	zhen shi
-p1230	柒简荨	荨	qian	齐建勋	tune	qi jian xun
-p1231	我更	更	geng	喜欢	tune	xi huan
-p1232	偶尔放松	放松	fang song	一下	tune	yi xia
-p1233	不一定是我姗黏和	和	he	画	tune	hua
-p1234	徐老师在丝	丝	si	芙兰	final	fu lan
-p1235	新手机很适合	适合	shi he	你	final	ni
-p1236	为什么	为什么	wei shen me	不	tune	bu
-p1237	问到你	你	ni	厌烦	final	yan fan
-p1238	我不会	不会	bu hui	厌烦	final	yan fan
-p1239	腿细就是	就是	jiu shi	好	tune	hao
-p1240	你不是要买魅族	魅族	mei zu	的	tune	de
-p1241	随时回来随时	随时	sui shi	在	final	zai
-p1242	一天精神好的	的	de	很	final	hen
-p1243	辛苦啦我	我	wo	得	final	de
-p1244	更过分中通的客服	客服	ke fu	都	final	dou
-p1245	脸该	脸该	lian gai	再	final	zai
-p1246	你脸有	有	you	那么	tune	na me
-p1247	要是没看过白夜行	行	xing	推荐	final	tui jian
-p1248	早看	早看	zao kan	完	final	wan
-p1249	还绿朋友	朋友	peng you	呢	tune	ne
-p1250	你是	是	shi	常客	tune	chang ke
-p1251	客人您还	还	hai	不来	final	bu lai
-p1252	飘过怎么不	不	bu	来	tune	lai
-p1253	这个我	我	wo	承认	final	cheng ren
-p1254	过年可能	可能	ke neng	会	tune	hui
-p1255	闻到仙女味儿	味儿	wei er	啦	final	la
-p1256	没岀来	来	lai	接见	tune	jie jian
-p1257	企鹅	企鹅	qi e	晚上	tune	wan shang
-p1258	会在中庭	中庭	zhong ting	商场	final	shang chang
-p1259	哎呀	哎呀	ai ya	今天天气	tune	jin tian tian qi
-p1260	双标是	是	shi	什么	final	shen me
-p1261	你年纪小	小	xiao	啊	tune	a
-p1262	我一直在承受这个	这个	zhei ge	年纪	tune	nian ji
-p1263	想知道你们不开心	开心	kai xin	的	tune	de
-p1264	打游戏看电视	看电视	kan dian shi	睡觉	tune	shui jue
-p1265	打游戏打不过	不过	bu guo	我	tune	wo
-p1266	又默默地	默默地	mo mo de	吃	final	chi
-p1267	平时	平时	ping shi	不秀	tune	bu xiu
-p1268	哈哈哈哈开心就	就	jiu	好	final	hao
-p1269	你给	给	gei	的	final	de
-p1270	那今年都不能	不能	bu neng	换掉	tune	huan diao
-p1271	爱国换	换	huan	和谐	tune	he xie
-p1272	和谐换爱国	爱国	ai guo	或	final	huo
-p1273	原来	原来	yuan lai	岩先	tune	yan xian
-p1274	你睡了吗睡了吗睡	睡	shui	了	final	le
-p1275	谢谢	谢谢	xie xie	小	tune	xiao
-p1276	易烊	烊	yang	千玺	tune	qian xi
-p1277	拿去	去	qu	拿	final	na
-p1278	我打游戏气的	的	de	脑子	final	nao zi
-p1279	快去跟马国尧	马国尧	ma guo yao	谈恋爱	final	tan lian ai
-p1280	游戏伤身我前几天	几天	ji tian	也	tune	ye
-p1281	双层打	打	da	底裤	final	di ku
-p1282	眼泪冻	冻	dong	出来	final	chu lai
-p1283	你也是	是	shi	呢	final	ne
-p1284	爱人	爱人	ai ren	你	final	ni
-p1285	你胖	胖	pang	吗	final	ma
-p1286	有马甲线的不配	不配	bu pei	说话	final	shuo hua
-p1287	正常啦我都	都	dou	试过	final	shi guo
-p1288	哈哈哈哈哈哈戏真	戏真	xi zhen	多	final	duo
-p1289	最后	最后	zui hou	一句	tune	yi ju
-p1290	大喊一声哎呦我	我	wo	肚子疼	tune	du zi teng
-p1291	上午好	好	hao	思量	tune	si liang
-p1292	早上	早上	zao shang	宝贝	tune	bao bei
-p1293	现在是	是	shi	下午	tune	xia wu
-p1294	下午好	好	hao	啊	tune	a
-p1295	快到晚上	晚上	wan shang	了	tune	le
-p1296	傍晚好	好	hao	啊	tune	a
-p1297	平身	平身	ping shen	吧	tune	ba
-p1298	那你继续蹲着	着	zhe	吧	tune	ba
-p1299	哇我是全天下	天下	tian xia	最最	final	zui zui
-p1300	你不是上课	上课	shang ke	捏	tune	nie
-p1301	没错啊我在	在	zai	上课	final	shang ke
-p1302	快下学了	了	le	吗	final	ma
-p1303	到七点	七点	qi dian	半	tune	ban
-p1304	大家有感受到我的	的	de	速度	tune	su du
-p1305	请问这件卫衣哪里	哪里	na li	买	tune	mai
-p1306	北京欢迎	欢迎	huan ying	你	tune	ni
-p1307	快到	快到	kuai dao	碗	final	wan
-p1308	这个体重已经	已经	yi jing	离	final	li
-p1309	会有一天回来	回来	hui lai	的	tune	de
-p1310	梦里	梦里	meng li	能	final	neng
-p1311	几时先恢复	恢复	hui fu	啊	tune	a
-p1312	过两天	两天	liang tian	好	final	hao
-p1313	提前通知	通知	tong zhi	哇	final	wa
-p1314	知道嗲	嗲	dia	啊	tune	a
-p1315	建议看看王	王	wang	大陆	final	da lu
-p1316	那是要吃掉	吃掉	chi diao	过山车	final	guo shan che
-p1317	高能少年	少年	shao nian	团	final	tuan
-p1318	单身狗	狗	gou	的	final	de
-p1319	单身贵族的	的	de	生活	final	sheng huo
-p1320	你不会有这种	这种	zhei zhong	机会	final	ji hui
-p1321	我是	是	shi	玻璃心	tune	bo li xin
-p1322	海洋	海洋	hai yang	之星	tune	zhi xing
-p1323	铁石心肠	铁石心肠	tie shi xin chang	的	final	de
-p1324	冲凉的	的	de	时候	tune	shi hou
-p1325	看来您是顶尖儿	顶尖儿	ding jian er	高端	final	gao duan
-p1326	真好一直	一直	yi zhi	计划	final	ji hua
-p1327	祝你计划	计划	ji hua	早日	tune	zao ri
-p1328	停电	停电	ting dian	了	tune	le
-p1329	有台灯吗先	先	xian	手写	tune	shou xie
-p1330	没电又台风	台风	tai feng	顶	final	ding
-p1331	错字	错字	cuo zi	受	tune	shou
-p1332	爱吃的人	人	ren	就	tune	jiu
-p1333	下次再带	带	dai	你	tune	ni
-p1334	偶陪你	你	ni	一起	tune	yi qi
-p1335	对吧我脾气很好	好	hao	的	tune	de
-p1336	我不是先	先	xian	陪	tune	pei
-p1337	扫地	扫地	sao de	的	tune	de
-p1338	懂武侠	武侠	wu xia	的	tune	de
-p1339	我弟告诉	告诉	gao su	我	final	wo
-p1340	白米饭	白米饭	bai mi fan	是	final	shi
-p1341	那还是少爷	少爷	shao ye	的	final	de
-p1342	你哪有害羞你	你	ni	明明	final	ming ming
-p1343	在你硬盘里	里	li	看到	tune	kan dao
-p1344	原来你	你	ni	是	tune	shi
-p1345	咳嗽还	还	hai	没	final	mei
-p1346	本来	本来	ben lai	想	final	xiang
-p1347	刚才吃了	了	le	山东	final	shan dong
-p1348	赵酥梨哪个	哪个	na ge	岁数	tune	sui shu
-p1349	赵蜀黎自称	自称	zi cheng	自己	final	zi ji
-p1350	竟然	竟然	jing ran	有点	tune	you dian
-p1351	少偷点	少偷点	shao tou dian	竹子	tune	zhu zi
-p1352	机智的	的	de	小伙伴	final	xiao huo ban
-p1353	机智的	的	de	叔叔	final	shu shu
-p1354	我没你	你	ni	大	final	da
-p1355	想甲乐	想甲乐	xiang jia le	打球	tune	da qiu
-p1356	某年奥斯卡	奥斯卡	ao si ka	最佳	tune	zui jia
-p1357	天气	天气	tian qi	不好	final	bu hao
-p1358	离开	离开	li kai	北京	final	bei jing
-p1359	那个太复杂了不好	不好	bu hao	说	tune	shuo
-p1360	你真的是好	好	hao	男人	final	nan ren
-p1361	姐姐	姐姐	jie jie	回来	tune	hui lai
-p1362	突然	突然	tu ran	哭	tune	ku
-p1363	抱抱自己开心事最	最	zui	重要	final	zhong yao
-p1364	是啊	啊	a	抱住	final	bao zhu
-p1365	取款机	取款机	qu kuan ji	啊	final	a
-p1366	我都告诉你	你	ni	啦	tune	la
-p1367	看来	看来	kan lai	我	tune	wo
-p1368	来来来	来来来	lai lai lai	我来	tune	wo lai
-p1369	可惜	可惜	ke xi	我	tune	wo
-p1370	哥哥带了	了	le	耳套	tune	er tao
-p1371	长滩已经	已经	yi jing	在	final	zai
-p1372	想快点和你爸结束	结束	jie shu	异地	tune	yi de
-p1373	还有一个月	一个月	yi ge yue	啦	tune	la
-p1374	还有	还有	hai you	一个月	tune	yi ge yue
-p1375	你又到了一个月	一个月	yi ge yue	一次	tune	yi ci
-p1376	这个月的大	大	da	腰子	final	yao zi
-p1377	我竟然能刷到	到	dao	你	tune	ni
-p1378	你可能	可能	ke neng	屏蔽	tune	ping bi
-p1379	没有	没有	mei you	啊	tune	a
-p1380	我也想要个不咬人	人	ren	的	tune	de
-p1381	白白	白白	bai bai	咬人	final	yao ren
-p1382	我在网上洗三毛	三毛	san mao	六	tune	liu
-p1383	三毛	三毛	san mao	六	final	liu
-p1384	但是还是没	没	mei	你	tune	ni
-p1385	没有	没有	mei you	好	tune	hao
-p1386	二刷	二刷	er shua	啦	tune	la
-p1387	体重也会	会	hui	一年	tune	yi nian
-p1388	我感受到了世界	世界	shi jie	满满的	tune	man man de
-p1389	你一定	一定	yi ding	玩	final	wan
-p1390	真滴没有不然就	就	jiu	不	tune	bu
-p1391	啥时候煮两道来	来	lai	尝尝	final	chang chang
-p1392	玩的好	好	hao	噻	final	sai
-p1393	渣都	都	dou	没	tune	mei
-p1394	拉风	拉风	la feng	就是	tune	jiu shi
-p1395	不哭再撸	撸	lu	几遍	final	ji bian
-p1396	那肿么办	办	ban	捏	final	nie
-p1397	所以我	我	wo	现在	tune	xian zai
-p1398	嗯大圈	大圈	da quan	是	final	shi
-p1399	你爱看	爱看	ai kan	蜡笔小新	final	la bi xiao xin
-p1400	纵欲	纵欲	zong yu	过度	tune	guo du
-p1401	那红绿灯还设置	设置	she zhi	来	final	lai
-p1402	充满基情	基情	ji qing	吧	tune	ba
-p1403	入伏	入伏	ru fu	太热	tune	tai re
-p1404	面试	面试	mian shi	时节	tune	shi jie
-p1405	你以为谁	谁	shei	都	tune	dou
-p1406	比如你白不了	不了	bu le	的	final	de
-p1407	我觉得脸白	脸白	lian bai	最	tune	zui
-p1408	你是	是	shi	反贼	tune	fan zei
-p1409	中午的	的	de	咋啦	tune	za la
-p1410	能填饱	填饱	tian bao	肚子	tune	du zi
-p1411	你咋也没睡	睡	shui	呢	final	ne
-p1412	想谈恋爱	谈恋爱	tan lian ai	想	final	xiang
-p1413	哼我是那样的	的	de	人	tune	ren
-p1414	旋转木马适合	适合	shi he	你	tune	ni
-p1415	必须了解你	你	ni	拥有	tune	yong you
-p1416	我回去	回去	hui qu	接	tune	jie
-p1417	矮油什么	什么	shen me	事嘛	final	shi ma
-p1418	都在	在	zai	急	final	ji
-p1419	他是	是	shi	胖胖的	tune	pang pang de
-p1420	没有	没有	mei you	人	final	ren
-p1421	需要	需要	xu yao	一位	tune	yi wei
-p1422	需要	需要	xu yao	终生	tune	zhong sheng
-p1423	狗年	年	nian	大吉	final	da ji
-p1424	现在	现在	xian zai	都	final	dou
-p1425	双十一买的吗我	我	wo	的	tune	de
-p1426	哎大半夜感觉	感觉	gan jue	更	final	geng
-p1427	差不多	差不多	cha bu duo	了	final	le
-p1428	聚会怎么	怎么	zen me	在	tune	zai
-p1429	我刚刚做	做	zuo	了	tune	le
-p1430	你赢都	都	dou	啦	final	la
-p1431	我起床	起床	qi chuang	了	tune	le
-p1432	头像是少爷	少爷	shao ye	吗	tune	ma
-p1433	想明白了	了	le	去	final	qu
-p1434	会及时	及时	ji shi	和	final	he
-p1435	你可以	可以	ke yi	穿厚	tune	chuan hou
-p1436	我选择	选择	xuan ze	穿长	tune	chuan chang
-p1437	叫你一声	一声	yi sheng	长号	final	chang hao
-p1438	还是	还是	hai shi	听不懂	final	ting bu dong
-p1439	都给你女朋友了	了	le	谈钱	final	tan qian
-p1440	万一你的儿子	儿子	er zi	沉迷	tune	chen mi
-p1441	额外都给我怕	怕	pa	不是	tune	bu shi
-p1442	因为打赌	打赌	da du	了	tune	le
-p1443	哈哈	哈哈	ha ha	你	tune	ni
-p1444	反正今天不	不	bu	快乐	tune	kuai le
-p1445	寂寞	寂寞	ji mo	不	final	bu
-p1446	光把书当	当	dang	情人	tune	qing ren
-p1447	看书	看书	kan shu	呢	tune	ne
-p1448	多吃点猪	猪	zhu	蹄子	tune	ti zi
-p1449	怎么	怎么	zen me	边放边	tune	bian fang bian
-p1450	休息	休息	xiu xi	啦	tune	la
-p1451	应该是	是	shi	雨夹雪	tune	yu jia xue
-p1452	我都	都	dou	从	tune	cong
-p1453	不行	不行	bu xing	嘛	tune	ma
-p1454	一到周五你	你	ni	就	final	jiu
-p1455	就是	就是	jiu shi	难过	tune	nan guo
-p1456	开车怎么	怎么	zen me	能	tune	neng
-p1457	嗯是	是	shi	的	tune	de
-p1458	灿烈烈生日	生日	sheng ri	粗卡	tune	cu ka
-p1459	给你	你	ni	寄	final	ji
-p1460	手好像好看	好看	hao kan	哦	tune	o
-p1461	一般	一般	yi ban	一般	tune	yi ban
-p1462	这么	这么	zhei me	谦虚	final	qian xu
-p1463	好喜欢你	你	ni	这句	tune	zhei ju
-p1464	我更喜欢	喜欢	xi huan	你	final	ni
-p1465	嗯哪我说	说	shuo	的	final	de
-p1466	我的脚趾上镜	上镜	shang jing	了	final	le
-p1467	原谅	原谅	yuan liang	我	tune	wo
-p1468	这能看出来	出来	chu lai	嘛	final	ma
-p1469	这给你	你	ni	厉害	tune	li hai
-p1470	今天还被人说	说	shuo	没	final	mei
-p1471	你去年搭配	搭配	da pei	裤子	final	ku zi
-p1472	口罩	口罩	kou zhao	喜欢	tune	xi huan
-p1473	就是眼睛	眼睛	yan jing	会起	final	hui qi
-p1474	我们这里是	是	shi	眉毛	final	mei mao
-p1475	睡个觉	觉	jue	给	tune	gei
-p1476	都赖	赖	lai	你	final	ni
-p1477	这地方你不是去过	去过	qu guo	猪	final	zhu
-p1478	我什么	什么	shen me	时候	tune	shi hou
-p1479	我记	我记	wo ji	了	final	le
-p1480	你记的你也去过	去过	qu guo	吧	final	ba
-p1481	这你都	都	dou	知道	final	zhi dao
-p1482	人家	人家	ren jia	真的	tune	zhen de
-p1483	找你曾哥哥	哥哥	ge ge	玩儿	tune	wan er
-p1484	过几天就有	有	you	大概	final	da gai
-p1485	是不是女孩谈恋爱	谈恋爱	tan lian ai	的	tune	de
-p1486	吓得我	我	wo	只能	final	zhi neng
-p1487	正好	正好	zheng hao	睡觉	tune	shui jue
-p1488	可惜	可惜	ke xi	太热	final	tai re
-p1489	我的两床棉被只	只	zhi	盖住	tune	gai zhu
-p1490	你说这句话让我更	更	geng	害怕	tune	hai pa
-p1491	你五十年前的青春	青春	qing chun	就别	tune	jiu bie
-p1492	可以给我一张	一张	yi zhang	友善	final	you shan
-p1493	你要	要	yao	换	tune	huan
-p1494	午安	午安	wu an	刚	final	gang
-p1495	男友	男友	nan you	力	final	li
-p1496	看来是	是	shi	运势	final	yun shi
-p1497	宝贝儿	宝贝儿	bao bei er	拜托	final	bai tuo
-p1498	宝贝儿你不	不	bu	爱	final	ai
-p1499	爱我你	你	ni	怕	tune	pa
-p1500	现在在	在	zai	北京	final	bei jing
-p1501	但是	但是	dan shi	你	tune	ni
-p1502	拍照	拍照	pai zhao	好看	tune	hao kan
-p1503	我男人	男人	nan ren	是	final	shi
-p1504	现在	现在	xian zai	去	tune	qu
-p1505	跑去	去	qu	唐山	final	tang shan
-p1506	吸吸	吸吸	xi xi	霾	tune	mai
-p1507	你不是要出去玩么	么	me	如何	tune	ru he
-p1508	暂时	暂时	zan shi	还木有	final	hai mu you
-p1509	为什么	为什么	wei shen me	你	final	ni
-p1510	千里共	共	gong	婵娟	final	chan juan
-p1511	哈哈哈	哈哈哈	ha ha ha	哈哈	tune	ha ha
-p1512	一点也	也	ye	不难	final	bu nan
-p1513	谢谢	谢谢	xie xie	小球	final	xiao qiu
-p1514	你个	个	ge	冒牌货	final	mao pai huo
-p1515	以前	以前	yi qian	过年	tune	guo nian
-p1516	果断	果断	guo duan	中	tune	zhong
-p1517	对啊对	对	dui	啊	tune	a
-p1518	他每次	每次	mei ci	都	tune	dou
-p1519	我忽然发现你	你	ni	也	tune	ye
-p1520	脱来看看	看看	kan kan	啊	tune	a
-p1521	几时	几时	ji shi	我	final	wo
-p1522	你怎么有脸说	说	shuo	人家	tune	ren jia
-p1523	汤合宫咋样	咋样	za yang	啊	tune	a
-p1524	你们这讲的	的	de	什么	final	shen me
-p1525	不懂了吗请教我	我	wo	啊	final	a
-p1526	那就乖乖	乖乖	guai guai	做好	tune	zuo hao
-p1527	你的现实生活	现实生活	xian shi sheng huo	那么	tune	na me
-p1528	过去	过去	guo qu	了	final	le
-p1529	我来晚	晚	wan	了	tune	le
-p1530	算了算了按我这	这	zhei	性格	final	xing ge
-p1531	在自己	自己	zi ji	喜欢	final	xi huan
-p1532	你这是哪	哪	na	啊	tune	a
-p1533	我老公	老公	lao gong	不系	tune	bu xi
-p1534	伸我	我	wo	的	final	de
-p1535	我伸	伸	shen	你	tune	ni
-p1536	晚安	晚安	wan an	晚安	tune	wan an
-p1537	晚安晚安	晚安	wan an	晚安	final	wan an
-p1538	躺在床上是一件	一件	yi jian	多么	final	duo me
-p1539	我回来	回来	hui lai	就	tune	jiu
-p1540	确实	确实	que shi	确实	tune	que shi
-p1541	一起打包带过去	过去	guo qu	你	tune	ni
-p1542	简直	简直	jian zhi	心塞	tune	xin sai
-p1543	过年	过年	guo nian	好	final	hao
-p1544	找个最舒服的姿势	姿势	zi shi	躺	tune	tang
-p1545	可惜做不到	不到	bu dao	啊	tune	a
-p1546	好久冒见你又变帅	变帅	bian shuai	了	final	le
-p1547	真心	真心	zhen xin	的	final	de
-p1548	我来	我来	wo lai	了	tune	le
-p1549	终于	终于	zhong yu	等到	tune	deng dao
-p1550	还好没	没	mei	放弃	final	fang qi
-p1551	哦哦哦我等	等	deng	你	tune	ni
-p1552	我爱大	我爱大	wo ai da	信阳	final	xin yang
-p1553	你好	你好	ni hao	污	tune	wu
-p1554	道士	道士	dao shi	的	final	de
-p1555	你好好玩给我带	带	dai	东西	final	dong xi
-p1556	我还是爱	爱	ai	她	final	ta
-p1557	有空间留着	留着	liu zhe	收藏	final	shou cang
-p1558	算了	算了	suan le	我	final	wo
-p1559	你怎么	怎么	zen me	可以	tune	ke yi
-p1560	人家在	在	zai	国外	tune	guo wai
-p1561	真晚丫注意	注意	zhu yi	休息	tune	xiu xi
-p1562	我要送小朋友	小朋友	xiao peng you	没法子	tune	mei fa zi
-p1563	京城	京城	jing cheng	上班	tune	shang ban
-p1564	还是	还是	hai shi	小	final	xiao
-p1565	可惜我不喜欢重	重	zhong	口味	final	kou wei
-p1566	坐等明天	明天	ming tian	的	final	de
-p1567	哈哈哈哈来一来	一来	yi lai	图	final	tu
-p1568	粘在	在	zai	你	tune	ni
-p1569	哈哈哈这回	这回	zhei hui	儿	tune	er
-p1570	后知后觉的	的	de	厉害	tune	li hai
-p1571	你们学校	学校	xue xiao	是不是	tune	shi bu shi
-p1572	你来了我就告诉	告诉	gao su	你	tune	ni
-p1573	你别	你别	ni bie	撩	tune	liao
-p1574	问题是木有合适	合适	he shi	的	tune	de
-p1575	有男朋友太任性我	我	wo	将来	tune	jiang lai
-p1576	恋爱	恋爱	lian ai	了	final	le
-p1577	爱上了一个叫圆雪	圆雪	yuan xue	的	tune	de
-p1578	老弟奥有眼光	眼光	yan guang	姐给	final	jie gei
-p1579	那就叫她	她	ta	房东	final	fang dong
-p1580	堇菜	堇菜	jin cai	科	final	ke
-p1581	应该是	是	shi	早开	final	zao kai
-p1582	这个要不要	不要	bu yao	赔个	final	pei ge
-p1583	这屋很	很	hen	棒棒	tune	bang bang
-p1584	一个月四百多	四百多	si bai duo	呢	tune	ne
-p1585	要不要我	我	wo	去	final	qu
-p1586	可以直接练	练	lian	的	final	de
-p1587	长春	长春	chang chun	也	final	ye
-p1588	长春的天气说变就	就	jiu	变	tune	bian
-p1589	没有一个女人	女人	nv ren	能	final	neng
-p1590	说那些	那些	na xie	偷看	final	tou kan
-p1591	那也是她们	她们	ta men	找	tune	zhao
-p1592	鱼儿	鱼儿	yu er	每天	tune	mei tian
-p1593	更真实	真实	zhen shi	吧	tune	ba
-p1594	这是	是	shi	爱	tune	ai
-p1595	周末嗨	嗨	hai	一波	tune	yi bo
-p1596	家家	家家	jia jia	有本	final	you ben
-p1597	还要抗	抗	kang	车上	final	che shang
-p1598	贴膜	贴膜	tie mo	请	final	qing
-p1599	天桥旁边	旁边	pang bian	贴膜	tune	tie mo
-p1600	我是	是	shi	帅	tune	shuai
-p1601	你不是	不是	bu shi	去	tune	qu
-p1602	哈哈我也	也	ye	是	final	shi
-p1603	下次记得	记得	ji de	找	tune	zhao
-p1604	你在	在	zai	厦门	tune	sha men
-p1605	劳资	劳资	lao zi	不上	final	bu shang
-p1606	腿今天	今天	jin tian	你	tune	ni
-p1607	老婆我	我	wo	昨天	tune	zuo tian
-p1608	和他同一个	同一个	tong yi ge	城市	final	cheng shi
-p1609	想知道是哪部	哪部	na bu	戏	tune	xi
-p1610	感觉	感觉	gan jue	像	tune	xiang
-p1611	我黑	黑	hei	远远	tune	yuan yuan
-p1612	没救了的意思	意思	yi si	吗	final	ma
-p1613	请问吃便	便	bian	便	final	bian
-p1614	你怎么可能	可能	ke neng	不	tune	bu
-p1615	今天有日常	日常	ri chang	哦	tune	o
-p1616	日常	日常	ri chang	看	final	kan
-p1617	受宠若惊	受宠若惊	shou chong ruo jing	了	tune	le
-p1618	要一起	一起	yi qi	劈叉	final	pi cha
-p1619	我看着你	你	ni	劈	final	pi
-p1620	看不到	看不到	kan bu dao	看不到	tune	kan bu dao
-p1621	睡觉	睡觉	shui jue	咯	tune	ge
-p1622	你是	是	shi	猴子	final	hou zi
-p1623	我是	是	shi	猴子	final	hou zi
-p1624	我要	我要	wo yao	奶茶	tune	nai cha
-p1625	我们	我们	wo men	部门	final	bu men
-p1626	没人管	没人管	mei ren guan	你	tune	ni
-p1627	被你熏陶	熏陶	xun tao	的	tune	de
-p1628	你知道的太	太	tai	多	tune	duo
-p1629	爱还不给发个	发个	fa ge	手机	final	shou ji
-p1630	有那	那	na	钱	tune	qian
-p1631	太高科技	高科技	gao ke ji	了	final	le
-p1632	伊势单也	也	ye	有	final	you
-p1633	广场上的我们	我们	wo men	俩	tune	lia
-p1634	感觉好不受你师傅	师傅	shi fu	的	tune	de
-p1635	我便	便	bian	不	final	bu
-p1636	多吃	吃	chi	金针菇	tune	jin zhen gu
-p1637	我不是	不是	bu shi	她	tune	ta
-p1638	明天	明天	ming tian	早点	final	zao dian
-p1639	日常	日常	ri chang	失眠	final	shi mian
-p1640	而我是日常	日常	ri chang	哈哈哈	tune	ha ha ha
-p1641	忧虑	忧虑	you lv	兰	tune	lan
-p1642	愁都	都	dou	要	tune	yao
-p1643	并不知道去	去	qu	哪	tune	na
-p1644	也木有回复	回复	hui fu	俺	final	an
-p1645	还有坤	坤	kun	坤	final	kun
-p1646	和我在	在	zai	资阳	final	zi yang
-p1647	我会想你	你	ni	的	final	de
-p1648	喔我可爱	可爱	ke ai	的	tune	de
-p1649	但是小冯和你最配	最配	zui pei	阿	final	a
-p1650	我现在堕落	堕落	duo luo	到	final	dao
-p1651	学校怎么样求学姐	姐	jie	指点	final	zhi dian
-p1652	能问	问	wen	一下	final	yi xia
-p1653	么么哒	哒	da	笔芯	tune	bi xin
-p1654	晚安	晚安	wan an	啦	final	la
-p1655	明天不	不	bu	上课	tune	shang ke
-p1656	清明	清明	qing ming	回家	final	hui jia
-p1657	已经	已经	yi jing	是	tune	shi
-p1658	上帝	上帝	shang di	眷顾	final	juan gu
-p1659	你也信这个	这个	zhei ge	的	tune	de
-p1660	我信	我信	wo xin	上帝	final	shang di
-p1661	貌似	貌似	mao si	我们	tune	wo men
-p1662	理发师眼神	眼神	yan shen	不行	tune	bu xing
-p1663	勇士	勇士	yong shi	不好	tune	bu hao
-p1664	好但	但	dan	我	final	wo
-p1665	意念	意念	yi nian	满足	final	man zu
-p1666	那个大盆	大盆	da pen	的	final	de
-p1667	永远都是	永远都是	yong yuan dou shi	又	tune	you
-p1668	人家	人家	ren jia	不是	final	bu shi
-p1669	我觉得	觉得	jue de	纯肉	final	chun rou
-p1670	那就吃	吃	chi	烤全羊	final	kao quan yang
-p1671	有没带特产	特产	te chan	回来	final	hui lai
-p1672	复审	复审	fu shen	过	final	guo
-p1673	为啥要问	问	wen	多少	tune	duo shao
-p1674	带着我妹夫来看看	看看	kan kan	你姨姨	final	ni yi yi
-p1675	生活过的挺滋润的	的	de	居然	tune	ju ran
-p1676	你看到	看到	kan dao	什么	final	shen me
-p1677	还是	还是	hai shi	更	tune	geng
-p1678	开个	开个	kai ge	玩笑	final	wan xiao
-p1679	哪个	哪个	na ge	夏天	tune	xia tian
-p1680	没丁日说	说	shuo	个	final	ge
-p1681	我还	还	hai	在	final	zai
-p1682	我感觉到	到	dao	你	final	ni
-p1683	亲爱的我们通宵	通宵	tong xiao	嘛	tune	ma
-p1684	快乐的寒假	寒假	han jia	生活	final	sheng huo
-p1685	等下	下	xia	我	tune	wo
-p1686	西域	西域	xi yu	玫瑰	tune	mei gui
-p1687	我要	我要	wo yao	照片	final	zhao pian
-p1688	我要要	要	yao	要	final	yao
-p1689	我要去西藏	西藏	xi cang	闭观	tune	bi guan
-p1690	大长腿姐姐	姐姐	jie jie	哈哈哈哈	tune	ha ha ha ha
-p1691	哈哈	哈哈	ha ha	么	tune	me
-p1692	满屏	满屏	man ping	飞吻	final	fei wen
-p1693	标点符号如何	如何	ru he	做到	tune	zuo dao
-p1694	新头像是	是	shi	谁	final	shei
-p1695	那个脸长	脸长	lian chang	得	final	de
-p1696	别人家的	的	de	初三	final	chu san
-p1697	可以的啊昨天果断	果断	guo duan	夏装	tune	xia zhuang
-p1698	找到房子了嘛打算	打算	da suan	搬	tune	ban
-p1699	嗯呀到时候要是	要是	yao shi	没	tune	mei
-p1700	最近突然疯狂地	地	de	看	tune	kan
-p1701	你喜欢骑车	骑车	qi che	到处跑	final	dao chu pao
-p1702	要不要	不要	bu yao	一起	final	yi qi
-p1703	你怎么不来接	接	jie	我	final	wo
-p1704	重庆啊	啊	a	我浪个	final	wo lang ge
-p1705	你也知道重庆啊	啊	a	我要	final	wo yao
-p1706	今天还是	还是	hai shi	我	tune	wo
-p1707	哈哈哈	哈哈哈	ha ha ha	哈哈哈	tune	ha ha ha
-p1708	爱上一个人就	就	jiu	会	final	hui
-p1709	还是要	要	yao	稳	final	wen
-p1710	妥妥	妥妥	tuo tuo	的	final	de
-p1711	终于熬到	到	dao	退休	tune	tui xiu
-p1712	可能就瘦下来	瘦下来	shou xia lai	了	final	le
-p1713	摇得头	摇得头	yao de tou	有点	tune	you dian
-p1714	那还了得	得	de	啦	tune	la
-p1715	现在好	好	hao	了	tune	le
-p1716	大半夜干活的很	很	hen	正常	final	zheng chang
-p1717	什么	什么	shen me	玩意	final	wan yi
-p1718	是你	你	ni	太	tune	tai
-p1719	大佬带	带	dai	我	final	wo
-p1720	大佬自己	自己	zi ji	还	final	hai
-p1721	我心态崩	崩	beng	了	tune	le
-p1722	怎么	怎么	zen me	啦	tune	la
-p1723	没办法运动受伤	受伤	shou shang	正常	final	zheng chang
-p1724	那就不	不	bu	可怜	tune	ke lian
-p1725	到襄阳你啥时候	啥时候	sha shi hou	回家	final	hui jia
-p1726	你可以去	去	qu	荆州	final	jing zhou
-p1727	我明天	明天	ming tian	就	final	jiu
-p1728	那个单词不会	不会	bu hui	拼撒	final	pin sa
-p1729	已经被人领走	领走	ling zou	了	final	le
-p1730	今天天气	今天天气	jin tian tian qi	好好	tune	hao hao
-p1731	东挑西	东挑西	dong tiao xi	拣	tune	jian
-p1732	你是	是	shi	好	tune	hao
-p1733	你你开心	开心	kai xin	就	final	jiu
-p1734	呸你了	了	le	汤	final	tang
-p1735	生日了	了	le	啊	tune	a
-p1736	我该	该	gai	走	tune	zou
-p1737	你该走所以你要	要	yao	买	tune	mai
-p1738	明天	明天	ming tian	出去	tune	chu qu
-p1739	不玩养病	养病	yang bing	了	tune	le
-p1740	不去就	就	jiu	会	tune	hui
-p1741	那我	我	wo	明天	final	ming tian
-p1742	不叫	叫	jiao	来	final	lai
-p1743	你说不叫都	都	dou	不	tune	bu
-p1744	电影票	电影票	dian ying piao	根里	tune	gen li
-p1745	最近	最近	zui jin	香蕉	final	xiang jiao
-p1746	学校四块	四块	si kuai	五	final	wu
-p1747	器总去哪微服私巡	私巡	si xun	了	tune	le
-p1748	有些啥子耍	耍	shua	的	tune	de
-p1749	屁她就是	就是	jiu shi	懒	tune	lan
-p1750	玫瑰饼如何甜蜜	甜蜜	tian mi	的	tune	de
-p1751	那就雪山的雪	雪	xue	吧	final	ba
-p1752	我的心是	是	shi	用	tune	yong
-p1753	亲爱的	的	de	爱	tune	ai
-p1754	自己看吧还	还	hai	真是	final	zhen shi
-p1755	我怎么会跟	跟	gen	一个	tune	yi ge
-p1756	你这个人不	不	bu	友好	tune	you hao
-p1757	说不过你	你	ni	哼	final	heng
-p1758	生日礼物	生日礼物	sheng ri li wu	要	tune	yao
-p1759	我生日	生日	sheng ri	期末考	tune	qi mo kao
-p1760	海才	海才	hai cai	是	tune	shi
-p1761	比如说你的	的	de	一生	tune	yi sheng
-p1762	此话	此话	ci hua	严重	final	yan zhong
-p1763	为什么	为什么	wei shen me	后面	tune	hou mian
-p1764	什么	什么	shen me	情况	tune	qing kuang
-p1765	真是	真是	zhen shi	哪里	tune	na li
-p1766	十元	十元	shi yuan	小妖精	final	xiao yao jing
-p1767	年轻	年轻	nian qing	时候	final	shi hou
-p1768	刚刚	刚刚	gang gang	好	final	hao
-p1769	我想知道你	你	ni	怎么	final	zen me
-p1770	片方	片方	pian fang	邀请	final	yao qing
-p1771	耶做	做	zuo	彼此	tune	bi ci
-p1772	举旗	举旗	ju qi	的	final	de
-p1773	最胖	最胖	zui pang	的	tune	de
-p1774	我就	就	jiu	不	tune	bu
-p1775	唱功	唱功	chang gong	也	tune	ye
-p1776	注意	注意	zhu yi	保持身材	final	bao chi shen cai
-p1777	偷小孩去	去	qu	吧	tune	ba
-p1778	偷来你	你	ni	养	tune	yang
-p1779	所以只是想来	想来	xiang lai	怼	final	dui
-p1780	我真的	真的	zhen de	挺	final	ting
-p1781	明天晚上	晚上	wan shang	再	tune	zai
-p1782	汗谁的脚	脚	jiao	这么	tune	zhei me
-p1783	有木有败什么好	好	hao	东西	tune	dong xi
-p1784	没逛成就	成就	cheng jiu	撞	tune	zhuang
-p1785	外卖哪家的	的	de	哇	tune	wa
-p1786	食堂	食堂	shi tang	三楼鑫锋	final	san lou xin feng
-p1787	馆子在哪里	哪里	na li	啊	tune	a
-p1788	五洲	五洲	wu zhou	这边	tune	zhei bian
-p1789	亲爱的你换季	换季	huan ji	过敏	tune	guo min
-p1790	请问什么牌子的	的	de	呀	final	ya
-p1791	最近忙	忙	mang	不	tune	bu
-p1792	我都做过电话销售	销售	xiao shou	啦	final	la
-p1793	够你	你	ni	受	final	shou
-p1794	感觉左左每次的	的	de	调色	final	diao se
-p1795	居然夸的	的	de	不是	tune	bu shi
-p1796	以前就夸过	夸过	kua guo	了	final	le
-p1797	我换	我换	wo huan	了	tune	le
-p1798	多少	多少	duo shao	银子	final	yin zi
-p1799	我是说你买的多少	多少	duo shao	银子	tune	yin zi
-p1800	不错这	这	zhei	价位	tune	jia wei
-p1801	看到	看到	kan dao	句子	tune	ju zi
-p1802	同感	同感	tong gan	呢	final	ne
-p1803	一般	一般	yi ban	帅	tune	shuai
-p1804	难道	难道	nan dao	开始	final	kai shi
-p1805	你学过画画	画画	hua hua	吗	final	ma
-p1806	不敢	不敢	bu gan	不敢	final	bu gan
-p1807	傻龙都没表情	表情	biao qing	的	final	de
-p1808	谁象你	你	ni	总装	tune	zong zhuang
-p1809	叫你带个儿媳妇	儿媳妇	er xi fu	回家吧	final	hui jia ba
-p1810	那你还	还	hai	这么	tune	zhei me
-p1811	哭的表情不忧桑	不忧桑	bu you sang	吗	final	ma
-p1812	祝福哦	哦	o	我	tune	wo
-p1813	怎么感觉	感觉	gan jue	现在	final	xian zai
-p1814	我也感觉现在更瘦	瘦	shou	一点	final	yi dian
-p1815	哈哈哈哈哈你要笑	笑	xiao	死	tune	si
-p1816	这么巧我早上才	才	cai	关注	final	guan zhu
-p1817	只有照片	照片	zhao pian	好	tune	hao
-p1818	昨天才被开的	的	de	超级	final	chao ji
-p1819	什么	什么	shen me	是	final	shi
-p1820	所以是喝了	了	le	多少	tune	duo shao
-p1821	养不教	养不教	yang bu jiao	父之过	tune	fu zhi guo
-p1822	照这么说你很	很	hen	恨	tune	hen
-p1823	我是该开心还是	还是	hai shi	该	tune	gai
-p1824	多吃点	多吃点	duo chi dian	鸡腿	tune	ji tui
-p1825	什么时候还我钱	钱	qian	啊	tune	a
-p1826	你又在搞扯	扯	che	哈	final	ha
-p1827	哈哈哈哈哈你懂	懂	dong	的	tune	de
-p1828	回学校	学校	xue xiao	秀	tune	xiu
-p1829	天太热	天太热	tian tai re	没	final	mei
-p1830	小冰我痛苦	痛苦	tong ku	地	tune	de
-p1831	你多大	大	da	啦	final	la
-p1832	呸因为我次了	了	le	橘子	final	ju zi
-p1833	我问	问	wen	你	tune	ni
-p1834	头像是	是	shi	谁	tune	shei
-p1835	幸福的	的	de	喔	final	wo
-p1836	祝贺祝贺终于解脱	解脱	jie tuo	了	tune	le
-p1837	加油加油考完	考完	kao wan	就	tune	jiu
-p1838	贴吧滑稽可是非常	非常	fei chang	有名	final	you ming
-p1839	小米盒子看	看	kan	的	final	de
-p1840	注意	注意	zhu yi	身体	tune	shen ti
-p1841	谢企鹅	企鹅	qi e	欣赏	tune	xin shang
-p1842	园林	园林	yuan lin	兄	tune	xiong
-p1843	假期	假期	jia qi	第一天	final	di yi tian
-p1844	别人	别人	bie ren	都	tune	dou
-p1845	讨厌干嘛	干嘛	gan ma	说	tune	shuo
-p1846	一看就是	就是	jiu shi	同病相怜	tune	tong bing xiang lian
-p1847	是的是	是	shi	的	tune	de
-p1848	早安	早安	zao an	早安	tune	zao an
-p1849	午安	午安	wu an	午安	tune	wu an
-p1850	妹子开个	开个	kai ge	价	tune	jia
-p1851	你的身高	身高	shen gao	加	final	jia
-p1852	问问你姐一般都买	买	mai	啥	final	sha
-p1853	没得	得	de	兴趣	tune	xing qu
-p1854	某某在某某大学	大学	da xue	等	tune	deng
-p1855	那应该是某某某	某某某	mou mou mou	在	tune	zai
-p1856	我们可以	可以	ke yi	认真	final	ren zhen
-p1857	人家	人家	ren jia	快	tune	kuai
-p1858	准备入手	入手	ru shou	了	tune	le
-p1859	我妈特意	特意	te yi	把	final	ba
-p1860	吃吧吃	吃	chi	吧	tune	ba
-p1861	可以打	打	da	你	tune	ni
-p1862	可以不过	不过	bu guo	我会	tune	wo hui
-p1863	你麻麻	麻麻	ma ma	好美	final	hao mei
-p1864	事实	事实	shi shi	阿	final	a
-p1865	关键	关键	guan jian	是	tune	shi
-p1866	人们权益	权益	quan yi	零	final	ling
-p1867	我觉得	觉得	jue de	我	final	wo
-p1868	我都已经	已经	yi jing	病入膏肓	tune	bing ru gao huang
-p1869	还没	没	mei	睡	final	shui
-p1870	心事	心事	xin shi	太	tune	tai
-p1871	家里穷用不起	用不起	yong bu qi	铁	tune	tie
-p1872	行你	你	ni	说了算	tune	shuo le suan
-p1873	这数字太闪了亮瞎	瞎	xia	了	tune	le
-p1874	百年	百年	bai nian	难见	final	nan jian
-p1875	是利星行	利星行	li xing xing	吗	final	ma
-p1876	多喝水	多喝水	duo he shui	呀	tune	ya
-p1877	水是个好	好	hao	东西	final	dong xi
-p1878	乡村	乡村	xiang cun	爱情	final	ai qing
-p1879	今天	今天	jin tian	咯	final	ge
-p1880	人太多	人太多	ren tai duo	了	final	le
-p1881	儿虽然我还要	还要	hai yao	上班	tune	shang ban
-p1882	下班了赶紧	赶紧	gan jin	去	final	qu
-p1883	立刻	立刻	li ke	快递	tune	kuai di
-p1884	噢噢	噢	o	还好	final	hai hao
-p1885	我一科	一科	yi ke	都还没	tune	dou hai mei
-p1886	小秘密被发现	发现	fa xian	了	final	le
-p1887	是故意挑这个时间	时间	shi jian	点	tune	dian
-p1888	对呀	呀	ya	酷不酷	final	ku bu ku
-p1889	不好意思	不好意思	bu hao yi si	我	final	wo
-p1890	明天	明天	ming tian	走	final	zou
-p1891	并没有偶然	偶然	ou ran	相遇	final	xiang yu
-p1892	仅仅失去一次你	你	ni	请	tune	qing
-p1893	富二代请不要	不要	bu yao	如此	final	ru ci
-p1894	我家	我家	wo jia	客厅	tune	ke ting
-p1895	你也幸福	幸福	xing fu	呀	final	ya
-p1896	肥胖诅咒	诅咒	zu zhou	的	final	de
-p1897	胖了	了	le	会弹	final	hui dan
-p1898	威宁哪点有车展	车展	che zhan	哦	final	o
-p1899	我也	也	ye	要	tune	yao
-p1900	后天	后天	hou tian	吧	final	ba
-p1901	哪来的	的	de	过桥米线	tune	guo qiao mi xian
-p1902	紫薇是	是	shi	你	tune	ni
-p1903	准备好	好	hao	咯	tune	ge
-p1904	刚想谴责	谴责	qian ze	你	tune	ni
-p1905	是不是	是不是	shi bu shi	看不下去	final	kan bu xia qu
-p1906	看书	看书	kan shu	看书	final	kan shu
-p1907	还是聊天比较	比较	bi jiao	好	final	hao
-p1908	就是叫去给	给	gei	你	tune	ni
-p1909	挖煤	挖煤	wa mei	去	tune	qu
-p1910	盗墓	盗墓	dao mu	去	tune	qu
-p1911	贫道很喜欢	喜欢	xi huan	白色	tune	bai se
-p1912	这个时候要坚强	坚强	jian qiang	才	final	cai
-p1913	好浪	好浪	hao lang	啊	final	a
-p1914	你和程连斌不也是	是	shi	去	tune	qu
-p1915	你们跑	跑	pao	好	final	hao
-p1916	我写了	了	le	错别字	tune	cuo bie zi
-p1917	因为我不知道怎么	怎么	zen me	回应	tune	hui ying
-p1918	天天	天天	tian tian	好	final	hao
-p1919	年年好	好	hao	最好	final	zui hao
-p1920	小哥哥还是	还是	hai shi	九段	final	jiu duan
-p1921	什么	什么	shen me	鬼	tune	gui
-p1922	没看这是	是	shi	大四	final	da si
-p1923	是啊是	是	shi	啊	tune	a
-p1924	能不能让她快点	快点	kuai dian	回	tune	hui
-p1925	你俩都一起放假	放假	fang jia	了	tune	le
-p1926	看天天向上	天天向上	tian tian xiang shang	快乐	final	kuai le
-p1927	开学	开学	kai xue	了	tune	le
-p1928	这么	这么	zhei me	早	final	zao
-p1929	宝宝	宝宝	bao bao	心里	final	xin li
-p1930	正月十五都没过	没过	mei guo	上	tune	shang
-p1931	我是哪一个字提到	提到	ti dao	男人	tune	nan ren
-p1932	你上过几个	几个	ji ge	研究生	final	yan jiu sheng
-p1933	你这个问题	问题	wen ti	很	tune	hen
-p1934	女人们是一群	一群	yi qun	的	final	de
-p1935	滤镜	滤镜	lv jing	鬼才	tune	gui cai
-p1936	药院	药院	yao yuan	翘楚	tune	qiao chu
-p1937	烟大	大	da	怪杰	final	guai jie
-p1938	文采	文采	wen cai	飞扬	tune	fei yang
-p1939	希望运气	运气	yun qi	眷顾	tune	juan gu
-p1940	知道	知道	zhi dao	了	final	le
-p1941	在车上见证了	了	le	怎么	tune	zen me
-p1942	中大	中大	zhong da	啊	final	a
-p1943	最爱不正经的小	小	xiao	鬣狗	tune	lie gou
-p1944	做早饭啊	啊	a	哈哈哈	tune	ha ha ha
-p1945	哈哈哈	哈哈哈	ha ha ha	你们	tune	ni men
-p1946	奔三十	三十	san shi	了	tune	le
-p1947	糯米少	少	shao	吃	final	chi
-p1948	我是	是	shi	整体	tune	zheng ti
-p1949	哈哈哈哈我	我	wo	都	final	dou
-p1950	睡不着	睡不着	shui bu zhe	吗	final	ma
-p1951	这么	这么	zhei me	开心	final	kai xin
-p1952	快乐	快乐	kuai le	快乐	tune	kuai le
-p1953	刚出	刚出	gang chu	校门	final	xiao men
-p1954	四舍五入	四舍五入	si she wu ru	就是	tune	jiu shi
-p1955	为了更好	更好	geng hao	吃苦耐劳	tune	chi ku nai lao
-p1956	哈哈哈这就是	就是	jiu shi	原图	final	yuan tu
-p1957	当时	当时	dang shi	手抖	final	shou dou
-p1958	我的粗手臂	手臂	shou bi	和	tune	he
-p1959	我可能瞎了	了	le	一个	final	yi ge
-p1960	找不下	不下	bu xia	么	tune	me
-p1961	昨晚冒着大雨	大雨	da yu	啊	final	a
-p1962	在体育馆内室内	室内	shi nei	淋	final	lin
-p1963	早都应该这样	这样	zhei yang	了	final	le
-p1964	给晚上	晚上	wan shang	攒	tune	zan
-p1965	毕业了就开个餐厅	餐厅	can ting	叫	final	jiao
-p1966	我翰	我翰	wo han	最帅	final	zui shuai
-p1967	我的	的	de	两大	final	liang da
-p1968	毕竟是混血儿	混血儿	hun xie er	颜值	tune	yan zhi
-p1969	因为丑	丑	chou	的	final	de
-p1970	回来一个月	一个月	yi ge yue	啦	tune	la
-p1971	都不	不	bu	告诉	final	gao su
-p1972	期待	期待	qi dai	哟	final	yo
-p1973	所以你们要爱	爱	ai	我	tune	wo
-p1974	爱你在心	心	xin	口难开	final	kou nan kai
-p1975	你要成为网红了	了	le	吗	final	ma
-p1976	你给我	我	wo	找个	final	zhao ge
-p1977	你得自己	自己	zi ji	找	final	zhao
-p1978	谁普通了	了	le	谁	tune	shei
-p1979	我的意思是	是	shi	底子	tune	di zi
-p1980	说明我	我	wo	一直	final	yi zhi
-p1981	你让我在	在	zai	台阶	tune	tai jie
-p1982	嫩介素羡慕嫉妒	嫉妒	ji du	恨	tune	hen
-p1983	你又	又	you	不	final	bu
-p1984	吴老师	老师	lao shi	啊	final	a
-p1985	暑假	暑假	shu jia	去	tune	qu
-p1986	就是你那时候把	把	ba	我	tune	wo
-p1987	能怪我	我	wo	吗	final	ma
-p1988	要再	再	zai	来	tune	lai
-p1989	浪到	浪到	lang dao	惶恐不安	tune	huang kong bu an
-p1990	熟了你	你	ni	吃	tune	chi
-p1991	不不	不	bu	不	tune	bu
-p1992	下次	下次	xia ci	去	final	qu
-p1993	我同学	同学	tong xue	去	final	qu
-p1994	和伟人同一天	同一天	tong yi tian	生日	final	sheng ri
-p1995	嗯嗯	嗯	en	嗯	tune	en
-p1996	今天是	是	shi	到处	tune	dao chu
-p1997	看来	看来	kan lai	你	tune	ni
-p1998	爱你	你	ni	我	tune	wo
-p1999	加油	加油	jia you	加油	tune	jia you
-p2000	姐姐你	你	ni	的	tune	de
-p2001	我会把	把	ba	你	tune	ni
-p2002	那我放	放	fang	鞋子	tune	xie zi
-p2003	没脚气也会被熏	熏	xun	出来	tune	chu lai
-p2004	小丁好久	好久	hao jiu	么	final	me
-p2005	他答应	答应	da ying	我会	final	wo hui
-p2006	我会来	来	lai	的	tune	de
-p2007	在想	想	xiang	蓝盆友	tune	lan pen you
-p2008	哈哈哈哈	哈哈哈哈	ha ha ha ha	准备	final	zhun bei
-p2009	做人最重要	重要	zhong yao	的	final	de
-p2010	吃过再说	再说	zai shuo	减肥	tune	jian fei
-p2011	我也是走组队	组队	zu dui	嘛	final	ma
-p2012	你冲锋	冲锋	chong feng	我	final	wo
-p2013	我搞	搞	gao	后勤	final	hou qin
-p2014	因为年轻老了	了	le	脑子	tune	nao zi
-p2015	是得了对	对	dui	了	final	le
-p2016	哈哈哈	哈哈哈	ha ha ha	拳皇	final	quan huang
-p2017	猪仔吃饭	吃饭	chi fan	没	tune	mei
-p2018	那你要狗	狗	gou	仔	tune	zai
-p2019	我自己	自己	zi ji	下水	tune	xia shui
-p2020	我叫年	年	nian	味	tune	wei
-p2021	替我	我	wo	放	final	fang
-p2022	十一	十一	shi yi	再	tune	zai
-p2023	我心在	在	zai	滴血	final	di xie
-p2024	你室友真心	真心	zhen xin	瘦	tune	shou
-p2025	身体健康最	最	zui	重要	tune	zhong yao
-p2026	哇是胜利的曙光	曙光	shu guang	还是	tune	hai shi
-p2027	短发	短发	duan fa	师姐	tune	shi jie
-p2028	好看	好看	hao kan	那个	tune	na ge
-p2029	这么	这么	zhei me	可怜	final	ke lian
-p2030	为啥	为啥	wei sha	艾特	tune	ai te
-p2031	看见	看见	kan jian	你	final	ni
-p2032	骗我	我	wo	夜宵	tune	ye xiao
-p2033	本来想上午来看	来看	lai kan	你	final	ni
-p2034	好哒下次来看	来看	lai kan	你	tune	ni
-p2035	小红红你	你	ni	今天	final	jin tian
-p2036	好像周日	周日	zhou ri	放假	final	fang jia
-p2037	我本来长的	的	de	就	final	jiu
-p2038	鸭梨	鸭梨	ya li	大	final	da
-p2039	我当然赞的	的	de	是	tune	shi
-p2040	开心	开心	kai xin	吧	final	ba
-p2041	你起来得	得	de	好	tune	hao
-p2042	我知道	知道	zhi dao	你	final	ni
-p2043	最舒服的	的	de	地方	tune	de fang
-p2044	会把球打到	到	dao	你	final	ni
-p2045	没有好多人排队	排队	pai dui	我	final	wo
-p2046	人心是最难	最难	zui nan	猜测	final	cai ce
-p2047	你是真爱派	真爱派	zhen ai pai	来	final	lai
-p2048	专门来度化	来度化	lai du hua	你	final	ni
-p2049	头发长的好快	快	kuai	啊	final	a
-p2050	不想长	长	chang	了	tune	le
-p2051	我是	是	shi	你	tune	ni
-p2052	哈哈哈	哈哈哈	ha ha ha	忙	tune	mang
-p2053	忙死	死	si	了	tune	le
-p2054	什么	什么	shen me	时候	tune	shi hou
-p2055	我没有假期了	了	le	我	final	wo
-p2056	不是应该今年毕业	毕业	bi ye	跟	tune	gen
-p2057	跟你	你	ni	一起	tune	yi qi
-p2058	毕业	毕业	bi ye	啊	final	a
-p2059	那个妹子太	太	tai	强悍	tune	qiang han
-p2060	太猛	太猛	tai meng	了	final	le
-p2061	我也瞬间惊呆	惊呆	jing dai	了	tune	le
-p2062	我也要	要	yao	喝酒	final	he jiu
-p2063	用中文还形容	形容	xing rong	不了	tune	bu le
-p2064	你去买瓶	瓶	ping	啤酒	tune	pi jiu
-p2065	一定	一定	yi ding	很难	tune	hen nan
-p2066	衣服	衣服	yi fu	讨厌	final	tao yan
-p2067	遮住了最美	最美	zui mei	的	final	de
-p2068	你发出来不就是	就是	jiu shi	要	tune	yao
-p2069	想看可以	可以	ke yi	试下	tune	shi xia
-p2070	学到	学到	xue dao	了	final	le
-p2071	坚决不秀	不秀	bu xiu	恩爱	tune	en ai
-p2072	带你	你	ni	拐出来	tune	guai chu lai
-p2073	我也要	要	yao	吃	final	chi
-p2074	其实五点	五点	wu dian	就	tune	jiu
-p2075	起那么早	早	zao	干嘛	final	gan ma
-p2076	哎哎哎这个	这个	zhei ge	鬼	tune	gui
-p2077	撑住	撑住	cheng zhu	啊	final	a
-p2078	我这台	这台	zhei tai	没有	tune	mei you
-p2079	好的大概了解了	了	le	谢	tune	xie
-p2080	纯黑人字拖	人字拖	ren zi tuo	我	tune	wo
-p2081	终于明白你的职业	职业	zhi ye	了	final	le
-p2082	哈哈哈哈哈为啥要	要	yao	睡	final	shui
-p2083	因为你喝多	多	duo	了	final	le
-p2084	我从来不喝酒	喝酒	he jiu	的	final	de
-p2085	五一让	让	rang	你	tune	ni
-p2086	什么	什么	shen me	都	final	dou
-p2087	雨姐一句话	话	hua	我	final	wo
-p2088	那现在就把你	你	ni	的	final	de
-p2089	提意见	提意见	ti yi jian	啊	final	a
-p2090	想要耳钉	耳钉	er ding	款	tune	kuan
-p2091	堵住	堵住	du zhu	小	final	xiao
-p2092	刚上来就	就	jiu	被	final	bei
-p2093	很烦	很烦	hen fan	的	final	de
-p2094	互相	互相	hu xiang	羡慕	final	xian mu
-p2095	玲玲早	早	zao	玲玲	final	ling ling
-p2096	天气	天气	tian qi	好	final	hao
-p2097	晚上	晚上	wan shang	特别	final	te bie
-p2098	噗那是	是	shi	个	tune	ge
-p2099	疼我劝你别	别	bie	去	final	qu
-p2100	那怕是我不够	不够	bu gou	坚强	tune	jian qiang
-p2101	跟谁申请	申请	shen qing	呀	tune	ya
-p2102	睡觉了	了	le	哟	final	yo
-p2103	谈恋爱好	好	hao	环境	tune	huan jing
-p2104	看来地震没什么	没什么	mei shen me	事	final	shi
-p2105	都是小震	小震	xiao zhen	没事	final	mei shi
-p2106	还是	还是	hai shi	要	tune	yao
-p2107	愚人节	愚人节	yu ren jie	快乐	final	kuai le
-p2108	我还以为	以为	yi wei	你	tune	ni
-p2109	今天还要	还要	hai yao	我	final	wo
-p2110	刚想说这个阿姨咋	咋	za	这么	tune	zhei me
-p2111	哈哈哈你	你	ni	俩	tune	lia
-p2112	又出去	出去	chu qu	浪	tune	lang
-p2113	所以	所以	suo yi	要	tune	yao
-p2114	回到	回到	hui dao	了	final	le
-p2115	忘记	忘记	wang ji	了	final	le
-p2116	你们有回家就	就	jiu	不错	tune	bu cuo
-p2117	五一看情况	情况	qing kuang	也	final	ye
-p2118	赶紧	赶紧	gan jin	订票	final	ding piao
-p2119	又帅歌又好听	好听	hao ting	好	final	hao
-p2120	行行人帅说	说	shuo	啥	tune	sha
-p2121	算你会	会	hui	办事	tune	ban shi
-p2122	哈哈这个	这个	zhei ge	确实	final	que shi
-p2123	跑的地方太多了	了	le	吧	tune	ba
-p2124	还是早点休息	休息	xiu xi	吧	final	ba
-p2125	单纯	单纯	dan chun	想	final	xiang
-p2126	天辣	天辣	tian la	看	final	kan
-p2127	我说你的室友好	友好	you hao	可爱	tune	ke ai
-p2128	你好	你好	ni hao	瘦	tune	shou
-p2129	这次的日记	日记	ri ji	好糊	final	hao hu
-p2130	是的	的	de	我	tune	wo
-p2131	我腿也	也	ye	粗	final	cu
-p2132	有没有	有没有	you mei you	输液	final	shu ye
-p2133	以后还做活动	活动	huo dong	吗	tune	ma
-p2134	对约个饭	饭	fan	也	final	ye
-p2135	猝不及防	猝不及防	cu bu ji fang	啊	tune	a
-p2136	悲伤	悲伤	bei shang	的	final	de
-p2137	快乐	快乐	kuai le	有时候	final	you shi hou
-p2138	躲避惯的	的	de	渴望	final	ke wang
-p2139	明日	明日	ming ri	两串	final	liang chuan
-p2140	还是那个越来越	越来越	yue lai yue	年轻	final	nian qing
-p2141	英语过了	了	le	吗	tune	ma
-p2142	没过别怪	别怪	bie guai	我	final	wo
-p2143	谢谢	谢谢	xie xie	女神	tune	nv shen
-p2144	她家大衣	大衣	da yi	都	final	dou
-p2145	看了这个	这个	zhei ge	价格	tune	jia ge
-p2146	我也因为	因为	yin wei	不想	final	bu xiang
-p2147	回来	回来	hui lai	了	final	le
-p2148	嗯国驱是天宝	天宝	tian bao	的	tune	de
-p2149	淡定	淡定	dan ding	淡定	tune	dan ding
-p2150	只要你	你	ni	我	tune	wo
-p2151	哈哈哈哈	哈哈哈哈	ha ha ha ha	好难	tune	hao nan
-p2152	没关系马上一切	一切	yi qie	都	final	dou
-p2153	我对食甘	食甘	shi gan	兴趣	final	xing qu
-p2154	辛苦	辛苦	xin ku	辛苦	final	xin ku
-p2155	农企	农企	nong qi	怎么	final	zen me
-p2156	好想	想	xiang	出去	tune	chu qu
-p2157	还不	不	bu	睡	tune	shui
-p2158	你该喊我	我	wo	耍	tune	shua
-p2159	哈哈这么想	想	xiang	我	tune	wo
-p2160	必须计划	计划	ji hua	起	tune	qi
-p2161	快乐	快乐	kuai le	大本营	final	da ben ying
-p2162	抖腿才能	才能	cai neng	体现	tune	ti xian
-p2163	抖腿	腿	tui	的	final	de
-p2164	不如	不如	bu ru	跳舞	tune	tiao wu
-p2165	可爱好玩不粘人	粘人	zhan ren	如	final	ru
-p2166	这是哥	哥	ge	的	tune	de
-p2167	我上哪	哪	na	炫富	final	xuan fu
-p2168	十分想骂	骂	ma	你	tune	ni
-p2169	你的快递可能需要	需要	xu yao	一场	final	yi chang
-p2170	说不准给你带回	带回	dai hui	几个	tune	ji ge
-p2171	不高兴	高兴	gao xing	不	tune	bu
-p2172	果断	果断	guo duan	理智	final	li zhi
-p2173	理智	理智	li zhi	理智	tune	li zhi
-p2174	是昂	昂	ang	之前	tune	zhi qian
-p2175	我咋没	没	mei	看见	tune	kan jian
-p2176	再刷	再刷	zai shua	一次	tune	yi ci
-p2177	我也	也	ye	哈哈哈	final	ha ha ha
-p2178	因为男孩子都被	被	bei	外地	tune	wai de
-p2179	七月的最后	最后	zui hou	一天	final	yi tian
-p2180	什么时候你	你	ni	当	final	dang
-p2181	我是导演你	你	ni	懂得	tune	dong de
-p2182	我明白了	了	le	好多	tune	hao duo
-p2183	以前你对	对	dui	我	final	wo
-p2184	我的	的	de	天空	final	tian kong
-p2185	超级喜欢	喜欢	xi huan	雪	tune	xue
-p2186	我也想吃成都美食	美食	mei shi	这边	final	zhei bian
-p2187	袜子神什么时候	时候	shi hou	来	final	lai
-p2188	大连瓦房	瓦房	wa fang	有	final	you
-p2189	竟然	竟然	jing ran	不	final	bu
-p2190	男女之间没有	没有	mei you	纯	tune	chun
-p2191	公子	公子	gong zi	寨	tune	zhai
-p2192	坐稳	坐稳	zuo wen	了	final	le
-p2193	我要	我要	wo yao	下车	final	xia che
-p2194	馨姐明天	明天	ming tian	啥	tune	sha
-p2195	嫉妒使	使	shi	我	final	wo
-p2196	抱抱	抱抱	bao bao	我	final	wo
-p2197	东北	东北	dong bei	人	final	ren
-p2198	天哪你是几天	几天	ji tian	没	final	mei
-p2199	激动	激动	ji dong	不	final	bu
-p2200	这会还	还	hai	没有	tune	mei you
-p2201	在家里就不要电动	电动	dian dong	了	tune	le
-p2202	是的	的	de	哈哈	tune	ha ha
-p2203	有隐私	隐私	yin si	内容	final	nei rong
-p2204	邪恶的	的	de	孩子	final	hai zi
-p2205	有没有	有没有	you mei you	嘛	final	ma
-p2206	河南的默默	默默	mo mo	看着	tune	kan zhe
-p2207	最爱的	的	de	还是	final	hai shi
-p2208	小潘	小潘	xiao pan	晚安	final	wan an
-p2209	晚上	晚上	wan shang	好	final	hao
-p2210	在弹琴这块儿他	他	ta	得	final	de
-p2211	好的	的	de	蟹	tune	xie
-p2212	周六晚	晚	wan	约定	final	yue ding
-p2213	哼哼不	不	bu	跟	final	gen
-p2214	下次叫	叫	jiao	我	tune	wo
-p2215	肯定是	是	shi	群群	final	qun qun
-p2216	这个是你自己画的	的	de	啊	final	a
-p2217	自己画	画	hua	的	tune	de
-p2218	尚尚男神	男神	nan shen	真是	final	zhen shi
-p2219	不是	不是	bu shi	男神	tune	nan shen
-p2220	哈哈哈抓住一只	一只	yi zhi	迷妹	tune	mi mei
-p2221	那你	你	ni	还	final	hai
-p2222	男人	男人	nan ren	说	final	shuo
-p2223	那他	他	ta	就是	tune	jiu shi
-p2224	等你回来	回来	hui lai	了	tune	le
-p2225	你算周岁啦	啦	la	刚好	final	gang hao
-p2226	此处	此处	ci chu	有	tune	you
-p2227	放假	放假	fang jia	回家	tune	hui jia
-p2228	你们好早	早	zao	的	final	de
-p2229	不逗你了太认真了	了	le	我	tune	wo
-p2230	认真	认真	ren zhen	起来	final	qi lai
-p2231	眼睛都哭肿	哭肿	ku zhong	了	final	le
-p2232	永远爱楼	爱楼	ai lou	楼	tune	lou
-p2233	永远	永远	yong yuan	永远	tune	yong yuan
-p2234	我马上也要毕业了	了	le	也	tune	ye
-p2235	可爱	可爱	ke ai	的	tune	de
-p2236	为什么只夸	夸	kua	可爱	tune	ke ai
-p2237	寂寞如雪还	还	hai	看	final	kan
-p2238	恩好	恩好	en hao	的	tune	de
-p2239	好久	好久	hao jiu	再	tune	zai
-p2240	有些	有些	you xie	尴尬	final	gan ga
-p2241	丧是	丧是	sang shi	我	final	wo
-p2242	你是咋	咋	za	了	tune	le
-p2243	来早	早	zao	了	tune	le
-p2244	不是是	是	shi	法学	final	fa xue
-p2245	青城山下这么大	大	da	的	final	de
-p2246	你认错	认错	ren cuo	人	tune	ren
-p2247	晶晶	晶晶	jing jing	生日快乐	tune	sheng ri kuai le
-p2248	神隐	神隐	shen yin	呢	tune	ne
-p2249	多回群里	群里	qun li	聊聊天	final	liao liao tian
-p2250	我饿了	了	le	必须	final	bi xu
-p2251	我这最近快到	快到	kuai dao	零下	tune	ling xia
-p2252	我很	很	hen	喜欢	tune	xi huan
-p2253	呜呜呜我也	也	ye	想	final	xiang
-p2254	起的	的	de	挺	final	ting
-p2255	厉害	厉害	li hai	了	final	le
-p2256	我吃一小	一小	yi xiao	口	tune	kou
-p2257	好的	的	de	明天	tune	ming tian
-p2258	饿了么	么	me	的	final	de
-p2259	我们宿舍都是	是	shi	饿	final	e
-p2260	报名做什么	什么	shen me	的	final	de
-p2261	当然	当然	dang ran	可以	final	ke yi
-p2262	都下雪	下雪	xia xue	了	tune	le
-p2263	羡慕	羡慕	xian mu	了	final	le
-p2264	我已经被冻成	冻成	dong cheng	一团	tune	yi tuan
-p2265	指甲	指甲	zhi jia	和	tune	he
-p2266	完了完了给	给	gei	你	tune	ni
-p2267	想要	想要	xiang yao	什么	tune	shen me
-p2268	摆个	摆个	bai ge	摊	tune	tan
-p2269	你需要	需要	xu yao	个	tune	ge
-p2270	对啊我们	我们	wo men	这边	tune	zhei bian
-p2271	已经不玩这个	这个	zhei ge	游戏	final	you xi
-p2272	回校了	了	le	我	tune	wo
-p2273	哦哦好滴吧	吧	ba	嘻嘻	tune	xi xi
-p2274	我在	在	zai	八一	final	ba yi
-p2275	没有那么	那么	na me	便宜	final	bian yi
-p2276	其实我早就想结婚	结婚	jie hun	了	tune	le
-p2277	前面右拐你	你	ni	可以	final	ke yi
-p2278	为什么	为什么	wei shen me	不是	tune	bu shi
-p2279	银其实是	是	shi	这个	final	zhei ge
-p2280	我猜你	你	ni	叫	tune	jiao
-p2281	有钱表示可以打	打	da	一架	tune	yi jia
-p2282	嗯这边天气	天气	tian qi	好好	final	hao hao
-p2283	因为我正在	正在	zheng zai	拉翔	tune	la xiang
-p2284	怎么	怎么	zen me	就	tune	jiu
-p2285	偶遇到我	我	wo	好	final	hao
-p2286	也是你	你	ni	这	final	zhei
-p2287	北鼻你	你	ni	感冒	tune	gan mao
-p2288	偷吃了冰箱里	里	li	的	final	de
-p2289	奖励你	你	ni	扫	tune	sao
-p2290	做你室友	室友	shi you	吗	tune	ma
-p2291	好遗憾你	你	ni	认识	tune	ren shi
-p2292	你手机	手机	shou ji	像素	final	xiang su
-p2293	对咯上午的没	没	mei	做	tune	zuo
-p2294	不怕不	不	bu	怂	tune	song
-p2295	加油	加油	jia you	啦	tune	la
-p2296	不行一点一点	一点一点	yi dian yi dian	加	tune	jia
-p2297	学姐	学姐	xue jie	好人	tune	hao ren
-p2298	最缺的就是好人	好人	hao ren	了	tune	le
-p2299	额头	额头	e tou	星人	final	xing ren
-p2300	看清楚	看清楚	kan qing chu	了	final	le
-p2301	而且妆	妆	zhuang	好	tune	hao
-p2302	许昌学院的饭	饭	fan	巨	tune	ju
-p2303	幸好我就喝了	了	le	一碗	final	yi wan
-p2304	烤肉饭	饭	fan	我	tune	wo
-p2305	我替	替	ti	你	final	ni
-p2306	发现萌妹	萌妹	meng mei	纸	final	zhi
-p2307	一点	一点	yi dian	萌	final	meng
-p2308	萌翻	萌翻	meng fan	了	tune	le
-p2309	反正我是	是	shi	你	final	ni
-p2310	我记性可是	可是	ke shi	很	tune	hen
-p2311	我的日常	日常	ri chang	好	tune	hao
-p2312	一天这么早	早	zao	啊	final	a
-p2313	每天都	都	dou	六点半	tune	liu dian ban
-p2314	不敢当	不敢当	bu gan dang	不敢当	final	bu gan dang
-p2315	你没理解	理解	li jie	我	tune	wo
-p2316	那我	我	wo	也	tune	ye
-p2317	我也饿	饿	e	了	final	le
-p2318	找冰姐要吃的	的	de	去	tune	qu
-p2319	你好	你好	ni hao	早	tune	zao
-p2320	我不	不	bu	早	tune	zao
-p2321	没发现你早安	早安	zao an	宝贝儿	tune	bao bei er
-p2322	你居然无视我不爱	爱	ai	我	tune	wo
-p2323	周三	周三	zhou san	那	tune	na
-p2324	为什么你也是	是	shi	呢	final	ne
-p2325	目测	目测	mu ce	已	tune	yi
-p2326	你在哪里	哪里	na li	看见	tune	kan jian
-p2327	今晚不坐硬	硬	ying	凳子	tune	deng zi
-p2328	现在	现在	xian zai	就	tune	jiu
-p2329	我抱着	着	zhe	你	final	ni
-p2330	学妹	学妹	xue mei	谈过	tune	tan guo
-p2331	这样不好这样	这样	zhei yang	不好	final	bu hao
-p2332	你的重心是	是	shi	跳舞	tune	tiao wu
-p2333	跳舞是爱好	爱好	ai hao	也	tune	ye
-p2334	看这标题就	就	jiu	像	final	xiang
-p2335	我又胖	胖	pang	了	final	le
-p2336	没事看不出来	看不出来	kan bu chu lai	你	final	ni
-p2337	春节回来	回来	hui lai	一起	tune	yi qi
-p2338	咋光让我去	去	qu	啊	final	a
-p2339	打钱	打钱	da qian	把	final	ba
-p2340	看完	完	wan	我	final	wo
-p2341	是不是	是不是	shi bu shi	很无语	tune	hen wu yu
-p2342	随你了	了	le	我	tune	wo
-p2343	我在	在	zai	日照	final	ri zhao
-p2344	坐高铁也就	就	jiu	俩	final	lia
-p2345	聊城日照	日照	ri zhao	都	final	dou
-p2346	那就	就	jiu	爱莫能助	tune	ai mo neng zhu
-p2347	终极目标是上视	上视	shang shi	嘻嘻	tune	xi xi
-p2348	借您吉言	吉言	ji yan	嘻嘻	final	xi xi
-p2349	韵洁你弄错了是	是	shi	男生	tune	nan sheng
-p2350	祝你	你	ni	旅游	final	lv you
-p2351	累死	累死	lei si	了	final	le
-p2352	你不热	热	re	吗	tune	ma
-p2353	哈哈	哈哈	ha ha	热	tune	re
-p2354	那怎么感觉还穿的	的	de	长袖	tune	chang xiu
-p2355	哈哈	哈哈	ha ha	前段时间	final	qian duan shi jian
-p2356	多拍拍	拍拍	pai pai	就	final	jiu
-p2357	吃不到来找	找	zhao	你	tune	ni
-p2358	初几初	初几初	chu ji chu	几	tune	ji
-p2359	哈哈哈哈对啊因为	因为	yin wei	就	tune	jiu
-p2360	我也在这附近住	住	zhu	哈哈哈	final	ha ha ha
-p2361	看不到	看不到	kan bu dao	我	final	wo
-p2362	哪弄来的	的	de	真是	tune	zhen shi
-p2363	颜值	颜值	yan zhi	在线	tune	zai xian
-p2364	他随时	随时	sui shi	都	tune	dou
-p2365	我就等着看	看	kan	最后	final	zui hou
-p2366	没人会注意	注意	zhu yi	到	tune	dao
-p2367	人要学会	学会	xue hui	自我欣赏	final	zi wo xin shang
-p2368	我真的	真的	zhen de	是	final	shi
-p2369	好吧太	太	tai	打击	final	da ji
-p2370	是忍	忍	ren	着	final	zhe
-p2371	你美	美	mei	你	final	ni
-p2372	哈哈哈哈哈哈就酱	酱	jiang	就	final	jiu
-p2373	你本来小腿	小腿	xiao tui	儿	tune	er
-p2374	我信	我信	wo xin	了	final	le
-p2375	即将	即将	ji jiang	准备	tune	zhun bei
-p2376	我要	我要	wo yao	跑	final	pao
-p2377	太油腻的不能	不能	bu neng	吃	final	chi
-p2378	间接	间接	jian jie	嫌	final	xian
-p2379	吃了	了	le	也	tune	ye
-p2380	你除了演甄嬛	嬛	huan	还	tune	hai
-p2381	希望成为	成为	cheng wei	你	final	ni
-p2382	哪里	哪里	na li	的	tune	de
-p2383	我都	都	dou	不好意思	final	bu hao yi si
-p2384	棒棒	棒棒	bang bang	哒	tune	da
-p2385	认真	认真	ren zhen	他们	tune	ta men
-p2386	吃了药好多了这	这	zhei	两天	final	liang tian
-p2387	好好照顾	照顾	zhao gu	自己	tune	zi ji
-p2388	放心啦不会来找你	你	ni	打针	final	da zhen
-p2389	最好	最好	zui hao	不要	final	bu yao
-p2390	果果我要回家	回家	hui jia	了	tune	le
-p2391	我还真有	有	you	他	tune	ta
-p2392	我感觉只能寄信	寄信	ji xin	的	tune	de
-p2393	老挝	老挝	lao wo	石	tune	shi
-p2394	谢谢	谢谢	xie xie	大大	final	da da
-p2395	换国际版	国际版	guo ji ban	换	tune	huan
-p2396	到了	了	le	发图	final	fa tu
-p2397	对看看实物	实物	shi wu	如何	tune	ru he
-p2398	发家致富	发家致富	fa jia zhi fu	了	final	le
-p2399	塘沽	塘沽	tang gu	是	final	shi
-p2400	里蛮	蛮	man	无聊	tune	wu liao
+p0001	哪七个	七个	qi ge	字儿	tune	zi er
+p0002	有时候做好配角	配角	pei jiao	也	tune	ye
+p0003	小蘑菇	蘑菇	mo gu	比	final	bi
+p0004	你离我	我	wo	有点	tune	you dian
+p0005	加油	加油	jia you	加油	tune	jia you
+p0006	我已经	已经	yi jing	尽力	tune	jin li
+p0007	上班	上班	shang ban	了	tune	le
+p0008	心好	心好	xin hao	累	final	lei
+p0009	我发现写给裁裁	裁裁	cai cai	的	tune	de
+p0010	厉害	厉害	li hai	了	final	le
+p0011	你面前	面前	mian qian	这女	tune	zhe nv
+p0012	哎哟	哎哟	ai yo	我天	tune	wo tian
+p0013	女生是周笔畅没有	没有	mei you	错	tune	cuo
+p0014	是啊是	是	shi	啊	tune	a
+p0015	这孩子长得挺帅	挺帅	ting shuai	啊	final	a
+p0016	土豪	土豪	tu hao	金	final	jin
+p0017	哈哈哈就是	就是	jiu shi	夏天	tune	xia tian
+p0018	咋帮	帮	bang	啊	tune	a
+p0019	我不想让你为难	为难	wei nan	了	tune	le
+p0020	感觉心里空空	空空	kong kong	的	tune	de
+p0021	好朋友	朋友	peng you	更棒	final	geng bang
+p0022	谢谢好	好	hao	朋友	tune	peng you
+p0023	居然到家	到家	dao jia	了	tune	le
+p0024	在家	在家	zai jia	都	tune	dou
+p0025	辛苦啦女神木木子	木子	mu zi	姐	tune	jie
+p0026	下次	下次	xia ci	来	final	lai
+p0027	哈哈哈太	太	tai	诱惑	final	you huo
+p0028	我也觉得好	好	hao	早	final	zao
+p0029	挖鼻孔的亮	亮	liang	了	tune	le
+p0030	孤星追	追	zhui	月	final	yue
+p0031	给啦给	给	gei	啦	tune	la
+p0032	我就	就	jiu	知道	tune	zhi dao
+p0033	凯凯想你	你	ni	了	tune	le
+p0034	辛苦	辛苦	xin ku	了	tune	le
+p0035	相亲	相亲	xiang qin	综合症	tune	zong he zheng
+p0036	不会	不会	bu hui	吧	tune	ba
+p0037	第二首	第二首	di er shou	听过	tune	ting guo
+p0038	博主是个有故事	故事	gu shi	的	tune	de
+p0039	一起	一起	yi qi	一	final	yi
+p0040	农农	农农	nong nong	最棒	tune	zui bang
+p0041	九溪烟树拍	拍	pai	的	final	de
+p0042	看见这个吃的突然	突然	tu ran	好	final	hao
+p0043	巧了我	我	wo	现在	tune	xian zai
+p0044	小蛮	小蛮	xiao man	腰	final	yao
+p0045	我当然知道	知道	zhi dao	咯	tune	ge
+p0046	钱打	打	da	哪里	tune	na li
+p0047	又走	走	zou	咯	final	ge
+p0048	今天阳光很好	好	hao	想念	tune	xiang nian
+p0049	哈哈哈哈好	好	hao	主意	tune	zhu yi
+p0050	要是吃的	的	de	我	final	wo
+p0051	根本找	找	zhao	不到	tune	bu dao
+p0052	今天我有	有	you	个	final	ge
+p0053	你老公真的	真的	zhen de	好瘦	final	hao shou
+p0054	会说话	说话	shuo hua	的	final	de
+p0055	我都	都	dou	看不见	tune	kan bu jian
+p0056	一起	一起	yi qi	加油	tune	jia you
+p0057	耳朵	耳朵	er duo	好长	tune	hao chang
+p0058	从小	从小	cong xiao	就	final	jiu
+p0059	易烊千玺	千玺	qian xi	好帅	tune	hao shuai
+p0060	独一无二	独一无二	du yi wu er	的	tune	de
+p0061	你好	你好	ni hao	美	tune	mei
+p0062	必须	必须	bi xu	美	final	mei
+p0063	扣分	扣分	kou fen	扣分	final	kou fen
+p0064	好好吃饭	吃饭	chi fan	呀	final	ya
+p0065	没有	没有	mei you	胃口	tune	wei kou
+p0066	我在努力	努力	nu li	寻找	final	xun zhao
+p0067	我真的	真的	zhen de	饿死	final	e si
+p0068	一辈子不够	不够	bu gou	怎么办	final	zen me ban
+p0069	那就	就	jiu	一直	tune	yi zhi
+p0070	开心	开心	kai xin	到	final	dao
+p0071	发型换了更好看	看	kan	了	final	le
+p0072	就是	就是	jiu shi	的	tune	de
+p0073	问题来了	了	le	男女之间	final	nan nv zhi jian
+p0074	笑死	死	si	我	final	wo
+p0075	我还是喜欢赵丽颖	赵丽颖	zhao li ying	多一些	tune	duo yi xie
+p0076	下次给你	你	ni	我	final	wo
+p0077	看是怎样的	的	de	一张	final	yi zhang
+p0078	哈哈	哈哈	ha ha	欢迎	tune	huan ying
+p0079	期待	期待	qi dai	啥	tune	sha
+p0080	乡下人	乡下人	xiang xia ren	进城	final	jin cheng
+p0081	帅气的	的	de	你	final	ni
+p0082	哪儿帅	帅	shuai	哪儿	tune	na er
+p0083	太幽默	幽默	you mo	了	tune	le
+p0084	请摘掉	摘掉	zhai diao	假发	tune	jia fa
+p0085	你莫要	莫要	mo yao	嫉妒	tune	ji du
+p0086	男神晋拍人	拍人	pai ren	更	tune	geng
+p0087	男神志拍人	拍人	pai ren	更帅	tune	geng shuai
+p0088	爱吃	吃	chi	猪脑	tune	zhu nao
+p0089	你会爱上	上	shang	的	final	de
+p0090	你小时候这么可爱	可爱	ke ai	嘛	final	ma
+p0091	那你是说我	我	wo	现在	final	xian zai
+p0092	又要辛苦了	了	le	早	tune	zao
+p0093	有没有和	和	he	我	tune	wo
+p0094	讨厌	讨厌	tao yan	你	tune	ni
+p0095	为什么	为什么	wei shen me	不能	final	bu neng
+p0096	我现在刷牙感觉	感觉	gan jue	好	final	hao
+p0097	辛苦你	你	ni	了	tune	le
+p0098	发烧	发烧	fa shao	了	tune	le
+p0099	我喜欢前面	前面	qian mian	四句	tune	si ju
+p0100	知道你爱	爱	ai	我	final	wo
+p0101	全都缩	缩	suo	了	tune	le
+p0102	我的还	还	hai	没到	tune	mei dao
+p0103	天宇哥哥太帅啦	啦	la	表白	final	biao bai
+p0104	表白	表白	biao bai	表白	tune	biao bai
+p0105	羡慕	羡慕	xian mu	你	final	ni
+p0106	爱要	爱要	ai yao	不要	final	bu yao
+p0107	你真的	真的	zhen de	长	tune	chang
+p0108	俺这儿一直不	不	bu	下雪	final	xia xue
+p0109	终于不会像一个	一个	yi ge	鹅	final	e
+p0110	我刚	我刚	wo gang	田螺	tune	tian luo
+p0111	羊肉	羊肉	yang rou	不错	tune	bu cuo
+p0112	美好	美好	mei hao	的	tune	de
+p0113	阔怜	阔怜	kuo lian	的	final	de
+p0114	异地	异地	yi de	恋咯	final	lian ge
+p0115	生日快乐瘦	瘦	shou	十斤	tune	shi jin
+p0116	美少女太多	太多	tai duo	了	final	le
+p0117	开心	开心	kai xin	哈	final	ha
+p0118	传说中的温柔小奶	小奶	xiao nai	狗	final	gou
+p0119	哈哈哈哈	哈哈哈哈	ha ha ha ha	是	tune	shi
+p0120	还有	还有	hai you	敬业	final	jing ye
+p0121	异地也许再也不能	再也不能	zai ye bu neng	见面	final	jian mian
+p0122	终究因为不够	不够	bu gou	爱	tune	ai
+p0123	加班可以	可以	ke yi	加	tune	jia
+p0124	哈哈哈哈哈哈够	够	gou	硬座票	final	ying zuo piao
+p0125	可不可以打个	打个	da ge	电话	tune	dian hua
+p0126	还好	还好	hai hao	电话	tune	dian hua
+p0127	而且有的是刚起床	起床	qi chuang	没	final	mei
+p0128	我喝	喝	he	多	final	duo
+p0129	上班才是真的	真的	zhen de	上	final	shang
+p0130	拍照	拍照	pai zhao	是	tune	shi
+p0131	过奖	过奖	guo jiang	惹	final	re
+p0132	期待易烊	烊	yang	千玺	tune	qian xi
+p0133	期待	期待	qi dai	舞者	final	wu zhe
+p0134	你们说	说	shuo	什么	tune	shen me
+p0135	头发	头发	tou fa	长	final	chang
+p0136	到腰	腰	yao	咯	final	ge
+p0137	我要和	和	he	你	final	ni
+p0138	好啊太好了我	我	wo	这么	tune	zhe me
+p0139	年轻态	态	tai	健康	final	jian kang
+p0140	蹭吃	吃	chi	蹭	tune	ceng
+p0141	厨艺	厨艺	chu yi	天赋	tune	tian fu
+p0142	祝你	你	ni	早日	final	zao ri
+p0143	晚安	晚安	wan an	喽	tune	lou
+p0144	所以不点开听一	一	yi	听	tune	ting
+p0145	换换	换换	huan huan	口味	final	kou wei
+p0146	你们都是会是	是	shi	见证者	final	jian zheng zhe
+p0147	等到	等到	deng dao	夜深	final	ye shen
+p0148	原来你喜欢撸狗	狗	gou	啊	tune	a
+p0149	是的	的	de	呀	tune	ya
+p0150	祝你	你	ni	节日快乐	tune	jie ri kuai le
+p0151	拍照	拍照	pai zhao	技术	final	ji shu
+p0152	嘻嘻是不是	是不是	shi bu shi	越来越	final	yue lai yue
+p0153	好好珍惜还能	能	neng	早睡	tune	zao shui
+p0154	是的每次都	都	dou	很	tune	hen
+p0155	有病一定	一定	yi ding	得治	tune	de zhi
+p0156	直接买一个	一个	yi ge	到时候	final	dao shi hou
+p0157	阿嫂我要	我要	wo yao	去	tune	qu
+p0158	有的	的	de	吧	final	ba
+p0159	表示	表示	biao shi	质疑	tune	zhi yi
+p0160	哈哈哈可以	可以	ke yi	说	tune	shuo
+p0161	大胡子	大胡子	da hu zi	陈坤	tune	chen kun
+p0162	啥时候再	再	zai	出关	tune	chu guan
+p0163	还没开始	开始	kai shi	头痛	final	tou tong
+p0164	你们都	都	dou	要	final	yao
+p0165	我越来越喜欢	喜欢	xi huan	你	final	ni
+p0166	放肆	放肆	fang si	爱	final	ai
+p0167	快跑保证	保证	bao zheng	不	tune	bu
+p0168	好嘞我	我	wo	跑	final	pao
+p0169	一步一步	一步	yi bu	来	final	lai
+p0170	确实挺便宜种类也	也	ye	多	tune	duo
+p0171	嗯绝对	绝对	jue dui	不让	final	bu rang
+p0172	越来越皮	皮	pi	了	final	le
+p0173	谢谢	谢谢	xie xie	噢	final	o
+p0174	古装	古装	gu zhuang	女神	final	nv shen
+p0175	是的	的	de	没错	final	mei cuo
+p0176	志祥气志祥	志祥	zhi xiang	现在	final	xian zai
+p0177	哈哈哈哈	哈哈哈哈	ha ha ha ha	我	tune	wo
+p0178	哪里来	来	lai	的	final	de
+p0179	哈哈哈没	没	mei	偶遇	tune	ou yu
+p0180	写个	写个	xie ge	视角	tune	shi jiao
+p0181	你为啥	为啥	wei sha	没	tune	mei
+p0182	可以	可以	ke yi	啊	tune	a
+p0183	请开始	开始	kai shi	你	final	ni
+p0184	啥子	啥子	sha zi	表演	final	biao yan
+p0185	先装	先装	xian zhuang	柜子	final	gui zi
+p0186	博主	博主	bo zhu	的	final	de
+p0187	小苹果	小苹果	xiao ping guo	棒棒	final	bang bang
+p0188	哪里	哪里	na li	有	tune	you
+p0189	你也	也	ye	是	tune	shi
+p0190	我们	我们	wo men	还	tune	hai
+p0191	回不去	回不去	hui bu qu	了	tune	le
+p0192	想知道你喜欢	喜欢	xi huan	什么	tune	shen me
+p0193	热干面是真的好吃	好吃	hao chi	嗷	tune	ao
+p0194	谢谢	谢谢	xie xie	啦	tune	la
+p0195	找个会	会	hui	照相	tune	zhao xiang
+p0196	大聪明	聪明	cong ming	怎么	final	zen me
+p0197	没事	没事	mei shi	的	tune	de
+p0198	西城	西城	xi cheng	发来	final	fa lai
+p0199	有些	有些	you xie	人	final	ren
+p0200	打卡	打卡	da ka	继续	final	ji xu
+p0201	公众人物也需要	需要	xu yao	隐私	tune	yin si
+p0202	今天我才过	过	guo	了	tune	le
+p0203	健健康康	健健康康	jian jian kang kang	开开心心	tune	kai kai xin xin
+p0204	其实	其实	qi shi	胖	tune	pang
+p0205	花生就是不	不	bu	配合	tune	pei he
+p0206	工作遇到	遇到	yu dao	这种	final	zhe zhong
+p0207	不吐	不吐	bu tu	不快	final	bu kuai
+p0208	存活	存活	cun huo	打卡	final	da ka
+p0209	黄磊年轻时候真是	真是	zhen shi	帅炸	tune	shuai zha
+p0210	过年	过年	guo nian	好哈	final	hao ha
+p0211	可以自己	自己	zi ji	控制	final	kong zhi
+p0212	不是	不是	bu shi	啦	tune	la
+p0213	没干嘛	干嘛	gan ma	啊	final	a
+p0214	我也在健身但是	但是	dan shi	吃	tune	chi
+p0215	你这是要长胖	长胖	chang pang	的	tune	de
+p0216	估计	估计	gu ji	是	final	shi
+p0217	好滴	好滴	hao di	晚安	final	wan an
+p0218	牙累	牙累	ya lei	歪	final	wai
+p0219	怎么办呀不累	不累	bu lei	了	final	le
+p0220	快乐每	每	mei	一天	tune	yi tian
+p0221	老朱	老朱	lao zhu	你	final	ni
+p0222	你家	你家	ni jia	衣服	final	yi fu
+p0223	寿司已经是过去	过去	guo qu	式	final	shi
+p0224	我们都	都	dou	有	tune	you
+p0225	真的	真的	zhen de	想要	final	xiang yao
+p0226	头发	头发	tou fa	很	tune	hen
+p0227	因为假	假	jia	哈哈哈哈	tune	ha ha ha ha
+p0228	你知道的太	太	tai	多	tune	duo
+p0229	没有	没有	mei you	啦	final	la
+p0230	临走让	让	rang	咱们	final	zan men
+p0231	昨天的一场风吹	风吹	feng chui	满	final	man
+p0232	头发长	长	chang	了	tune	le
+p0233	一生滥情	滥情	lan qing	次次	final	ci ci
+p0234	每个	每个	mei ge	都	tune	dou
+p0235	又来	来	lai	了	tune	le
+p0236	遇事要	要	yao	淡定	final	dan ding
+p0237	哎淡定	哎淡定	ai dan ding	不来	tune	bu lai
+p0238	主要	主要	zhu yao	看	final	kan
+p0239	主动	主动	zhu dong	久	final	jiu
+p0240	垃圾	垃圾	la ji	快递	final	kuai di
+p0241	发点儿比你好看	好看	hao kan	的	final	de
+p0242	不吃桃不给	桃不给	tao bu gei	站	tune	zhan
+p0243	卖萌卖	卖	mai	了	tune	le
+p0244	长的这么美	美	mei	还要	final	hai yao
+p0245	你净	净	jing	说	tune	shuo
+p0246	期待	期待	qi dai	期待	tune	qi dai
+p0247	怀揣	怀揣	huai chuai	春天	final	chun tian
+p0248	那是给	给	gei	我	final	wo
+p0249	我是听到	听到	ting dao	了	tune	le
+p0250	新年快乐	新年快乐	xin nian kuai le	哟	tune	yo
+p0251	吃一蟹	一蟹	yi xie	长一智	final	chang yi zhi
+p0252	啊你	你	ni	最美	tune	zui mei
+p0253	发哥咋	咋	za	着	tune	zhe
+p0254	现实	现实	xian shi	残酷	tune	can ku
+p0255	所以你现在有	有	you	男朋友	tune	nan peng you
+p0256	恋脚癖可以	可以	ke yi	吗	tune	ma
+p0257	寂寞	寂寞	ji mo	的	tune	de
+p0258	你寂寞得又改名字	改名字	gai ming zi	了	final	le
+p0259	酱油	酱油	jiang you	好棒	tune	hao bang
+p0260	非常	非常	fei chang	听话	tune	ting hua
+p0261	俊凯多	多	duo	吃	tune	chi
+p0262	含羞带笑饿还不	不	bu	饿	tune	e
+p0263	黑的是摇一摇给	一摇给	yi yao gei	的	tune	de
+p0264	谈谈	谈谈	tan tan	你	final	ni
+p0265	你这	这	zhe	是	tune	shi
+p0266	晚上好新歌	好新歌	hao xin ge	很	final	hen
+p0267	何必	何必	he bi	继续	final	ji xu
+p0268	想给	给	gei	楼上	tune	lou shang
+p0269	祝福	祝福	zhu fu	郑	tune	zheng
+p0270	官网的网址	网址	wang zhi	有	tune	you
+p0271	好像有	有	you	旗舰店	final	qi jian dian
+p0272	气质	气质	qi zhi	成熟	final	cheng shu
+p0273	终于有个	有个	you ge	说	tune	shuo
+p0274	胸这么大	大	da	不好	tune	bu hao
+p0275	我也不想	不想	bu xiang	啊	final	a
+p0276	现在	现在	xian zai	可以	final	ke yi
+p0277	延吉要	要	yao	淹	tune	yan
+p0278	不回	不回	bu hui	信息	tune	xin xi
+p0279	马上	马上	ma shang	回	final	hui
+p0280	人美歌	人美歌	ren mei ge	甜	tune	tian
+p0281	每次	每次	mei ci	都	tune	dou
+p0282	最佳代言人	代言人	dai yan ren	易	tune	yi
+p0283	你对象呢	呢	ne	才能	tune	cai neng
+p0284	什么时候能等到	等到	deng dao	你	tune	ni
+p0285	还有	还有	hai you	他	tune	ta
+p0286	那很巧	很巧	hen qiao	阿	tune	a
+p0287	你上岸了我请你	你	ni	吃	tune	chi
+p0288	枸杞怎么才	才	cai	一颗	tune	yi ke
+p0289	头发	头发	tou fa	不错	tune	bu cuo
+p0290	我怎么看不了图呢	呢	ne	没有	tune	mei you
+p0291	不会吧可以	可以	ke yi	啊	tune	a
+p0292	现在	现在	xian zai	睡	final	shui
+p0293	带上耳机听歌	听歌	ting ge	吧	final	ba
+p0294	难不成不是人	人	ren	吗	final	ma
+p0295	周日	周日	zhou ri	开心	tune	kai xin
+p0296	开心	开心	kai xin	快乐	tune	kuai le
+p0297	来了来	来	lai	了	tune	le
+p0298	肉爪子	爪子	zhao zi	君	tune	jun
+p0299	幸福	幸福	xing fu	幸福	tune	xing fu
+p0300	你也是	是	shi	哦	tune	o
+p0301	为什么要吃	吃	chi	鸟巢	final	niao chao
+p0302	大概是因为	是因为	shi yin wei	好吃	tune	hao chi
+p0303	追梦	追梦	zhui meng	赤子心	tune	chi zi xin
+p0304	可以	可以	ke yi	用脸	tune	yong lian
+p0305	谢谢	谢谢	xie xie	宝贝	final	bao bei
+p0306	历史	历史	li shi	的	final	de
+p0307	喜欢	喜欢	xi huan	奔驰	final	ben chi
+p0308	洋气的	的	de	很	final	hen
+p0309	必须	必须	bi xu	的	final	de
+p0310	妈呀紫色太	太	tai	好看	tune	hao kan
+p0311	嘻嘻	嘻嘻	xi xi	美滋滋	final	mei zi zi
+p0312	白夜	白夜	bai ye	行	final	xing
+p0313	肥还	还	hai	减	final	jian
+p0314	先吃	吃	chi	再说	final	zai shuo
+p0315	为什么你的肉	肉	rou	都	final	dou
+p0316	我自己熨	熨	yun	的	tune	de
+p0317	这个真的帅到我	我	wo	了	final	le
+p0318	做个有水平	水平	shui ping	的	tune	de
+p0319	一起	一起	yi qi	努力	tune	nu li
+p0320	梁静茹	梁静茹	liang jing ru	是不是	tune	shi bu shi
+p0321	非常败路	败路	bai lu	人缘	final	ren yuan
+p0322	对的你	你	ni	说	tune	shuo
+p0323	只有	只有	zhi you	我	tune	wo
+p0324	好好睡觉	睡觉	shui jue	好好	final	hao hao
+p0325	正宗	正宗	zheng zong	西安	tune	xi an
+p0326	那我	我	wo	可能	tune	ke neng
+p0327	就说	说	shuo	怎么样	tune	zen me yang
+p0328	希望	希望	xi wang	你	tune	ni
+p0329	谢谢你也	也	ye	是	final	shi
+p0330	上午	上午	shang wu	好	tune	hao
+p0331	绝世高手	高手	gao shou	三部曲	tune	san bu qu
+p0332	只是	只是	zhi shi	安装	final	an zhuang
+p0333	偶遇	偶遇	ou yu	吧	final	ba
+p0334	不喜欢	喜欢	xi huan	你	final	ni
+p0335	咋不买紫色的	的	de	了	final	le
+p0336	去红痘	痘	dou	印	final	yin
+p0337	我用着挺	挺	ting	好	final	hao
+p0338	畅享	畅享	chang xiang	春光	tune	chun guang
+p0339	可以一试	一试	yi shi	哦	tune	o
+p0340	好好	好好	hao hao	吃饭	tune	chi fan
+p0341	什么	什么	shen me	什么	tune	shen me
+p0342	时间	时间	shi jian	差不多	final	cha bu duo
+p0343	早睡	早睡	zao shui	挺	tune	ting
+p0344	只能	只能	zhi neng	想想	final	xiang xiang
+p0345	有钱就是	就是	jiu shi	任性	tune	ren xing
+p0346	不服气过来	过来	guo lai	抢	tune	qiang
+p0347	抱抱	抱抱	bao bao	十四	final	shi si
+p0348	到底是要过得	得	de	快	final	kuai
+p0349	感慨过得	过得	guo de	快	tune	kuai
+p0350	跟着	跟着	gen zhe	唱出来	final	chang chu lai
+p0351	现在	现在	xian zai	睡着	tune	shui zhe
+p0352	买买买吃	吃	chi	吃	final	chi
+p0353	一起	一起	yi qi	一起	final	yi qi
+p0354	再次感叹	感叹	gan tan	手	tune	shou
+p0355	我也	也	ye	想	tune	xiang
+p0356	那就先这样	这样	zhe yang	吧	tune	ba
+p0357	真羡慕还能穿	穿	chuan	裙子	tune	qun zi
+p0358	好想过下你们	你们	ni men	羽绒服	final	yu rong fu
+p0359	哈哈	哈哈	ha ha	吃	tune	chi
+p0360	哈哈	哈哈	ha ha	我超	final	wo chao
+p0361	雪圈就够你们	你们	ni men	玩	final	wan
+p0362	还有	还有	hai you	堆雪人	final	dui xue ren
+p0363	非常	非常	fei chang	期待	final	qi dai
+p0364	我也	也	ye	期待	final	qi dai
+p0365	第二张在	在	zai	恋爱	final	lian ai
+p0366	答错	答错	da cuo	了	final	le
+p0367	气质	气质	qi zhi	到位	final	dao wei
+p0368	必须	必须	bi xu	到位	final	dao wei
+p0369	你是在想方设法的	的	de	给	final	gei
+p0370	我就想	想	xiang	看看	tune	kan kan
+p0371	为啥你的	的	de	定位	final	ding wei
+p0372	我也一样	一样	yi yang	的	final	de
+p0373	十一回来	回来	hui lai	的	final	de
+p0374	好大	好大	hao da	的	tune	de
+p0375	可不	可不	ke bu	嘛	final	ma
+p0376	明天来监督	监督	jian du	你	tune	ni
+p0377	快回来	回来	hui lai	监督	tune	jian du
+p0378	的确	的确	de que	纯情	tune	chun qing
+p0379	我帮	帮	bang	你	tune	ni
+p0380	比较	比较	bi jiao	郁闷	tune	yu men
+p0381	大年夜您值班	值班	zhi ban	啊	final	a
+p0382	啊啊啊说到	到	dao	心坎	tune	xin kan
+p0383	人的嫉妒	嫉妒	ji du	心理	final	xin li
+p0384	太不能	不能	bu neng	忍	final	ren
+p0385	好吃就是	就是	jiu shi	一包	tune	yi bao
+p0386	前排真爱花嫁了解	了解	le jie	下	tune	xia
+p0387	花嫁	花嫁	hua jia	真爱	final	zhen ai
+p0388	职场这么	这么	zhe me	艰难	tune	jian nan
+p0389	不存在	存在	cun zai	的	tune	de
+p0390	在人流中龟速	中龟速	zhong gui su	挪动	tune	nuo dong
+p0391	抢到	抢到	qiang dao	票	final	piao
+p0392	恭喜	恭喜	gong xi	恭喜	final	gong xi
+p0393	我要看	看	kan	对面	final	dui mian
+p0394	看的	的	de	太	tune	tai
+p0395	三天	三天	san tian	吃	final	chi
+p0396	我已经饥渴	饥渴	ji ke	难耐	tune	nan nai
+p0397	我能不能要	要	yao	一根	tune	yi gen
+p0398	眼睛金	金	jin	好看	tune	hao kan
+p0399	眼金里是爱你	你	ni	呀	final	ya
+p0400	你日子滋润着	着	zhe	呢	final	ne
+p0401	你压岁钱	压岁钱	ya sui qian	多少	final	duo shao
+p0402	拍照的摄影师为啥	为啥	wei sha	不	tune	bu
+p0403	摄影师比较	比较	bi jiao	低调	final	di diao
+p0404	美丽美丽我想要	想要	xiang yao	养乐多	tune	yang le duo
+p0405	我也	也	ye	要	tune	yao
+p0406	因为火锅	火锅	huo guo	有毒	final	you du
+p0407	不吃	不吃	bu chi	早餐	tune	zao can
+p0408	是没	没	mei	时间	tune	shi jian
+p0409	逆袭	逆袭	ni xi	了	tune	le
+p0410	但我就是	就是	jiu shi	这么	tune	zhe me
+p0411	我也永远爱	爱	ai	你	tune	ni
+p0412	卫生	卫生	wei sheng	整治	tune	zheng zhi
+p0413	你可以往前坐前面	前面	qian mian	蛮多	final	man duo
+p0414	这个	这个	zhe ge	手势	tune	shou shi
+p0415	你仿佛懂	懂	dong	我	final	wo
+p0416	看时间有空	有空	you kong	就	final	jiu
+p0417	下雪	下雪	xia xue	了	final	le
+p0418	心里	心里	xin li	下	tune	xia
+p0419	天天都	都	dou	可以	tune	ke yi
+p0420	抱抱你好好	好好	hao hao	休息	tune	xiu xi
+p0421	我连午睡都么	么	me	时间	tune	shi jian
+p0422	说明你和巧克力	巧克力	qiao ke li	无缘	final	wu yuan
+p0423	时间	时间	shi jian	可以	final	ke yi
+p0424	基本上	基本上	ji ben shang	是	final	shi
+p0425	横着	横着	heng zhe	睡	final	shui
+p0426	可以	可以	ke yi	考虑	tune	kao lv
+p0427	谢谢	谢谢	xie xie	土豪	final	tu hao
+p0428	所以	所以	suo yi	醒醒	final	xing xing
+p0429	只能	只能	zhi neng	医美	final	yi mei
+p0430	剪了	了	le	齐	tune	qi
+p0431	看到女神开心	开心	kai xin	到	tune	dao
+p0432	天天秀恩爱	恩爱	en ai	好	final	hao
+p0433	必须	必须	bi xu	好	final	hao
+p0434	好久和我一起	一起	yi qi	去	final	qu
+p0435	社会	社会	she hui	社会	final	she hui
+p0436	不是	不是	bu shi	来	final	lai
+p0437	看发型就是在家我	我	wo	在家	tune	zai jia
+p0438	这么	这么	zhe me	好吃	tune	hao chi
+p0439	你们单身的	的	de	女生	tune	nv sheng
+p0440	情商	情商	qing shang	为	final	wei
+p0441	一天	一天	yi tian	饭钱	final	fan qian
+p0442	黑黑更健康	健康	jian kang	可爱	final	ke ai
+p0443	可以去找	找	zhao	王莹	final	wang ying
+p0444	没事我可以	可以	ke yi	撑住	final	cheng zhu
+p0445	不知道你	你	ni	这小脸	final	zhe xiao lian
+p0446	大脸上的	的	de	了	final	le
+p0447	女神再	再	zai	爱	tune	ai
+p0448	英国	英国	ying guo	民众	final	min zhong
+p0449	幸福	幸福	xing fu	啦	tune	la
+p0450	必须	必须	bi xu	举报	tune	ju bao
+p0451	怎么那么	那么	na me	多人	final	duo ren
+p0452	你也	也	ye	爱	tune	ai
+p0453	国荣哥哥家有	家有	jia you	喜事	final	xi shi
+p0454	那就	就	jiu	去	tune	qu
+p0455	我也	也	ye	给	final	gei
+p0456	哈哈方法	方法	fang fa	奇特	tune	qi te
+p0457	健身	健身	jian shen	了解	final	le jie
+p0458	皮肤	皮肤	pi fu	了解	final	le jie
+p0459	柠檬比	比	bi	海盐	final	hai yan
+p0460	之前以为	以为	yi wei	是	tune	shi
+p0461	你长这么好看可别	可别	ke bie	丧	tune	sang
+p0462	呜呜呜长	呜长	wu chang	得	final	de
+p0463	起床才	才	cai	是	final	shi
+p0464	哇塞	哇塞	wa sai	长脚	final	chang jiao
+p0465	我用的是	是	shi	脚趾	final	jiao zhi
+p0466	你可以来	来	lai	一场	tune	yi chang
+p0467	一天能去	去	qu	哪	final	na
+p0468	你其实就只是	只是	zhi shi	一个	tune	yi ge
+p0469	嘻嘻超	超	chao	好看	tune	hao kan
+p0470	嘻嘻嘻你也	也	ye	是	final	shi
+p0471	来啦来	来	lai	啦	tune	la
+p0472	我和	和	he	你	final	ni
+p0473	终于休息啦	啦	la	棒棒	final	bang bang
+p0474	可能	可能	ke neng	欠	final	qian
+p0475	不是	不是	bu shi	很	tune	hen
+p0476	昨天睡的太晚了	了	le	吧	tune	ba
+p0477	香蕉又软又	又	you	黏	tune	nian
+p0478	可是	可是	ke shi	香蕉	final	xiang jiao
+p0479	正在等美食	美食	mei shi	的	final	de
+p0480	没有	没有	mei you	哟	tune	yo
+p0481	突然好想看	看	kan	你	tune	ni
+p0482	现在看不到	看不到	kan bu dao	了	tune	le
+p0483	我一个专心	专心	zhuan xin	做	final	zuo
+p0484	是我	我	wo	了	final	le
+p0485	猴子本来	本来	ben lai	就	final	jiu
+p0486	嗯为了	为了	wei le	起飞	final	qi fei
+p0487	南方人	南方人	nan fang ren	表示	final	biao shi
+p0488	你会越来越	越来越	yue lai yue	美好	final	mei hao
+p0489	怎么追超	追超	zhui chao	害羞	tune	hai xiu
+p0490	害羞的更好	更好	geng hao	追	final	zhui
+p0491	半张脸也掩盖	掩盖	yan gai	不了	tune	bu le
+p0492	有有你看天上有你	你	ni	名字	tune	ming zi
+p0493	恩灰常想	灰常想	hui chang xiang	你	final	ni
+p0494	今天	今天	jin tian	有个	final	you ge
+p0495	我现在	现在	xian zai	才	tune	cai
+p0496	发给我	我	wo	的	tune	de
+p0497	因为给你最真实	真实	zhen shi	的	final	de
+p0498	你这是要	要	yao	干嘛	final	gan ma
+p0499	生活	生活	sheng huo	美滋滋	tune	mei zi zi
+p0500	可不	可不	ke bu	咋	final	za
+p0501	你不是不喜欢吃凉	吃凉	chi liang	虾	final	xia
+p0502	现在觉得凉虾	凉虾	liang xia	都	tune	dou
+p0503	这么	这么	zhe me	厉害	final	li hai
+p0504	早安啦啦	啦	la	啦	final	la
+p0505	一把	一把	yi ba	辛酸泪	final	xin suan lei
+p0506	哈哈哈哈	哈哈哈哈	ha ha ha ha	溜溜	tune	liu liu
+p0507	嘴巴太好看	好看	hao kan	了	final	le
+p0508	大姨妈来	来	lai	了	tune	le
+p0509	抢月老	老	lao	饭碗	final	fan wan
+p0510	一家	一家	yi jia	的	tune	de
+p0511	最听话	听话	ting hua	的	tune	de
+p0512	下次就和	和	he	你们	tune	ni men
+p0513	这是吃了	了	le	蜜蜂	final	mi feng
+p0514	我来	我来	wo lai	啦	final	la
+p0515	早点	早点	zao dian	休息	tune	xiu xi
+p0516	阔爱的猪精	精	jing	女孩	final	nv hai
+p0517	哈哈哈哈对	对	dui	猪	tune	zhu
+p0518	看到了	了	le	一只	tune	yi zhi
+p0519	祝愿	祝愿	zhu yuan	你	final	ni
+p0520	谢谢你们我会加油	加油	jia you	的	final	de
+p0521	吓死我	我	wo	了	tune	le
+p0522	给你	你	ni	留	tune	liu
+p0523	我想知道你用多	多	duo	大量	tune	da liang
+p0524	老子不是天天跟你	你	ni	说话	final	shuo hua
+p0525	得偿所愿	所愿	suo yuan	啊	final	a
+p0526	希望愿望	愿望	yuan wang	成	final	cheng
+p0527	班长	班长	ban chang	不哭	final	bu ku
+p0528	想去	去	qu	迪拜	tune	di bai
+p0529	哈哈是	是	shi	的	tune	de
+p0530	你应该	应该	ying gai	过得	final	guo de
+p0531	煮趴	趴	pa	了	final	le
+p0532	耳火大哥	大哥	da ge	带带	tune	dai dai
+p0533	善良孝顺有	有	you	担当	final	dan dang
+p0534	你还能胖我根本不	不	bu	相信	final	xiang xin
+p0535	同一个梦想同一个	同一个	tong yi ge	梦	tune	meng
+p0536	怎么	怎么	zen me	有种	final	you zhong
+p0537	冻死	冻死	dong si	我	tune	wo
+p0538	我只会对不起我	我	wo	钱	final	qian
+p0539	多交	多交	duo jiao	六百	tune	liu bai
+p0540	你最近都在吃	吃	chi	什么	final	shen me
+p0541	黑暗	黑暗	hei an	料理	tune	liao li
+p0542	好身材啊	啊	a	老弟	tune	lao di
+p0543	好吃	好吃	hao chi	吗	final	ma
+p0544	请我	我	wo	吃	final	chi
+p0545	什么	什么	shen me	鬼	tune	gui
+p0546	下次	下次	xia ci	加油	final	jia you
+p0547	很帅	很帅	hen shuai	很帅	final	hen shuai
+p0548	现在没有喜欢的	的	de	人	final	ren
+p0549	难道	难道	nan dao	你	tune	ni
+p0550	勿忘	勿忘	wu wang	国耻	tune	guo chi
+p0551	眼睛	眼睛	yan jing	大	tune	da
+p0552	脸也大	大	da	了	final	le
+p0553	乍一看我还以为	以为	yi wei	罗技	final	luo ji
+p0554	电磁炉什么	什么	shen me	鬼	final	gui
+p0555	收获	收获	shou huo	颇丰	final	po feng
+p0556	瞬间觉得这	这	zhe	是	tune	shi
+p0557	在角落清醒	清醒	qing xing	的	final	de
+p0558	分手	分手	fen shou	了	tune	le
+p0559	没有情绪不就	就	jiu	成	tune	cheng
+p0560	阿姨	阿姨	a yi	是	tune	shi
+p0561	十二月	十二月	shi er yue	快乐	final	kuai le
+p0562	十二月大	大	da	快乐	tune	kuai le
+p0563	坐等你	你	ni	的	tune	de
+p0564	又想	想	xiang	骗	tune	pian
+p0565	今天的马卡龙	马卡龙	ma ka long	小俊甜	tune	xiao jun tian
+p0566	会来	来	lai	两句	final	liang ju
+p0567	睡到	到	dao	现在	tune	xian zai
+p0568	一口	一口	yi kou	一口	tune	yi kou
+p0569	我要	我要	wo yao	杀	final	sha
+p0570	时不时	时不时	shi bu shi	我	final	wo
+p0571	等我	我	wo	回家	final	hui jia
+p0572	和谐换	换	huan	富强	final	fu qiang
+p0573	还换	还换	hai huan	吗	final	ma
+p0574	你像被遗弃的孩子	孩子	hai zi	哈哈哈	final	ha ha ha
+p0575	真人	真人	zhen ren	到场	tune	dao chang
+p0576	中秋节	中秋节	zhong qiu jie	快乐	tune	kuai le
+p0577	快乐	快乐	kuai le	哦	tune	o
+p0578	海豚岛有	岛有	dao you	海豚	final	hai tun
+p0579	没看到	看到	kan dao	诶	tune	ei
+p0580	生日快乐	生日快乐	sheng ri kuai le	大美妞	tune	da mei niu
+p0581	为什么	为什么	wei shen me	要	final	yao
+p0582	魅族终于给兔	兔	tu	兔	final	tu
+p0583	这件	这件	zhe jian	萌翻	final	meng fan
+p0584	哈哈满足	满足	man zu	不了	tune	bu le
+p0585	但是珍惜能	能	neng	看	tune	kan
+p0586	哈哈	哈哈	ha ha	学姐	tune	xue jie
+p0587	不是	不是	bu shi	我	tune	wo
+p0588	我不会告诉你	你	ni	有	tune	you
+p0589	淡淡的	淡淡的	dan dan de	有	tune	you
+p0590	密密麻麻的牌子	牌子	pai zi	好	final	hao
+p0591	这些牌子都是这座	这座	zhe zuo	城市	tune	cheng shi
+p0592	回忆	回忆	hui yi	里	final	li
+p0593	现在骂	骂	ma	马蓉	tune	ma rong
+p0594	你对胡一天没有	没有	mei you	爱	tune	ai
+p0595	哈哈日子过得	过得	guo de	好	final	hao
+p0596	哈咯	哈咯	ha ge	了	tune	le
+p0597	真心	真心	zhen xin	佩服	final	pei fu
+p0598	我也	也	ye	佩服	final	pei fu
+p0599	比较想当朋友	朋友	peng you	吧	tune	ba
+p0600	你回家	回家	hui jia	了	final	le
+p0601	萧山没有	没有	mei you	雪	tune	xue
+p0602	每一个我	我	wo	都	tune	dou
+p0603	新的油腻	油腻	you ni	担当	tune	dan dang
+p0604	为何	为何	wei he	不回	tune	bu hui
+p0605	不用	不用	bu yong	上班	tune	shang ban
+p0606	然而没有更多	多	duo	的	final	de
+p0607	今天	今天	jin tian	的	final	de
+p0608	一直都是帅	帅	shuai	的	final	de
+p0609	喜欢你	你	ni	长发	final	chang fa
+p0610	那我就留	留	liu	一留	tune	yi liu
+p0611	都是大佬都是	是	shi	大佬	tune	da lao
+p0612	不敢	不敢	bu gan	不敢	final	bu gan
+p0613	要早点睡	睡	shui	啊	final	a
+p0614	不得不	不得不	bu de bu	服老	tune	fu lao
+p0615	快乐	快乐	kuai le	在	tune	zai
+p0616	记得跟我	我	wo	回	tune	hui
+p0617	刘奶奶买	买	mai	牛奶	final	niu nai
+p0618	命运	命运	ming yun	为了	tune	wei le
+p0619	哈哈恢复	恢复	hui fu	得	tune	de
+p0620	那必须	必须	bi xu	哈哈哈	final	ha ha ha
+p0621	开心的像个两百斤	两百斤	liang bai jin	的	final	de
+p0622	我们都	都	dou	是	tune	shi
+p0623	本来就不	不	bu	吵	tune	chao
+p0624	那没有那	那	na	没有	final	mei you
+p0625	暂时还没	没	mei	遇到	final	yu dao
+p0626	有共鸣	共鸣	gong ming	有	tune	you
+p0627	子望打广告的	的	de	方法	final	fang fa
+p0628	冬雨演的	的	de	真的	tune	zhen de
+p0629	你的黑管有	有	you	香味	tune	xiang wei
+p0630	一般般	一般般	yi ban ban	吧	final	ba
+p0631	考虑换下	换下	huan xia	咯	tune	ge
+p0632	年轻时我想	想	xiang	成为	final	cheng wei
+p0633	然后经历	经历	jing li	风霜	tune	feng shuang
+p0634	父母不	不	bu	支持	final	zhi chi
+p0635	时间	时间	shi jian	限制	final	xian zhi
+p0636	请问小可爱	小可爱	xiao ke ai	你	tune	ni
+p0637	友善没	没	mei	了	tune	le
+p0638	可以送一张	一张	yi zhang	爱国	tune	ai guo
+p0639	蛇式路人好会装	好会装	hao hui zhuang	呀	final	ya
+p0640	必须你帅	你帅	ni shuai	啊	final	a
+p0641	强行	强行	qiang xing	撩	final	liao
+p0642	实力	实力	shi li	撩	tune	liao
+p0643	人生	人生	ren sheng	而	tune	er
+p0644	这话	这话	zhe hua	说得对	final	shuo de dui
+p0645	照顾	照顾	zhao gu	好	tune	hao
+p0646	买彩票	彩票	cai piao	去	tune	qu
+p0647	心里美买	买	mai	彩票	final	cai piao
+p0648	是晚上	晚上	wan shang	比较	tune	bi jiao
+p0649	喜欢我	我	wo	吗	tune	ma
+p0650	对你一见钟情的	的	de	是	tune	shi
+p0651	学高数时感觉有个	有个	you ge	假	final	jia
+p0652	真脑子可能高数是	是	shi	假	tune	jia
+p0653	这帽子是他	他	ta	今年	tune	jin nian
+p0654	也是我的	的	de	最	tune	zui
+p0655	天哪	哪	na	真的	final	zhen de
+p0656	要和你	你	ni	一起	tune	yi qi
+p0657	过来了给	给	gei	你	tune	ni
+p0658	以前	以前	yi qian	比	final	bi
+p0659	给你	你	ni	好多	final	hao duo
+p0660	另一个	一个	yi ge	是	final	shi
+p0661	晚安	晚安	wan an	婷婷	final	ting ting
+p0662	我是	是	shi	为了	final	wei le
+p0663	绝对是	是	shi	羊倌	final	yang guan
+p0664	山东人爱打老婆对	对	dui	女人	tune	nv ren
+p0665	不要	不要	bu yao	以偏概全	tune	yi pian gai quan
+p0666	我想吃	吃	chi	辣条	tune	la tiao
+p0667	哇楼上	楼上	lou shang	有人	final	you ren
+p0668	你表白	表白	biao bai	嘛	tune	ma
+p0669	生日快乐哇	哇	wa	哈哈哈	final	ha ha ha
+p0670	见到迪姐	迪姐	di jie	了	final	le
+p0671	大户人家	大户人家	da hu ren jia	的	final	de
+p0672	吃药喝水	喝水	he shui	睡觉	tune	shui jue
+p0673	马上吃药	吃药	chi yao	马上	final	ma shang
+p0674	你还有两天	两天	liang tian	的	tune	de
+p0675	两天也无法平复我	我	wo	的	tune	de
+p0676	可以	可以	ke yi	的	final	de
+p0677	飞舞	飞舞	fei wu	的	final	de
+p0678	周末	周末	zhou mo	轻松	final	qing song
+p0679	生活	生活	sheng huo	如此	tune	ru ci
+p0680	不记得	记得	ji de	哪一年	final	na yi nian
+p0681	我真的想打	打	da	你	final	ni
+p0682	味道比较	比较	bi jiao	淡	final	dan
+p0683	卑微到尘埃里	里	li	的	final	de
+p0684	终于	终于	zhong yu	看到	final	kan dao
+p0685	跑男	男	nan	等	final	deng
+p0686	马桶	马桶	ma tong	背景墙	final	bei jing qiang
+p0687	三月看时	看时	kan shi	樾	final	yue
+p0688	我已经没手	没手	mei shou	啦	tune	la
+p0689	没发现自己很穷	很穷	hen qiong	嘛	tune	ma
+p0690	死胖子你笑死	死	si	姐姐	tune	jie jie
+p0691	好妖气的	的	de	喵	tune	miao
+p0692	安静的	的	de	地方	tune	de fang
+p0693	不明白	明白	ming bai	长痛	final	chang tong
+p0694	来来来我们	我们	wo men	谈	final	tan
+p0695	不可能	可能	ke neng	的	final	de
+p0696	新的一周继续爱	爱	ai	你	final	ni
+p0697	唠嗑	唠嗑	lao ke	唠嗑	tune	lao ke
+p0698	我的	的	de	字	final	zi
+p0699	不逃学不是好	好	hao	学生	tune	xue sheng
+p0700	就是的	的	de	崩	tune	beng
+p0701	感觉能听到大自然	大自然	da zi ran	的	final	de
+p0702	找到了你是不是	是不是	shi bu shi	要拉黑	tune	yao la hei
+p0703	浪荡的	的	de	好看	tune	hao kan
+p0704	没身材浪不	不	bu	起来	tune	qi lai
+p0705	外用	外用	wai yong	酒精	tune	jiu jing
+p0706	戴眼镜可真	可真	ke zhen	丑	tune	chou
+p0707	不觉得我的眼镜	眼镜	yan jing	很帅	final	hen shuai
+p0708	谢谢	谢谢	xie xie	我们	final	wo men
+p0709	我也	也	ye	听	final	ting
+p0710	午安	午安	wu an	哦	tune	o
+p0711	看看	看看	kan kan	人家	tune	ren jia
+p0712	太对	太对	tai dui	了	tune	le
+p0713	姑娘是不是	是不是	shi bu shi	都	tune	dou
+p0714	不是	不是	bu shi	太矮	final	tai ai
+p0715	见证友谊	友谊	you yi	的	final	de
+p0716	放心	放心	fang xin	明	final	ming
+p0717	背景音乐	背景音乐	bei jing yin le	粗略	final	cu lve
+p0718	跟你	你	ni	一样	final	yi yang
+p0719	开学够早	够早	gou zao	啊	tune	a
+p0720	恭喜	恭喜	gong xi	玲玲	final	ling ling
+p0721	真心	真心	zhen xin	觉得	final	jue de
+p0722	吃个饭	饭	fan	吃	final	chi
+p0723	吃出了	了	le	人生	final	ren sheng
+p0724	睡得	睡得	shui de	早	tune	zao
+p0725	你才是	是	shi	无极限	tune	wu ji xian
+p0726	喝的咖啡	咖啡	ka fei	还是	tune	hai shi
+p0727	喝的是山楂	山楂	shan zha	汁	final	zhi
+p0728	宝贝赶紧	赶紧	gan jin	睡	tune	shui
+p0729	肥肠	肥肠	fei chang	看着	tune	kan zhe
+p0730	没事	没事	mei shi	做	final	zuo
+p0731	吼你来	来	lai	告诉	final	gao su
+p0732	英雄	英雄	ying xiong	的	tune	de
+p0733	六一	六一	liu yi	快乐	tune	kuai le
+p0734	渠道服好像是连通	连通	lian tong	的	tune	de
+p0735	司机真	真	zhen	倒霉	tune	dao mei
+p0736	肇事逃逸活该	活该	huo gai	倒霉	tune	dao mei
+p0737	手残党不会	不会	bu hui	画眼线	tune	hua yan xian
+p0738	要削	要削	yao xiao	趁早	tune	chen zao
+p0739	不要怂恿	怂恿	song yong	我	tune	wo
+p0740	你给我	我	wo	走开	final	zou kai
+p0741	我来	我来	wo lai	了	tune	le
+p0742	看到	看到	kan dao	啦	tune	la
+p0743	演技不错	不错	bu cuo	啦	final	la
+p0744	一天一个	一个	yi ge	好	final	hao
+p0745	开心	开心	kai xin	每天	tune	mei tian
+p0746	有钱	有钱	you qian	到处	final	dao chu
+p0747	没错是	是	shi	我	final	wo
+p0748	你上班	上班	shang ban	不是	final	bu shi
+p0749	好耍归好耍氛围也	也	ye	是	tune	shi
+p0750	开这个	这个	zhe ge	车要	final	che yao
+p0751	常州因	因	yin	你们	final	ni men
+p0752	下次一定要约	要约	yao yue	了	final	le
+p0753	今天	今天	jin tian	看起来	tune	kan qi lai
+p0754	萌萌	萌萌	meng meng	哒	final	da
+p0755	刘承羽这样的	的	de	搭配	final	da pei
+p0756	看起来	看起来	kan qi lai	好	tune	hao
+p0757	比较	比较	bi jiao	扭捏	tune	niu nie
+p0758	一样	一样	yi yang	一样	tune	yi yang
+p0759	去听我	我	wo	最近	final	zui jin
+p0760	只有我一个	一个	yi ge	人	tune	ren
+p0761	你真是	真是	zhen shi	什么	final	shen me
+p0762	因为	因为	yin wei	没话	tune	mei hua
+p0763	生日快乐这几年	几年	ji nian	生日	tune	sheng ri
+p0764	现在是在外面过	过	guo	了	tune	le
+p0765	喜欢你	你	ni	没道理	tune	mei dao li
+p0766	开心	开心	kai xin	开心	final	kai xin
+p0767	有暖气的我们	我们	wo men	哈哈	tune	ha ha
+p0768	那就是	就是	jiu shi	滴	final	di
+p0769	奔奔晚安	晚安	wan an	哦	final	o
+p0770	找个车位	车位	che wei	都	tune	dou
+p0771	你讲	讲	jiang	吧	final	ba
+p0772	土豪哥为啥还不	不	bu	回	tune	hui
+p0773	回去没啥事	啥事	sha shi	啊	final	a
+p0774	之前	之前	zhi qian	有	tune	you
+p0775	横琴过关	过关	guo guan	超少	final	chao shao
+p0776	我也想	想	xiang	去	final	qu
+p0777	帅气的	的	de	颜色	final	yan se
+p0778	想看你	你	ni	的	tune	de
+p0779	难道好	好	hao	性格	final	xing ge
+p0780	我只是	只是	zhi shi	在	final	zai
+p0781	我不和你	你	ni	共	final	gong
+p0782	长不了	不了	bu le	长	tune	chang
+p0783	雪没得好	好	hao	大	tune	da
+p0784	还好	还好	hai hao	啦	tune	la
+p0785	年轻真	真	zhen	好生	final	hao sheng
+p0786	不要	不要	bu yao	羡慕	tune	xian mu
+p0787	没去过	去过	qu guo	澡堂	tune	zao tang
+p0788	差英雄辛德拉皮肤	皮肤	pi fu	璐	tune	lu
+p0789	有这些的可以我用	我用	wo yong	我	final	wo
+p0790	木有	木有	mu you	呀	tune	ya
+p0791	大唐	大唐	da tang	农药	tune	nong yao
+p0792	女生为嘛会主动	主动	zhu dong	联系	final	lian xi
+p0793	故事的	的	de	小黄花	final	xiao huang hua
+p0794	我们	我们	wo men	都	tune	dou
+p0795	双脚	双脚	shuang jiao	都	final	dou
+p0796	没有	没有	mei you	啊	tune	a
+p0797	集酷和美于	美于	mei yu	一身	final	yi shen
+p0798	哇可以说是很高	高	gao	的	final	de
+p0799	不要	不要	bu yao	摸	tune	mo
+p0800	超级怀念那个时候	时候	shi hou	穿	tune	chuan
+p0801	可以合租也可以	可以	ke yi	整租	tune	zheng zu
+p0802	平安夜	平安夜	ping an ye	快乐	final	kuai le
+p0803	原来猫也	也	ye	吃	tune	chi
+p0804	不吃送到	送到	song dao	嘴边	final	zui bian
+p0805	都是啊	啊	a	我	final	wo
+p0806	拉不	不	bu	起来	tune	qi lai
+p0807	能不能不谈	谈	tan	工作	tune	gong zuo
+p0808	能不能不谈	谈	tan	感情	tune	gan qing
+p0809	我也这么	这么	zhe me	觉得	final	jue de
+p0810	所以我的鸡爪都	都	dou	是	tune	shi
+p0811	不是	不是	bu shi	的	tune	de
+p0812	这个野餐垫	垫	dian	太	final	tai
+p0813	糯米	糯米	nuo mi	卷	final	juan
+p0814	挺不住了怎么办好	好	hao	累	final	lei
+p0815	生活	生活	sheng huo	好难	final	hao nan
+p0816	最火你认真	认真	ren zhen	的	tune	de
+p0817	一个	一个	yi ge	比	tune	bi
+p0818	我选	我选	wo xuan	洋气	tune	yang qi
+p0819	哈哈哈哈哈你	你	ni	厉害	final	li hai
+p0820	你们	你们	ni men	都	final	dou
+p0821	被发现	发现	fa xian	了	tune	le
+p0822	带钥匙是最重要	重要	zhong yao	的	tune	de
+p0823	就是	就是	jiu shi	帅	final	shuai
+p0824	选择	选择	xuan ze	旅行	tune	lv xing
+p0825	对啊世界	世界	shi jie	多	tune	duo
+p0826	我来	我来	wo lai	凑热闹	tune	cou re nao
+p0827	赶快去垃圾箱拉	拉	la	出来	tune	chu lai
+p0828	我要去	去	qu	看	tune	kan
+p0829	可以	可以	ke yi	换张	final	huan zhang
+p0830	富强也	也	ye	没有	tune	mei you
+p0831	开始	开始	kai shi	拿	tune	na
+p0832	挡的明明是	是	shi	眼睛	final	yan jing
+p0833	字还是	还是	hai shi	那么	tune	na me
+p0834	怎么天天	天天	tian tian	失眠	tune	shi mian
+p0835	白天	白天	bai tian	睡多	final	shui duo
+p0836	不会的	的	de	可能	tune	ke neng
+p0837	因为喜欢	喜欢	xi huan	什么	tune	shen me
+p0838	兄弟我看到双下巴	双下巴	shuang xia ba	了	final	le
+p0839	胖了	了	le	胖	tune	pang
+p0840	还处在伤感	伤感	shang gan	的	final	de
+p0841	是的	的	de	呢	final	ne
+p0842	你倒是出现	出现	chu xian	在	tune	zai
+p0843	平淡即	即	ji	真	final	zhen
+p0844	我意识到	到	dao	了	tune	le
+p0845	来我们	我们	wo men	宿舍	final	su she
+p0846	去你们	你们	ni men	宿舍	final	su she
+p0847	这么帅怎么可以不	不	bu	叫	tune	jiao
+p0848	那个人就是	就是	jiu shi	你	tune	ni
+p0849	看到你肉	肉	rou	肉	tune	rou
+p0850	忽略	忽略	hu lve	忽略	final	hu lve
+p0851	这颜值	这颜值	zhe yan zhi	我	tune	wo
+p0852	百度	百度	bai du	影音	tune	ying yin
+p0853	为什么	为什么	wei shen me	不	tune	bu
+p0854	干嘛	干嘛	gan ma	给	tune	gei
+p0855	距离	距离	ju li	看看	tune	kan kan
+p0856	可不是	可不是	ke bu shi	我	final	wo
+p0857	是啊哪里也是	是	shi	帅	final	shuai
+p0858	比人	人	ren	提前	tune	ti qian
+p0859	真的	真的	zhen de	么	final	me
+p0860	天空	天空	tian kong	真蓝	final	zhen lan
+p0861	谢谢	谢谢	xie xie	哦	final	o
+p0862	唉说多了都	都	dou	是	final	shi
+p0863	伦哥小猪佩奇的糖	糖	tang	还	final	hai
+p0864	我想	想	xiang	吃	final	chi
+p0865	不够我想要	想要	xiang yao	更	final	geng
+p0866	这种人多亏没	没	mei	结婚	final	jie hun
+p0867	希望你	你	ni	也	final	ye
+p0868	据说三朝元老都	都	dou	成精	tune	cheng jing
+p0869	减肥这个事情怎么	怎么	zen me	坚持	final	jian chi
+p0870	想想	想想	xiang xiang	漂亮衣服	tune	piao liang yi fu
+p0871	辣条	辣条	la tiao	小	final	xiao
+p0872	早安	早安	zao an	呀	tune	ya
+p0873	赶快找个	找个	zhao ge	新欢	final	xin huan
+p0874	亲亲	亲亲	qin qin	老婆	tune	lao po
+p0875	把它放生	放生	fang sheng	了	tune	le
+p0876	还是	还是	hai shi	一定	final	yi ding
+p0877	没睡的来	来	lai	聊聊	tune	liao liao
+p0878	我去你收	收	shou	我	tune	wo
+p0879	哈哈由衷	由衷	you zhong	羡慕	final	xian mu
+p0880	这种	这种	zhe zhong	人	tune	ren
+p0881	回来告诉我攻略	攻略	gong lve	是否	final	shi fou
+p0882	能不能安分点吐了	了	le	居然	tune	ju ran
+p0883	没关系咱俩	咱俩	zan lia	合起	final	he qi
+p0884	这很正常	正常	zheng chang	好	final	hao
+p0885	幸幸福	幸福	xing fu	福	final	fu
+p0886	警嫂	警嫂	jing sao	威武	final	wei wu
+p0887	威武	威武	wei wu	不	final	bu
+p0888	真是一股	一股	yi gu	清流	final	qing liu
+p0889	谢谢快给我买	买	mai	吧	final	ba
+p0890	求凤求凰皮肤	皮肤	pi fu	返场	tune	fan chang
+p0891	怕是不会返	返	fan	了	tune	le
+p0892	怎么不	不	bu	坐	final	zuo
+p0893	差点	差点	cha dian	信	tune	xin
+p0894	走过就有	有	you	收获	tune	shou huo
+p0895	长大	长大	chang da	了	final	le
+p0896	哈哈哈要给足	足	zu	你	tune	ni
+p0897	这里	这里	zhe li	好美	final	hao mei
+p0898	对啊对	对	dui	啊	tune	a
+p0899	安全带系了	了	le	才	final	cai
+p0900	闯祸	闯祸	chuang huo	了	tune	le
+p0901	只能一笑而过	一笑而过	yi xiao er guo	了	final	le
+p0902	不丑	不丑	bu chou	啊	final	a
+p0903	他们说我应该	应该	ying gai	金盆	final	jin pen
+p0904	病了几天没	没	mei	胃口	final	wei kou
+p0905	孩子颜值也	也	ye	不用	final	bu yong
+p0906	这个	这个	zhe ge	倒	final	dao
+p0907	晚安	晚安	wan an	哦	tune	o
+p0908	你居然有	有	you	对象	tune	dui xiang
+p0909	没错	没错	mei cuo	了	final	le
+p0910	还在	在	zai	找	tune	zhao
+p0911	所以要	要	yao	坑坑	tune	keng keng
+p0912	超级喜欢看	看	kan	的	tune	de
+p0913	好久没玩改天	改天	gai tian	一起	final	yi qi
+p0914	还没	没	mei	睡	final	shui
+p0915	晚睡早起身体	身体	shen ti	棒	tune	bang
+p0916	你咋跑伊春	伊春	yi chun	去	final	qu
+p0917	位置出了	了	le	吗	final	ma
+p0918	豆腐花和	和	he	糖	final	tang
+p0919	好哇下次	下次	xia ci	再	final	zai
+p0920	什么虫子进	进	jin	了	tune	le
+p0921	女神	女神	nv shen	生快	final	sheng kuai
+p0922	来蹭	蹭	ceng	好运	final	hao yun
+p0923	是么怎么没	没	mei	见	final	jian
+p0924	晒太阳看电影	电影	dian ying	逛街	tune	guang jie
+p0925	属于	属于	shu yu	前面	final	qian mian
+p0926	也没有比百世	百世	bai shi	快递	tune	kuai di
+p0927	我的爱可是默默	默默	mo mo	的	tune	de
+p0928	哈哈哈哈哈可爱	可爱	ke ai	吧	final	ba
+p0929	大家	大家	da jia	不要	final	bu yao
+p0930	下次我再穿	穿	chuan	个	tune	ge
+p0931	哈哈哈	哈哈哈	ha ha ha	哈哈哈	tune	ha ha ha
+p0932	我真的	真的	zhen de	好	tune	hao
+p0933	好帅	好帅	hao shuai	仔仔	tune	zai zai
+p0934	你怎么	怎么	zen me	还	final	hai
+p0935	高考	高考	gao kao	必胜	tune	bi sheng
+p0936	收了	了	le	你	final	ni
+p0937	愉快	愉快	yu kuai	周末	final	zhou mo
+p0938	还有	还有	hai you	一天	final	yi tian
+p0939	马龙这一场	一场	yi chang	过瘾	tune	guo yin
+p0940	而且	而且	er qie	可爱	tune	ke ai
+p0941	乐享	乐享	le xiang	中秋	tune	zhong qiu
+p0942	真聪明	聪明	cong ming	啊	final	a
+p0943	模特	模特	mo te	好	tune	hao
+p0944	模特	模特	mo te	太黑	tune	tai hei
+p0945	通山	通山	tong shan	也	tune	ye
+p0946	各地都	都	dou	一样	tune	yi yang
+p0947	换号赞	赞	zan	我	final	wo
+p0948	满地金色的银杏	银杏	yin xing	就	tune	jiu
+p0949	抓住秋天	秋天	qiu tian	的	tune	de
+p0950	鱼好	鱼好	yu hao	有	final	you
+p0951	欧巴都	都	dou	要	final	yao
+p0952	好期待哦	哦	o	一定	final	yi ding
+p0953	别告诉	告诉	gao su	我	final	wo
+p0954	你应该感谢	感谢	gan xie	俞灏明	tune	yu hao ming
+p0955	感谢	感谢	gan xie	啥	tune	sha
+p0956	霸气味道	味道	wei dao	咋样	tune	za yang
+p0957	你为什么前一天	前一天	qian yi tian	对	tune	dui
+p0958	睡吧	吧	ba	没	final	mei
+p0959	你的小可爱	小可爱	xiao ke ai	突然	tune	tu ran
+p0960	瞎说什么大	大	da	实话	tune	shi hua
+p0961	对自己	自己	zi ji	冷	final	leng
+p0962	你天天吃看得我	我	wo	都	final	dou
+p0963	那就	就	jiu	说走就走	final	shuo zou jiu zou
+p0964	还在这	这	zhe	啊	final	a
+p0965	那多	那多	na duo	好	tune	hao
+p0966	异域	异域	yi yu	风情	tune	feng qing
+p0967	等我	我	wo	回去	final	hui qu
+p0968	这小	这小	zhe xiao	短腿	tune	duan tui
+p0969	比你的	的	de	还	final	hai
+p0970	完成未竟之	之	zhi	事业	tune	shi ye
+p0971	就是想迷	想迷	xiang mi	你	final	ni
+p0972	过分	过分	guo fen	的	tune	de
+p0973	我们学校今年	今年	jin nian	没有	final	mei you
+p0974	小胖	小胖	xiao pang	不理	tune	bu li
+p0975	理了你的	的	de	呀	tune	ya
+p0976	亲情的	的	de	力量	final	li liang
+p0977	亲情	亲情	qin qing	无价	tune	wu jia
+p0978	发烧	发烧	fa shao	太难受	tune	tai nan shou
+p0979	身高和颜值哪个	哪个	na ge	重要	final	zhong yao
+p0980	身高吧只要会打扮	打扮	da ban	没有	tune	mei you
+p0981	发束	发束	fa shu	美如	final	mei ru
+p0982	没有	没有	mei you	没有	tune	mei you
+p0983	东北	东北	dong bei	地瓜	tune	de gua
+p0984	帮我	我	wo	代购	tune	dai gou
+p0985	喵酱萌萌	萌萌	meng meng	哒	tune	da
+p0986	哈哈哈你刚	刚	gang	发现	final	fa xian
+p0987	有关晓彤	晓彤	xiao tong	是	tune	shi
+p0988	那肯定	肯定	ken ding	是	final	shi
+p0989	心疼江	江	jiang	疏影	final	shu ying
+p0990	祝福	祝福	zhu fu	一切	final	yi qie
+p0991	找不到比你好的	的	de	备胎	tune	bei tai
+p0992	开心	开心	kai xin	每	final	mei
+p0993	石家庄	石家庄	shi jia zhuang	动物园	final	dong wu yuan
+p0994	包谷面条米线	米线	mi xian	还有	final	hai you
+p0995	等你请吃饭等瘦	瘦	shou	了	tune	le
+p0996	偶然在	在	zai	一个	final	yi ge
+p0997	配乐	配乐	pei le	大家	tune	da jia
+p0998	自己	自己	zi ji	打车	final	da che
+p0999	等你回来	回来	hui lai	再说	tune	zai shuo
+p1000	喝可乐	可乐	ke le	会	final	hui
+p1001	熟透	熟透	shu tou	的	tune	de
+p1002	快来	快来	kuai lai	吃	tune	chi
+p1003	没事考完	考完	kao wan	了	tune	le
+p1004	哈哈哈你比	比	bi	我	tune	wo
+p1005	拨开云雾见	见	jian	青天	tune	qing tian
+p1006	问题是拨	拨	bo	不开	final	bu kai
+p1007	肠肠	肠肠	chang chang	开心	final	kai xin
+p1008	味道	味道	wei dao	清新	tune	qing xin
+p1009	狼攻您	您	nin	又	tune	you
+p1010	米粒	米粒	mi li	最美	final	zui mei
+p1011	羊杂碎一定是最	最	zui	中间	final	zhong jian
+p1012	表白易	易	yi	烊	final	yang
+p1013	表白唱	唱	chang	跳	final	tiao
+p1014	强哥要夸你	你	ni	了	tune	le
+p1015	八妹简直	简直	jian zhi	超美	final	chao mei
+p1016	年轻人的	的	de	第一次	final	di yi ci
+p1017	大街上不给	给	gei	啊	final	a
+p1018	你适合纯纯	纯纯	chun chun	的	final	de
+p1019	恭喜	恭喜	gong xi	曼姐	tune	man jie
+p1020	我可以换	换	huan	哦	tune	o
+p1021	最后一句	一句	yi ju	我	tune	wo
+p1022	钱院士	院士	yuan shi	可是	final	ke shi
+p1023	结婚	结婚	jie hun	吧	tune	ba
+p1024	等你们先	先	xian	了	tune	le
+p1025	哈哈哈哈哈	哈哈	ha ha	优秀	final	you xiu
+p1026	包邮	包邮	bao you	就要	final	jiu yao
+p1027	你们学校	学校	xue xiao	怪兽	final	guai shou
+p1028	打开电视机时	时	shi	刚好	final	gang hao
+p1029	我怕是	是	shi	瘦	tune	shou
+p1030	眉毛画的	的	de	好看	tune	hao kan
+p1031	生日快乐我们的	的	de	嗯	tune	en
+p1032	求私发	求私发	qiu si fa	被	final	bei
+p1033	我自己的应该也	也	ye	被	final	bei
+p1034	厦门的蚊子咬了我	我	wo	一腿	final	yi tui
+p1035	我还有一	一	yi	胳膊	tune	ge bo
+p1036	香菜	香菜	xiang cai	满分	final	man fen
+p1037	欢迎	欢迎	huan ying	回来	final	hui lai
+p1038	明明就是没时间	时间	shi jian	了	final	le
+p1039	小萌真	真	zhen	可爱	final	ke ai
+p1040	过年更	更	geng	忙	tune	mang
+p1041	就是	就是	jiu shi	你	final	ni
+p1042	你居然这样	这样	zhe yang	糟蹋	tune	zao ta
+p1043	我这不是糟蹋我	我	wo	这	final	zhe
+p1044	太棒	太棒	tai bang	啦	final	la
+p1045	这个世界到底对你	你	ni	做	final	zuo
+p1046	这个世界给	给	gei	了	tune	le
+p1047	逃命时	时	shi	遮住	final	zhe zhu
+p1048	我错	我错	wo cuo	了	final	le
+p1049	今天热死	热死	re si	了	tune	le
+p1050	易烊	烊	yang	千玺	tune	qian xi
+p1051	可以	可以	ke yi	的话	tune	de hua
+p1052	没会员怎么混	混	hun	娱乐圈	tune	yu le quan
+p1053	没事了大家都挺	挺	ting	好	tune	hao
+p1054	拉倒吧	吧	ba	你	final	ni
+p1055	一转眼已	已	yi	不会	final	bu hui
+p1056	剪了	了	le	短发	final	duan fa
+p1057	冰粉我也	也	ye	说不清	final	shuo bu qing
+p1058	我讨厌死这份破	破	po	工作	final	gong zuo
+p1059	角度找	找	zhao	得	final	de
+p1060	墨镜有点	有点	you dian	酷	tune	ku
+p1061	不是	不是	bu shi	一点点	final	yi dian dian
+p1062	超爱	超爱	chao ai	你	final	ni
+p1063	你不	不	bu	回家	final	hui jia
+p1064	我真的	真的	zhen de	十分	final	shi fen
+p1065	送自己	自己	zi ji	一个	final	yi ge
+p1066	早上好	早上好	zao shang hao	长沙	final	chang sha
+p1067	晚上	晚上	wan shang	好	final	hao
+p1068	昨天好困	好困	hao kun	好困	tune	hao kun
+p1069	该吃	吃	chi	吃	tune	chi
+p1070	自己打印	打印	da yin	啊	tune	a
+p1071	电脑感觉很	很	hen	高端	tune	gao duan
+p1072	你咋从来不	从来不	cong lai bu	找	final	zhao
+p1073	你那么	那么	na me	忙	tune	mang
+p1074	客服不会生气吗	吗	ma	调戏	final	diao xi
+p1075	他会	他会	ta hui	陪	final	pei
+p1076	我也	也	ye	缺	tune	que
+p1077	晚安	晚安	wan an	我	tune	wo
+p1078	早安	早安	zao an	记得	final	ji de
+p1079	希望是	是	shi	周末	tune	zhou mo
+p1080	这碗狗粮	粮	liang	我	tune	wo
+p1081	好想去见	见	jian	你	tune	ni
+p1082	为什么总	总	zong	有人	tune	you ren
+p1083	哎总是丢	丢	diu	东西	final	dong xi
+p1084	什么什么这还丢	丢	diu	水壶	final	shui hu
+p1085	不吃	不吃	bu chi	洋葱	tune	yang cong
+p1086	紫菜	紫菜	zi cai	晚安	final	wan an
+p1087	狗肉	狗肉	gou rou	好吃	tune	hao chi
+p1088	预言家对	对	dui	吧	final	ba
+p1089	谢谢	谢谢	xie xie	夸奖	tune	kua jiang
+p1090	你们很多人都	都	dou	没有	tune	mei you
+p1091	刚接到一个初中	初中	chu zhong	同学	tune	tong xue
+p1092	清新厉害	厉害	li hai	了	tune	le
+p1093	所以	所以	suo yi	要	tune	yao
+p1094	准备出门吃	吃	chi	早饭	tune	zao fan
+p1095	哈哈	哈哈	ha ha	不务正业	tune	bu wu zheng ye
+p1096	喜欢你	你	ni	的	tune	de
+p1097	你不	不	bu	去	final	qu
+p1098	要炸	要炸	yao zha	先炸	tune	xian zha
+p1099	娜姐你这身	这身	zhe shen	真酷	tune	zhen ku
+p1100	应该	应该	ying gai	握手	final	wo shou
+p1101	忘记	忘记	wang ji	了	final	le
+p1102	因为有人拿钱	钱	qian	了	final	le
+p1103	其实都	都	dou	是	final	shi
+p1104	今天	今天	jin tian	回来	tune	hui lai
+p1105	兰州没有	没有	mei you	秋天	tune	qiu tian
+p1106	多肉	多肉	duo rou	你好	final	ni hao
+p1107	谢谢	谢谢	xie xie	哈	final	ha
+p1108	所以活该我	我	wo	胖死	tune	pang si
+p1109	嬉皮笑脸最棒	最棒	zui bang	呢	final	ne
+p1110	还是	还是	hai shi	第一次	tune	di yi ci
+p1111	正在吃猪肉白菜	白菜	bai cai	馅儿	tune	xian er
+p1112	为你	你	ni	鼓掌	final	gu zhang
+p1113	三里屯	三里屯	san li tun	偶遇	final	ou yu
+p1114	来我们	我们	wo men	来聊天	tune	lai liao tian
+p1115	好嘛	嘛	ma	好	final	hao
+p1116	哈哈你说的	的	de	对	tune	dui
+p1117	内容关于	关于	guan yu	啥	final	sha
+p1118	哪天让我的	的	de	小	final	xiao
+p1119	今天天气好好	好好	hao hao	哦	tune	o
+p1120	一定	一定	yi ding	很惨	tune	hen can
+p1121	这几天准备去	去	qu	做	tune	zuo
+p1122	跟我	我	wo	一个	final	yi ge
+p1123	我们这军训	军训	jun xun	倍儿	tune	bei er
+p1124	但是没钱	没钱	mei qian	啊	final	a
+p1125	怎么忍心让	让	rang	你	final	ni
+p1126	拜年	拜年	bai nian	啦	final	la
+p1127	可以	可以	ke yi	这么	tune	zhe me
+p1128	现在	现在	xian zai	北京	final	bei jing
+p1129	不是本人的	的	de	不行	final	bu xing
+p1130	哈哈哈哈是	是	shi	这样	tune	zhe yang
+p1131	眉眼	眉眼	mei yan	如画	tune	ru hua
+p1132	这画还真	真	zhen	任性	final	ren xing
+p1133	生活是	是	shi	美好	final	mei hao
+p1134	要求	要求	yao qiu	龙年	tune	long nian
+p1135	依偎	依偎	yi wei	在	tune	zai
+p1136	来来我们依偎	依偎	yi wei	在	final	zai
+p1137	你好可以做个	做个	zuo ge	胖友	final	pang you
+p1138	我们早就是	是	shi	胖友	final	pang you
+p1139	你最	最	zui	可爱	final	ke ai
+p1140	全程冷漠	冷漠	leng mo	啊	final	a
+p1141	早日	早日	zao ri	一立	tune	yi li
+p1142	你最近感慨有点多	多	duo	阿	final	a
+p1143	遇到了比较	比较	bi jiao	奇葩	final	qi pa
+p1144	你就	就	jiu	不能	tune	bu neng
+p1145	晚安请您	您	nin	尽兴	final	jin xing
+p1146	祝你	你	ni	彻夜难眠	final	che ye nan mian
+p1147	睡觉	睡觉	shui jue	晚安	tune	wan an
+p1148	哈哈其实没啥	啥	sha	好	final	hao
+p1149	真的	真的	zhen de	啊	tune	a
+p1150	哎哟我冷傻	傻	sha	了	final	le
+p1151	安全	安全	an quan	归来	final	gui lai
+p1152	过几天	几天	ji tian	就	final	jiu
+p1153	注意	注意	zhu yi	保暖	tune	bao nuan
+p1154	我还是爱	爱	ai	自由	tune	zi you
+p1155	我还在想	想	xiang	铺面	final	pu mian
+p1156	很好吃	好吃	hao chi	的	final	de
+p1157	幸好你醒来	醒来	xing lai	了	tune	le
+p1158	其实	其实	qi shi	我	final	wo
+p1159	脑容量	容量	rong liang	又	tune	you
+p1160	毕竟大姐	大姐	da jie	是	final	shi
+p1161	就不能为	为	wei	为	final	wei
+p1162	刚下了点	点	dian	小雨	final	xiao yu
+p1163	滤镜都盖不住	不住	bu zhu	的	final	de
+p1164	需要保养	保养	bao yang	了	tune	le
+p1165	还好不是	不是	bu shi	太热	tune	tai re
+p1166	提拉	提拉	ti la	米苏	tune	mi su
+p1167	是的	的	de	哈哈哈	tune	ha ha ha
+p1168	你真的是个	个	ge	有趣	final	you qu
+p1169	过奖	过奖	guo jiang	过奖	tune	guo jiang
+p1170	重庆哪里可以买到	到	dao	八喜	final	ba xi
+p1171	看到他礼貌又不失	不失	bu shi	尴尬	final	gan ga
+p1172	你出去	出去	chu qu	我	tune	wo
+p1173	左耳如同小时代	时代	shi dai	一样	tune	yi yang
+p1174	你看过	看过	kan guo	坏	final	huai
+p1175	土豪	土豪	tu hao	啊	tune	a
+p1176	漂亮丁	丁	ding	晚安	tune	wan an
+p1177	晚安	晚安	wan an	安	tune	an
+p1178	你也是	是	shi	么	tune	me
+p1179	眉毛	眉毛	mei mao	捏	final	nie
+p1180	好几根	好几根	hao ji gen	呢	final	ne
+p1181	原来头发	头发	tou fa	是	final	shi
+p1182	是的	的	de	哦	tune	o
+p1183	你又上广场	广场	guang chang	了	final	le
+p1184	又是	是	shi	动物	tune	dong wu
+p1185	人少	人少	ren shao	有心无力	final	you xin wu li
+p1186	哈哈剪了需要很大	很大	hen da	勇气	tune	yong qi
+p1187	别人家	家	jia	的	tune	de
+p1188	你也可以	可以	ke yi	哦	tune	o
+p1189	温柔	温柔	wen rou	真实	final	zhen shi
+p1190	下午愉快	愉快	yu kuai	友	final	you
+p1191	晚间	晚间	wan jian	愉快	tune	yu kuai
+p1192	这个	这个	zhe ge	月	final	yue
+p1193	吐了就吃下去	下去	xia qu	吧	final	ba
+p1194	星巴克是	是	shi	不	final	bu
+p1195	我可没	没	mei	说	tune	shuo
+p1196	新年快乐	新年快乐	xin nian kuai le	腻	tune	ni
+p1197	你们现在是不充钱	充钱	chong qian	都	final	dou
+p1198	为什么	为什么	wei shen me	比	tune	bi
+p1199	因为	因为	yin wei	穷	final	qiong
+p1200	提醒	提醒	ti xing	自己	final	zi ji
+p1201	自己情感都不行还	还	hai	解决	final	jie jue
+p1202	你行	你行	ni xing	吗	tune	ma
+p1203	你起来了啊	啊	a	真的	final	zhen de
+p1204	头像情侣	情侣	qing lv	的	final	de
+p1205	自先	自先	zi xian	沉稳	final	chen wen
+p1206	喜欢	喜欢	xi huan	喜欢	final	xi huan
+p1207	刚回到	刚回到	gang hui dao	家	final	jia
+p1208	我的梦想	梦想	meng xiang	是	tune	shi
+p1209	有梦就勇敢	勇敢	yong gan	去	tune	qu
+p1210	请问	请问	qing wen	你们	tune	ni men
+p1211	亏了	亏了	kui le	几个	final	ji ge
+p1212	小猪	小猪	xiao zhu	佩奇	final	pei qi
+p1213	过年没回老家	回老家	hui lao jia	么	final	me
+p1214	长这么帅	帅	shuai	哪	tune	na
+p1215	这我就不乐意	不乐意	bu le yi	了	final	le
+p1216	一个	一个	yi ge	慢动作	tune	man dong zuo
+p1217	你今天真	真	zhen	好看	tune	hao kan
+p1218	感觉	感觉	gan jue	你们	final	ni men
+p1219	做了梦	梦	meng	惊醒	final	jing xing
+p1220	没惊就是做梦做醒	做醒	zuo xing	了	tune	le
+p1221	已经过去了	了	le	不是	final	bu shi
+p1222	还记得那个辣条	辣条	la tiao	应该	final	ying gai
+p1223	那腿	那腿	na tui	又	tune	you
+p1224	存钱	存钱	cun qian	存钱	tune	cun qian
+p1225	一股	一股	yi gu	酸味	final	suan wei
+p1226	哈哈哈哈哈哈莫	莫	mo	宁可	final	ning ke
+p1227	哈哈哈你也	也	ye	可爱	tune	ke ai
+p1228	今天	今天	jin tian	第一天	final	di yi tian
+p1229	一点	一点	yi dian	也	tune	ye
+p1230	难得	难得	nan de	有	final	you
+p1231	立刻	立刻	li ke	就	tune	jiu
+p1232	回复我	我	wo	有	tune	you
+p1233	坐好	坐好	zuo hao	了	tune	le
+p1234	指甲	指甲	zhi jia	赢	tune	ying
+p1235	围巾	围巾	wei jin	不错	tune	bu cuo
+p1236	你要说	要说	yao shuo	难看	final	nan kan
+p1237	超级	超级	chao ji	开心	tune	kai xin
+p1238	第一次牵手	牵手	qian shou	会	tune	hui
+p1239	有空	有空	you kong	回来	tune	hui lai
+p1240	你能带给大家	大家	da jia	快乐	tune	kuai le
+p1241	身在厦门那么	那么	na me	多年	final	duo nian
+p1242	前任无敌	无敌	wu di	啊	tune	a
+p1243	奔跑吧	吧	ba	少女	tune	shao nv
+p1244	燃烧吧	吧	ba	脂肪	tune	zhi fang
+p1245	关晓彤	关晓彤	guan xiao tong	最丑	tune	zui chou
+p1246	放心	放心	fang xin	吧	final	ba
+p1247	你最近怎么	怎么	zen me	了	tune	le
+p1248	最近脑子	脑子	nao zi	乱	final	luan
+p1249	新发型越看	看	kan	越	final	yue
+p1250	直男来	直男来	zhi nan lai	了	tune	le
+p1251	抓到	抓到	zhua dao	你	final	ni
+p1252	没有哟	哟	yo	不想	tune	bu xiang
+p1253	我感觉	感觉	gan jue	头发	final	tou fa
+p1254	没有	没有	mei you	邮过	final	you guo
+p1255	是不是	是不是	shi bu shi	在	tune	zai
+p1256	你们	你们	ni men	那边	tune	na bian
+p1257	路上注意点	点	dian	哦	tune	o
+p1258	你有好听了你还想	想	xiang	咋	tune	za
+p1259	一个从给别人	别人	bie ren	打针	tune	da zhen
+p1260	为啥我这这么	这么	zhe me	冷	final	leng
+p1261	因为你瘦	瘦	shou	脂肪	tune	zhi fang
+p1262	我家附近	附近	fu jin	只卖	tune	zhi mai
+p1263	朋友	朋友	peng you	保重	tune	bao zhong
+p1264	会的	的	de	呢	final	ne
+p1265	我喜欢	喜欢	xi huan	毛孔	final	mao kong
+p1266	我爱你	我爱你	wo ai ni	呀	final	ya
+p1267	陈信宏	陈信宏	chen xin hong	更帅	tune	geng shuai
+p1268	别人也能这样	这样	zhe yang	开心	tune	kai xin
+p1269	说的	的	de	好	tune	hao
+p1270	从初中就喜欢	喜欢	xi huan	你	tune	ni
+p1271	一样	一样	yi yang	哦	final	o
+p1272	不是	不是	bu shi	他	tune	ta
+p1273	哪里都有	有	you	你	tune	ni
+p1274	老天都不让你	你	ni	回坑	tune	hui keng
+p1275	妹子	妹子	mei zi	晚安	tune	wan an
+p1276	低调	低调	di diao	低调	final	di diao
+p1277	以前看过那我	我	wo	再	tune	zai
+p1278	假期	假期	jia qi	愉快	tune	yu kuai
+p1279	娃工作还没	没	mei	吃	final	chi
+p1280	我喜欢翠花这个	这个	zhe ge	名字	final	ming zi
+p1281	真的	真的	zhen de	好听	final	hao ting
+p1282	一周	一周	yi zhou	前	tune	qian
+p1283	这个	这个	zhe ge	季节	final	ji jie
+p1284	终于	终于	zhong yu	来	tune	lai
+p1285	遭遇	遭遇	zao yu	了	final	le
+p1286	宁波人	宁波人	ning bo ren	叫	final	jiao
+p1287	这名字好	好	hao	啊	final	a
+p1288	想染	想染	xiang ran	彩虹	tune	cai hong
+p1289	长得帅的都喜欢	喜欢	xi huan	啊	tune	a
+p1290	你去	去	qu	动物园	tune	dong wu yuan
+p1291	我新年	新年	xin nian	不	final	bu
+p1292	看到	看到	kan dao	一个	final	yi ge
+p1293	说的太	太	tai	对	final	dui
+p1294	我这个眉型	眉型	mei xing	本来	final	ben lai
+p1295	问题不	不	bu	大	tune	da
+p1296	快来	快来	kuai lai	快来	tune	kuai lai
+p1297	我去	去	qu	民风	final	min feng
+p1298	语言天赋	天赋	tian fu	那么	tune	na me
+p1299	我天天骑也	也	ye	没事	tune	mei shi
+p1300	我也在	在	zai	担心	tune	dan xin
+p1301	别凑	别凑	bie cou	不要脸	final	bu yao lian
+p1302	太帅	太帅	tai shuai	了	final	le
+p1303	我们平时没有客观	客观	ke guan	的	final	de
+p1304	眨巴	眨巴	zha ba	眨巴	final	zha ba
+p1305	随手	随手	sui shou	拉低	tune	la di
+p1306	陈老师好	好	hao	漂亮	final	piao liang
+p1307	我家的最	最	zui	漂亮	tune	piao liang
+p1308	镜子哪有美颜	美颜	mei yan	哈哈哈哈	final	ha ha ha ha
+p1309	顺其自然	顺其自然	shun qi zi ran	加油	tune	jia you
+p1310	感觉	感觉	gan jue	还	final	hai
+p1311	神话真的是	是	shi	我	tune	wo
+p1312	我看	看	kan	了	final	le
+p1313	少吃	吃	chi	多	tune	duo
+p1314	祝愿望	望	wang	实现	tune	shi xian
+p1315	哈哈哈哈	哈哈哈哈	ha ha ha ha	但愿	tune	dan yuan
+p1316	下次一齐去	去	qu	食	tune	shi
+p1317	晚安单身	单身	dan shen	狗们	tune	gou men
+p1318	搞不懂你为什么	为什么	wei shen me	能	final	neng
+p1319	我也不	不	bu	懂	tune	dong
+p1320	我也	也	ye	希望	final	xi wang
+p1321	哎我们一年后	后	hou	会	tune	hui
+p1322	猝不及防一大口	一大口	yi da kou	狗	final	gou
+p1323	安慰	安慰	an wei	你	final	ni
+p1324	已经	已经	yi jing	找	tune	zhao
+p1325	善良	善良	shan liang	的	tune	de
+p1326	完美	完美	wan mei	的	tune	de
+p1327	哈哈开心	开心	kai xin	最	final	zui
+p1328	请尊重	尊重	zun zhong	科学	tune	ke xue
+p1329	请直视我原来	原来	yuan lai	是	final	shi
+p1330	加油	加油	jia you	哈哈	final	ha ha
+p1331	秋衣漏出来	漏出来	lou chu lai	了	tune	le
+p1332	还有	还有	hai you	我们	final	wo men
+p1333	什么手礼	手礼	shou li	啊	tune	a
+p1334	农历从来不过	过	guo	阳历	final	yang li
+p1335	嘿嘿骄傲	骄傲	jiao ao	了	tune	le
+p1336	影楼	影楼	ying lou	照	final	zhao
+p1337	谢谢提醒	提醒	ti xing	我该	final	wo gai
+p1338	我已经分期	分期	fen qi	并	final	bing
+p1339	芙蓉	芙蓉	fu rong	虽然	final	sui ran
+p1340	大半夜能不能	不能	bu neng	别	final	bie
+p1341	天气	天气	tian qi	不错	tune	bu cuo
+p1342	怎么	怎么	zen me	说	final	shuo
+p1343	花猪这里还	还	hai	在	tune	zai
+p1344	超级可爱	可爱	ke ai	啦	tune	la
+p1345	求我	我	wo	呀	tune	ya
+p1346	所以我	我	wo	可以	tune	ke yi
+p1347	我也是在雪山	雪山	xue shan	上求	final	shang qiu
+p1348	这水平	水平	shui ping	杠	final	gang
+p1349	你都	都	dou	可以	final	ke yi
+p1350	哪里买圣经	圣经	sheng jing	款	tune	kuan
+p1351	圣经	圣经	sheng jing	同款	final	tong kuan
+p1352	据说那个拌	拌	ban	酸奶	final	suan nai
+p1353	能聊	能聊	neng liao	什么	final	shen me
+p1354	大额头才能显得	显得	xian de	聪明	final	cong ming
+p1355	我喜欢	喜欢	xi huan	你	final	ni
+p1356	这么巧我也好	也好	ye hao	喜欢	final	xi huan
+p1357	必须	必须	bi xu	赞	tune	zan
+p1358	教给你	你	ni	了	final	le
+p1359	感觉戴隐形眼镜	隐形眼镜	yin xing yan jing	好	final	hao
+p1360	比镜框肯定是	是	shi	的	final	de
+p1361	包得	包得	bao de	圆圆的	final	yuan yuan de
+p1362	马冬梅爱	爱	ai	你	tune	ni
+p1363	腹肌	腹肌	fu ji	可以	final	ke yi
+p1364	那太累	那太累	na tai lei	了	tune	le
+p1365	鳕鱼条	条	tiao	什么	tune	shen me
+p1366	卡通片是孩子	孩子	hai zi	的	tune	de
+p1367	黑成	黑成	hei cheng	了	final	le
+p1368	有点	有点	you dian	疼	tune	teng
+p1369	基本上	基本上	ji ben shang	吧	final	ba
+p1370	其实还是胖嘟嘟	胖嘟嘟	pang du du	的	tune	de
+p1371	没有	没有	mei you	动手	final	dong shou
+p1372	每一个记录都	都	dou	是	final	shi
+p1373	什么时候	时候	shi hou	出来	tune	chu lai
+p1374	手机是	是	shi	黑	tune	hei
+p1375	可以试试	试试	shi shi	这个	tune	zhe ge
+p1376	会不会晒的	的	de	区	tune	qu
+p1377	已经	已经	yi jing	区	final	qu
+p1378	慢慢	慢慢	man man	敲	tune	qiao
+p1379	嘴欠	嘴欠	zui qian	挑食	tune	tiao shi
+p1380	照顾好	好	hao	自己	final	zi ji
+p1381	送上祝福	祝福	zhu fu	终于	tune	zhong yu
+p1382	祝福	祝福	zhu fu	他们	final	ta men
+p1383	怎么	怎么	zen me	预防	final	yu fang
+p1384	鹿晗爱足球	足球	zu qiu	这块	final	zhe kuai
+p1385	拼图用美图	用美图	yong mei tu	的	final	de
+p1386	一起	一起	yi qi	减	final	jian
+p1387	简直	简直	jian zhi	乘风破浪	tune	cheng feng po lang
+p1388	估计	估计	gu ji	没有	tune	mei you
+p1389	龟儿还不	不	bu	睡	final	shui
+p1390	你个龟儿不	不	bu	也	final	ye
+p1391	一定	一定	yi ding	要	tune	yao
+p1392	你的	的	de	眼神	final	yan shen
+p1393	亲知道什么时候	时候	shi hou	抢票	final	qiang piao
+p1394	成都欢迎	欢迎	huan ying	你	final	ni
+p1395	今天自己	自己	zi ji	做	tune	zuo
+p1396	也太尴尬	尴尬	gan ga	了	tune	le
+p1397	一起吃啊	啊	a	一起	tune	yi qi
+p1398	昨天是不是没	没	mei	洗脸	final	xi lian
+p1399	二哥我	我	wo	想	tune	xiang
+p1400	这话学	学	xue	我	final	wo
+p1401	新年快乐	新年快乐	xin nian kuai le	哈	tune	ha
+p1402	小三太	小三太	xiao san tai	猖狂	tune	chang kuang
+p1403	专家	专家	zhuan jia	咋	final	za
+p1404	真的都是有回忆	回忆	hui yi	的	final	de
+p1405	你这就	就	jiu	没见识	final	mei jian shi
+p1406	大长	大长	da chang	腿	final	tui
+p1407	胖了	了	le	最近	final	zui jin
+p1408	谢谢	谢谢	xie xie	节日快乐	final	jie ri kuai le
+p1409	特殊	特殊	te shu	消费	tune	xiao fei
+p1410	喜欢	喜欢	xi huan	不	final	bu
+p1411	打卡	打卡	da ka	打卡	final	da ka
+p1412	我就知道你会来	来	lai	啊哈	final	a ha
+p1413	有好玩的	的	de	也	tune	ye
+p1414	我要崩了	了	le	你	final	ni
+p1415	一起	一起	yi qi	上天	tune	shang tian
+p1416	你们宿舍真好	真好	zhen hao	唉	tune	ai
+p1417	难道只有	只有	zhi you	我	final	wo
+p1418	周末	周末	zhou mo	下雨	tune	xia yu
+p1419	没下雨我还去	去	qu	跑	tune	pao
+p1420	已经	已经	yi jing	放	tune	fang
+p1421	嘚瑟吧	吧	ba	你	final	ni
+p1422	思维变	变	bian	迟钝	tune	chi dun
+p1423	感情变	变	bian	冷淡	final	leng dan
+p1424	全部	全部	quan bu	是	final	shi
+p1425	来亲戚了	了	le	嘛	tune	ma
+p1426	你坐的位置	位置	wei zhi	是	final	shi
+p1427	你们家	家	jia	过年	final	guo nian
+p1428	迫不及待	迫不及待	po bu ji dai	了	tune	le
+p1429	听见花开的	的	de	声音	tune	sheng yin
+p1430	于是	于是	yu shi	我	final	wo
+p1431	买箱榨菜	榨菜	zha cai	回来	tune	hui lai
+p1432	批发了	了	le	一箱	tune	yi xiang
+p1433	只要看气质	气质	qi zhi	嘛	final	ma
+p1434	论秀恩爱的	的	de	一	tune	yi
+p1435	没有	没有	mei you	秀	tune	xiu
+p1436	听说	听说	ting shuo	谈恋爱	tune	tan lian ai
+p1437	新周快乐	快乐	kuai le	热情奔放	tune	re qing ben fang
+p1438	新周	新周	xin zhou	愉快	tune	yu kuai
+p1439	好好	好好	hao hao	准备	final	zhun bei
+p1440	这都不算	不算	bu suan	事	tune	shi
+p1441	好可爱的	的	de	海绵	final	hai mian
+p1442	买衣服	衣服	yi fu	的	tune	de
+p1443	五一	五一	wu yi	快乐	final	kuai le
+p1444	五月	五月	wu yue	快乐	final	kuai le
+p1445	请耐心	耐心	nai xin	等候	final	deng hou
+p1446	发型	发型	fa xing	帅	tune	shuai
+p1447	我都	都	dou	梦	tune	meng
+p1448	你在	在	zai	减肥	tune	jian fei
+p1449	大概	大概	da gai	是因为	final	shi yin wei
+p1450	都给	给	gei	我	tune	wo
+p1451	哪儿	哪儿	na er	都	final	dou
+p1452	好气气	气	qi	哦	tune	o
+p1453	感恩	感恩	gan en	是	tune	shi
+p1454	因为	因为	yin wei	难以	final	nan yi
+p1455	嘻嘻嘻一口气吃	吃	chi	完	tune	wan
+p1456	一天	一天	yi tian	一个	final	yi ge
+p1457	大麦停止	停止	ting zhi	售票	tune	shou piao
+p1458	同样	同样	tong yang	幸福快乐	tune	xing fu kuai le
+p1459	已经绿	绿	lv	了	tune	le
+p1460	把头发剪了	了	le	啊	final	a
+p1461	谢谢	谢谢	xie xie	你	final	ni
+p1462	等待	等待	deng dai	你	tune	ni
+p1463	因为王嘉尔的事情	事情	shi qing	我	tune	wo
+p1464	这还是啥	啥	sha	朋友	final	peng you
+p1465	天天	天天	tian tian	英语课	final	ying yu ke
+p1466	感谢	感谢	gan xie	感谢	final	gan xie
+p1467	建军大业	大业	da ye	观后感	tune	guan hou gan
+p1468	一般都是上网	上网	shang wang	查	tune	cha
+p1469	理万机	理万机	li wan ji	漂亮	tune	piao liang
+p1470	很实用	实用	shi yong	特别	tune	te bie
+p1471	铁丝	铁丝	tie si	划得	tune	hua de
+p1472	原来漂流去了	了	le	啊	tune	a
+p1473	看人家	人家	ren jia	漂	final	piao
+p1474	啊哈哈哈哈	哈哈哈哈	ha ha ha ha	你	tune	ni
+p1475	不玩	不玩	bu wan	虎牙	tune	hu ya
+p1476	看到了帅气的	的	de	脸庞	final	lian pang
+p1477	帅气的	的	de	脸庞	final	lian pang
+p1478	没有	没有	mei you	浓妆	final	nong zhuang
+p1479	尽管看	看	kan	给	tune	gei
+p1480	一个人悄悄的	悄悄的	qiao qiao de	死	final	si
+p1481	广东发来	发来	fa lai	贺电	final	he dian
+p1482	特别的	的	de	努力	final	nu li
+p1483	我揉	揉	rou	的	tune	de
+p1484	不晓得明天起来是	是	shi	啥	final	sha
+p1485	又要	要	yao	放假	tune	fang jia
+p1486	实验室	实验室	shi yan shi	凉快	final	liang kuai
+p1487	没买紫	紫	zi	的	tune	de
+p1488	仙女	仙女	xian nv	早安	tune	zao an
+p1489	食欲	食欲	shi yu	满满	tune	man man
+p1490	怎么	怎么	zen me	咨询	tune	zi xun
+p1491	要挟大家每人	每人	mei ren	下载	tune	xia zai
+p1492	就认识	认识	ren shi	筱田麻	tune	xiao tian ma
+p1493	快点搞对象	搞对象	gao dui xiang	吧	final	ba
+p1494	眼神	眼神	yan shen	真	final	zhen
+p1495	母胎单身狗	狗	gou	想	tune	xiang
+p1496	多穿多	多	duo	穿	tune	chuan
+p1497	父母	父母	fu mu	比	final	bi
+p1498	人家俩人	人	ren	不会	tune	bu hui
+p1499	喜欢易	易	yi	烊	tune	yang
+p1500	喜欢	喜欢	xi huan	你	tune	ni
+p1501	我记得我的歌词	歌词	ge ci	只有	tune	zhi you
+p1502	林更新	更新	geng xin	美	tune	mei
+p1503	他最惊艳	惊艳	jing yan	我	tune	wo
+p1504	你瘦好多	好多	hao duo	哦	tune	o
+p1505	哈哈非常	非常	fei chang	棒	tune	bang
+p1506	怎么可以磕甚我	我	wo	呢	tune	ne
+p1507	那我不磕碜你	你	ni	我	final	wo
+p1508	又柔顺	柔顺	rou shun	又	tune	you
+p1509	终于有一个正经热	热	re	搜	tune	sou
+p1510	真的	真的	zhen de	我	final	wo
+p1511	我要	我要	wo yao	看	final	kan
+p1512	目前	目前	mu qian	暂时	tune	zan shi
+p1513	自己	自己	zi ji	不要	tune	bu yao
+p1514	气氛	气氛	qi fen	搞	final	gao
+p1515	帅气	帅气	shuai qi	憋	final	bie
+p1516	我努力的	的	de	憋住	final	bie zhu
+p1517	全都不愿	不愿	bu yuan	承认	final	cheng ren
+p1518	好的等我空了就展	就展	jiu zhan	哈哈哈哈	tune	ha ha ha ha
+p1519	你看看	看看	kan kan	你	final	ni
+p1520	说出来就很	很	hen	尴尬	tune	gan ga
+p1521	失恋	失恋	shi lian	第六天	final	di liu tian
+p1522	因为	因为	yin wei	没有	tune	mei you
+p1523	你不是	不是	bu shi	没	final	mei
+p1524	我想象我很	很	hen	有钱	final	you qian
+p1525	自己	自己	zi ji	注意	final	zhu yi
+p1526	你倒	倒	dao	是	final	shi
+p1527	指定得去	去	qu	看	final	kan
+p1528	我会给你发丧	发丧	fa sang	的	final	de
+p1529	不要	不要	bu yao	这样	final	zhe yang
+p1530	十一在家	在家	zai jia	不	tune	bu
+p1531	幸福	幸福	xing fu	很	final	hen
+p1532	善哉	善哉	shan zai	善哉	tune	shan zai
+p1533	多注意	注意	zhu yi	身体	tune	shen ti
+p1534	弟弟	弟弟	di di	总会	tune	zong hui
+p1535	摄影	摄影	she ying	穷	tune	qiong
+p1536	当然是尬	是尬	shi ga	舞	tune	wu
+p1537	我也觉得很不错	不错	bu cuo	身体	final	shen ti
+p1538	我也	也	ye	烦	tune	fan
+p1539	丑人多	多	duo	作怪	tune	zuo guai
+p1540	哦我丑我	我	wo	丑	final	chou
+p1541	很久前	很久前	hen jiu qian	了	final	le
+p1542	开心	开心	kai xin	吗	tune	ma
+p1543	不管中不中都	都	dou	图个	tune	tu ge
+p1544	飞行员真	真	zhen	太帅	tune	tai shuai
+p1545	你最	最	zui	好看	final	hao kan
+p1546	是被逆行的撞	撞	zhuang	的	final	de
+p1547	一不小心	一不小心	yi bu xiao xin	就	final	jiu
+p1548	这种我	我	wo	也	tune	ye
+p1549	九月第一天是跟	跟	gen	我	final	wo
+p1550	哈哈哈开心	开心	kai xin	不	tune	bu
+p1551	五号拼到	拼到	pin dao	啦	final	la
+p1552	看到一堆	一堆	yi dui	臭	final	chou
+p1553	相当	相当	xiang dang	高端	tune	gao duan
+p1554	腿腿好	好	hao	细	tune	xi
+p1555	但我手动把	把	ba	小腹	tune	xiao fu
+p1556	这个才是正解	正解	zheng jie	吧	tune	ba
+p1557	辛苦	辛苦	xin ku	你	final	ni
+p1558	太热	太热	tai re	啦	final	la
+p1559	这么	这么	zhe me	努力	tune	nu li
+p1560	说反	反	fan	了	tune	le
+p1561	你除了演甄嬛	嬛	huan	还	tune	hai
+p1562	快帮我预言一下	一下	yi xia	我	final	wo
+p1563	在过两个月你就	就	jiu	不会	tune	bu hui
+p1564	森林公园感觉	感觉	gan jue	怎么样	final	zen me yang
+p1565	哈尔滨小霸王	小霸王	xiao ba wang	表示	final	biao shi
+p1566	前天	前天	qian tian	现在	tune	xian zai
+p1567	真的需要	需要	xu yao	很大	tune	hen da
+p1568	才发现	发现	fa xian	这么	tune	zhe me
+p1569	又去逛	去逛	qu guang	宜家	final	yi jia
+p1570	剪发	剪发	jian fa	了	tune	le
+p1571	对吖对	对	dui	吖	tune	a
+p1572	肥家展示	展示	zhan shi	一下	tune	yi xia
+p1573	千玺	千玺	qian xi	代言	final	dai yan
+p1574	帝都拼团找	找	zhao	团队	tune	tuan dui
+p1575	羡慕	羡慕	xian mu	吧	tune	ba
+p1576	武汉	武汉	wu han	下雪	tune	xia xue
+p1577	可惜	可惜	ke xi	看不到	final	kan bu dao
+p1578	我聪明啊所以和我	我	wo	聊天	final	liao tian
+p1579	嗯呐	呐	na	一切顺利	tune	yi qie shun li
+p1580	关注你了	了	le	朋友	final	peng you
+p1581	礼物来	来	lai	的	tune	de
+p1582	我不要面子	面子	mian zi	的	final	de
+p1583	期待天使宝宝的	的	de	降临	tune	jiang lin
+p1584	你是	是	shi	胖人	final	pang ren
+p1585	就是你看到	看到	kan dao	的	tune	de
+p1586	这就是你又去	去	qu	买	final	mai
+p1587	就你最	最	zui	聪明	tune	cong ming
+p1588	真是	真是	zhen shi	抓狂	tune	zhua kuang
+p1589	有这样	这样	zhe yang	的	final	de
+p1590	吃饱才有	有	you	力气	tune	li qi
+p1591	过分了秀	秀	xiu	恩爱	final	en ai
+p1592	实名	实名	shi ming	支持	tune	zhi chi
+p1593	请问这个	这个	zhe ge	园子	tune	yuan zi
+p1594	他们都	都	dou	起不来	final	qi bu lai
+p1595	你都当姨	当姨	dang yi	的	tune	de
+p1596	下雨天适合	适合	shi he	吃饺子	tune	chi jiao zi
+p1597	笑的	的	de	很	final	hen
+p1598	你好棒棒	棒棒	bang bang	哦	tune	o
+p1599	你是杭州	杭州	hang zhou	的	final	de
+p1600	还是喜欢蓝	蓝	lan	胖子	tune	pang zi
+p1601	等你坐车	坐车	zuo che	的	tune	de
+p1602	我也很	很	hen	好奇	tune	hao qi
+p1603	一起	一起	yi qi	哭	final	ku
+p1604	信任	信任	xin ren	很	tune	hen
+p1605	刚洗了	了	le	一个	final	yi ge
+p1606	细诉红尘	红尘	hong chen	眷恋	final	juan lian
+p1607	食器	食器	shi qi	真	final	zhen
+p1608	美食	美食	mei shi	美器	final	mei qi
+p1609	就是	就是	jiu shi	不行	final	bu xing
+p1610	久不见	不见	bu jian	靓开	final	liang kai
+p1611	你是你我	我	wo	是	final	shi
+p1612	世上	世上	shi shang	好人	final	hao ren
+p1613	最近护肤做得好	做得好	zuo de hao	不怕	tune	bu pa
+p1614	我也想吃胖子凉面	凉面	liang mian	了	tune	le
+p1615	回来吃	吃	chi	好辣	tune	hao la
+p1616	我很想可就	就	jiu	怕	tune	pa
+p1617	听了你	你	ni	的话	final	de hua
+p1618	王宝强	王宝强	wang bao qiang	又	final	you
+p1619	今天我生日	生日	sheng ri	嘻嘻	tune	xi xi
+p1620	生日快乐呀	呀	ya	我	tune	wo
+p1621	不知	不知	bu zhi	啊	tune	a
+p1622	我我也	也	ye	在	final	zai
+p1623	你也来	来	lai	啦	tune	la
+p1624	我其实	其实	qi shi	还好	tune	hai hao
+p1625	声音甜到	甜到	tian dao	没话说	final	mei hua shuo
+p1626	嘿嘿	嘿嘿	hei hei	开心	tune	kai xin
+p1627	舷梯可以	可以	ke yi	用	final	yong
+p1628	爱情	爱情	ai qing	买卖	final	mai mai
+p1629	这辈子还没过	没过	mei guo	一半	final	yi ban
+p1630	小丁	小丁	xiao ding	英语	final	ying yu
+p1631	哈哈还	还	hai	行	final	xing
+p1632	薛之谦重庆	重庆	zhong qing	场	tune	chang
+p1633	吃着	着	zhe	刚	tune	gang
+p1634	哈哈哈憋	憋	bie	出来	tune	chu lai
+p1635	只有我一个人想	人想	ren xiang	知道	final	zhi dao
+p1636	寂寞的	的	de	马儿	final	ma er
+p1637	不寂寞你才	才	cai	寂寞	final	ji mo
+p1638	慢慢	慢慢	man man	句	final	ju
+p1639	归根结底	归根结底	gui gen jie di	还是	final	hai shi
+p1640	说好的	的	de	减肥	tune	jian fei
+p1641	关晓彤丑	丑	chou	的	tune	de
+p1642	你这是瘦	瘦	shou	了	tune	le
+p1643	又胖	胖	pang	回来	final	hui lai
+p1644	对面对面销售	销售	xiao shou	可爱	tune	ke ai
+p1645	爱到最后	最后	zui hou	是	final	shi
+p1646	算我	我	wo	一个	final	yi ge
+p1647	花着她挣得	挣得	zheng de	钱	tune	qian
+p1648	在商店	商店	shang dian	里	final	li
+p1649	俊凯	俊凯	jun kai	很棒	final	hen bang
+p1650	真的多休息啊	啊	a	不	tune	bu
+p1651	最近经常	经常	jing chang	睡	tune	shui
+p1652	怎么又不好	不好	bu hao	啦	tune	la
+p1653	最近身边感冒的人	人	ren	倒下	tune	dao xia
+p1654	这鞋霸气的	的	de	啊	final	a
+p1655	昨晚来的	的	de	路	tune	lu
+p1656	夜间	夜间	ye jian	活动	tune	huo dong
+p1657	可是	可是	ke shi	皮卡丘	final	pi ka qiu
+p1658	这个色	色	se	没货	final	mei huo
+p1659	不吃巴奴	巴奴	ba nu	就	final	jiu
+p1660	为啥	为啥	wei sha	啊	final	a
+p1661	体验过	过	guo	了	final	le
+p1662	不久	不久	bu jiu	啦	final	la
+p1663	你又经历了	了	le	啥	tune	sha
+p1664	头撞树上	树上	shu shang	了	final	le
+p1665	我来了	了	le	晨	final	chen
+p1666	我会好好锻炼	锻炼	duan lian	的	tune	de
+p1667	大佬	大佬	da lao	大佬	tune	da lao
+p1668	应该是腿受伤了	了	le	一时	final	yi shi
+p1669	去见	见	jian	张艺兴	tune	zhang yi xing
+p1670	有没有跟我一样	一样	yi yang	的	final	de
+p1671	人生	人生	ren sheng	少	tune	shao
+p1672	高速	高速	gao su	车多	tune	che duo
+p1673	到半路有点	有点	you dian	堵	tune	du
+p1674	最后自己的	的	de	蛋	tune	dan
+p1675	救命啊我被甩出去	甩出去	shuai chu qu	了	tune	le
+p1676	哇塞好羡慕有	有	you	直播	tune	zhi bo
+p1677	也不	不	bu	给	tune	gei
+p1678	放羊	放羊	fang yang	的	tune	de
+p1679	说水不水	水不水	shui bu shui	说	final	shuo
+p1680	看得懂	看得懂	kan de dong	网球	final	wang qiu
+p1681	现在懂	懂	dong	了	tune	le
+p1682	看到了一只在秀	秀	xiu	颜值	final	yan zhi
+p1683	你在	在	zai	哪	tune	na
+p1684	我要	我要	wo yao	报警	final	bao jing
+p1685	中午	中午	zhong wu	好	tune	hao
+p1686	晚餐	晚餐	wan can	愉快	final	yu kuai
+p1687	大暑吃大	大	da	红薯	tune	hong shu
+p1688	吉言成	吉言成	ji yan cheng	真	final	zhen
+p1689	小仙女的	的	de	腋毛	final	ye mao
+p1690	这是你的	的	de	毛	final	mao
+p1691	什么时候才能	才能	cai neng	像	tune	xiang
+p1692	刚忘了你又	又	you	让	tune	rang
+p1693	老婆没有过	过	guo	气	tune	qi
+p1694	又看到你	你	ni	了	tune	le
+p1695	还没吃过	没吃过	mei chi guo	这种	final	zhe zhong
+p1696	可好吃	好吃	hao chi	了	final	le
+p1697	为了这个	这个	zhe ge	假	final	jia
+p1698	干嘛放我	我	wo	老婆	tune	lao po
+p1699	整个一	一	yi	美食	final	mei shi
+p1700	都给	给	gei	你	final	ni
+p1701	心形的	的	de	樱桃	tune	ying tao
+p1702	我可以	可以	ke yi	添加	tune	tian jia
+p1703	哈哈说	说	shuo	的	final	de
+p1704	呵呵	呵呵	he he	了	tune	le
+p1705	我就这样说	说	shuo	说	tune	shuo
+p1706	看到吃的嘴	嘴	zui	都	final	dou
+p1707	指路小	小	xiao	主持人	tune	zhu chi ren
+p1708	可能也许	也许	ye xu	我	final	wo
+p1709	喜欢	喜欢	xi huan	丑帅	tune	chou shuai
+p1710	生活	生活	sheng huo	多	final	duo
+p1711	那边下雨	下雨	xia yu	没	tune	mei
+p1712	这个盆	盆	pen	不错	final	bu cuo
+p1713	最近	最近	zui jin	又	tune	you
+p1714	确实是这样	这样	zhe yang	的	final	de
+p1715	我居然喜欢这件	这件	zhe jian	公主	tune	gong zhu
+p1716	哎呀呀欢迎早日	早日	zao ri	回家	tune	hui jia
+p1717	晚上	晚上	wan shang	睡觉	tune	shui jue
+p1718	做梦梦到好事情	事情	shi qing	啦	final	la
+p1719	告诉我是谁	谁	shei	吧	tune	ba
+p1720	反正	反正	fan zheng	很	tune	hen
+p1721	是啊以前我瘦	瘦	shou	不拉几	final	bu la ji
+p1722	你这个	这个	zhe ge	睡衣	final	shui yi
+p1723	还可以不	不	bu	太贵	final	tai gui
+p1724	一下子暴露年龄	年龄	nian ling	了	final	le
+p1725	注意	注意	zhu yi	自己	tune	zi ji
+p1726	欲辨已	已	yi	忘言	final	wang yan
+p1727	认为北方的美食是	是	shi	什么	tune	shen me
+p1728	这歌	这歌	zhe ge	好	final	hao
+p1729	这才是正确	正确	zheng que	的	final	de
+p1730	羡慕	羡慕	xian mu	好身材	tune	hao shen cai
+p1731	生日快乐	生日快乐	sheng ri kuai le	恺	final	kai
+p1732	你也	也	ye	快乐	tune	kuai le
+p1733	晚点	晚点	wan dian	试试	final	shi shi
+p1734	我九点就	就	jiu	睡	tune	shui
+p1735	对象在	在	zai	千里	tune	qian li
+p1736	分房	分房	fen fang	啊	final	a
+p1737	熬夜	熬夜	ao ye	会变	tune	hui bian
+p1738	已经丑	丑	chou	的	final	de
+p1739	新家好大	大	da	啊	final	a
+p1740	一般	一般	yi ban	一般	tune	yi ban
+p1741	葡萄牙	葡萄牙	pu tao ya	会	final	hui
+p1742	千玺	千玺	qian xi	啊	tune	a
+p1743	没法	没法	mei fa	淡定	final	dan ding
+p1744	哈哈哈哈哈平常的	的	de	名字	tune	ming zi
+p1745	太好了回来一起	一起	yi qi	减肥	tune	jian fei
+p1746	哎呀好久	好久	hao jiu	没有	final	mei you
+p1747	星期天	星期天	xing qi tian	快乐	final	kuai le
+p1748	开不	不	bu	开心	final	kai xin
+p1749	大爱	大爱	da ai	啊	final	a
+p1750	加油呀	呀	ya	璐	tune	lu
+p1751	不要诱惑我吖	吖	a	最近	final	zui jin
+p1752	心疼	心疼	xin teng	这位	tune	zhe wei
+p1753	我也	也	ye	很	final	hen
+p1754	想带你	你	ni	亡命天涯	final	wang ming tian ya
+p1755	我这没	没	mei	下雨	tune	xia yu
+p1756	现在雨过天晴	雨过天晴	yu guo tian qing	了	final	le
+p1757	可以撩	撩	liao	吗	tune	ma
+p1758	没猫的	的	de	我	tune	wo
+p1759	加油你	你	ni	会	final	hui
+p1760	姑娘	姑娘	gu niang	晚安	tune	wan an
+p1761	哪个能娶到	到	dao	你	final	ni
+p1762	还有你为我们	我们	wo men	送上	final	song shang
+p1763	真的女方都没嫌	嫌	xian	男方	tune	nan fang
+p1764	哈哈哈哈哈哈笑	笑	xiao	死	tune	si
+p1765	秒拍的	的	de	压缩	final	ya suo
+p1766	时尚	时尚	shi shang	博主	tune	bo zhu
+p1767	祝福	祝福	zhu fu	你们	final	ni men
+p1768	好的	的	de	哦	tune	o
+p1769	新年快乐	新年快乐	xin nian kuai le	啦	tune	la
+p1770	手真	手真	shou zhen	好看	tune	hao kan
+p1771	飘了	了	le	飘	tune	piao
+p1772	不是好帅是超帅	超帅	chao shuai	但	tune	dan
+p1773	戏少	戏少	xi shao	一点	final	yi dian
+p1774	最棒的	的	de	张艺兴	final	zhang yi xing
+p1775	一路走	走	zou	好	tune	hao
+p1776	反正你瘦你	你	ni	说了算	tune	shuo le suan
+p1777	睡着	睡着	shui zhe	了	tune	le
+p1778	气死	气死	qi si	了	tune	le
+p1779	你还会外语	外语	wai yu	呢	tune	ne
+p1780	哈哈哈多才多艺	多才多艺	duo cai duo yi	的	tune	de
+p1781	早餐	早餐	zao can	很	final	hen
+p1782	好友	好友	hao you	早安	final	zao an
+p1783	来点	来点	lai dian	小酒	final	xiao jiu
+p1784	好像	好像	hao xiang	是	tune	shi
+p1785	加油每个人都有乱	乱	luan	和	tune	he
+p1786	逍遥的你是我世界	世界	shi jie	的	tune	de
+p1787	我本来是	是	shi	去	tune	qu
+p1788	可不	可不	ke bu	么	tune	me
+p1789	我的歌单里	里	li	没有	final	mei you
+p1790	还是吃	吃	chi	了	tune	le
+p1791	天妒	天妒	tian du	红颜	tune	hong yan
+p1792	大步	大步	da bu	勇敢	tune	yong gan
+p1793	可劲	可劲	ke jin	迈	tune	mai
+p1794	越减	越减	yue jian	越肥	final	yue fei
+p1795	亲亲	亲亲	qin qin	你	tune	ni
+p1796	抱抱我已经	已经	yi jing	在	final	zai
+p1797	我在看匆匆	匆匆	cong cong	那年	final	na nian
+p1798	我也	也	ye	是	final	shi
+p1799	一般	一般	yi ban	人	tune	ren
+p1800	老司机带带	带带	dai dai	我	tune	wo
+p1801	回家	回家	hui jia	嫁人	tune	jia ren
+p1802	走开	走开	zou kai	啦	tune	la
+p1803	蜜月去	去	qu	啦	tune	la
+p1804	什么	什么	shen me	事	final	shi
+p1805	女生学土木	土木	tu mu	六六六	final	liu liu liu
+p1806	超级	超级	chao ji	六	tune	liu
+p1807	偶尔	偶尔	ou er	一次	final	yi ci
+p1808	你还是去	去	qu	洗澡	final	xi zao
+p1809	情不自禁	情不自禁	qing bu zi jin	也	final	ye
+p1810	牛批	牛批	niu pi	了	final	le
+p1811	想学	想学	xiang xue	吗	final	ma
+p1812	看不见	看不见	kan bu jian	你	tune	ni
+p1813	你眼睛可能	可能	ke neng	不太好	final	bu tai hao
+p1814	之前	之前	zhi qian	买	tune	mai
+p1815	姗姗	姗姗	shan shan	今天	final	jin tian
+p1816	太美	太美	tai mei	啦	final	la
+p1817	可是我妈说只	只	zhi	想	tune	xiang
+p1818	打遍天下	打遍天下	da bian tian xia	无敌手	tune	wu di shou
+p1819	有金	有金	you jin	链子	final	lian zi
+p1820	闪闪发光	闪闪发光	shan shan fa guang	有木有	final	you mu you
+p1821	我也超想	超想	chao xiang	问	tune	wen
+p1822	还是坐	坐	zuo	出租车	tune	chu zu che
+p1823	不会	不会	bu hui	呀	tune	ya
+p1824	头合不	不	bu	合适	final	he shi
+p1825	票都	都	dou	买	final	mai
+p1826	谁宣传了	了	le	啊	tune	a
+p1827	寒冰	寒冰	han bing	高手	tune	gao shou
+p1828	没事的	的	de	大家	final	da jia
+p1829	这样吧我给你	你	ni	一千块	final	yi qian kuai
+p1830	你给我	我	wo	一千	final	yi qian
+p1831	差点	差点	cha dian	以为	final	yi wei
+p1832	养身迪好	好	hao	洋气	tune	yang qi
+p1833	这茶包离远了	了	le	看	final	kan
+p1834	我就是忘记	忘记	wang ji	哪	tune	na
+p1835	不敢	不敢	bu gan	忘	final	wang
+p1836	一起加油	加油	jia you	吧	tune	ba
+p1837	你美了我	我	wo	第一个	tune	di yi ge
+p1838	有钱	有钱	you qian	任性	tune	ren xing
+p1839	什么时候	时候	shi hou	分手	final	fen shou
+p1840	记忆	记忆	ji yi	是	tune	shi
+p1841	黑龙	黑龙	hei long	好喝	final	hao he
+p1842	白开水	白开水	bai kai shui	一般	tune	yi ban
+p1843	好像	好像	hao xiang	蛮	final	man
+p1844	出门	出门	chu men	左转	final	zuo zhuan
+p1845	下午	下午	xia wu	好	final	hao
+p1846	感觉这个夏天要被	被	bei	热成	final	re cheng
+p1847	已经	已经	yi jing	成	tune	cheng
+p1848	你乖得	乖得	guai de	很	tune	hen
+p1849	哈哈哈哈你好	你好	ni hao	逗	final	dou
+p1850	真是漂亮	漂亮	piao liang	啊	final	a
+p1851	所以才要	要	yao	来	tune	lai
+p1852	肯定不会	不会	bu hui	的	final	de
+p1853	你去	去	qu	啦	tune	la
+p1854	人生已经如此	如此	ru ci	艰难	final	jian nan
+p1855	活着不容易	容易	rong yi	啊	tune	a
+p1856	早安	早安	zao an	你	final	ni
+p1857	数着	数着	shu zhe	日子	tune	ri zi
+p1858	很多	很多	hen duo	展览会	final	zhan lan hui
+p1859	很好	好	hao	哈哈	final	ha ha
+p1860	快给我	快给我	kuai gei wo	买	final	mai
+p1861	我这张旧船票呀你	你	ni	来	final	lai
+p1862	你也是	是	shi	哇	final	wa
+p1863	我在找	找	zhao	工作	final	gong zuo
+p1864	要毕业	毕业	bi ye	了	final	le
+p1865	梦终究会醒	醒	xing	不如	final	bu ru
+p1866	我最爱	爱	ai	你	final	ni
+p1867	桌子	桌子	zhuo zi	乱	final	luan
+p1868	请关注	关注	guan zhu	桌面	final	zhuo mian
+p1869	一起	一起	yi qi	益	final	yi
+p1870	假期	假期	jia qi	休眠	final	xiu mian
+p1871	十分	十分	shi fen	艰难	tune	jian nan
+p1872	还真没	没	mei	注意	tune	zhu yi
+p1873	等我陪一段	一段	yi duan	电子	tune	dian zi
+p1874	哈哈哈我	我	wo	笑	tune	xiao
+p1875	居然都	都	dou	可以	tune	ke yi
+p1876	还可以吃	吃	chi	炸鸡	tune	zha ji
+p1877	求更新游戏	游戏	you xi	键盘	tune	jian pan
+p1878	再次证明大学生	大学生	da xue sheng	真是	tune	zhen shi
+p1879	奔奔戴口罩防晒	防晒	fang shai	也	tune	ye
+p1880	尽量选柔软一些	一些	yi xie	的	final	de
+p1881	为什么	为什么	wei shen me	不看	final	bu kan
+p1882	郑恺	郑恺	zheng kai	现在	tune	xian zai
+p1883	你好	你好	ni hao	叼	final	diao
+p1884	我会努力	努力	nu li	更	tune	geng
+p1885	你给我	我	wo	讲讲	tune	jiang jiang
+p1886	加油杀	杀	sha	进	tune	jin
+p1887	看完知乎	完知乎	wan zhi hu	就	final	jiu
+p1888	的确	的确	de que	是	final	shi
+p1889	记住	记住	ji zhu	幸福	final	xing fu
+p1890	可爱	可爱	ke ai	的	tune	de
+p1891	腰收得	得	de	不	tune	bu
+p1892	最近	最近	zui jin	特别	tune	te bie
+p1893	喝粥	喝粥	he zhou	吃	final	chi
+p1894	我一直觉得自己很	很	hen	幸运	tune	xing yun
+p1895	也许这是代表了	了	le	一个	tune	yi ge
+p1896	长这么大从来没见	没见	mei jian	过	tune	guo
+p1897	为你	你	ni	定制	final	ding zhi
+p1898	优秀哈哈哈	哈哈哈	ha ha ha	哈哈	tune	ha ha
+p1899	猝不及防的狗	狗	gou	粮	final	liang
+p1900	偶尔偶尔	偶尔	ou er	哈哈哈	final	ha ha ha
+p1901	抱抱	抱抱	bao bao	小	tune	xiao
+p1902	好好学习	好好学习	hao hao xue xi	天天向上	tune	tian tian xiang shang
+p1903	已经上了一整天	一整天	yi zheng tian	了	final	le
+p1904	等你来蓝鲸见夏	见夏	jian xia	李燃	final	li ran
+p1905	嘻嘻	嘻嘻	xi xi	嘻会	tune	xi hui
+p1906	哈哈哈哈哈	哈哈	ha ha	工作	tune	gong zuo
+p1907	不能出去感觉像	像	xiang	坐牢	final	zuo lao
+p1908	我简直	简直	jian zhi	困	final	kun
+p1909	起来	起来	qi lai	嗨	tune	hai
+p1910	啥时候	啥时候	sha shi hou	分手	tune	fen shou
+p1911	岳岳我尽力了送	送	song	你	tune	ni
+p1912	一脸嫌弃哈哈哈	哈哈哈	ha ha ha	哈哈	final	ha ha
+p1913	这是	是	shi	你	tune	ni
+p1914	这你	你	ni	都	final	dou
+p1915	我来我	我	wo	来	final	lai
+p1916	赶紧的	的	de	来	tune	lai
+p1917	什么	什么	shen me	文艺	final	wen yi
+p1918	下次找辆高配	高配	gao pei	的	tune	de
+p1919	西湖	西湖	xi hu	支持	final	zhi chi
+p1920	可我	我	wo	不会	tune	bu hui
+p1921	可怜的	的	de	人儿	final	ren er
+p1922	明明是衣服太	太	tai	大	tune	da
+p1923	啥时候签	签	qian	八一队	tune	ba yi dui
+p1924	你好甜啊	啊	a	我	final	wo
+p1925	奋斗是	是	shi	好事儿	tune	hao shi er
+p1926	花圈战场撕杀	撕杀	si sha	惨不忍睹	final	can bu ren du
+p1927	能在战场	战场	zhan chang	里	final	li
+p1928	午安好困	好困	hao kun	呀	final	ya
+p1929	劳逸结合	劳逸结合	lao yi jie he	哦	tune	o
+p1930	土木	土木	tu mu	狗	final	gou
+p1931	小酌	小酌	xiao zhuo	才	final	cai
+p1932	知道	知道	zhi dao	你	tune	ni
+p1933	你这是要笑死	死	si	我	final	wo
+p1934	猫还有个	个	ge	冲天	final	chong tian
+p1935	哇去洛杉矶	洛杉矶	luo shan ji	了	final	le
+p1936	儿子	儿子	er zi	该	final	gai
+p1937	看到有人	有人	you ren	骂	final	ma
+p1938	俏皮的	的	de	向	tune	xiang
+p1939	吃不来	吃不来	chi bu lai	槟榔	tune	bin lang
+p1940	没吃过也	也	ye	不想	final	bu xiang
+p1941	自己治	治	zhi	吧	tune	ba
+p1942	刘敏君辛苦	辛苦	xin ku	了	final	le
+p1943	哎辛苦	辛苦	xin ku	得	final	de
+p1944	造谣者	者	zhe	可耻	final	ke chi
+p1945	越来越不相信	相信	xiang xin	爱情	tune	ai qing
+p1946	祝福	祝福	zhu fu	祝福	final	zhu fu
+p1947	哈哈	哈哈	ha ha	谢谢	final	xie xie
+p1948	结果是	是	shi	啥	final	sha
+p1949	保佑	保佑	bao you	我	final	wo
+p1950	想溜我	我	wo	汪	tune	wang
+p1951	嗯嗯是的	的	de	幸福	final	xing fu
+p1952	红红火火	红红火火	hong hong huo huo	恍恍惚惚	tune	huang huang hu hu
+p1953	你告诉我从来	从来	cong lai	没	final	mei
+p1954	这不是第一次	第一次	di yi ci	洗澡	final	xi zao
+p1955	好看	好看	hao kan	啊	final	a
+p1956	这种破	破	po	片子	tune	pian zi
+p1957	啊不好看吗	吗	ma	不是	tune	bu shi
+p1958	红色	红色	hong se	超	final	chao
+p1959	哈哈哈我喜欢平淡	平淡	ping dan	的	tune	de
+p1960	值班	值班	zhi ban	无聊	tune	wu liao
+p1961	多上	多上	duo shang	厕所	tune	ce suo
+p1962	主要是心态	心态	xin tai	其实	tune	qi shi
+p1963	我们都	都	dou	会	tune	hui
+p1964	全世界	全世界	quan shi jie	的	final	de
+p1965	那个	那个	na ge	饼	final	bing
+p1966	味道棒	棒	bang	满满	final	man man
+p1967	对就是这样	这样	zhe yang	任性	tune	ren xing
+p1968	从前	从前	cong qian	车邮马慢	tune	che you ma man
+p1969	杨洋武动	武动	wu dong	乾坤	tune	qian kun
+p1970	命没了你连	连	lian	后悔	final	hou hui
+p1971	看破红尘	看破红尘	kan po hong chen	了	tune	le
+p1972	哈哈哈太调皮了	了	le	估计	final	gu ji
+p1973	嗯呢	呢	ne	我	final	wo
+p1974	抹茶	茶	cha	的	tune	de
+p1975	我吃	吃	chi	的	tune	de
+p1976	熬汤	熬汤	ao tang	喝	final	he
+p1977	啊啊啊	啊啊啊	a a a	超爱	final	chao ai
+p1978	是不是	是不是	shi bu shi	很	final	hen
+p1979	衣服很	很	hen	好看	final	hao kan
+p1980	哈哈哈哈哈脸红你	你	ni	也	final	ye
+p1981	像我这样优秀	优秀	you xiu	的	tune	de
+p1982	不是	不是	bu shi	咯	final	ge
+p1983	明天飞去陪	陪	pei	你	tune	ni
+p1984	好你要带	带	dai	我	final	wo
+p1985	我就是那儿哭	哭	ku	的	final	de
+p1986	大姨父来	来	lai	了	final	le
+p1987	你的马	马	ma	呢	tune	ne
+p1988	你也	也	ye	不好	final	bu hao
+p1989	一点	一点	yi dian	都	tune	dou
+p1990	头发	头发	tou fa	好看	tune	hao kan
+p1991	嘻嘻嘻平时懒得弄	弄	nong	太	final	tai
+p1992	感觉	感觉	gan jue	画风	final	hua feng
+p1993	完了我是拒绝的	的	de	明天	final	ming tian
+p1994	谢谢您	谢谢您	xie xie nin	的	tune	de
+p1995	这身材真好	真好	zhen hao	呀	final	ya
+p1996	真的不如你的	的	de	身材	final	shen cai
+p1997	最近更博	更博	geng bo	怎么	final	zen me
+p1998	羡慕	羡慕	xian mu	什么	final	shen me
+p1999	兔熊什么的真的是	是	shi	太	tune	tai
+p2000	睡的像一坨	坨	tuo	粑	tune	ba
+p2001	睡得	睡得	shui de	像	final	xiang
+p2002	没有	没有	mei you	大学	final	da xue
+p2003	国家会发	会发	hui fa	的	final	de
+p2004	这么拍	拍	pai	出来	final	chu lai
+p2005	哈哈是	是	shi	真的	tune	zhen de
+p2006	咱俩一起	一起	yi qi	揍	final	zou
+p2007	为什么	为什么	wei shen me	不艾特	tune	bu ai te
+p2008	因为知道	知道	zhi dao	摄影师	tune	she ying shi
+p2009	只是	只是	zhi shi	感觉	final	gan jue
+p2010	孟子坤	坤	kun	顶	tune	ding
+p2011	这句话	话	hua	可	final	ke
+p2012	到处	到处	dao chu	都	tune	dou
+p2013	你们这些	这些	zhe xie	人	final	ren
+p2014	必须	必须	bi xu	嘛	tune	ma
+p2015	祝福	祝福	zhu fu	你	tune	ni
+p2016	鱼尾也	也	ye	有	tune	you
+p2017	大餐	大餐	da can	啊	final	a
+p2018	我去给小花妹妹	妹妹	mei mei	做饭	final	zuo fan
+p2019	这主意	主意	zhu yi	好	final	hao
+p2020	没富	没富	mei fu	可	tune	ke
+p2021	是这样	这样	zhe yang	吗	tune	ma
+p2022	开睡	开睡	kai shui	我	tune	wo
+p2023	等我	我	wo	哦	tune	o
+p2024	来看看	看看	kan kan	我	tune	wo
+p2025	妥妥	妥妥	tuo tuo	的	final	de
+p2026	随手	随手	sui shou	拍	tune	pai
+p2027	我们周二三下午	下午	xia wu	没课	tune	mei ke
+p2028	了不起	了不起	le bu qi	啊	final	a
+p2029	一楼亮	亮	liang	了	final	le
+p2030	希望	希望	xi wang	如此	final	ru ci
+p2031	是把眉毛刮掉	刮掉	gua diao	了	final	le
+p2032	笑出	笑出	xiao chu	猪叫	final	zhu jiao
+p2033	星巴克的藿香	藿香	huo xiang	正气水	tune	zheng qi shui
+p2034	今天给你推荐	推荐	tui jian	的	final	de
+p2035	谈恋爱了	了	le	还是	final	hai shi
+p2036	我们小区的居委会	居委会	ju wei hui	大妈	tune	da ma
+p2037	我们也	也	ye	是	tune	shi
+p2038	不忍心	不忍心	bu ren xin	死	tune	si
+p2039	狐臭算	算	suan	吗	final	ma
+p2040	哈哈哈哈哈哈	哈哈哈	ha ha ha	没	tune	mei
+p2041	嗨啦	啦	la	嗨	final	hai
+p2042	我不信除非你语音	语音	yu yin	给	final	gei
+p2043	早安	早安	zao an	辣	tune	la
+p2044	貌似是吧我最近	最近	zui jin	没买	final	mei mai
+p2045	太优秀	优秀	you xiu	了	final	le
+p2046	告诉我	我	wo	我	tune	wo
+p2047	希望长发	长发	chang fa	依旧	final	yi jiu
+p2048	只要	只要	zhi yao	努力	tune	nu li
+p2049	你才有	有	you	呢	final	ne
+p2050	感觉	感觉	gan jue	赵丽颖	tune	zhao li ying
+p2051	希望忙	忙	mang	完	final	wan
+p2052	投了	了	le	呢	final	ne
+p2053	明天开始暖和	暖和	nuan he	了	final	le
+p2054	看来还是要	要	yao	饱读	tune	bao du
+p2055	漫天	漫天	man tian	飞舞	final	fei wu
+p2056	一片	一片	yi pian	荒芜	tune	huang wu
+p2057	真的喜欢	喜欢	xi huan	他们	tune	ta men
+p2058	原来我首先要加	要加	yao jia	的	tune	de
+p2059	我想牵这个	这个	zhe ge	手	tune	shou
+p2060	你是	是	shi	的	tune	de
+p2061	最后一个	一个	yi ge	周六	tune	zhou liu
+p2062	和谐	和谐	he xie	有	final	you
+p2063	暖手	暖手	nuan shou	用	tune	yong
+p2064	你准备熬到	到	dao	几点	tune	ji dian
+p2065	迷离	迷离	mi li	的	tune	de
+p2066	铁驴	铁驴	tie lv	的	tune	de
+p2067	开心	开心	kai xin	一聚	tune	yi ju
+p2068	已经	已经	yi jing	掉	final	diao
+p2069	我回家了哦要给你	你	ni	带	final	dai
+p2070	这长腿	腿	tui	简直	final	jian zhi
+p2071	老公你是暗示我也	也	ye	要	final	yao
+p2072	他是	是	shi	在	final	zai
+p2073	年画哥	哥	ge	还	tune	hai
+p2074	记得	记得	ji de	你	final	ni
+p2075	反正	反正	fan zheng	感觉	final	gan jue
+p2076	所以	所以	suo yi	我	tune	wo
+p2077	生快生快	生快	sheng kuai	友谊	tune	you yi
+p2078	看到最后是真爱	真爱	zhen ai	哈哈	final	ha ha
+p2079	祝我好运明天	明天	ming tian	也	final	ye
+p2080	但愿吧	吧	ba	哈哈哈	final	ha ha ha
+p2081	睡觉	睡觉	shui jue	吧	final	ba
+p2082	晚安	晚安	wan an	咯	final	ge
+p2083	你是再说我	我	wo	腿	final	tui
+p2084	我在	在	zai	熬夜	final	ao ye
+p2085	刘翔怎么说	说	shuo	也	tune	ye
+p2086	迟到的	的	de	儿童节	tune	er tong jie
+p2087	感觉法语听	听	ting	起来	tune	qi lai
+p2088	感觉说的	的	de	贼	final	zei
+p2089	你这个裙子	裙子	qun zi	是	final	shi
+p2090	怕是你也想挨一下	一下	yi xia	咯	final	ge
+p2091	可以你也生辰	生辰	sheng chen	快乐	tune	kuai le
+p2092	多才多艺的易	易	yi	烊	final	yang
+p2093	好好	好好	hao hao	说话	final	shuo hua
+p2094	当然	当然	dang ran	不是	tune	bu shi
+p2095	生日快乐	生日快乐	sheng ri kuai le	啊	tune	a
+p2096	说得太对	对	dui	了	tune	le
+p2097	表白刘亦菲毕竟	毕竟	bi jing	是	final	shi
+p2098	生吃	生吃	sheng chi	最	final	zui
+p2099	强势	强势	qiang shi	围观	final	wei guan
+p2100	主动久了	了	le	都	tune	dou
+p2101	我来帮	帮	bang	你	tune	ni
+p2102	你竟然是最矮	最矮	zui ai	的	tune	de
+p2103	还有两个矮	矮	ai	的	final	de
+p2104	才叫	叫	jiao	咖啡	tune	ka fei
+p2105	依旧	依旧	yi jiu	室友	final	shi you
+p2106	室友	室友	shi you	都	tune	dou
+p2107	很强了	了	le	哈哈哈哈	final	ha ha ha ha
+p2108	读书去	去	qu	了	tune	le
+p2109	整个人都不好	不好	bu hao	了	tune	le
+p2110	集体团建	团建	tuan jian	活动	final	huo dong
+p2111	头发好长	好长	hao chang	啊	tune	a
+p2112	哈哈哈哈我要	我要	wo yao	去	tune	qu
+p2113	腿长了不起	了不起	le bu qi	啊	final	a
+p2114	你怎么	怎么	zen me	知道	final	zhi dao
+p2115	骑士好像	好像	hao xiang	不是	tune	bu shi
+p2116	一定要公正	公正	gong zheng	啊	tune	a
+p2117	换鞋	换鞋	huan xie	了	tune	le
+p2118	哈哈哈众筹给我	我	wo	买	tune	mai
+p2119	胆敢质疑我的	的	de	美	final	mei
+p2120	我的心在	在	zai	你	tune	ni
+p2121	追的	的	de	心累	final	xin lei
+p2122	小白你是认真的	的	de	吗	final	ma
+p2123	哈哈哈哈	哈哈哈哈	ha ha ha ha	晚安	final	wan an
+p2124	求资源可以	可以	ke yi	吗	final	ma
+p2125	嗯嗯	嗯	en	可以	tune	ke yi
+p2126	不哭璐璐	不哭璐璐	bu ku lu lu	接着	tune	jie zhe
+p2127	老师	老师	lao shi	性格	tune	xing ge
+p2128	哈哈哈本色	本色	ben se	演出	final	yan chu
+p2129	大佬您	您	nin	吃	final	chi
+p2130	这话我	我	wo	很	final	hen
+p2131	还会长痘痘的	的	de	痒	final	yang
+p2132	分手	分手	fen shou	后	final	hou
+p2133	周六去摔	摔	shuai	了	final	le
+p2134	恋恋	恋恋	lian lian	有词	tune	you ci
+p2135	我眼睛	眼睛	yan jing	本来	final	ben lai
+p2136	仙女不需要睡觉的	的	de	吗	final	ma
+p2137	还能再	再	zai	嗨	tune	hai
+p2138	国家	国家	guo jia	发送	tune	fa song
+p2139	要得要	要	yao	得	final	de
+p2140	假期	假期	jia qi	快乐	tune	kuai le
+p2141	啥也不会	不会	bu hui	干	tune	gan
+p2142	你女票多	多	duo	高	final	gao
+p2143	跟我	我	wo	一样	tune	yi yang
+p2144	好羡慕	好羡慕	hao xian mu	的	tune	de
+p2145	我心里	心里	xin li	明白	tune	ming bai
+p2146	好好好	好	hao	明白	final	ming bai
+p2147	新的一年要快乐	快乐	kuai le	哦	tune	o
+p2148	自己躲一边玩	玩	wan	手机	final	shou ji
+p2149	有女朋友的	的	de	人	tune	ren
+p2150	长夜漫漫	长夜漫漫	chang ye man man	无心	final	wu xin
+p2151	我一个男生	男生	nan sheng	居然	final	ju ran
+p2152	恭喜	恭喜	gong xi	拉	tune	la
+p2153	快乐的	的	de	不得了	tune	bu de le
+p2154	过气艺人要火啦	啦	la	替	final	ti
+p2155	如果爱请	请	qing	深爱	tune	shen ai
+p2156	还有那个若爱请	请	qing	深爱	tune	shen ai
+p2157	我找不到路	路	lu	了	tune	le
+p2158	总是	总是	zong shi	跌跌撞撞	final	die die zhuang zhuang
+p2159	你再和别人	别人	bie ren	通宵	final	tong xiao
+p2160	除了	除了	chu le	小点	final	xiao dian
+p2161	美呆	美呆	mei dai	了	tune	le
+p2162	给我留好吃的	的	de	呀	final	ya
+p2163	你有一刹那想起我	我	wo	吗	final	ma
+p2164	你知道失眠又失心	失心	shi xin	感觉	tune	gan jue
+p2165	没错	没错	mei cuo	是	final	shi
+p2166	社会	社会	she hui	我晨哥	tune	wo chen ge
+p2167	不社会不	不	bu	社会	final	she hui
+p2168	雯雯头发长长	长长	chang chang	了	final	le
+p2169	你有	有	you	这么	tune	zhe me
+p2170	都说	说	shuo	想要	final	xiang yao
+p2171	为什么有	有	you	这样	final	zhe yang
+p2172	唐诗三百	唐诗三百	tang shi san bai	首	final	shou
+p2173	哈哈哈	哈哈哈	ha ha ha	好开心	final	hao kai xin
+p2174	小张	小张	xiao zhang	最近	final	zui jin
+p2175	没啊这	这	zhe	不是	final	bu shi
+p2176	你真	真	zhen	幸运	final	xing yun
+p2177	喜欢	喜欢	xi huan	圆圆	tune	yuan yuan
+p2178	恩恩你	你	ni	跳	tune	tiao
+p2179	换手机了	了	le	吗	final	ma
+p2180	挖点喜气	喜气	xi qi	我要	tune	wo yao
+p2181	肯定	肯定	ken ding	可以	tune	ke yi
+p2182	阿豪真的	真的	zhen de	很	final	hen
+p2183	下班	下班	xia ban	鸟	final	niao
+p2184	做个	做个	zuo ge	货	final	huo
+p2185	货同吃货都	都	dou	做	final	zuo
+p2186	水库里可以坐在	坐在	zuo zai	筏子	tune	fa zi
+p2187	没有奇葩这么	这么	zhe me	做	final	zuo
+p2188	忙完	完	wan	事情	tune	shi qing
+p2189	我天天也在寒冷	寒冷	han leng	中	final	zhong
+p2190	你的颜值	颜值	yan zhi	永远	final	yong yuan
+p2191	我只看见	看见	kan jian	你	tune	ni
+p2192	那是	是	shi	钢化	tune	gang hua
+p2193	过来存个书的	的	de	就	tune	jiu
+p2194	还有	还有	hai you	我	tune	wo
+p2195	是吧嘻嘻	嘻嘻	xi xi	嘻	final	xi
+p2196	北京哪有不堵	堵	du	的	final	de
+p2197	你要去毕棚沟	沟	gou	那边	tune	na bian
+p2198	已经在	在	zai	了	tune	le
+p2199	认真	认真	ren zhen	帮	final	bang
+p2200	喜欢	喜欢	xi huan	朱茵	final	zhu yin
+p2201	早安要	要	yao	幸福	final	xing fu
+p2202	今天好	好	hao	冷	tune	leng
+p2203	我今天	今天	jin tian	回	tune	hui
+p2204	我也	也	ye	回去	final	hui qu
+p2205	友善	友善	you shan	换	final	huan
+p2206	真的很棒	很棒	hen bang	啊	final	a
+p2207	美美	美美	mei mei	的	final	de
+p2208	元旦	元旦	yuan dan	快乐	final	kuai le
+p2209	一起快乐	快乐	kuai le	呀	final	ya
+p2210	你咋不想	不想	bu xiang	我	final	wo
+p2211	不用偷偷	偷偷	tou tou	看	tune	kan
+p2212	看你都	都	dou	是	final	shi
+p2213	托您吉言	吉言	ji yan	十年	final	shi nian
+p2214	眉毛依旧	依旧	yi jiu	冻人	tune	dong ren
+p2215	犬哥又	又	you	要	final	yao
+p2216	不带	不带	bu dai	礼物	final	li wu
+p2217	棒棒	棒棒	bang bang	哒	tune	da
+p2218	跑完	完	wan	了	final	le
+p2219	吃的好	好	hao	饱	tune	bao
+p2220	没事	没事	mei shi	明天	final	ming tian
+p2221	看见	看见	kan jian	了	final	le
+p2222	时间	时间	shi jian	太短	tune	tai duan
+p2223	爱鲜蜂	爱鲜蜂	ai xian feng	回复	tune	hui fu
+p2224	看到	看到	kan dao	了	tune	le
+p2225	一切都是	一切都是	yi qie dou shi	我家	final	wo jia
+p2226	你好请问	请问	qing wen	具体地址	final	ju ti de zhi
+p2227	就在原址附近	附近	fu jin	啊	final	a
+p2228	我会跟你一起	一起	yi qi	加油	final	jia you
+p2229	要我回去陪你	你	ni	么	final	me
+p2230	今年应该会有	有	you	吧	final	ba
+p2231	你好歹给你家	你家	ni jia	狗子	final	gou zi
+p2232	哈哈哈哈哈	哈哈	ha ha	顺便	final	shun bian
+p2233	银子哪里去	去	qu	了	tune	le
+p2234	哈哈哈哈哈哈	哈哈哈	ha ha ha	就服	final	jiu fu
+p2235	冰化了可以拿出	拿出	na chu	冰淇淋	tune	bing qi lin
+p2236	这个	这个	zhe ge	狂赞	tune	kuang zan
+p2237	下这么	这么	zhe me	大雪	final	da xue
+p2238	为什么我们不能	不能	bu neng	出去	tune	chu qu
+p2239	我们	我们	wo men	不	tune	bu
+p2240	帅我	我	wo	一脸	tune	yi lian
+p2241	过分了我吃的	的	de	减肥	final	jian fei
+p2242	加了	了	le	冰淇淋	final	bing qi lin
+p2243	李队长	队长	dui chang	晚好	final	wan hao
+p2244	其实我也	也	ye	在	tune	zai
+p2245	哪有	哪有	na you	总是	tune	zong shi
+p2246	晚安	晚安	wan an	了	final	le
+p2247	快说四	四	si	随	final	sui
+p2248	好多人	人	ren	呢	final	ne
+p2249	刚刚牙膏挤	挤	ji	着	final	zhe
+p2250	我觉得你才是	是	shi	蠢货	final	chun huo
+p2251	谁叫	叫	jiao	你	final	ni
+p2252	那他	他	ta	两个	final	liang ge
+p2253	李现是	是	shi	挺帅	tune	ting shuai
+p2254	你怎么又	又	you	换	final	huan
+p2255	快发快发我假装	假装	jia zhuang	看不到	final	kan bu dao
+p2256	成都还好重庆	重庆	zhong qing	才	final	cai
+p2257	啊哈哈哈哈哈	哈哈哈哈	ha ha ha ha	买买	tune	mai mai
+p2258	那时候可	可	ke	喜欢	final	xi huan
+p2259	朋友们他不能	不能	bu neng	低调	final	di diao
+p2260	才看	看	kan	明白	tune	ming bai
+p2261	你现在是往韩范	韩范	han fan	发展	final	fa zhan
+p2262	往不洗头	洗头	xi tou	发展	tune	fa zhan
+p2263	期待田馥甄的精彩	精彩	jing cai	表现	tune	biao xian
+p2264	太期待	期待	qi dai	了	final	le
+p2265	过两个月我还去	去	qu	西安	tune	xi an
+p2266	阿姨	阿姨	a yi	有	final	you
+p2267	完全可以美甲的	的	de	小手	final	xiao shou
+p2268	开心的像	像	xiang	个	tune	ge
+p2269	一天一部	一部	yi bu	哈	tune	ha
+p2270	这层留给	留给	liu gei	大家	final	da jia
+p2271	不入星战坑真是太	真是太	zhen shi tai	明智	final	ming zhi
+p2272	周末	周末	zhou mo	呢	tune	ne
+p2273	所以你不准备	准备	zhun bei	减	tune	jian
+p2274	不减	不减	bu jian	了	tune	le
+p2275	我想	想	xiang	知道	tune	zhi dao
+p2276	估摸着是非	是非	shi fei	要	final	yao
+p2277	天气还	还	hai	不错	final	bu cuo
+p2278	毯子	毯子	tan zi	真帅	final	zhen shuai
+p2279	值得	值得	zhi de	的	final	de
+p2280	终于下雪	下雪	xia xue	了	tune	le
+p2281	哈哈少了也没	没	mei	咋	tune	za
+p2282	排毒	排毒	pai du	养颜	tune	yang yan
+p2283	限女生	女生	nv sheng	是	final	shi
+p2284	六周年	六周年	liu zhou nian	了	tune	le
+p2285	学长	学长	xue chang	恋爱	tune	lian ai
+p2286	没有	没有	mei you	噢	tune	o
+p2287	你让	让	rang	我	tune	wo
+p2288	以为能显	能显	neng xian	瘦	tune	shou
+p2289	这边的	的	de	当地人	tune	dang de ren
+p2290	不知道	知道	zhi dao	没去	final	mei qu
+p2291	不是减肥	减肥	jian fei	吗	final	ma
+p2292	我支持	支持	zhi chi	他	final	ta
+p2293	都是他本人挑起	挑起	tiao qi	的	tune	de
+p2294	赞我	我	wo	高兴	tune	gao xing
+p2295	这个	这个	zhe ge	发型	tune	fa xing
+p2296	还要再	再	zai	留长点	final	liu chang dian
+p2297	哪儿来	来	lai	的	tune	de
+p2298	街上	街上	jie shang	捡	tune	jian
+p2299	我一直准备	准备	zhun bei	糖醋	tune	tang cu
+p2300	我也需要	需要	xu yao	冷静	tune	leng jing
+p2301	咋啦	咋啦	za la	咋啦	tune	za la
+p2302	你在	在	zai	塬	tune	yuan
+p2303	我们在	在	zai	同	final	tong
+p2304	大家	大家	da jia	想	final	xiang
+p2305	注意身体	身体	shen ti	祝	final	zhu
+p2306	能被你喜欢	喜欢	xi huan	真是	final	zhen shi
+p2307	能遇见你也	也	ye	是	final	shi
+p2308	我想吃	吃	chi	七	tune	qi
+p2309	没错	没错	mei cuo	没错	final	mei cuo
+p2310	真的不能	不能	bu neng	忍	final	ren
+p2311	大多特门将	门将	men jiang	威武	tune	wei wu
+p2312	哇虽然已经过	过	guo	了	tune	le
+p2313	你又	又	you	来	final	lai
+p2314	多活动活动促进	促进	cu jin	新陈代谢	tune	xin chen dai xie
+p2315	早睡是快乐	快乐	kuai le	之源	tune	zhi yuan
+p2316	哪儿都有	有	you	你	final	ni
+p2317	她说	说	shuo	下次	final	xia ci
+p2318	不带	不带	bu dai	你	final	ni
+p2319	可爱的	的	de	于	tune	yu
+p2320	今天	今天	jin tian	和	final	he
+p2321	弄不好	弄不好	nong bu hao	就是	final	jiu shi
+p2322	元旦又过去	过去	guo qu	了	tune	le
+p2323	拒绝熬夜从	从	cong	你	final	ni
+p2324	我快生日	生日	sheng ri	了	final	le
+p2325	你跟	跟	gen	我	final	wo
+p2326	你是画了烟熏	烟熏	yan xun	妆	final	zhuang
+p2327	谣言止于	谣言止于	yao yan zhi yu	智者	final	zhi zhe
+p2328	心里	心里	xin li	好苦	final	hao ku
+p2329	假的	的	de	啊	tune	a
+p2330	鲁豫真的是个很	很	hen	有	final	you
+p2331	有思想有	有	you	才华	tune	cai hua
+p2332	确实又变帅	变帅	bian shuai	了	final	le
+p2333	宝宝	宝宝	bao bao	想	final	xiang
+p2334	明明我就在你	你	ni	的	tune	de
+p2335	烤翅也不能安慰我	我	wo	受伤	final	shou shang
+p2336	你不怕我	我	wo	把	final	ba
+p2337	来一个	一个	yi ge	哈哈哈哈	tune	ha ha ha ha
+p2338	有趣的	的	de	灵魂	tune	ling hun
+p2339	这就是	就是	jiu shi	不	final	bu
+p2340	连密码都不见了	了	le	累死	final	lei si
+p2341	应该在我	我	wo	这	tune	zhe
+p2342	装嫩	装嫩	zhuang nen	的	tune	de
+p2343	这是	这是	zhe shi	浑然天成	final	hun ran tian cheng
+p2344	完美	完美	wan mei	体重	tune	ti zhong
+p2345	人不高	人不高	ren bu gao	呀	final	ya
+p2346	恭喜	恭喜	gong xi	啦	tune	la
+p2347	表白每天的易	易	yi	烊	final	yang
+p2348	感谢	感谢	gan xie	捧场	final	peng chang
+p2349	流动人口	流动人口	liu dong ren kou	归心似箭	tune	gui xin si jian
+p2350	期待	期待	qi dai	回归	tune	hui gui
+p2351	期待	期待	qi dai	呀	final	ya
+p2352	没你那么	那么	na me	多春可思	tune	duo chun ke si
+p2353	看小可爱	小可爱	xiao ke ai	吗	tune	ma
+p2354	赶紧睡你的	的	de	大头	tune	da tou
+p2355	嗯嗯那	那	na	是	tune	shi
+p2356	你来看	来看	lai kan	看吧	final	kan ba
+p2357	秋日	秋日	qiu ri	吉祥	tune	ji xiang
+p2358	你玩	玩	wan	不了	final	bu le
+p2359	快走然后用拳头	拳头	quan tou	捶打	tune	chui da
+p2360	想去	去	qu	你家	final	ni jia
+p2361	矫情	矫情	jiao qing	吧	final	ba
+p2362	我想要	想要	xiang yao	文艺复兴	tune	wen yi fu xing
+p2363	侧颜万年	万年	wan nian	比正脸	final	bi zheng lian
+p2364	乖乖你还是别自己	自己	zi ji	开车	final	kai che
+p2365	因为	因为	yin wei	你	final	ni
+p2366	记得帮我	我	wo	留辣条	tune	liu la tiao
+p2367	背景	背景	bei jing	无敌	final	wu di
+p2368	想好	好	hao	买	final	mai
+p2369	买鞋	买鞋	mai xie	啊	tune	a
+p2370	的确夸大	夸大	kua da	了	final	le
+p2371	心态	心态	xin tai	问题	tune	wen ti
+p2372	难道不是	不是	bu shi	吗	final	ma
+p2373	你们为什么见到	见到	jian dao	雪	tune	xue
+p2374	不分不分	不分	bu fen	就	final	jiu
+p2375	你现在睡得好	好	hao	早	final	zao
+p2376	嘿嘿还	还	hai	躺	tune	tang
+p2377	看完发现自己在	在	zai	用	final	yong
+p2378	可是没办法啊就想	想	xiang	看	final	kan
+p2379	就是	就是	jiu shi	嘛	final	ma
+p2380	不准	不准	bu zhun	打头	tune	da tou
+p2381	美死	美死	mei si	了	final	le
+p2382	比较	比较	bi jiao	奇怪	final	qi guai
+p2383	还有富强	富强	fu qiang	吗	tune	ma
+p2384	来昆明	昆明	kun ming	冻冻	final	dong dong
+p2385	有机会带	带	dai	过去	final	guo qu
+p2386	喜欢这件	这件	zhe jian	衣服	tune	yi fu
+p2387	是加了特效的	的	de	衣服	final	yi fu
+p2388	番茄炒蛋	炒蛋	chao dan	加	tune	jia
+p2389	葱花在	在	zai	哪	final	na
+p2390	想看诺一和	和	he	霓娜	final	ni na
+p2391	来给	给	gei	你	final	ni
+p2392	恭喜你	你	ni	走上	tune	zou shang
+p2393	青春	青春	qing chun	啊	final	a
+p2394	注意保重	保重	bao zhong	身体	tune	shen ti
+p2395	小心	小心	xiao xin	回不来	tune	hui bu lai
+p2396	感觉	感觉	gan jue	失恋	tune	shi lian
+p2397	可不是	可不是	ke bu shi	吗	tune	ma
+p2398	策划人真是	真是	zhen shi	弱智	tune	ruo zhi
+p2399	哈哈哈哈哈真	真	zhen	开心	tune	kai xin
+p2400	特别	特别	te bie	期待	tune	qi dai

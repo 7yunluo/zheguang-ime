@@ -1,0 +1,10 @@
+{
+  "contexts": 1490423,
+  "entries": 3565574,
+  "words": 52298,
+  "bytes": 15870126,
+  "corpus_limit": 6000000,
+  "corpus_utterances": 18432708,
+  "source": "LCCC (MIT), 原始分词，1–4 字后缀及句首",
+  "format": "ZGN1"
+}

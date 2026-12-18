@@ -3,12 +3,56 @@
 
 package dev.yunluo.zheguang.core
 
+import kotlin.math.ln
+
 /**
  * 联想多路信号的融合：每路先按自己的最大值归一，再乘权重相加，最后按总分排序。
  *
  * 归一之后不同路的量纲拉平，同一条词在多路里都有支撑时会叠加，而不是谁分高谁说了算。
  */
 object PredictionRanker {
+    /** 联想首屏按五个词计算曝光和异步刷新。 */
+    const val VISIBLE_SLOTS = 5
+    const val MAX_NEXT_WORDS = 16
+    private const val MAX_BATCH_CHARS = 32
+
+    data class Candidate(val word: String, val weight: Double)
+
+    /** 固定空格首选。模型按每字平均对数概率打分，词库融合权重也转到对数域。 */
+    fun rerankNextWords(
+        context: String,
+        candidates: List<Candidate>,
+        score: (String, List<String>) -> FloatArray?,
+    ): List<Candidate> {
+        if (context.isEmpty() || candidates.size < 3) return candidates
+        val batch = ArrayList<String>(MAX_NEXT_WORDS)
+        var chars = 0
+        for (candidate in candidates) {
+            if (batch.size == MAX_NEXT_WORDS || chars + candidate.word.length > MAX_BATCH_CHARS) break
+            batch.add(HanVariant.toSimplified(candidate.word))
+            chars += candidate.word.length
+        }
+        if (batch.size < 3) return candidates
+        val scores = score(context, batch) ?: return candidates
+        if (scores.size != batch.size || scores.any { !it.isFinite() }) return candidates
+        // 短上文的语义线索有限，更多依赖口语搭配。限制极低模型分对已学词的影响。
+        val modelWeight = if (context.length <= 2) 0.2 else 0.4
+        val combined = DoubleArray(batch.size) { index ->
+            val wordBonus = if (batch[index].length > 1) 0.15 else 0.0
+            ln(candidates[index].weight) + modelWeight * scores[index].coerceAtLeast(-6f) + wordBonus
+        }
+        val order = batch.indices.toMutableList()
+        // 已经展示的联想行只在有明显优势时换位，小分差沿用融合顺序。
+        for (slot in 1 until order.lastIndex) {
+            val best = (slot..order.lastIndex).maxBy { combined[order[it]] }
+            if (combined[order[best]] - combined[order[slot]] > 0.16) {
+                order.add(slot, order.removeAt(best))
+            }
+        }
+        // 只有屏外的词换位时，避免刷新整行。
+        if ((0 until minOf(VISIBLE_SLOTS, order.size)).all { order[it] == it }) return candidates
+        return order.map { candidates[it] } + candidates.drop(batch.size)
+    }
 
     /**
      * 一路联想信号。
@@ -19,7 +63,10 @@ object PredictionRanker {
     class Signal(val weight: Double, val entries: List<Pair<String, Double>>)
 
     /** 把各路信号融合成一条候选列表，取总分最高的 [limit] 条。 */
-    fun rank(signals: List<Signal>, limit: Int): List<String> {
+    fun rank(signals: List<Signal>, limit: Int): List<String> =
+        rankScored(signals, limit).map { it.word }
+
+    internal fun rankScored(signals: List<Signal>, limit: Int): List<Candidate> {
         if (limit <= 0) return emptyList()
         val scores = LinkedHashMap<String, Double>()
         for (signal in signals) {
@@ -35,6 +82,6 @@ object PredictionRanker {
         return scores.entries
             .sortedByDescending { it.value }
             .take(limit)
-            .map { it.key }
+            .map { Candidate(it.key, it.value) }
     }
 }

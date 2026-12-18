@@ -3,69 +3,29 @@
 
 package dev.yunluo.zheguang.core
 
-import java.io.InputStream
+import java.io.DataInputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.zip.GZIPInputStream
-import kotlin.math.pow
+import kotlin.math.exp
 
-/**
- * 联想底表：1–4 字上下文 → 最常接的几个词，带条件概率。
- *
- * 资源 `assoc_cont.tsv.gz` 由 `dict/build_continuation.py` 生成，每行 `上下文<TAB>后继词<TAB>概率`，
- * 按上下文排序。表摊平成字符串池加偏移数组存放，逐条建成对象要多占几十兆堆。
- */
+/** 对话连续表。每个汉字占 15 位，额外一位区分句首和普通后缀。 */
 object ContinuationTable {
-
-    private const val RESOURCE = "/assoc_cont.tsv.gz"
-
-    /** 上下文最长几个字，与生成脚本的 `MAX_CONTEXT` 一致。 */
     private const val MAX_CONTEXT = 4
-
-    /** 后继词最长几个字，超过的当脏数据丢掉。 */
-    private const val MAX_WORD = 6
-
-    /** 整个上下文表的摊平存储。 */
-    private class Rows(
-        val contextPool: CharArray,
-        val contextOffset: IntArray,
-        val start: IntArray,
-        val text: CharArray,
-        /** 低 6 位存词长（≤ 6），高 26 位存 [text] 偏移（支持 6700 万字符），省掉整张 ShortArray。 */
-        val span: IntArray,
-        /** 条件概率（0..1）按 16 位无符号定点数存储，精度 ~1.5e-5，省掉一半 FloatArray。 */
-        val probability: ShortArray,
-    ) {
-        val rowCount: Int get() = contextOffset.size - 1
-        fun wordAt(index: Int): String {
-            val packed = span[index]
-            return String(text, packed ushr LENGTH_BITS, packed and LENGTH_MASK)
-        }
-        fun probabilityAt(index: Int): Float = (probability[index].toInt() and 0xFFFF) / PROB_SCALE
-    }
-
-    private const val LENGTH_BITS = 6
-    private const val LENGTH_MASK = (1 shl LENGTH_BITS) - 1
-    private const val MAX_POOL_OFFSET = (1 shl (32 - LENGTH_BITS)) - 1
-    private const val PROB_SCALE = 65535f
-
+    private const val START = 1L shl 60
+    private const val CHAR_BITS = 15
+    private val probabilities = FloatArray(256) { exp(-it / 20.0).toFloat() }
     private val rows: Rows? by lazy { load() }
 
-    /** 表是否加载成功。 */
     val available: Boolean get() = rows != null
 
-    /** 启动预热：把联想底表读进内存。 */
     fun warm() {
         rows
     }
 
-    /** 一条联想候选：词面与它在上下文下的条件概率。 */
     data class Word(val text: String, val probability: Float)
 
-    /**
-     * [text] 后面最可能接的几个词。
-     *
-     * 取末尾那串汉字，按 4→1 字后缀回退；[wholeWordOnly] 为真时跳过 1 字回退行——
-     * 上屏的是整词，接下来只接下一个词，不再把它补成以它开头的长词。
-     */
+    /** 旧的单行查询只用最长匹配后缀，保留整词跳过单字回退的行为。 */
     fun candidates(
         text: String,
         limit: Int = 10,
@@ -74,285 +34,122 @@ object ContinuationTable {
     ): List<Word> {
         val table = rows ?: return emptyList()
         if (limit <= 0) return emptyList()
-        var tailStart = text.length
-        while (tailStart > 0 && text[tailStart - 1] in '一'..'鿿') tailStart--
-        val tailLen = text.length - tailStart
-        if (tailLen == 0) return emptyList()
-        val longest = minOf(MAX_CONTEXT, tailLen)
+        val tail = SessionContext.tailOf(text, MAX_CONTEXT)
         val shortest = if (wholeWordOnly) 2 else 1
-        for (length in longest downTo shortest) {
-            val row = table.indexOf(text, text.length - length, length)
+        for (length in tail.length downTo shortest) {
+            val row = table.find(tail, length)
             if (row < 0) continue
-            val first = table.start[row]
-            val count = table.start[row + 1] - first
-            if (count <= 0) continue
-            // 单字上文歧义最大，只回退到 1 个字的那一行少给几条，免得整行都是噪声
             val cap = if (length == 1 && singleCharLimit > 0) minOf(limit, singleCharLimit) else limit
-            val result = ArrayList<Word>(minOf(cap, count))
-            for (index in first until first + count) {
-                result.add(Word(table.wordAt(index), table.probabilityAt(index)))
-                if (result.size >= cap) break
-            }
-            if (result.isNotEmpty()) return result
+            return table.entries(row, cap).map { Word(table.word(it), table.probability(it)) }
         }
         return emptyList()
     }
 
-    /** Stupid-Backoff 回退系数（Brants et al. 2007 推荐区间 ~0.4）。 */
-    private const val STUPID_BACKOFF = 0.42f
-
-    /** 整词上文在多字后缀候选不足时回退到 1 字后缀的保守折减系数。 */
-    private const val WHOLE_WORD_SINGLE_CHAR_BACKOFF = 0.08f
-
     /**
-     * 级联 Stupid-Backoff 查询：从 4 字后缀平滑回退合并至短后缀，兼顾长上文精准度与候选丰富度。
-     *
-     * `assoc_cont.tsv.gz` 单行最多只有 6 个词（常仅 2–4 个）；级联回退让精确长后缀的高概率词稳居前列，
-     * 同时由 3/2 字后缀补齐第 5–20 个合理续写词，避免预测栏词数匮乏。
+     * 依次插入更长的后缀和完整句首。稀疏行保留更多短后缀的概率，
+     * 其中回退比例为 20 / (20 + 上文出现次数)，建表时已量化。
      */
     fun candidatesCascading(
         text: String,
         limit: Int = 20,
         wholeWordOnly: Boolean = false,
         singleCharLimit: Int = 12,
+        sentenceStart: Boolean = true,
     ): List<Word> {
-        val table = rows ?: return emptyList()
         if (limit <= 0) return emptyList()
-        var tailStart = text.length
-        while (tailStart > 0 && text[tailStart - 1] in '一'..'鿿') tailStart--
-        val tailLen = text.length - tailStart
-        if (tailLen == 0) return emptyList()
-        val longest = minOf(MAX_CONTEXT, tailLen)
-        val bestByWord = LinkedHashMap<String, Float>(limit * 2)
-        var matchedLongest = -1
-
-        for (length in longest downTo 1) {
-            if (length == 1 && wholeWordOnly) {
-                // 整词上文：仅当 2–4 字后缀合计不足以撑满首屏时，才用极低权重从末字补尾槽候选
-                if (longest < 2 || bestByWord.size >= 8) break
+        val table = rows ?: return emptyList()
+        val tail = SessionContext.tailOf(text, MAX_CONTEXT)
+        if (tail.isEmpty() || wholeWordOnly && tail.length == 1) return emptyList()
+        val scores = LinkedHashMap<String, Float>()
+        fun blend(row: Int, cap: Int) {
+            if (row < 0) return
+            val backoff = table.backoff(row)
+            if (backoff == 0f) scores.clear()
+            for (entry in scores.entries) entry.setValue(entry.value * backoff)
+            for (index in table.entries(row, cap)) {
+                val word = table.word(index)
+                scores[word] = (scores[word] ?: 0f) + table.probability(index) * (1f - backoff)
             }
-            val row = table.indexOf(text, text.length - length, length)
-            if (row < 0) continue
-            val first = table.start[row]
-            val count = table.start[row + 1] - first
-            if (count <= 0) continue
+        }
+        for (length in 1..tail.length) {
+            val cap = if (length == 1 && singleCharLimit > 0) singleCharLimit else Int.MAX_VALUE
+            blend(table.find(tail, length), cap)
+        }
+        if (sentenceStart && tail.length == text.length) {
+            blend(table.find(tail, tail.length, START), Int.MAX_VALUE)
+        }
+        return scores.entries.sortedByDescending { it.value }.take(limit).map { Word(it.key, it.value) }
+    }
 
-            if (matchedLongest < 0) matchedLongest = length
-            val dropped = (matchedLongest - length).coerceAtLeast(0)
-            val backoff = if (length == 1 && wholeWordOnly) {
-                WHOLE_WORD_SINGLE_CHAR_BACKOFF
-            } else {
-                STUPID_BACKOFF.pow(dropped)
+    /** 直接在连续的二进制列上二分查找，避免为每条搭配创建常驻对象。 */
+    private class Rows(
+        private val data: ByteBuffer,
+        private val count: Int,
+        entries: Int,
+        words: Int,
+    ) {
+        private val starts = count * 8
+        private val shares = starts + (count + 1) * 4
+        private val wordIds = shares + count
+        private val scores = wordIds + entries * 2
+        private val offsets = scores + entries
+        private val text = offsets + (words + 1) * 4
+
+        fun find(tail: String, length: Int, flag: Long = 0L): Int {
+            var key = 0L
+            for (i in tail.length - length until tail.length) {
+                key = (key shl CHAR_BITS) or (tail[i] - '一' + 1).toLong()
             }
-            val rowCap = if (length == 1 && singleCharLimit > 0) minOf(limit, singleCharLimit) else limit
-            var takenInRow = 0
-            for (index in first until first + count) {
-                val word = table.wordAt(index)
-                val prob = table.probabilityAt(index) * backoff
-                val prev = bestByWord[word]
-                if (prev == null || prob > prev) {
-                    bestByWord[word] = prob
+            key = key or flag
+            var low = 0
+            var high = count - 1
+            while (low <= high) {
+                val mid = (low + high) ushr 1
+                val current = data.getLong(mid * 8)
+                when {
+                    current < key -> low = mid + 1
+                    current > key -> high = mid - 1
+                    else -> return mid
                 }
-                takenInRow++
-                if (takenInRow >= rowCap) break
             }
-            if (bestByWord.size >= limit && length <= 2) break
+            return -1
         }
-        if (bestByWord.isEmpty()) return emptyList()
-        return bestByWord.entries
-            .sortedByDescending { it.value }
-            .take(limit)
-            .map { Word(it.key, it.value) }
+
+        fun entries(row: Int, limit: Int): IntRange {
+            val first = data.getInt(starts + row * 4)
+            val size = data.getInt(starts + (row + 1) * 4) - first
+            return first until first + minOf(size, limit)
+        }
+
+        fun word(index: Int): String {
+            val id = data.getChar(wordIds + index * 2).code
+            val first = data.getInt(offsets + id * 4)
+            val length = data.getInt(offsets + (id + 1) * 4) - first
+            return String(CharArray(length) { data.getChar(text + (first + it) * 2) })
+        }
+
+        fun probability(index: Int): Float = probabilities[data.get(scores + index).toInt() and 255]
+        fun backoff(row: Int): Float = (data.get(shares + row).toInt() and 255) / 255f
     }
 
-    private fun Rows.indexOf(query: String, qFrom: Int, qLen: Int): Int {
-        var low = 0
-        var high = rowCount - 1
-        while (low <= high) {
-            val mid = (low + high) ushr 1
-            val cmp = compareContext(mid, query, qFrom, qLen)
-            when {
-                cmp < 0 -> low = mid + 1
-                cmp > 0 -> high = mid - 1
-                else -> return mid
-            }
-        }
-        return -1
-    }
-
-    private fun Rows.compareContext(row: Int, query: String, qFrom: Int, qLen: Int): Int {
-        val cFrom = contextOffset[row]
-        val cLen = contextOffset[row + 1] - cFrom
-        val common = minOf(cLen, qLen)
-        for (i in 0 until common) {
-            val diff = contextPool[cFrom + i].code - query[qFrom + i].code
-            if (diff != 0) return diff
-        }
-        return cLen - qLen
-    }
-
-    /**
-     * 读表：先把整份解压成一个字符缓冲，再逐字节扫过去。
-     *
-     * 逐行 `split('\t')` 会为每行留下三个短字符串，几十万行下来光是 GC 就要几百毫秒，
-     * 所以这里改成在字符缓冲上手动切列。
-     */
     private fun load(): Rows? {
-        val stream: InputStream = ContinuationTable::class.java.getResourceAsStream(RESOURCE)
-            ?: return null
-
-        var contextPool = CharArray(1 shl 17)
-        var contextPoolSize = 0
-        var contextOffset = IntArray(1 shl 12)
-        var contextCount = 0
-        var start = IntArray(1 shl 12)
-        // start[row] 是这一行的第一条，第一行从 0 起
-        var startSize = 1
-        var pool = CharArray(1 shl 18)
-        var poolSize = 0
-        var span = IntArray(1 shl 12)
-        var probability = ShortArray(1 shl 12)
-        var filled = 0
-
-        try {
-            // 流式滑窗读 64K 字符，避免把解压后的整张 ~30MB 表先拷进一个大 CharArray
-            var chars = CharArray(1 shl 16)
-            var buffered = 0
-            GZIPInputStream(stream, 1 shl 16).reader(Charsets.UTF_8).use { reader ->
-                var eof = false
-                while (!eof) {
-                    if (buffered == chars.size) {
-                        chars = chars.copyOf(chars.size * 2)
-                    }
-                    val read = reader.read(chars, buffered, chars.size - buffered)
-                    val total = if (read < 0) {
-                        eof = true
-                        buffered
-                    } else {
-                        buffered + read
-                    }
-                    var pos = 0
-                    while (pos < total) {
-                        var lineEnd = pos
-                        while (lineEnd < total && chars[lineEnd] != '\n') lineEnd++
-                        if (lineEnd == total && !eof) break
-                        // 三列：上下文、词、概率
-                        var first = pos
-                        while (first < lineEnd && chars[first] != '\t') first++
-                        var second = first + 1
-                        while (second < lineEnd && chars[second] != '\t') second++
-                        if (first < lineEnd && second < lineEnd) {
-                            val contextStart = pos
-                            val contextEnd = first
-                            val contextLen = contextEnd - contextStart
-                            val prevStart = if (contextCount > 0) contextOffset[contextCount - 1] else 0
-                            val same = contextCount > 0 && matchesRange(
-                                chars, contextStart, contextLen,
-                                contextPool, prevStart, contextPoolSize - prevStart,
-                            )
-                            if (!same) {
-                                if (contextCount > 0) {
-                                    // 换上下文就在这里另起一行
-                                    if (startSize == start.size) start = start.copyOf(start.size * 2)
-                                    start[startSize] = filled
-                                    startSize++
-                                }
-                                while (contextPoolSize + contextLen > contextPool.size) {
-                                    contextPool = contextPool.copyOf(contextPool.size * 2)
-                                }
-                                if (contextCount + 1 >= contextOffset.size) {
-                                    contextOffset = contextOffset.copyOf(contextOffset.size * 2)
-                                }
-                                chars.copyInto(contextPool, contextPoolSize, contextStart, contextEnd)
-                                contextPoolSize += contextLen
-                                contextCount++
-                                contextOffset[contextCount] = contextPoolSize
-                            }
-                            val wordLength = second - first - 1
-                            if (wordLength in 1..MAX_WORD && poolSize <= MAX_POOL_OFFSET) {
-                                while (poolSize + wordLength > pool.size) {
-                                    val grown = CharArray(pool.size * 2)
-                                    pool.copyInto(grown)
-                                    pool = grown
-                                }
-                                if (filled == span.size) {
-                                    val grown = filled * 2
-                                    span = span.copyOf(grown)
-                                    probability = probability.copyOf(grown)
-                                }
-                                chars.copyInto(pool, poolSize, first + 1, second)
-                                span[filled] = (poolSize shl LENGTH_BITS) or wordLength
-                                val prob = parseProbability(chars, second + 1, lineEnd).coerceIn(0f, 1f)
-                                probability[filled] = (prob * PROB_SCALE + 0.5f).toInt().toShort()
-                                poolSize += wordLength
-                                filled++
-                            }
-                        }
-                        pos = lineEnd + 1
-                    }
-                    buffered = if (pos < total) {
-                        val remaining = total - pos
-                        if (pos > 0) chars.copyInto(chars, 0, pos, total)
-                        remaining
-                    } else {
-                        0
-                    }
+        val stream = ContinuationTable::class.java.getResourceAsStream("/next_words.bin.gz") ?: return null
+        return runCatching {
+            stream.use {
+                DataInputStream(GZIPInputStream(it, 65536)).use { input ->
+                    require(input.readInt() == 0x5A474E31) // ZGN1
+                    val count = Integer.reverseBytes(input.readInt())
+                    val entries = Integer.reverseBytes(input.readInt())
+                    val words = Integer.reverseBytes(input.readInt())
+                    val chars = Integer.reverseBytes(input.readInt())
+                    require(count in 1..2_000_000 && entries in count..5_000_000)
+                    require(words in 1..65536 && chars in words..words * 6)
+                    val bytes = ByteArray(count * 13 + entries * 3 + words * 4 + chars * 2 + 8)
+                    input.readFully(bytes)
+                    require(input.read() == -1)
+                    Rows(ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN), count, entries, words)
                 }
             }
-        } catch (_: Throwable) {
-            return null
-        }
-        if (contextCount == 0) return null
-        if (startSize == start.size) start = start.copyOf(start.size * 2)
-        start[startSize] = filled
-        startSize++
-        return Rows(
-            contextPool = contextPool.copyOf(contextPoolSize),
-            contextOffset = contextOffset.copyOf(contextCount + 1),
-            start = start.copyOf(startSize),
-            text = pool.copyOf(poolSize),
-            span = span.copyOf(filled),
-            probability = probability.copyOf(filled),
-        )
+        }.getOrNull()
     }
-
-    /** 两个字符数组区间是否完全相等。 */
-    private fun matchesRange(
-        a: CharArray,
-        aFrom: Int,
-        aLen: Int,
-        b: CharArray,
-        bFrom: Int,
-        bLen: Int,
-    ): Boolean {
-        if (aLen != bLen) return false
-        for (i in 0 until aLen) {
-            if (a[aFrom + i] != b[bFrom + i]) return false
-        }
-        return true
-    }
-
-    /** 解析 `0.123456` 这种定点小数，不建字符串。 */
-    private fun parseProbability(chars: CharArray, from: Int, until: Int): Float {
-        var value = 0.0
-        var scale = 0.1
-        var afterPoint = false
-        for (index in from until until) {
-            val c = chars[index]
-            if (c == '.') {
-                afterPoint = true
-                continue
-            }
-            if (c !in '0'..'9') continue
-            val digit = c - '0'
-            if (afterPoint) {
-                value += digit * scale
-                scale *= 0.1
-            } else {
-                value = value * 10 + digit
-            }
-        }
-        return value.toFloat()
-    }
-
 }

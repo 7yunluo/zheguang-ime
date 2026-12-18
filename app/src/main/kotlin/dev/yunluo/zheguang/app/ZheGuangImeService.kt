@@ -144,6 +144,7 @@ import dev.yunluo.zheguang.core.PinyinLexicon
 import dev.yunluo.zheguang.core.PredictionPolicy
 import dev.yunluo.zheguang.core.PredictionFeedback
 import dev.yunluo.zheguang.core.PredictionFusion
+import dev.yunluo.zheguang.core.PredictionRanker
 import dev.yunluo.zheguang.core.SentenceGuessModels
 import dev.yunluo.zheguang.core.SessionContext
 import dev.yunluo.zheguang.core.ChineseAssociation
@@ -700,6 +701,27 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
 
     /** 联想候选：组字为空时显示在工具条那一行。 */
     private var predictions: List<String> = emptyList()
+        set(value) {
+            if (predictionRow?.displayed !== value) clearPredictionRow()
+            field = value
+        }
+
+    private class PredictionRow(
+        val context: String,
+        val contexts: List<String>,
+        val rime: List<String>,
+        val traditional: Boolean,
+        var displayed: List<String>,
+    ) {
+        var job: Job? = null
+    }
+
+    private var predictionRow: PredictionRow? = null
+
+    private fun clearPredictionRow() {
+        predictionRow?.job?.cancel()
+        predictionRow = null
+    }
 
     /** 数字页上光标前算式的实时结果（如 `=46`），显示在候选栏里。 */
     private var formulaPreview: String? = null
@@ -2195,7 +2217,13 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         // 胶囊预留区不画系统底色，键盘只保留自己的圆角背景。
         applyTransparentWindowBackground()
 
-        root = FrameLayout(this)
+        root = object : FrameLayout(this) {
+            override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+                // 按下后冻结这一行，避免抬手时选中已换位的词。
+                if (event.actionMasked == MotionEvent.ACTION_DOWN) predictionRow?.job?.cancel()
+                return super.dispatchTouchEvent(event)
+            }
+        }
         // 悬浮模式靠这个空白视图把输入视图窗口撑到整屏，普通模式高度为 0
         windowSpacer = View(this)
         root.addView(windowSpacer, FrameLayout.LayoutParams(1, 0))
@@ -5460,6 +5488,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
 
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
         super.onStartInput(attribute, restarting)
+        clearPredictionRow()
         // 换了输入框才作废气泡、抬会话代次：同一个框重起时气泡可能正是刚下发的那批，
         // 这时候清掉会把刚拿到的填充建议一起丢掉，系统也不会再发一次
         val fieldKey = inlineFieldKeyOf(attribute)
@@ -5542,6 +5571,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        predictionRow?.job?.cancel()
         lastKeyAt = SystemClock.elapsedRealtime()
         if (handleHardwareKeyDown(keyCode, event)) {
             hardwareConsumedKeys.add(keyCode)
@@ -8873,7 +8903,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
                 val rimeMs = SystemClock.elapsedRealtime() - rimeStartedAt
                 val contexts = predictionContexts()
                 // 粤拼的联想只来自自己的 predict.db，不掺普通话音表的融合那几路
-                val merged = if (cantonese) rime else mergedPredictions(rime)
+                val merged = if (cantonese) rime else mergedPredictions(rime, contexts)
                 ZgTrace.on("predict") {
                     "上文=$contexts rime=${rime.size} → $merged " +
                         "rime=${rimeMs}ms merge=${SystemClock.elapsedRealtime() - rimeStartedAt - rimeMs}ms"
@@ -9444,12 +9474,23 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
      * 自学习、rime 预测段与连续表各路按自己的最高分归一后加权相加，
      * 同一条词在多路里都有支撑时会叠加，所以本机学过的搭配能压过 rime 的名次分。
      */
-    private fun mergedPredictions(rime: List<String>): List<String> {
-        val contexts = predictionContexts()
+    private fun mergedPredictions(rime: List<String>, contexts: List<String>): List<String> {
         val primary = contexts.firstOrNull().orEmpty()
+        val context = predictionRankContext()
+        val current = predictionRow
+        // 同一行刷新直接复用结果，避免本次曝光影响本次排序，或重复发起推理。
+        if (current != null && current.context == context && current.contexts == contexts &&
+            current.rime == rime && current.traditional == traditionalActive
+        ) {
+            if (current.displayed !== predictions) {
+                recordPredictionShown(primary, current.displayed, previous = predictions)
+            }
+            return current.displayed
+        }
+        clearPredictionRow()
         val feedback = loadPredictionFeedback()
         val hasClicks = primary.isNotEmpty() && feedback.hasAnyClick(primary)
-        val merged = PredictionFusion.merge(
+        val candidates = PredictionFusion.mergeScored(
             contexts = contexts,
             rime = rime,
             personal = personalPredictions,
@@ -9462,8 +9503,35 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             },
             config = PREDICTION_CONFIG,
         )
+        val merged = candidates.map { it.word }
         recordPredictionShown(primary, merged)
+        if (context.isEmpty() || merged.size < 3 || !SentenceGuessEngine.supportedAbi()) {
+            return merged
+        }
+        val row = PredictionRow(context, contexts, rime, traditionalActive, merged)
+        predictionRow = row
+        val started = SystemClock.elapsedRealtime()
+        row.job = scope.launch {
+            val ranked = withContext(Dispatchers.IO) {
+                PredictionRanker.rerankNextWords(context, candidates, SentenceGuessEngine::scoreBatch)
+            }
+            if (ranked === candidates || predictionRow !== row || predictions !== merged ||
+                !composition.isEmpty || predictionsSuppressed || !inputViewShown ||
+                SystemClock.elapsedRealtime() - started > PREDICTION_UPDATE_MS ||
+                predictionRankContext() != context || predictionContexts() != contexts
+            ) return@launch
+            row.displayed = ranked.map { it.word }
+            updateCandidates()
+        }
         return merged
+    }
+
+    private fun predictionRankContext(): String {
+        val options = currentInputEditorInfo?.imeOptions ?: 0
+        if (privateInput || !chinese || japanese || cantonese ||
+            options and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING != 0
+        ) return ""
+        return (editorContext ?: recentChinese).takeLast(RECENT_CHINESE_CHARS)
     }
 
     private fun predictionFeedbackFile(): File = File(File(filesDir, "prediction_feedback"), "zh.tsv")
@@ -9482,7 +9550,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
     }
 
     /** 联想行摆出去时记一次曝光；只记首屏可见槽位，避免未滚屏看到的后排候选被误判为「摆了没人点」。 */
-    private fun recordPredictionShown(context: String, words: List<String>) {
+    private fun recordPredictionShown(context: String, words: List<String>, previous: List<String> = emptyList()) {
         if (privateInput || context.isEmpty() || words.isEmpty() || !chinese || japanese) return
         val visible = words.take(VISIBLE_PREDICTION_SLOTS)
         val key = context + '\u0000' + visible.joinToString("|")
@@ -9491,7 +9559,10 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         lastPredictionContext = context
         lastShownPredictions = words.toHashSet()
         if (!ZgSettings.learnUserInput(this)) return
-        loadPredictionFeedback().recordShown(context, visible)
+        // 同一行异步换位时，已在首屏的词只记一次曝光。
+        val added = if (previous.isEmpty()) visible else visible - previous.take(VISIBLE_PREDICTION_SLOTS).toSet()
+        if (added.isEmpty()) return
+        loadPredictionFeedback().recordShown(context, added)
         predictionFeedbackDirty = true
         schedulePairFlush()
     }
@@ -9583,6 +9654,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
 
     /** 清掉联想的上文：换输入框、收键盘与切语言时用。 */
     private fun clearPredictionContext() {
+        clearPredictionRow()
         SentenceGuessEngine.clearRanking()
         lastChineseText = null
         recentChinese = ""
@@ -13694,17 +13766,14 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         /** 候选栏第一档读几条；滑到末尾时每档翻倍。 */
         const val CANDIDATE_CHUNK = 32
 
-        /** 联想行一次最多给几条（自学习 + rime + 级联连续表 + 静态表合并后）。 */
-        const val PREDICTION_LIMIT = 20
-
         /** 联想栏首屏无需滚动即可见的大致词数（仅对首屏计曝光）。 */
-        const val VISIBLE_PREDICTION_SLOTS = 5
+        const val VISIBLE_PREDICTION_SLOTS = PredictionRanker.VISIBLE_SLOTS
+
+        /** 超过这个时间就保留已经显示的联想顺序。 */
+        const val PREDICTION_UPDATE_MS = 80L
 
         /** 未点击预测词的软降权底限（只后移不删空，避免预测栏越打越少）。 */
         const val UNCLICKED_PREDICTION_FLOOR = 0.25
-
-        /** 自学习要记满几次才有满权重。 */
-        const val USER_CONFIDENCE_EVENTS = 3
 
         /** 两次 rime 页缓存预读的最小间隔。 */
         const val RIME_PREFETCH_INTERVAL_MS = 60_000L
@@ -13712,35 +13781,8 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         /** 词对停手多久后落盘。 */
         const val PAIR_FLUSH_DELAY_MS = 30_000L
 
-        /**
-         * 联想各来源在融合时的权重；连续表与自学习均采用 Stupid-Backoff 级联概率并做弱行置信度校准。
-         */
-        const val PERSONAL_WEIGHT = 0.85
-        const val RIME_WEIGHT = 0.50
-        const val STATIC_WEIGHT = 0.60
-        const val CONTINUATION_WEIGHT = 2.2
-
-        /** 连续表级联查询一次取几条。 */
-        const val CONTINUATION_LIMIT = 24
-
-        /** 单字上文联想候选上限。 */
-        const val SINGLE_CHAR_PREDICTION_LIMIT = 14
-
-        /** 单字低价值虚词的柔性折减系数，让多字实词优先领跑前排槽位。 */
-        const val FUNCTION_WORD_FACTOR = 0.42
-
         /** 联想融合的参数；评测工装按同一份配置跑，量到的顺序才和用户看到的一致。 */
-        val PREDICTION_CONFIG = PredictionFusion.Config(
-            personalWeight = PERSONAL_WEIGHT,
-            rimeWeight = RIME_WEIGHT,
-            continuationWeight = CONTINUATION_WEIGHT,
-            staticWeight = STATIC_WEIGHT,
-            confidenceEvents = USER_CONFIDENCE_EVENTS,
-            limit = PREDICTION_LIMIT,
-            continuationLimit = CONTINUATION_LIMIT,
-            singleCharLimit = SINGLE_CHAR_PREDICTION_LIMIT,
-            functionWordFactor = FUNCTION_WORD_FACTOR,
-        )
+        val PREDICTION_CONFIG = PredictionFusion.Config()
 
         /** 自学习与连续表查表时用的上文字数。 */
         const val CHINESE_CONTEXT_CHARS = 6

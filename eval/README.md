@@ -80,10 +80,9 @@ bash eval/run.sh <标签> && rm -rf eval/baseline/current && cp -r eval/runs/<�
 - 事件同时落 `additionalTestOutputDir/replay.tsv`（AGP 收进 `connected/<设备>/`），`run.sh` 优先读它，取不到再退回 grep logcat。
 - **「零事件」先怀疑测试 APK 没装上**：AGP 在 MIUI/HyperOS 上装包失败时只写 `tests="0"` 并 exit 0，不报错。看 `engine-rime/build/outputs/androidTest-results/connected/*/TEST-*.xml` 与设备目录下有没有 logcat 文件；确实没装上，`run.sh` 会按退出码 3（门禁没跑完）处理，**不算通过**。
 
-## 联想（上屏后的下一词）
+## 旧版 TSV 连续表的离线对照
 
-联想这一条不走真机回放，纯 Python 在本机跑，留出集是 LCCC 的 610–620 万轮（`--start` 必须落在
-`build_continuation.py` 的训练语料之后）：
+`eval_continuation.py` 读取旧版 `assoc_cont.tsv.gz`，用于复现下面的历史对照。随包二进制表的评测见下一节。
 
 ```bash
 python3 dict/eval_continuation.py --start 6100000 --end 6200000 --old-tables
@@ -105,13 +104,14 @@ python3 dict/eval_continuation.py --start 6100000 --end 6200000 --old-tables
 
 ## 联想整链路
 
-把「上屏后那一行联想」整条量一遍：三路上文 + rime 预测段 + 连续表 + 静态表回落，融合走
-`core/PredictionFusion`（服务层调的是同一个函数，参数用同一份 `PREDICTION_CONFIG`）。
+随包的 `core/src/main/resources/next_words.bin.gz` 由 `python3 dict/build_next_words.py --corpus <LCCC.jsonl.gz>` 生成，依赖 NumPy。
+联想评测走服务层同一份 `core/PredictionFusion`，合并上文、rime 预测段、连续表、个人词对和静态搭配。
+`full` 记录同步展示的候选。服务层还会用 MSIME 异步重排联想，下面的 `reorder_after` 衡量输入拼音后的候选调序。
 
 | 文件 | 作用 |
 |---|---|
 | `fixtures/prediction_cases.tsv` | 探针：`id / context / last_word / pinyin / target / split`，来自 LCCC **留出段**（第 610 万轮往后，连续表的训练上限是前 600 万轮），2400 条按 `sha256` 切成 tune / final |
-| `../dict/build_prediction_eval.py` | 生成探针；要 `/tmp/zheguang-predict/lccc_base_train.jsonl.gz`（脚本自动下） |
+| `../dict/build_prediction_eval.py` | 生成探针，默认读取 `/tmp/zheguang-predict/lccc_base_train.jsonl.gz`，也可用 `--corpus` 指定语料 |
 | `fixtures/personal_pairs.tsv.gz` | 本机自学习的**代理**词对（`上文<TAB>词<TAB>次数`，20 万条），统计自 LCCC **训练段**（前 600 万轮），所以和探针不交叉；`../dict/build_personal_pairs.py` 生成 |
 | `../engine-rime/src/androidTest/.../EvalPredictTest.kt` | 真机一场跑两件事：① 把每条探针的上一条上屏词真的提交一次，取 predictor 的预测段（`PRED` 事件）；② 打目标词的码取候选，量内置重排模型调序前后目标词的名次（`EVAL` 事件，config 为 `reorder_before` / `reorder_after`） |
 | `../core/src/test/.../PredictionEval.kt` | 离线跑融合与消融，打 `EVAL` 事件（`./gradlew :core:predictionEval`） |
@@ -128,13 +128,13 @@ EVAL<TAB>id<TAB>config<TAB>rank<TAB>候选|候选… # 融合结果，rank 从 1
 
 `config` 这几组一起报，`overall` 只认 `full`：
 
-- `full` 服务层当前参数（几路上文按次序取第一个查得到词的 + 归一加权相加）；
+- `full` 服务层当前参数（连续表用包含首路上文的最长上下文，各路归一后加权相加）；
 - `all_contexts` 几路上文并进同一路；`ctx_decay50` 多路各算一路、逐路降权（两个对照）；
 - `old_max` 2026-11 之前的融法（各路取最大值、只看第一个上文）；
 - `no_personal`（关掉本机自学习那一路）、`cont_only`（关 rime 与静态表）、`rime_only`（只留预测段）、`no_wholeword`（不做整词跳过 1 字回退）；
 - 调序那一段是 `reorder_before` / `reorder_after` 两组，`--require reorder_after,reorder_before` 单独打分，基线文件叫 `candidates-score.json`。
 
-指标：`top1` / `top3` / `hit8` / `miss` 与名次分 `0.5**(rank-1)`（cutoff 8），带 1.96·σ/√n 置信区间。
+指标包括 `top1`、`top3`、`top5`、`hit8`、`miss` 与名次分 `0.5**(rank-1)`（cutoff 8），带 1.96·σ/√n 置信区间。`multi@3` 单独统计目标词至少两字的前三命中率，JSON 同时记录分母 `multi_n`。
 
 ```bash
 python3 dict/build_prediction_eval.py                 # 重新生成探针（改了取样段才需要）
@@ -145,7 +145,9 @@ python3 eval/score_predict.py eval/runs/<标签>/events.tsv --baseline eval/base
 
 退出码同九键那套：`0` 通过 / `1` `full` 显著退步 / `2` 夹具变了旧基线不可比 / `3` 门禁没跑完。
 
-**当前读数（2026-11-15，2400 条探针，rime 预测段覆盖 2209/2400）**：
+**旧夹具历史读数（2026-11-15，2400 条探针，rime 预测段覆盖 2209/2400）**
+
+旧夹具逐句计数，误入连续表的训练范围。新夹具与 `build_next_words.py` 统一按 JSONL 行号计数，一行是一段对话。更换夹具后要重录 rime、重跑基线。该留出范围只针对连续表和代理词对，随包 `predict.db` 和预训练模型的语料可能与留出段重叠。
 
 | config | top1 | top3 | hit8 | score |
 |---|---|---|---|---|
@@ -167,13 +169,13 @@ python3 eval/score_predict.py eval/runs/<标签>/events.tsv --baseline eval/base
 
 **已知盲区二**：`PredictionFeedback`（本机曝光/点击）这类**要靠用户行为才长出数据**的机制，回放里 `adjust` 为空、是 no-op，工装永远显示「无变化」。它值多少只能靠真机用几天看，别指望门禁。
 
-**已知盲区**：探针的 ground truth 是 LCCC 里的下一个 token，六成是单字虚词（的/了/我）。所以「把虚词从联想行里剔掉」这种**只改善观感、明确降低指标**的改动，这个工装会一律判负（top1 19.4%→8.4%）。要量这类改动得再加一个「只数可点击目标（2 字以上实词）」的口径，现在还没有。
+探针按原文下一个词精确匹配，其他合理的接续也会计为未命中。调整虚词权重时同时查看总体与多字词指标。
 
 调序那一段要连着真机跑（候选来自 rime），`predict.sh` 会一次录完两段；`--require reorder_after,reorder_before` 单独打调序的分，基线是 `baseline/predict-candidates/candidates-score.json`。
 
 注意事项：
 
-- **探针与连续表同源但不同段**，改了 `build_continuation.py` 的 `--corpus-limit` 就要重跑夹具，否则训练/评测交叉。
+- **探针与连续表同源但不同段**，调整 `build_next_words.py` 的 `--corpus-limit` 后，重新生成夹具时应把 `--start` 设在训练上限之后。
 - rime 那段必须真机：`predict.db` 是 librime 的 MappedFile，Python 侧没有等价实现。
 - 录制事件的测试包跑完会被卸载，文件留不住，`predict.sh` 从 AGP 收的 logcat 里抠 `PRED` 行；**「零事件」先怀疑 APK 没装上**（MIUI/HyperOS 上 AGP 会静默 exit 0），此时按 3 处理。
 - 录之前不删 `files/rime/user`：预测段只读 `predict.db`，但删掉会把用户学过的词一起清掉，代价比收益大。

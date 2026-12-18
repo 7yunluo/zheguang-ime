@@ -9,7 +9,7 @@
 `rank` 从 1 起、目标不在联想行里记 -1；`config` 是一组融合参数的代号
 （`full` / `old_max` / `cont_only` / `rime_only` / `no_wholeword`）。
 
-指标：`top1` / `top3` / `hit8` 与名次分 `ratio**(rank-1)`（默认 ratio=0.5、cutoff=8），
+指标：`top1` / `top3` / `top5` / `hit8`、多字词前三与名次分 `ratio**(rank-1)`（默认 ratio=0.5、cutoff=8），
 外加 1.96·σ/√n 的置信区间。`overall` 只认 `full`。
 
 用法：
@@ -38,9 +38,9 @@ REQUIRED = ("full",)
 REFERENCE = ("old_max", "cont_only", "rime_only", "no_wholeword")
 
 
-def read_probes(path: Path) -> dict[str, str]:
-    """探针 id → split。"""
-    probes: dict[str, str] = {}
+def read_probes(path: Path) -> dict[str, tuple[str, str]]:
+    """探针 id → (split, 目标词)。"""
+    probes: dict[str, tuple[str, str]] = {}
     with path.open(encoding="utf-8") as handle:
         for line in handle:
             if line.startswith("#") or not line.strip():
@@ -48,7 +48,7 @@ def read_probes(path: Path) -> dict[str, str]:
             fields = line.rstrip("\n").split("\t")
             if len(fields) < 6 or fields[0] == "id":
                 continue
-            probes[fields[0]] = fields[5]
+            probes[fields[0]] = fields[5], fields[4]
     return probes
 
 
@@ -87,6 +87,7 @@ def summarize(ranks: list[int], ratio: float, cutoff: int) -> dict:
         "n": total,
         "top1": sum(1 for rank in ranks if rank == 1) / total,
         "top3": sum(1 for rank in ranks if 1 <= rank <= 3) / total,
+        "top5": sum(1 for rank in ranks if 1 <= rank <= 5) / total,
         "hit8": sum(1 for rank in ranks if 1 <= rank <= cutoff) / total,
         "miss": sum(1 for rank in ranks if rank < 1) / total,
         "score": mean,
@@ -146,17 +147,26 @@ def main() -> int:
     if missing:
         print(f"INCOMPLETE 缺配置：{', '.join(missing)}", file=sys.stderr)
         return 3
-    if args.split != "all":
-        keep = {probe for probe, split in probes.items() if split == args.split}
-        events = {
-            config: {probe: rank for probe, rank in ranks.items() if probe in keep}
-            for config, ranks in events.items()
-        }
-
-    summary = {
-        config: summarize([rank for rank in ranks.values()], args.ratio, args.cutoff)
+    keep = {
+        probe for probe, (split, _) in probes.items()
+        if args.split == "all" or split == args.split
+    }
+    for config in required:
+        missing_ids = keep.difference(events[config])
+        if not keep or missing_ids:
+            print(f"INCOMPLETE {config} 缺少 {len(missing_ids)} / {len(keep)} 条探针", file=sys.stderr)
+            return 3
+    events = {
+        config: {probe: rank for probe, rank in ranks.items() if probe in keep}
         for config, ranks in events.items()
     }
+    summary = {}
+    for config, ranks in events.items():
+        metrics = summarize(list(ranks.values()), args.ratio, args.cutoff)
+        multi = [rank for probe, rank in ranks.items() if len(probes[probe][1]) >= 2]
+        metrics["multi_n"] = len(multi)
+        metrics["multi_top3"] = sum(1 <= rank <= 3 for rank in multi) / len(multi) if multi else None
+        summary[config] = metrics
     result = {
         "probes_sha256": fixture_hash(args.probes),
         "split": args.split,
@@ -166,14 +176,16 @@ def main() -> int:
         "ranks": {config: events[config] for config in sorted(events)},
     }
 
-    print(f"{'config':<14}{'n':>6}{'top1':>8}{'top3':>8}{'hit8':>8}{'miss':>8}{'score':>9}{'±':>8}")
+    print(f"{'config':<14}{'n':>6}{'top1':>8}{'top3':>8}{'top5':>8}{'multi@3':>9}{'hit8':>8}{'miss':>8}{'score':>9}{'±':>8}")
     overall = required[0]
     for config in sorted(summary, key=lambda name: (name != overall, name)):
         metric = summary[config]
         if not metric.get("n"):
             continue
+        multi_top3 = "-" if metric["multi_top3"] is None else f"{metric['multi_top3']:.1%}"
         print(
             f"{config:<14}{metric['n']:>6}{metric['top1']:>8.1%}{metric['top3']:>8.1%}"
+            f"{metric['top5']:>8.1%}{multi_top3:>9}"
             f"{metric['hit8']:>8.1%}{metric['miss']:>8.1%}{metric['score']:>9.4f}{metric['ci']:>8.4f}"
         )
 
