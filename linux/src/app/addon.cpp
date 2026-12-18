@@ -2094,6 +2094,7 @@ zg::AssembleOptions ZheGuangEngine::assembleOptions(const std::string &input) co
   options.mixed = settings_.mixedInput;
   options.mixedPinyinValid = readsAsPinyin(input);
   options.precedingContext = zg::WordPairs::instance().activeRecentContext();
+  options.traditional = settings_.traditional;
   options.blocked.insert(settings_.blockedWords.begin(),
                          settings_.blockedWords.end());
   return options;

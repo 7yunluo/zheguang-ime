@@ -16,6 +16,8 @@ class SentenceLexicon private constructor(
 ) {
     fun weightOf(word: String): Long = weights.getOrNull(words.indexOf(word))?.toLong() ?: 0L
     fun topChars(syllable: String): List<Char> = characters[syllable].orEmpty()
+    fun hasReading(ch: Char, syllable: String): Boolean =
+        ch in topChars(Syllables.canonicalFullPinyinSyllable(syllable))
     fun homophones(key: String): List<GuessSyllableWord> = phrases[key].orEmpty()
 
     companion object {
@@ -61,7 +63,8 @@ class SentenceLexicon private constructor(
             val vocabulary = WordList.fromMutableList(weights.keys.toMutableList())
             val byIndex = IntArray(vocabulary.size) { weights.getValue(vocabulary.wordAt(it)) }
             val topChars = chars.mapValues { (_, values) ->
-                values.sortedByDescending { it.second }.map { it.first }.distinct().take(if (prediction) 24 else 1)
+                val ordered = values.sortedByDescending { it.second }.map { it.first }.distinct()
+                if (prediction) ordered.take(24) else ordered
             }
             for ((key, values) in phrases) {
                 values.sortByDescending { it.weight }

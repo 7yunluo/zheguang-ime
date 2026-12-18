@@ -238,6 +238,17 @@ int runTests() {
     opts.precedingContext = "我们要尊重";
     ranked = zg::assemble(input, "shishi", opts, {});
     ZG_CHECK(ranked.front().text == "事实" && ranked.front().index == 1);
+    // 补出的词要直接上屏，原候选仍可通过原下标选择。
+    opts.precedingContext = "咖啡会不会";
+    const zg::Candidates single = {{"和错", "he cuo", 0}};
+    ranked = zg::assemble(single, "hecuo", opts, {});
+    ZG_CHECK(ranked.size() >= 2 && ranked.front().text == "喝错");
+    ZG_CHECK(ranked.front().index == -1 && ranked.front().comment == "he cuo");
+    ZG_CHECK(ranked[1].text == "和错" && ranked[1].index == 0);
+    opts.blocked.insert("喝错");
+    ranked = zg::assemble(single, "hecuo", opts, {});
+    ZG_CHECK(ranked.front().text == "和错");
+    opts.precedingContext = "我们要尊重";
     opts.priorityWords = {"实施"};
     ranked = zg::assemble(input, "shishi", opts, {});
     ZG_CHECK(ranked.front().text == "实施");

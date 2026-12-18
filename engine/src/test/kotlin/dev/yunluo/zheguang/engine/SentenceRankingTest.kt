@@ -14,6 +14,46 @@ import kotlin.test.assertTrue
 
 class SentenceRankingTest {
     @Test
+    fun completionNeedsContextMatchingReadingAndClearLead() {
+        val words = listOf("和错")
+        fun rank(context: String, allow: Boolean, gain: Float) = CandidateReranker.rank(
+            words, context, emptySet(), "he'cuo", { "he'cuo" }, dictionary,
+            allowed = { allow || it != "喝错" },
+        ) { _, choices ->
+            assertTrue(choices.size <= 8)
+            FloatArray(choices.size) { if (choices[it] == "喝错") -6f + gain else -6f }
+        }
+        assertEquals(listOf("喝错", "和错"), rank("咖啡会不会", true, 3f))
+        assertEquals(words, rank("咖啡会不会", true, 0.2f))
+        assertEquals(words, rank("咖啡会不会", false, 3f))
+        assertEquals(words, rank("", true, 3f))
+    }
+
+    @Test
+    fun matchingAssociationCanSupplyAnEntireMissingPhrase() {
+        val words = listOf("前夕", "千禧")
+        val ranked = CandidateReranker.rank(
+            words, "易烊", emptySet(), "qian'xi", { "qian'xi" }, dictionary,
+        ) { _, choices ->
+            FloatArray(choices.size) { if (choices[it] == "千玺") -1f else -5f }
+        }
+        assertEquals(listOf("千玺", "前夕", "千禧"), ranked)
+    }
+
+    @Test
+    fun rankingUsesOneBatchForAlternativesAndKeepsEmojiWithItsWord() {
+        val words = listOf("与", "于", "雨", "🌧", "鱼", "语", "玉", "遇")
+        var batches = 0
+        val ranked = CandidateReranker.rank(words, "这是火星", setOf("玉"), "yu", { "yu" }) { _, choices ->
+            batches++
+            assertEquals(listOf("与", "于", "雨", "鱼", "语"), choices)
+            floatArrayOf(-1f, -7f, -3f, -6f, -1.2f)
+        }
+        assertEquals(1, batches)
+        assertEquals(listOf("与", "语", "雨", "🌧", "于", "鱼", "玉", "遇"), ranked)
+    }
+
+    @Test
     fun rankingKeepsPinnedWordsAndMovesOnlyMatchingReadings() {
         val words = listOf("实施", "事实", "试试", "实事", "诗史", "是")
         val reading = "shi shi"

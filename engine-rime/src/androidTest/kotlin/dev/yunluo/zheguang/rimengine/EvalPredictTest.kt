@@ -78,7 +78,8 @@ class EvalPredictTest {
         val before = assembled.indexOf(case.target) + 1
         val reading = assembled.firstOrNull()?.let { spellingOf(engine, it) }.orEmpty()
         val reordered = CandidateReranker.rank(
-            assembled, case.lastWord, emptySet(), reading, { spellingOf(engine, it) }, SentenceGuessEngine::rank,
+            assembled, case.lastWord, emptySet(), reading, { spellingOf(engine, it) },
+            dictionary = engine.sentenceLexicon, score = SentenceGuessEngine::rank,
         )
         val after = reordered.indexOf(case.target) + 1
         return listOf(

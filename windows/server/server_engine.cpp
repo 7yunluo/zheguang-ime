@@ -907,6 +907,7 @@ zg::AssembleOptions ServerEngine::assembleOptions(const std::string& input) cons
   options.mixed = settings_.mixedInput;
   options.mixedPinyinValid = readsAsPinyin(input);
   options.precedingContext = zg::WordPairs::instance().activeRecentContext();
+  options.traditional = settings_.traditional;
   options.blocked.insert(settings_.blockedWords.begin(), settings_.blockedWords.end());
   return options;
 }

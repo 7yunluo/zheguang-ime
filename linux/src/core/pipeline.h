@@ -36,6 +36,7 @@ struct AssembleOptions {
   bool hasNativeCorrection = false;  // librime 内核本轮已带 \x02 纠错结果
   std::string precedingContext;      // 本会话刚上屏的连续中文上文（最多末 16 字）
   std::string guessCandidate;        // 「猜你想打」产出的整句候选（摆在候选二号位）
+  bool traditional = false;         // 补出的同音整句按当前字形显示
 };
 
 /** 纠错时用来向引擎要某个编码的候选（返回空表示这编码没有词）。 */

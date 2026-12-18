@@ -37,10 +37,61 @@ namespace {
 
 bool g_prepared = false;
 
-// 只比较覆盖同一段编码的同音项，始终移动完整 Candidate，保留上屏和学习所需的原始下标。
+// 先查上文搭配，再为词库外的短句补一个同音字。三字以上要求完整组合能在词库中查到。
+void appendCompletions(std::vector<std::string> &texts, const Candidates &words,
+                       const std::vector<std::string> &syllables, const AssembleOptions &options,
+                       size_t limit) {
+  const size_t n = syllables.size();
+  const auto &dict = WordSet::instance();
+  const auto &readings = CharReadings::instance();
+  const auto &variants = HanVariant::instance();
+  const auto original = texts.front();
+  if (n < 2 || n > 6 || options.precedingContext.empty() || texts.size() >= limit ||
+      words.front().index < 0 || UserWords::instance().contains(original)) return;
+
+  auto add = [&](const std::string &text) {
+    if (texts.size() >= limit || options.blocked.count(text) ||
+        std::find(texts.begin(), texts.end(), text) != texts.end()) return;
+    const auto display = options.traditional ? variants.toTraditional(text) : text;
+    if (options.blocked.count(display)) return;
+    for (const auto &item : words) {
+      if (item.text == display || item.text == text) return;
+    }
+    texts.push_back(text);
+  };
+  const auto matches = WordPairs::instance().evidenceFor(options.precedingContext, {});
+  for (const auto &[word, score] : matches) {
+    const auto parts = utf8Split(word);
+    if (parts.size() != n) continue;
+    size_t i = 0;
+    while (i < n && dict.hasReading(parts[i], syllables[i])) ++i;
+    if (i == n) add(word);
+  }
+  if (dict.contains(original) || texts.size() >= limit) return;
+  const auto chars = utf8Split(original);
+  if (chars.size() != n) return;
+  const auto locked = computeGuessProtectedMask(chars);
+  std::vector<std::vector<std::string>> alternatives;
+  for (const auto &syllable : syllables) {
+    alternatives.push_back(readings.topCharsForSyllable(syllable, 6));
+  }
+  for (size_t rank = 0; rank < 6 && texts.size() < limit; ++rank) {
+    for (size_t i = 0; i < n && texts.size() < limit; ++i) {
+      if (locked[i] || rank >= alternatives[i].size()) continue;
+      const auto &ch = alternatives[i][rank];
+      if (ch == chars[i]) continue;
+      std::string text;
+      for (size_t j = 0; j < n; ++j) text += j == i ? ch : chars[j];
+      if (n > 2 && !dict.contains(text)) continue;
+      add(text);
+    }
+  }
+}
+
+// 原候选保留 Rime 下标。新补出的整句沿用完整读音，走直接上屏路径。
 void rankHomophones(Candidates &words, const std::string &code, const std::string &schema,
                     const AssembleOptions &options, const std::set<std::string> &pinned) {
-  if (code.size() < 2 || words.size() < 2) return;
+  if (code.size() < 2 || words.empty()) return;
   const auto &first = words.front();
   if (first.comment.empty() || first.corrected || pinned.count(first.text)) return;
   const auto syllables = split(first.comment, ' ');
@@ -69,22 +120,50 @@ void rankHomophones(Candidates &words, const std::string &code, const std::strin
     slots.push_back(i);
     texts.push_back(variants.toSimplified(item.text));
   }
-  if (slots.size() < 2) return;
-  const auto scores = OnnxSentenceGuessRunner::rankCandidates(options.precedingContext, texts);
-  if (scores.size() != slots.size()) return;
-
-  // 每字平均对数概率乘回句长。保留原始词频的名次优势，分差小的候选保持稳定。
-  size_t best = 0;
-  float lead = options.precedingContext.empty() ? 1.6f : 1.0f;
-  for (size_t i = 0; i < scores.size(); ++i) {
-    if (!std::isfinite(scores[i])) return;
-    const float gain = (scores[i] - scores.front()) * length - 0.35f * i;
-    if (gain > lead) {
-      best = i;
-      lead = gain;
+  const size_t nativeCount = slots.size();
+  if (nativeCount == 0) return;
+  if (pinned.empty()) appendCompletions(texts, words, syllables, options, limit);
+  if (texts.size() < 2) return;
+  auto scores = OnnxSentenceGuessRunner::rankCandidates(options.precedingContext, texts);
+  if (scores.size() != texts.size()) return;
+  for (float score : scores) {
+    if (!std::isfinite(score)) return;
+  }
+  if (texts.size() > nativeCount) {
+    const auto boundary = scores.begin() + nativeCount;
+    const auto best = std::max_element(boundary, scores.end());
+    const float original = *std::max_element(scores.begin(), boundary);
+    // 补词缺少引擎词频支持，必须明显胜过所有原候选，且自身得分足够高。
+    if (*best >= -6.5f && (*best - original) * length > 2.0f) {
+      const auto &text = texts[static_cast<size_t>(best - scores.begin())];
+      const auto display = options.traditional ? variants.toTraditional(text) : text;
+      words.insert(words.begin(), Candidate{display, first.comment});
+      return;
     }
   }
-  for (size_t i = best; i > 0; --i) std::swap(words[slots[i]], words[slots[i - 1]]);
+
+  // 与 Android CandidateReranker 一致。首选稳定时再排二、三位，换首选时保留原首选作备选。
+  const bool hasContext = !options.precedingContext.empty();
+  const size_t positions = hasContext ? std::min<size_t>(3, slots.size() - 1) : 1;
+  for (size_t pos = 0; pos < positions; ++pos) {
+    size_t best = pos;
+    float lead = hasContext ? 0.65f : 1.6f;
+    const float penalty = pos == 0 && hasContext ? 0.25f : 0.35f;
+    for (size_t i = pos + 1; i < slots.size(); ++i) {
+      const size_t distance = pos == 0 && length == 1 ? std::min<size_t>(i, 4) : i - pos;
+      const float gain = (scores[i] - scores[pos]) * length - penalty * distance;
+      if (gain > lead) {
+        best = i;
+        lead = gain;
+      }
+    }
+    if (best == pos) continue;
+    for (size_t i = best; i > pos; --i) {
+      std::swap(words[slots[i]], words[slots[i - 1]]);
+      std::swap(scores[i], scores[i - 1]);
+    }
+    if (pos == 0) break;
+  }
 }
 
 std::string baseReadingOf(const Candidates &raw) {

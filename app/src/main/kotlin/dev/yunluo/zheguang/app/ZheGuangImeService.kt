@@ -8731,7 +8731,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
                     symbol = symbol,
                     learnedEnglish = learnedEnglish,
                 )
-                // 按上文调整同读音候选的先后：只换位置，不增删候选，气泡与部分选字的切分不变
+                // 按上文补齐并重排覆盖完整编码的同音候选
                 // 再把刚退格掉的上次首位候选临时往后挪 1 位
                 val refined = refineSentenceCandidates(assembled, input, priority)
                 val ordered = applyBackspaceDemote(rankCandidates(refined, input), pinnedSecond = symbol)
@@ -9617,7 +9617,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
     }
 
     private fun rankCandidates(words: List<String>, input: String): List<String> {
-        if (words.size < 2 || !chinese || privateInput || shapeInput || japanese || cantonese ||
+        if (words.isEmpty() || !chinese || privateInput || shapeInput || japanese || cantonese ||
             glideSessionActive || !usesRime() || composition.literals.isNotEmpty() ||
             input == noCorrectionCode || input.contains(PreeditText.SEPARATOR)
         ) return words
@@ -9643,13 +9643,24 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         } else {
             ((editorContext ?: recentChinese) + composition.pickedText).takeLast(RECENT_CHINESE_CHARS)
         }
-        return CandidateReranker.rank(
+        val ranked = CandidateReranker.rank(
             words, preceding, prioritySpellings.keys, reading,
             spellingOf = { word ->
                 if (word in corrected || word in quickPhraseText) "" else nineSpellingOf(word)
             },
+            dictionary = rimeEngine?.sentenceLexicon?.takeUnless {
+                first == sentenceReadingWord || libraryWord(first) in userWordSet
+            },
+            allowed = { it !in blockedWords && it !in deletedUserWords && displayWord(it) !in blockedWords },
+            display = ::displayWord,
             score = SentenceGuessEngine::rank,
         )
+        if (ranked.size > words.size) {
+            sentenceReadingInput = input
+            sentenceReadingWord = ranked.first()
+            sentenceReading = reading
+        }
+        return ranked
     }
 
     /** 清掉联想的上文：换输入框、收键盘与切语言时用。 */
