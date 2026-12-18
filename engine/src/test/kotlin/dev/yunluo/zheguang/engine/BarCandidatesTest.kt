@@ -415,4 +415,46 @@ class BarCandidatesTest {
         )
         assertEquals(multi.take(BarCandidates.MAX_NINE_NATIVE_WORDS) + chars, result)
     }
+
+    @Test
+    fun `含非常用字的组句默认不被生僻字后置推后或裁掉`() {
+        // 复现用户词「晢珖」参与组句拼出「晢珖输入」：不在常用字表也不在 userWords 整串集合里
+        val prefixes = listOf(
+            "折光", "遮光", "这股", "鹧鸪", "折股", "这幅",
+            "折服", "浙大", "折断", "遮挡", "折返", "哲理", "折磨",
+        )
+        val singles = listOf("这", "着", "者", "折")
+        val raw = listOf("晢珖输入", "折光输入法") + prefixes + singles
+        val result = BarCandidates.assemble(
+            raw = raw,
+            input = "zheguangshuru",
+            fullPinyin = true,
+            nineDigits = false,
+            chinese = true,
+            userWords = setOf("晢珖", "晢珖输入法"),
+        )
+        assertEquals("晢珖输入", result.first())
+        assertEquals("折光", result[1])
+        assertTrue("折光输入法" in result)
+    }
+
+    @Test
+    fun `显式开启生僻字后置时先裁剪再后置，不丢掉原本排在前面的非常用字组句`() {
+        val prefixes = listOf(
+            "折光", "遮光", "这股", "鹧鸪", "折股", "这幅",
+            "折服", "浙大", "折断", "遮挡", "折返", "哲理", "折磨",
+        )
+        val raw = listOf("晢珖输入") + prefixes + listOf("这", "着")
+        val result = BarCandidates.assemble(
+            raw = raw,
+            input = "zheguangshuru",
+            fullPinyin = true,
+            nineDigits = false,
+            chinese = true,
+            userWords = setOf("晢珖"),
+            partitionRare = true,
+        )
+        assertTrue("晢珖输入" in result)
+        assertEquals("晢珖输入", result.last())
+    }
 }

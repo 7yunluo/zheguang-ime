@@ -1995,7 +1995,6 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         startRimeEngine()
         // 第一阶段：只预热首键路径必需的小表，避免首键在主线程同步读资源或解压 gzip
         statsScope.launch {
-            BarCandidates.warm()
             HanVariant.warm()
             SyllableBigram.available
             if (ZgSettings.rareCharsEnabled(this@ZheGuangImeService)) RareChars.warm()
@@ -8341,7 +8340,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
                 // 中英混输：拉丁候选按输入能不能读成拼音摆位置
                 val mixed = mixedContext(input)
                 val learnedEnglish = if (mixed != null) learnedEnglishForMixed(input) else emptyList()
-                // 粤拼的音节表与普通话不同，音节数自己算，方言常用字也不进生僻字后置
+                // 粤拼的音节表与普通话不同，音节数自己算
                 val yueSyllables = if (cantonese) YueSyllables.syllableCountOf(input) else 0
                 // 快速打符号：编码或候选正好是符号名字时补一条符号候选，摆在第二位
                 val symbol = symbolFor(input, raw)
@@ -8364,7 +8363,6 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
                     blocked = blockedWords,
                     phrases = quickPhraseCandidates(input),
                     syllables = yueSyllables,
-                    partitionRare = !cantonese,
                     symbol = symbol,
                     learnedEnglish = learnedEnglish,
                 )
@@ -10187,7 +10185,6 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             blockedWords,
             quickPhraseCandidates(input),
             syllables = yueSyllables,
-            partitionRare = !cantonese,
             symbol = symbolCandidate,
         )
         fullPanelLoadedInput = code
