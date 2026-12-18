@@ -321,15 +321,6 @@ const std::unordered_map<char, std::vector<char>> &neighborTable() {
   return table;
 }
 
-bool isNeighborLetter(char before, char after) {
-  const auto &table = neighborTable();
-  const auto found = table.find(before);
-  if (found == table.end()) {
-    return false;
-  }
-  return std::find(found->second.begin(), found->second.end(), after) != found->second.end();
-}
-
 std::string joinSyllables(const std::vector<std::string> &syllables) {
   std::string text;
   for (const std::string &syllable : syllables) {
@@ -884,6 +875,18 @@ bool readsAsAbbreviation(const std::string &spelling, const std::string &input) 
 }
 
 }  // namespace
+
+const std::vector<char> &neighborKeys(char key) {
+  static const std::vector<char> empty;
+  const auto &table = neighborTable();
+  const auto found = table.find(key);
+  return found == table.end() ? empty : found->second;
+}
+
+bool isNeighborLetter(char before, char after) {
+  const auto &keys = neighborKeys(before);
+  return std::find(keys.begin(), keys.end(), after) != keys.end();
+}
 
 bool splitsAsPinyin(const std::string &input) {
   if (input.empty()) {

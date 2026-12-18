@@ -84,8 +84,10 @@ def keep_mixed(text: str, dict_name: str) -> str:
 
 
 def enable_learning(text: str, native_correction: bool = False) -> str:
-    """桌面端让系统 librime 自己学词，四个方案共用 zheguang_user，剥掉 Android 专属补丁键。"""
-    text = text.replace("  enable_user_dict: false", "  enable_user_dict: true")
+    """桌面端由 zg::UserWords 统一管学词与复合调频（单字锁首、3 次渐进门槛），
+    关闭 librime 自带 script_translator 用户词典，避免单次选中生僻字（如鲃/𬶋）
+    写进 zheguang_user.userdb 后直接抢占单声母或单音节首位。"""
+    text = text.replace("  enable_user_dict: true", "  enable_user_dict: false")
     text = re.sub(
         r"(?m)^  (?:user_dict: user_words_script|memorize_user_dict: .*|user_phrase_blocks_sentence: .*|user_dict_sentence_credibility: .*)\n",
         "",
@@ -125,14 +127,14 @@ def normalize_tables(text: str, suffix: str) -> str:
     for block, (dict_prefix, quality) in TABLE_BLOCKS.items():
         dict_name = f"{dict_prefix}_{suffix}"
         pattern = rf"(?m)^{block}:\n(?:  .*\n)*"
-        sentence = "true" if block == "custom_phrase" else "false"
+        # 短语表只做直接匹配，跨词组句统一由 script_translator 与 UserWords 处理。
         body = (
             f"{block}:\n"
             '  dictionary: ""\n'
             f"  user_dict: {dict_name}\n"
             "  db_class: stabledb\n"
             "  enable_completion: false\n"
-            f"  enable_sentence: {sentence}\n"
+            "  enable_sentence: false\n"
             f"  initial_quality: {quality}\n"
         )
         if re.search(rf"(?m)^{block}:", text):
@@ -166,6 +168,8 @@ def rewrite_schema(
     text = add_emoji_switch(text)
     text = normalize_tables(text, mixed_dict)
     text = add_quick_phrase_translator(text)
+    # 与桌面整句预测的 48 字窗口对齐，长句同样保留逐字读音。
+    text = re.sub(r"(?m)^  spelling_hints: \d+$", "  spelling_hints: 48", text)
     text = re.sub(r"^(\s*)name: .*$", rf"\1name: {name}", text, count=1, flags=re.M)
     text = re.sub(r"^(\s*page_size:) \d+$", r"\1 9", text, flags=re.M)
     return text
@@ -187,6 +191,8 @@ def main() -> int:
     if out.exists():
         shutil.rmtree(out)
     out.mkdir(parents=True)
+    rerank = REPO / "engine-handwriting" / "src" / "main" / "assets" / "rerank"
+    shutil.copytree(rerank, out / "rerank")
 
     for item in KEEP + sorted(SCHEMA_EXTRAS):
         source = SRC / item

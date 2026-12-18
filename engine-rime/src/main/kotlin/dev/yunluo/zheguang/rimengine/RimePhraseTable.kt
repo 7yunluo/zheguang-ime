@@ -26,7 +26,7 @@ object RimePhraseTable {
     class Row(val code: String, val word: String, val count: Int)
 
     /** 生成格式版本，改了表的写法就抬它，旧表会按新格式重写。 */
-    private const val FORMAT = 5
+    private const val FORMAT = 6
 
     /** 各方案自己的自定义短语表。 */
     private val FILES = mapOf(
@@ -279,6 +279,8 @@ object RimePhraseTable {
                 writer.write(file)
                 writer.write("\n#@/db_type tabledb\n")
                 forEachEntry { entry ->
+                    // 静态自定义短语表（initial_quality=5.0）不放单字，避免下载/导入词库里的生僻单字压过主词库首选
+                    if (entry.word.codePointCount(0, entry.word.length) <= 1) return@forEachEntry
                     forEachRow(schema, entry) { code, word, count ->
                         writer.write(word)
                         writer.write('\t'.code)

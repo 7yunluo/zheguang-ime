@@ -1,0 +1,735 @@
+// SPDX-FileCopyrightText: 2026 7yunluo
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package dev.yunluo.zheguang.handwriting
+
+import ai.onnxruntime.OnnxTensor
+import ai.onnxruntime.OrtEnvironment
+import ai.onnxruntime.OrtSession
+import android.content.Context
+import dev.yunluo.zheguang.core.BertVocab
+import dev.yunluo.zheguang.core.HanVariant
+import dev.yunluo.zheguang.core.HanziReadings
+import dev.yunluo.zheguang.core.OrtHeaderValidator
+import dev.yunluo.zheguang.core.RerankerVocab
+import dev.yunluo.zheguang.core.SentenceGuessModels
+import dev.yunluo.zheguang.engine.Correction
+import dev.yunluo.zheguang.engine.DoublePinyinScheme
+import dev.yunluo.zheguang.engine.GuessInputKind
+import dev.yunluo.zheguang.engine.GuessProposal
+import dev.yunluo.zheguang.engine.PositionLogits
+import dev.yunluo.zheguang.engine.SentenceGuessRequest
+import dev.yunluo.zheguang.engine.SentenceGuessResult
+import dev.yunluo.zheguang.engine.SentenceGuessScorer
+import dev.yunluo.zheguang.engine.SpanLogits
+import dev.yunluo.zheguang.engine.SentenceLexicon
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+
+/**
+ * 推理进程内的「智能预测」双模型 ONNX/ORT 运行器（V4）。
+ *
+ * - 阶段一（CSC 编码器）：优先加载 `qideberta-csc-int8.onnx`，默认回落 `macbert4csc-int8.onnx`，
+ *   结合词典同音成词生成多路候选改写整句；
+ * - 阶段二（现代中文重排器，可选增强）：加载 `lm_step.ort`（msime 25M uint8），以最多 64 字多行聊天上文
+ *   一次性对所有候选整句打分终审，兼具高召回与极低过纠。未安装重排模型时自动降级为单模型 V3。
+ */
+internal class SentenceGuessInference(private val context: Context) {
+
+    private var environment: OrtEnvironment? = null
+    private var session: OrtSession? = null
+    private var vocab: BertVocab? = null
+    private var rerankerSession: OrtSession? = null
+    private var rerankerVocab: RerankerVocab? = null
+    private var lexicon: SentenceLexicon? = null
+    private var loadedStamp: String = ""
+
+    private var inputIdsName: String = "input_ids"
+    private var attentionMaskName: String? = "attention_mask"
+    private var tokenTypeIdsName: String? = "token_type_ids"
+    private var outputName: String = "logits"
+
+    @Synchronized
+    fun isModelLoaded(): Boolean = session != null && vocab != null
+
+    @Synchronized
+    fun loadModel(): Boolean {
+        val dir = File(context.filesDir, SentenceGuessModels.STORAGE_RELATIVE_DIR)
+        val cscPair = SentenceGuessModels.resolveActiveCscPair(dir)
+        if (cscPair == null) {
+            release()
+            return false
+        }
+        val (modelFile, vocabFile) = cscPair
+        val stamp = "${modelFile.name}:${modelFile.length()}:${modelFile.lastModified()}:${vocabFile.length()}:${vocabFile.lastModified()}"
+        if (session != null && vocab != null && stamp == loadedStamp) {
+            loadReranker()
+            return true
+        }
+        release()
+        return try {
+            val loadedVocab = BertVocab.load(vocabFile) ?: return false
+            val env = environment ?: OrtEnvironment.getEnvironment().also { environment = it }
+            val created = OrtSession.SessionOptions().use { options ->
+                options.setCPUArenaAllocator(false)
+                options.setIntraOpNumThreads(INTRA_OP_THREADS)
+                options.addConfigEntry("session.intra_op.allow_spinning", "0")
+                options.addConfigEntry("session.inter_op.allow_spinning", "0")
+                env.createSession(modelFile.absolutePath, options)
+            }
+            val inputs = created.inputNames
+            val idsName = inputs.firstOrNull { it.equals("input_ids", ignoreCase = true) }
+                ?: inputs.firstOrNull()
+                ?: run {
+                    created.close()
+                    return false
+                }
+            val maskName = inputs.firstOrNull { it.contains("mask", ignoreCase = true) }
+            val typeName = inputs.firstOrNull { it.contains("type", ignoreCase = true) }
+            val outName = created.outputNames.firstOrNull { it.equals("logits", ignoreCase = true) }
+                ?: created.outputNames.firstOrNull()
+                ?: run {
+                    created.close()
+                    return false
+                }
+
+            // 同步预热拼音表、繁简表与内置词表（用于 ≥3 字专名保护、双字跨度校验与同音高频成词）
+            HanziReadings.warm()
+            HanVariant.warm()
+            if (lexicon == null) {
+                loadDictAndHomophones()
+            }
+
+            session = created
+            vocab = loadedVocab
+            loadedStamp = stamp
+            inputIdsName = idsName
+            attentionMaskName = maskName
+            tokenTypeIdsName = typeName
+            outputName = outName
+            loadReranker()
+            true
+        } catch (_: Throwable) {
+            release()
+            false
+        }
+    }
+
+    /** 独立加载随包模型。智能预测的下载、开关和卸载只影响 CSC 会话。 */
+    @Synchronized
+    fun loadReranker(): Boolean {
+        if (rerankerSession != null) return true
+        return runCatching {
+            val env = environment ?: OrtEnvironment.getEnvironment().also { environment = it }
+            fun readAsset(name: String) = context.assets.open("rerank/" + name).bufferedReader().use { it.readText() }
+            val rv = RerankerVocab.fromJsonStrings(
+                readAsset(SentenceGuessModels.RERANKER_VOCAB_FILE_NAME),
+                readAsset(SentenceGuessModels.RERANKER_CONFIG_FILE_NAME),
+            ) ?: return false
+            val bytes = context.assets.open("rerank/" + SentenceGuessModels.RERANKER_MODEL_FILE_NAME)
+                .use { it.readBytes() }
+            if (!OrtHeaderValidator.isValid(bytes, bytes.size.toLong())) return false
+            val created = OrtSession.SessionOptions().use { options ->
+                options.setCPUArenaAllocator(false)
+                options.setIntraOpNumThreads(INTRA_OP_THREADS)
+                options.addConfigEntry("session.load_model_format", "ORT")
+                options.addConfigEntry("session.intra_op.allow_spinning", "0")
+                options.addConfigEntry("session.inter_op.allow_spinning", "0")
+                env.createSession(bytes, options)
+            }
+            rerankerSession = created
+            rerankerVocab = rv
+            true
+        }.getOrDefault(false)
+    }
+
+    @Synchronized
+    fun rank(context: String, words: List<String>): FloatArray? {
+        if (words.size !in 2..8 || !loadReranker()) return null
+        val rv = rerankerVocab ?: return null
+        if (words.any { word ->
+                word.length !in 1..SentenceGuessModels.MAX_CANDIDATE_CHARS ||
+                    word.any { rv.idOfChar(it) == rv.config.unkId }
+            }
+        ) return null
+        return scoreRerankerBatch(environment ?: return null, rerankerSession ?: return null, rv, context, words)
+    }
+
+    @Synchronized
+    fun close() {
+        release()
+        runCatching { rerankerSession?.close() }
+        rerankerSession = null
+        rerankerVocab = null
+    }
+
+    @Synchronized
+    fun unloadModel() {
+        release()
+    }
+
+    @Synchronized
+    fun guess(
+        candidate: String,
+        rawInput: String,
+        reading: String,
+        precedingContext: String,
+        inputKind: GuessInputKind,
+        doublePinyinScheme: DoublePinyinScheme,
+        traditional: Boolean,
+        encodedNeighbors: String,
+        protectedWords: Set<String>,
+    ): String {
+        if (!SentenceGuessScorer.shouldTrigger(rawInput, candidate, inputKind)) return ""
+        if (!loadModel()) return ""
+        val env = environment ?: return ""
+        val activeSession = session ?: return ""
+        val activeVocab = vocab ?: return ""
+
+        val encoded = SentenceGuessScorer.encodeInput(
+            vocab = activeVocab,
+            candidate = candidate,
+            precedingContext = precedingContext,
+            appendTrailingPeriod = true,
+        )
+        val seqLen = encoded.inputIds.size
+        val candLen = encoded.simplifiedCandidate.length
+        if (seqLen < 4 || candLen == 0) return ""
+
+        val positions1 = runForwardPass1(env, activeSession, activeVocab, encoded) ?: return ""
+        val neighbors = decodeNeighbors(encodedNeighbors).ifEmpty { Correction.defaultNeighbors }
+        val dictionary = lexicon
+        val wordExists = dictionary?.words?.let { it::contains }
+        val wordWeight = dictionary?.let { it::weightOf }
+        val request = SentenceGuessRequest(
+            candidate = candidate,
+            rawInput = rawInput,
+            reading = reading,
+            precedingContext = precedingContext,
+            inputKind = inputKind,
+            doublePinyinScheme = doublePinyinScheme,
+            traditional = traditional,
+            protectedWords = protectedWords,
+        )
+
+        val activeReranker = rerankerSession
+        val activeRerankVocab = rerankerVocab
+        val hasReranker = activeReranker != null && activeRerankVocab != null
+
+        // 无重排模型时保持单模型 V3 快速路径
+        if (!hasReranker) {
+            SentenceGuessScorer.score(
+                request = request,
+                positions = positions1,
+                neighbors = neighbors,
+                maskPass = false,
+                wordExists = wordExists,
+                wordWeight = wordWeight,
+            )?.let { return it.text }
+        }
+
+        // V5 双模型模式：
+        // 1) 汇总「键盘词格召回 + MacBERT Pass 1 + 同音成词」（按窗口均衡配额，最多 32 条），
+        //    由 msime 25M 一次前缀树终审；若已命中高置信整句直接返回（跳过 Pass 2 省 ~15ms）；
+        // 2) 若首轮未命中强结果，再执行 MacBERT Pass 2 [MASK]/[MASK][MASK] 补全非邻键错字并二次重排。
+        fun appendUnique(
+            dest: MutableList<GuessProposal>,
+            indexMap: MutableMap<String, Int>,
+            list: List<GuessProposal>,
+            maxTotal: Int,
+        ) {
+            for (p in list) {
+                if (p.text.isEmpty() || p.text == encoded.simplifiedCandidate) continue
+                val existingIdx = indexMap[p.text]
+                if (existingIdx == null) {
+                    if (dest.size >= maxTotal) continue
+                    indexMap[p.text] = dest.size
+                    dest.add(p)
+                } else {
+                    val cur = dest[existingIdx]
+                    if (p.totalKeyCost < cur.totalKeyCost ||
+                        (p.totalKeyCost == cur.totalKeyCost && p.lexAdj > cur.lexAdj)
+                    ) {
+                        dest[existingIdx] = p
+                    }
+                }
+            }
+        }
+
+        fun rerankCandidates(props: List<GuessProposal>): SentenceGuessResult? {
+            if (props.isEmpty() || !hasReranker) return null
+            val batchCands = ArrayList<String>(1 + props.size)
+            batchCands.add(encoded.simplifiedCandidate)
+            for (p in props) batchCands.add(p.text)
+            val scores = scoreRerankerBatch(
+                env = env,
+                rrSession = activeReranker,
+                rrVocab = activeRerankVocab,
+                precedingContext = precedingContext,
+                cands = batchCands,
+            ) ?: return null
+            return SentenceGuessScorer.selectBestReranked(request, props, scores)
+        }
+
+        val scoredIndex = HashMap<String, Int>(48)
+        var bestSoFar: SentenceGuessResult? = null
+        if (hasReranker) {
+            val stage1Props = ArrayList<GuessProposal>(32)
+            if (dictionary != null) {
+                appendUnique(
+                    stage1Props,
+                    scoredIndex,
+                    SentenceGuessScorer.proposeKeyboardLattice(
+                        request = request,
+                        wordsForSyllables = dictionary::homophones,
+                        topCharsForSyllable = dictionary::topChars,
+                        neighbors = neighbors,
+                        wordExists = wordExists,
+                        wordWeight = wordWeight,
+                    ),
+                    maxTotal = 26,
+                )
+            }
+            appendUnique(
+                stage1Props,
+                scoredIndex,
+                SentenceGuessScorer.proposePass1(
+                    request = request,
+                    positions = positions1,
+                    neighbors = neighbors,
+                    wordExists = wordExists,
+                    wordWeight = wordWeight,
+                ),
+                maxTotal = 30,
+            )
+            if (dictionary != null) {
+                appendUnique(
+                    stage1Props,
+                    scoredIndex,
+                    SentenceGuessScorer.proposeHomophoneLexicon(
+                        request = request,
+                        topCharsForSyllable = dictionary::topChars,
+                        wordExists = wordExists,
+                        wordWeight = wordWeight,
+                    ),
+                    maxTotal = 32,
+                )
+            }
+            bestSoFar = rerankCandidates(stage1Props)
+            if (bestSoFar != null && bestSoFar.score >= 4.0) {
+                return bestSoFar.text
+            }
+        }
+
+        // Pass 2：若首轮未产出强置信度改写，跳过受保护专名后合并最多 2 个单字 [MASK] + 2 个相邻双字 [MASK][MASK] 批量探测
+        if (candLen >= 3 && activeVocab.maskId >= 0) {
+            val protectedMask = SentenceGuessScorer.computeProtectedMask(
+                simplifiedCandidate = encoded.simplifiedCandidate,
+                protectedWords = protectedWords,
+                wordExists = wordExists,
+                wordWeight = wordWeight,
+            )
+            val suspicious = SentenceGuessScorer.selectSuspiciousPositions(
+                simplifiedCandidate = encoded.simplifiedCandidate,
+                pass1Positions = positions1,
+                maxPositions = 4,
+                protectedMask = protectedMask,
+            )
+            if (suspicious.isNotEmpty()) {
+                val singles = suspicious.take(2)
+                val spans = SentenceGuessScorer.selectSuspiciousSpans(
+                    simplifiedCandidate = encoded.simplifiedCandidate,
+                    suspicious = suspicious,
+                    protectedMask = protectedMask,
+                    maxSpans = 2,
+                )
+                val batchRes = runForwardMaskBatch(
+                    env, activeSession, activeVocab, encoded, singles, spans,
+                )
+                if (batchRes != null) {
+                    val (positions2, spanLogits) = batchRes
+                    if (hasReranker) {
+                        val p2All = SentenceGuessScorer.proposePass2(
+                            request = request,
+                            singleMaskPositions = positions2,
+                            spans = spanLogits,
+                            neighbors = neighbors,
+                            wordExists = wordExists,
+                            wordWeight = wordWeight,
+                        )
+                        val stage2Props = ArrayList<GuessProposal>(16)
+                        val s2Index = HashMap<String, Int>(24)
+                        for (p in p2All) {
+                            if (p.text in scoredIndex) continue
+                            appendUnique(stage2Props, s2Index, listOf(p), maxTotal = 16)
+                        }
+                        val best2 = rerankCandidates(stage2Props)
+                        if (best2 != null && (bestSoFar == null || best2.score > bestSoFar.score)) {
+                            bestSoFar = best2
+                        }
+                    } else {
+                        val pass2Single = SentenceGuessScorer.score(
+                            request = request,
+                            positions = positions2,
+                            neighbors = neighbors,
+                            maskPass = true,
+                            wordExists = wordExists,
+                            wordWeight = wordWeight,
+                        )
+                        val pass2Span = SentenceGuessScorer.scoreSpans(
+                            request = request,
+                            spans = spanLogits,
+                            neighbors = neighbors,
+                            wordExists = wordExists,
+                            wordWeight = wordWeight,
+                        )
+                        if (pass2Span != null && (pass2Single == null || pass2Span.score >= pass2Single.score)) {
+                            return pass2Span.text
+                        }
+                        return pass2Single?.text.orEmpty()
+                    }
+                }
+            }
+        }
+
+        return bestSoFar?.text.orEmpty()
+    }
+
+    private fun scoreRerankerBatch(
+        env: OrtEnvironment,
+        rrSession: OrtSession,
+        rrVocab: RerankerVocab,
+        precedingContext: String,
+        cands: List<String>,
+    ): FloatArray? {
+        if (cands.isEmpty()) return null
+        val cfg = rrVocab.config
+        val ctxSimp = if (precedingContext.isEmpty()) "" else HanVariant.toSimplified(precedingContext)
+        val maxCtx = cfg.contextChars.coerceIn(1, 128)
+        val trimmedCtx = if (ctxSimp.length > maxCtx) ctxSimp.substring(ctxSimp.length - maxCtx) else ctxSimp
+        val ctxIds = LongArray(1 + trimmedCtx.length)
+        ctxIds[0] = cfg.bosId
+        for (i in trimmedCtx.indices) {
+            ctxIds[i + 1] = rrVocab.idOfChar(trimmedCtx[i])
+        }
+        val nCtx = ctxIds.size
+
+        var maxLen = 1
+        val bodies = ArrayList<LongArray>(cands.size)
+        for (c in cands) {
+            val arr = if (c.isEmpty()) longArrayOf(cfg.unkId) else LongArray(c.length) { rrVocab.idOfChar(c[it]) }
+            if (arr.size > maxLen) maxLen = arr.size
+            bodies.add(arr)
+        }
+
+        val prefIndex = LinkedHashMap<List<Long>, Int>()
+        val prefixes = ArrayList<List<Long>>()
+        for (b in bodies) {
+            for (t in 1 until b.size) {
+                val p = List(t) { b[it] }
+                if (p !in prefIndex) {
+                    prefIndex[p] = nCtx + prefixes.size
+                    prefixes.add(p)
+                }
+            }
+        }
+
+        val totalNodes = nCtx + prefixes.size
+        val nodes = LongArray(totalNodes)
+        val positions = LongArray(totalNodes)
+        for (i in 0 until nCtx) {
+            nodes[i] = ctxIds[i]
+            positions[i] = i.toLong()
+        }
+        for (pi in prefixes.indices) {
+            val p = prefixes[pi]
+            nodes[nCtx + pi] = p.last()
+            positions[nCtx + pi] = (nCtx + p.size - 1).toLong()
+        }
+
+        val visible = Array(totalNodes) { BooleanArray(totalNodes) }
+        for (i in 0 until nCtx) {
+            for (j in 0..i) visible[i][j] = true
+        }
+        for (pi in prefixes.indices) {
+            val row = nCtx + pi
+            for (j in 0 until nCtx) visible[row][j] = true
+            val p = prefixes[pi]
+            for (qi in prefixes.indices) {
+                val q = prefixes[qi]
+                if (q.size <= p.size) {
+                    var eq = true
+                    for (k in q.indices) {
+                        if (q[k] != p[k]) {
+                            eq = false
+                            break
+                        }
+                    }
+                    if (eq) visible[row][nCtx + qi] = true
+                }
+            }
+        }
+
+        val bCount = bodies.size
+        val candMat = LongArray(bCount * maxLen)
+        val stepsMat = LongArray(bCount * maxLen)
+        val lengths = LongArray(bCount)
+        for (i in 0 until bCount) {
+            val b = bodies[i]
+            lengths[i] = b.size.toLong()
+            for (t in b.indices) {
+                candMat[i * maxLen + t] = b[t]
+                stepsMat[i * maxLen + t] = if (t == 0) {
+                    (nCtx - 1).toLong()
+                } else {
+                    (prefIndex[List(t) { b[it] }] ?: 0).toLong()
+                }
+            }
+        }
+
+        val tensors = LinkedHashMap<String, OnnxTensor>(10)
+        return try {
+            val emptyKvShape = longArrayOf(cfg.layers.toLong(), cfg.heads.toLong(), 0L, cfg.headDim.toLong())
+            val emptyHShape = longArrayOf(0L, cfg.width.toLong())
+            val emptyZShape = longArrayOf(0L)
+            tensors["cache_k"] = createEmptyFloatTensor(env, emptyKvShape)
+            tensors["cache_v"] = createEmptyFloatTensor(env, emptyKvShape)
+            tensors["cache_h"] = createEmptyFloatTensor(env, emptyHShape)
+            tensors["cache_z"] = createEmptyFloatTensor(env, emptyZShape)
+            tensors["nodes"] = createLongTensor(env, nodes, longArrayOf(totalNodes.toLong()))
+            tensors["positions"] = createLongTensor(env, positions, longArrayOf(totalNodes.toLong()))
+            tensors["visible"] = OnnxTensor.createTensor(env, visible)
+            tensors["candidates"] = createLongTensor(env, candMat, longArrayOf(bCount.toLong(), maxLen.toLong()))
+            tensors["steps"] = createLongTensor(env, stepsMat, longArrayOf(bCount.toLong(), maxLen.toLong()))
+            tensors["lengths"] = createLongTensor(env, lengths, longArrayOf(bCount.toLong()))
+
+            rrSession.run(tensors, setOf("scores")).use { result ->
+                val outTensor = result.get(0) as? OnnxTensor ?: return null
+                val outBuf = outTensor.floatBuffer
+                val scores = FloatArray(bCount)
+                outBuf.get(scores, 0, bCount)
+                scores
+            }
+        } catch (_: Throwable) {
+            null
+        } finally {
+            for (tensor in tensors.values) {
+                runCatching { tensor.close() }
+            }
+        }
+    }
+
+    private fun runForwardPass1(
+        env: OrtEnvironment,
+        activeSession: OrtSession,
+        activeVocab: BertVocab,
+        encoded: dev.yunluo.zheguang.engine.EncodedGuessInput,
+    ): List<PositionLogits>? {
+        val seqLen = encoded.inputIds.size
+        val shape = longArrayOf(1L, seqLen.toLong())
+        val tensors = LinkedHashMap<String, OnnxTensor>(3)
+        return try {
+            tensors[inputIdsName] = createLongTensor(env, encoded.inputIds, shape)
+            attentionMaskName?.let { name ->
+                tensors[name] = createLongTensor(env, encoded.attentionMask, shape)
+            }
+            tokenTypeIdsName?.let { name ->
+                tensors[name] = createLongTensor(env, encoded.tokenTypeIds, shape)
+            }
+            activeSession.run(tensors, setOf(outputName)).use { result ->
+                val outTensor = result.get(0) as? OnnxTensor ?: return null
+                val outShape = outTensor.info.shape
+                if (outShape.size != 3) return null
+                val outSeq = outShape[1].toInt()
+                val vocabDim = outShape[2].toInt()
+                val candLen = encoded.simplifiedCandidate.length
+                if (vocabDim <= 0 || encoded.candidateOffset + candLen > outSeq) return null
+
+                val outBuf = outTensor.floatBuffer
+                val row = FloatArray(vocabDim)
+                val positions = ArrayList<PositionLogits>(candLen)
+                for (i in 0 until candLen) {
+                    val tokenPos = encoded.candidateOffset + i
+                    val base = tokenPos * vocabDim
+                    outBuf.position(base)
+                    outBuf.get(row, 0, vocabDim)
+                    val origId = encoded.inputIds[tokenPos].toInt()
+                    positions.add(
+                        SentenceGuessScorer.extractPositionTopK(
+                            logitsRow = row,
+                            origTokenId = origId,
+                            vocab = activeVocab,
+                            topK = 64,
+                            minExtraGain = 1.0f,
+                        ),
+                    )
+                }
+                positions
+            }
+        } catch (_: Throwable) {
+            null
+        } finally {
+            for (tensor in tensors.values) {
+                runCatching { tensor.close() }
+            }
+        }
+    }
+
+    private fun runForwardMaskBatch(
+        env: OrtEnvironment,
+        activeSession: OrtSession,
+        activeVocab: BertVocab,
+        encoded: dev.yunluo.zheguang.engine.EncodedGuessInput,
+        singles: List<Int>,
+        spans: List<Int>,
+    ): Pair<List<PositionLogits>, List<SpanLogits>>? {
+        val batch = singles.size + spans.size
+        if (batch == 0) return null
+        val seqLen = encoded.inputIds.size
+        val candLen = encoded.simplifiedCandidate.length
+        val maskId = activeVocab.maskId.toLong()
+        val batchIds = LongArray(batch * seqLen)
+        val batchMask = LongArray(batch * seqLen) { 1L }
+        val batchTypes = LongArray(batch * seqLen)
+        for (k in singles.indices) {
+            val maskPos = encoded.candidateOffset + singles[k]
+            val offset = k * seqLen
+            System.arraycopy(encoded.inputIds, 0, batchIds, offset, seqLen)
+            batchIds[offset + maskPos] = maskId
+        }
+        for (k in spans.indices) {
+            val rowIdx = singles.size + k
+            val m0 = encoded.candidateOffset + spans[k]
+            val offset = rowIdx * seqLen
+            System.arraycopy(encoded.inputIds, 0, batchIds, offset, seqLen)
+            batchIds[offset + m0] = maskId
+            batchIds[offset + m0 + 1] = maskId
+        }
+        val shape = longArrayOf(batch.toLong(), seqLen.toLong())
+        val tensors = LinkedHashMap<String, OnnxTensor>(3)
+        return try {
+            tensors[inputIdsName] = createLongTensor(env, batchIds, shape)
+            attentionMaskName?.let { name ->
+                tensors[name] = createLongTensor(env, batchMask, shape)
+            }
+            tokenTypeIdsName?.let { name ->
+                tensors[name] = createLongTensor(env, batchTypes, shape)
+            }
+            activeSession.run(tensors, setOf(outputName)).use { result ->
+                val outTensor = result.get(0) as? OnnxTensor ?: return null
+                val outShape = outTensor.info.shape
+                if (outShape.size != 3 || outShape[0].toInt() != batch) return null
+                val outSeq = outShape[1].toInt()
+                val vocabDim = outShape[2].toInt()
+                if (vocabDim <= 0 || encoded.candidateOffset + candLen > outSeq) return null
+
+                val outBuf = outTensor.floatBuffer
+                val row = FloatArray(vocabDim)
+                val empty = PositionLogits(-20f, emptyList(), false)
+                val positions = MutableList(candLen) { empty }
+                for (k in singles.indices) {
+                    val candIdx = singles[k]
+                    val tokenPos = encoded.candidateOffset + candIdx
+                    val base = (k * outSeq + tokenPos) * vocabDim
+                    outBuf.position(base)
+                    outBuf.get(row, 0, vocabDim)
+                    val origId = encoded.inputIds[tokenPos].toInt()
+                    positions[candIdx] = SentenceGuessScorer.extractPositionTopK(
+                        logitsRow = row,
+                        origTokenId = origId,
+                        vocab = activeVocab,
+                        topK = 64,
+                        minExtraGain = 1.5f,
+                    )
+                }
+                val spanLogits = ArrayList<SpanLogits>(spans.size)
+                for (k in spans.indices) {
+                    val sp = spans[k]
+                    val rowIdx = singles.size + k
+                    val tp0 = encoded.candidateOffset + sp
+                    val tp1 = tp0 + 1
+                    outBuf.position((rowIdx * outSeq + tp0) * vocabDim)
+                    outBuf.get(row, 0, vocabDim)
+                    val first = SentenceGuessScorer.extractPositionTopK(
+                        logitsRow = row,
+                        origTokenId = encoded.inputIds[tp0].toInt(),
+                        vocab = activeVocab,
+                        topK = 64,
+                        minExtraGain = 1.5f,
+                    )
+                    outBuf.position((rowIdx * outSeq + tp1) * vocabDim)
+                    outBuf.get(row, 0, vocabDim)
+                    val second = SentenceGuessScorer.extractPositionTopK(
+                        logitsRow = row,
+                        origTokenId = encoded.inputIds[tp1].toInt(),
+                        vocab = activeVocab,
+                        topK = 64,
+                        minExtraGain = 1.5f,
+                    )
+                    spanLogits.add(SpanLogits(sp, first, second))
+                }
+                positions to spanLogits
+            }
+        } catch (_: Throwable) {
+            null
+        } finally {
+            for (tensor in tensors.values) {
+                runCatching { tensor.close() }
+            }
+        }
+    }
+
+    private fun loadDictAndHomophones() {
+        lexicon = runCatching {
+            context.assets.open(DICT_ASSET_PATH).bufferedReader().useLines {
+                SentenceLexicon.read(it, prediction = true)
+            }
+        }.getOrNull()
+    }
+
+    private fun createEmptyFloatTensor(env: OrtEnvironment, shape: LongArray): OnnxTensor {
+        val buf = ByteBuffer
+            .allocateDirect(0)
+            .order(ByteOrder.nativeOrder())
+            .asFloatBuffer()
+        return OnnxTensor.createTensor(env, buf, shape)
+    }
+
+    private fun createLongTensor(env: OrtEnvironment, data: LongArray, shape: LongArray): OnnxTensor {
+        val buf = ByteBuffer
+            .allocateDirect(data.size * Long.SIZE_BYTES)
+            .order(ByteOrder.nativeOrder())
+            .asLongBuffer()
+        buf.put(data)
+        buf.rewind()
+        return OnnxTensor.createTensor(env, buf, shape)
+    }
+
+    private fun decodeNeighbors(encoded: String): Map<Char, List<Char>> {
+        if (encoded.isEmpty()) return emptyMap()
+        val body = encoded.removePrefix("~|")
+        val result = HashMap<Char, List<Char>>(32)
+        for (entry in body.split('|')) {
+            if (entry.length < 3 || entry[1] != ':') continue
+            val key = entry[0]
+            val near = ArrayList<Char>(entry.length - 2)
+            for (idx in 2 until entry.length) near.add(entry[idx])
+            result[key] = near
+        }
+        return result
+    }
+
+    private fun release() {
+        runCatching { session?.close() }
+        session = null
+        vocab = null
+        lexicon = null
+        loadedStamp = ""
+    }
+
+    private companion object {
+        const val INTRA_OP_THREADS = 2
+        const val DICT_ASSET_PATH = "rime/zheguang_pinyin_26.dict.yaml"
+    }
+}

@@ -84,17 +84,6 @@ class GrammarModelTest {
         assertTrue("fuzz/^zh/z/" in both)
         assertTrue("grammar/language: wanxiang-lts-zh-hans" in both)
         assertFalse("translator/contextual_suggestions:" in both)
-
-        val contextOnly = FuzzySchema.patch(base, emptyList(), null, contextualSuggestions = true)
-        assertNotNull(contextOnly)
-        assertFalse("speller/algebra:" in contextOnly)
-        assertTrue("translator/contextual_suggestions: true" in contextOnly)
-
-        val allThree = FuzzySchema.patch(base, rules, gram, contextualSuggestions = true)
-        assertNotNull(allThree)
-        assertTrue("fuzz/^zh/z/" in allThree)
-        assertTrue("grammar/language: wanxiang-lts-zh-hans" in allThree)
-        assertTrue("translator/contextual_suggestions: true" in allThree)
     }
 
     @Test

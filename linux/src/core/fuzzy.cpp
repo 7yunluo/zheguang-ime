@@ -229,14 +229,13 @@ std::vector<std::string> parseAlgebra(const std::string &schemaText) {
 
 std::string schemaPatch(const std::vector<std::string> &base,
                         const std::vector<std::string> &rules,
-                        const std::optional<GrammarPatch> &grammar,
-                        bool contextualSuggestions) {
-  if (rules.empty() && !grammar.has_value() && !contextualSuggestions) {
+                        const std::optional<GrammarPatch> &grammar) {
+  if (rules.empty() && !grammar.has_value()) {
     return {};
   }
   std::string text;
-  if (grammar.has_value() || contextualSuggestions) {
-    text = "# 方案补丁：由设置生成（模糊音 / 语言模型 / 上文调序），改动后需要重新部署\n";
+  if (grammar.has_value()) {
+    text = "# 方案补丁：由设置生成（模糊音 / 语言模型），改动后需要重新部署\n";
   } else {
     text = "# 模糊音补丁：由设置生成，改动后需要重新部署\n";
   }
@@ -272,22 +271,18 @@ std::string schemaPatch(const std::vector<std::string> &base,
     text += "  grammar/rear_penalty: " +
             std::to_string(grammar->rearPenalty) + "\n";
   }
-  if (contextualSuggestions) {
-    text += "  translator/contextual_suggestions: true\n";
-  }
   return text;
 }
 
 std::string fuzzyPatch(const std::vector<std::string> &base,
                        const std::vector<std::string> &rules) {
-  return schemaPatch(base, rules, std::nullopt, false);
+  return schemaPatch(base, rules, std::nullopt);
 }
 
 SchemaPatchResult writeSchemaPatches(const std::string &sharedDir,
                                      const std::string &userDir,
                                      const std::set<std::string> &ids,
-                                     const std::optional<GrammarPatch> &grammar,
-                                     bool contextualSuggestions) {
+                                     const std::optional<GrammarPatch> &grammar) {
   SchemaPatchResult result;
   const std::set<std::string> normalized = normalizeFuzzyIds(ids);
   const std::vector<std::string> rules = fuzzyAlgebraRules(normalized);
@@ -295,7 +290,7 @@ SchemaPatchResult writeSchemaPatches(const std::string &sharedDir,
   for (const auto &schema : kSchemas) {
     const std::string patchPath = userDir + "/" + schema + ".custom.yaml";
     const bool existed = std::filesystem::exists(utf8Path(patchPath), ec);
-    if (rules.empty() && !grammar.has_value() && !contextualSuggestions) {
+    if (rules.empty() && !grammar.has_value()) {
       if (existed && removeFile(patchPath)) {
         result.anyDeleted = true;
         result.anyChanged = true;
@@ -311,14 +306,14 @@ SchemaPatchResult writeSchemaPatches(const std::string &sharedDir,
       }
       base = parseAlgebra(schemaText);
     } else {
-      // 仅写语言模型/上文调序补丁时也确认目标方案存在，避免写入无对应方案的孤立补丁
+      // 仅写语言模型补丁时也确认目标方案存在，避免写入无对应方案的孤立补丁
       if (!std::filesystem::exists(
               utf8Path(sharedDir + "/" + schema + ".schema.yaml"), ec)) {
         continue;
       }
     }
     const std::string patch =
-        schemaPatch(base, rules, grammar, contextualSuggestions);
+        schemaPatch(base, rules, grammar);
     if (patch.empty()) {
       if (existed && removeFile(patchPath)) {
         result.anyDeleted = true;

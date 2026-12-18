@@ -155,7 +155,9 @@ ConfigDiff ConfigWatcher::reloadIfChanged(zg::Settings& currentSettings, bool fo
   diff.fuzzyChanged = (effectiveFuzzy(loaded) != effectiveFuzzy(previous));
   diff.grammarChanged = (loaded.grammarModel != previous.grammarModel) ||
                         (loaded.grammarModelRevision != previous.grammarModelRevision);
-  diff.contextReorderChanged = (loaded.contextReorder != previous.contextReorder);
+  diff.sentenceGuessChanged =
+      (loaded.sentenceGuess != previous.sentenceGuess) ||
+      (loaded.sentenceGuessModelRevision != previous.sentenceGuessModelRevision);
   diff.traditionalChanged = (loaded.traditional != previous.traditional);
   diff.emojiChanged = (loaded.emoji != previous.emoji);
   diff.fullShapeChanged = (loaded.fullShape != previous.fullShape);

@@ -52,6 +52,7 @@ object BarCandidates {
      * @param syllables 音节数由调用方给定（粤拼这类非拼音方案），大于 0 时不再按拼音算
      * @param partitionRare 是否把常用字表外的候选挪到末尾；默认关闭，与电脑端 pipeline.cpp 对齐
      * @param symbol 快速打符号命中的符号，摆在第二位，首选还是引擎自己的第一条
+     * @param guess 「猜你想打」产出的整句候选（桌面/硬件键盘模式摆在第二位；若与首选相同则不插入）
      */
     fun assemble(
         raw: List<String>,
@@ -69,6 +70,7 @@ object BarCandidates {
         partitionRare: Boolean = false,
         symbol: String? = null,
         learnedEnglish: List<String> = emptyList(),
+        guess: String? = null,
     ): List<String> {
         if (!chinese) return raw
         // 表情挂在它那个词后面，裁剪与生僻字后置只针对词，排完再挂回去
@@ -116,7 +118,7 @@ object BarCandidates {
         val promoted = CandidateOrder.promote(ordered, priorityWords)
         val kept = withoutBlocked(promoted, blocked)
         val result = CandidateOrder.attachEmoji(appendRare(kept, rareChars), emojiByWord)
-        return withSymbol(withPhrases(result, phrases), symbol)
+        return withGuess(withSymbol(withPhrases(result, phrases), symbol), guess)
     }
 
     /** 把自学习英文词并到拉丁候选最前，纯英文按小写编码去重并保留学过的大小写，中英混词不动。 */
@@ -147,6 +149,20 @@ object BarCandidates {
         result.addAll(ordered.subList(0, at))
         result.add(symbol)
         result.addAll(ordered.subList(at, ordered.size))
+        return result
+    }
+
+    /** 「猜你想打」摆在第二位：第一位保留引擎原首选；若猜测词已排在后面，则挪至第二位去重。 */
+    fun withGuess(ordered: List<String>, guess: String?): List<String> {
+        if (guess.isNullOrEmpty() || ordered.isEmpty()) return ordered
+        if (ordered.first() == guess) return ordered
+        val result = ArrayList<String>(ordered.size + 1)
+        result.add(ordered[0])
+        result.add(guess)
+        for (index in 1 until ordered.size) {
+            val item = ordered[index]
+            if (item != guess) result.add(item)
+        }
         return result
     }
 

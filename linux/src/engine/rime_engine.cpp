@@ -452,6 +452,19 @@ void RimeEngine::clearComposition(int64_t session) {
   }
 }
 
+void RimeEngine::clearCommitHistory(int64_t session) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  RimeApi *rime = api();
+  if (rime == nullptr || !initialized_.load() || session == 0) {
+    return;
+  }
+  const auto id = static_cast<RimeSessionId>(session);
+  rime->clear_composition(id);
+  // librime 的 CommitHistory::Push 收到无修饰 XK_Return 会立即清空 commit_history
+  rime->process_key(id, 0xff0d, 0);
+  rime->clear_composition(id);
+}
+
 bool RimeEngine::commitComposition(int64_t session) {
   std::lock_guard<std::mutex> lock(g_mutex);
   RimeApi *rime = api();

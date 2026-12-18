@@ -113,7 +113,7 @@ python3 dict/eval_continuation.py --start 6100000 --end 6200000 --old-tables
 | `fixtures/prediction_cases.tsv` | 探针：`id / context / last_word / pinyin / target / split`，来自 LCCC **留出段**（第 610 万轮往后，连续表的训练上限是前 600 万轮），2400 条按 `sha256` 切成 tune / final |
 | `../dict/build_prediction_eval.py` | 生成探针；要 `/tmp/zheguang-predict/lccc_base_train.jsonl.gz`（脚本自动下） |
 | `fixtures/personal_pairs.tsv.gz` | 本机自学习的**代理**词对（`上文<TAB>词<TAB>次数`，20 万条），统计自 LCCC **训练段**（前 600 万轮），所以和探针不交叉；`../dict/build_personal_pairs.py` 生成 |
-| `../engine-rime/src/androidTest/.../EvalPredictTest.kt` | 真机一场跑两件事：① 把每条探针的上一条上屏词真的提交一次，取 predictor 的预测段（`PRED` 事件）；② 打目标词的码取候选，量 `core/ContextReorder` 调序前后目标词的名次（`EVAL` 事件，config 为 `reorder_before` / `reorder_after`） |
+| `../engine-rime/src/androidTest/.../EvalPredictTest.kt` | 真机一场跑两件事：① 把每条探针的上一条上屏词真的提交一次，取 predictor 的预测段（`PRED` 事件）；② 打目标词的码取候选，量内置重排模型调序前后目标词的名次（`EVAL` 事件，config 为 `reorder_before` / `reorder_after`） |
 | `../core/src/test/.../PredictionEval.kt` | 离线跑融合与消融，打 `EVAL` 事件（`./gradlew :core:predictionEval`） |
 | `score_predict.py` | 打分 + 与基线配对比较（`--require` 指定必须有的 config，第一个当 overall），退出码给门禁用 |
 | `predict.sh` | 串起「探针校验 → 真机录制 → 离线融合 → 打分 → 比较」 |
@@ -162,7 +162,7 @@ python3 eval/score_predict.py eval/runs/<标签>/events.tsv --baseline eval/base
 - **连续表覆盖面是最大的杠杆**：上下文从 12 万扩到 25 万（`--contexts 250000 --min-total 10`，4.7MB → 8.6MB），`cont_only` tune +0.0114 / final +0.0169；再扩到 40 万（15MB）还能到 tune 0.2518 / final 0.2767，但堆占用接近三倍、桌面加载 91→239ms（真机 662ms 起），先取 25 万这一档。
 - **多给后继（`--top 8`）没有收益**：上下文数与权重都不动、只把每个上下文的后继从 6 条加到 8 条，tune/final 都回到基线水平——涨的点全来自「更多上下文」，不是「每个上下文更多候选」。
 - **`rime_only` 0.16，但 `full − cont_only` 是 −0.0026**：rime 预测段现在对总分没有正贡献，要它有用得换 `predict.db` 或上 octagram。
-- **上文调序（`reorder_before` → `reorder_after`，同一批探针）**：顶住目标词的码取候选，再让 `ContextReorder` 按代理词对把有证据的候选在同读音组里提前——**top1 83.5%→88.2%（+4.7 个点）、名次分 +0.0301 ± 0.0062**；只看上文词在代理词对里有记录的那 2226 条，top1 84.0%→89.1%、+0.0325 ± 0.0067，**升 138 条 / 降 24 条**。降的那些是同一读音组里被别的词挤下去的，动不了的跨读音候选一律没动，所以上限可控。
+- **上文调序（`reorder_before` → `reorder_after`，同一批探针）**：顶住目标词的码取候选，旧版评测使用词对重排，按代理词对把有证据的候选在同读音组里提前——**top1 83.5%→88.2%（+4.7 个点）、名次分 +0.0301 ± 0.0062**；只看上文词在代理词对里有记录的那 2226 条，top1 84.0%→89.1%、+0.0325 ± 0.0067，**升 138 条 / 降 24 条**。降的那些是同一读音组里被别的词挤下去的，动不了的跨读音候选一律没动，所以上限可控。
 - **权重已经到平台**：`CONTINUATION_WEIGHT` 1.2/2.0/3.0、`RIME_WEIGHT` 0.4/0.8/1.2、`PERSONAL_WEIGHT` 0.6/1.2 全是噪声级差异（配对 CI 覆盖 0）。唯一动过的是 `PERSONAL_WEIGHT` 1.2 → 0.6：代理词对下 1.2 比「不带自学习」**显著**更低（tune −0.0059 ± 0.0049）。
 
 **已知盲区二**：`PredictionFeedback`（本机曝光/点击）这类**要靠用户行为才长出数据**的机制，回放里 `adjust` 为空、是 no-op，工装永远显示「无变化」。它值多少只能靠真机用几天看，别指望门禁。

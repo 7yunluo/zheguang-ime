@@ -16,6 +16,10 @@ namespace zg {
 /** 打错的种类，设置里按种类分开开关。 */
 enum class CorrectionKind { Neighbor, Transposition, Extra, Omission };
 
+/** 标准键盘上与该键相邻的字母，按距离从近到远排列。 */
+const std::vector<char> &neighborKeys(char key);
+bool isNeighborLetter(char before, char after);
+
 /** 要试哪几种错法；doublePinyin 表示输入是双拼码，按双拼键位判合法性。 */
 struct CorrectionOptions {
   bool neighbor = true;

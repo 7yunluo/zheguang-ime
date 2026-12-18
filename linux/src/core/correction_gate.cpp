@@ -318,6 +318,13 @@ bool readingCovers(const std::string &spelling, const std::string &input) {
          readsAsAbbreviation(spelling, canonical);
 }
 
+int correctionLeadRatio(const std::string &strength) {
+  if (strength == "never") return 0;
+  if (strength == "eager") return 20;
+  if (strength == "standard") return 100;
+  return 200;
+}
+
 CorrectionPlan planCorrection(const CorrectionGateInputs &inputs) {
   CorrectionPlan plan;
   if (inputs.code.empty()) {
@@ -385,13 +392,7 @@ CorrectionPlan planCorrection(const CorrectionGateInputs &inputs) {
         plan.highFreqKinds.insert(CorrectionKind::Neighbor);
       }
       if (!plan.highFreqKinds.empty()) {
-        if (inputs.strength == "eager") {
-          plan.leadMinRatio = 20;
-        } else if (inputs.strength == "standard") {
-          plan.leadMinRatio = 100;
-        } else {
-          plan.leadMinRatio = 200;
-        }
+        plan.leadMinRatio = correctionLeadRatio(inputs.strength);
       }
     }
   }

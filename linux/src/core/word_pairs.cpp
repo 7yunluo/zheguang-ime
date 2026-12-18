@@ -37,25 +37,6 @@ int64_t steadyMs() {
       .count();
 }
 
-bool isPureHanWord(const std::string &text, size_t *outLen = nullptr) {
-  if (text.empty()) {
-    return false;
-  }
-  const auto chars = utf8Split(text);
-  if (chars.empty() || chars.size() > WordPairs::kMaxWordChars) {
-    return false;
-  }
-  for (const std::string &ch : chars) {
-    if (!isHan(utf8Codepoint(ch))) {
-      return false;
-    }
-  }
-  if (outLen != nullptr) {
-    *outLen = chars.size();
-  }
-  return true;
-}
-
 int pureHanLenAny(const std::string &text) {
   if (text.empty()) {
     return -1;
@@ -350,14 +331,19 @@ bool WordPairs::record(const std::string &previous, const std::string &word) {
 
 bool WordPairs::onCommittedText(const std::string &committedText) {
   const std::string cleaned = trim(committedText);
-  if (!isPureHanWord(cleaned)) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    activeRecent_.clear();
-    activeLastWord_.clear();
+  const int length = pureHanLenAny(cleaned);
+  if (length <= 0) {
+    clearActiveContext();
     return false;
   }
   const std::string simpWord = HanVariant::instance().toSimplified(cleaned);
   std::lock_guard<std::mutex> lock(mutex_);
+  // 长句保留在最近上文中，下一次预测仍能读到句尾，但整句不作为一个后继词入库。
+  if (static_cast<size_t>(length) > kMaxWordChars) {
+    activeRecent_ = joinTailChars(utf8Split(activeRecent_ + simpWord), kMaxRecentChars);
+    activeLastWord_.clear();
+    return false;
+  }
   std::vector<std::string> keys;
   const auto addKeysOf = [&keys](const std::string &ctx) {
     if (ctx.empty()) {
@@ -390,11 +376,7 @@ bool WordPairs::onCommittedText(const std::string &committedText) {
     recordLocked(key, simpWord, now);
   }
 
-  std::vector<std::string> combined = utf8Split(activeRecent_);
-  for (const std::string &ch : utf8Split(simpWord)) {
-    combined.push_back(ch);
-  }
-  activeRecent_ = joinTailChars(combined, kMaxRecentChars);
+  activeRecent_ = joinTailChars(utf8Split(activeRecent_ + simpWord), kMaxRecentChars);
   activeLastWord_ = simpWord;
   return !keys.empty();
 }
@@ -676,137 +658,6 @@ std::unordered_map<std::string, double> WordPairs::evidenceFor(
     }
   }
   return scores;
-}
-
-Candidates WordPairs::silentReorder(
-    Candidates items,
-    int activeExpected,
-    bool validFullPinyin,
-    const std::set<std::string> &pinnedWords,
-    const std::string &recentContext,
-    const std::string &lastWord) const {
-  if (items.size() < 2 || (recentContext.empty() && lastWord.empty())) {
-    return items;
-  }
-  const auto evidence = evidenceFor(recentContext, lastWord, 16);
-  if (evidence.empty()) {
-    return items;
-  }
-  const auto &hv = HanVariant::instance();
-  const auto scoreOf = [&](const std::string &word, bool includePinned) -> double {
-    if (includePinned && pinnedWords.count(word) > 0) {
-      return kPinnedEvidence;
-    }
-    const auto direct = evidence.find(word);
-    if (direct != evidence.end()) {
-      return direct->second;
-    }
-    const std::string simp = hv.toSimplified(word);
-    if (simp != word) {
-      if (includePinned && pinnedWords.count(simp) > 0) {
-        return kPinnedEvidence;
-      }
-      const auto hit = evidence.find(simp);
-      if (hit != evidence.end()) {
-        return hit->second;
-      }
-    }
-    return 0.0;
-  };
-
-  // 1. 同拼写注释（同音词）组内静默调序：仅在非纠错且拼写一致的槽位内交换，不影响部分选字吃键数
-  std::unordered_map<std::string, std::vector<size_t>> groups;
-  std::vector<std::string> groupOrder;
-  for (size_t i = 0; i < items.size(); ++i) {
-    if (items[i].corrected || items[i].comment.empty()) {
-      continue;
-    }
-    auto &vec = groups[items[i].comment];
-    if (vec.empty()) {
-      groupOrder.push_back(items[i].comment);
-    }
-    vec.push_back(i);
-  }
-  Candidates out = items;
-  for (const std::string &key : groupOrder) {
-    const auto &slots = groups[key];
-    if (slots.size() < 2) {
-      continue;
-    }
-    bool anyPositive = false;
-    for (const size_t idx : slots) {
-      if (scoreOf(items[idx].text, false) > 0.0) {
-        anyPositive = true;
-        break;
-      }
-    }
-    if (!anyPositive) {
-      continue;
-    }
-    std::vector<size_t> ordered = slots;
-    std::stable_sort(ordered.begin(), ordered.end(),
-                     [&](size_t left, size_t right) {
-                       return scoreOf(items[left].text, true) >
-                              scoreOf(items[right].text, true);
-                     });
-    for (size_t pos = 0; pos < slots.size(); ++pos) {
-      out[slots[pos]] = items[ordered[pos]];
-    }
-  }
-
-  // 2. 多音节整词（含简拼首字母，如「人工智能」后敲 fz -> 发展）首段同字数跨读音静默提权
-  if (activeExpected >= 2) {
-    size_t start = 0;
-    while (start < out.size() &&
-           (pinnedWords.count(out[start].text) > 0 ||
-            pinnedWords.count(hv.toSimplified(out[start].text)) > 0)) {
-      ++start;
-    }
-    const size_t limit = std::min(out.size(), start + kMaxWholeWordWindow);
-    size_t end = start;
-    while (end < limit && !out[end].corrected &&
-           pureHanLenAny(out[end].text) == activeExpected) {
-      ++end;
-    }
-    if (end - start >= 2) {
-      const double minEvidence = validFullPinyin ? 0.22 : 0.12;
-      const double leadScore = scoreOf(out[start].text, false);
-      bool hasStronger = false;
-      for (size_t idx = start + 1; idx < end; ++idx) {
-        const double s = scoreOf(out[idx].text, false);
-        if (s >= minEvidence && s > leadScore + kMinLeadMargin) {
-          hasStronger = true;
-          break;
-        }
-      }
-      if (hasStronger) {
-        std::vector<size_t> boosted;
-        std::vector<size_t> rest;
-        for (size_t idx = start; idx < end; ++idx) {
-          if (scoreOf(out[idx].text, false) >= minEvidence) {
-            boosted.push_back(idx);
-          } else {
-            rest.push_back(idx);
-          }
-        }
-        std::stable_sort(boosted.begin(), boosted.end(),
-                         [&](size_t left, size_t right) {
-                           return scoreOf(out[left].text, false) >
-                                  scoreOf(out[right].text, false);
-                         });
-        Candidates snapshot(out.begin() + static_cast<ptrdiff_t>(start),
-                            out.begin() + static_cast<ptrdiff_t>(end));
-        size_t cursor = start;
-        for (const size_t idx : boosted) {
-          out[cursor++] = snapshot[idx - start];
-        }
-        for (const size_t idx : rest) {
-          out[cursor++] = snapshot[idx - start];
-        }
-      }
-    }
-  }
-  return out;
 }
 
 }  // namespace zg

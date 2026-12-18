@@ -1,0 +1,141 @@
+// SPDX-FileCopyrightText: 2026 7yunluo
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// 「猜你想打」桌面端推理引擎与后台异步防抖工作线程（Windows / macOS / Linux 共用）。
+#ifndef ZG_CORE_SENTENCE_GUESS_ENGINE_H_
+#define ZG_CORE_SENTENCE_GUESS_ENGINE_H_
+
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <thread>
+#include <unordered_map>
+
+#include "core/guess_model.h"
+#include "core/sentence_guess_scorer.h"
+
+namespace zg {
+
+/**
+ * 同步端侧 ONNX 推理后端（单线程内使用，支持运行时动态加载 ONNX Runtime 共享库）。
+ *
+ * 构建环境不含 `onnxruntime_c_api.h` 或用户机器未装共享库时静默降级为不可用，绝不崩溃。
+ */
+class OnnxSentenceGuessRunner {
+ public:
+  OnnxSentenceGuessRunner();
+  ~OnnxSentenceGuessRunner();
+
+  OnnxSentenceGuessRunner(const OnnxSentenceGuessRunner &) = delete;
+  OnnxSentenceGuessRunner &operator=(const OnnxSentenceGuessRunner &) = delete;
+
+  /** 本二进制是否在编译期启用了 ONNX Runtime C API 支持。 */
+  static bool compiledWithOrt();
+
+  /** 指定自定义模型目录（默认使用 `guessModelsDir()`，单元测试可覆盖）。 */
+  void setModelsDir(const std::string &dir);
+
+  // 由 preparePipeline 预热，普通候选和智能预测共用只读重排会话。
+  static bool loadBundledReranker(const std::string &sharedDir);
+  static std::vector<float> rankCandidates(const std::string &context,
+                                           const std::vector<std::string> &words);
+
+  /** 按需加载模型与词表；文件未变时复用已有会话。 */
+  bool ensureLoaded();
+
+  /** 立即释放 ONNX 会话与词表（解除文件句柄占用，便于删除或重下模型）。 */
+  void unload();
+
+  bool isLoaded() const;
+
+  /** 执行一次同步语义纠错 + 按键距离联合打分；无更优结果返回空串。 */
+  std::string run(const SentenceGuessRequest &request);
+
+ private:
+  struct Impl;
+  static Impl &bundledReranker();
+  std::unique_ptr<Impl> impl_;
+};
+
+/**
+ * 异步防抖「猜你想打」工作线程：
+ *
+ * 主线程（输入法 UI / 键事件线程）调用 `schedule()` 非阻塞投递请求，
+ * 工作线程在停顿 `debounceMs` 后运行推理，结果写回会话槽并回调 `onReady` 通知界面刷新。
+ */
+class SentenceGuessWorker {
+ public:
+  using ReadyCallback =
+      std::function<void(uint64_t sessionId, uint64_t generation)>;
+  using CustomInferFn =
+      std::function<std::string(const SentenceGuessRequest &)>;
+
+  SentenceGuessWorker();
+  ~SentenceGuessWorker();
+
+  SentenceGuessWorker(const SentenceGuessWorker &) = delete;
+  SentenceGuessWorker &operator=(const SentenceGuessWorker &) = delete;
+
+  /** 设置推理完成时的轻量通知回调（从工作线程触发，实现须线程安全且非阻塞）。 */
+  void setReadyCallback(ReadyCallback cb);
+
+  /** 注入自定义推理函数（单元测试用；置空恢复默认 ONNX Runner）。 */
+  void setCustomInferForTest(CustomInferFn fn);
+
+  /** 投递一次防抖猜测请求；同一会话的新请求会自动取代旧的未执行任务。 */
+  void schedule(uint64_t sessionId, uint64_t generation,
+                SentenceGuessRequest request,
+                int debounceMs = kGuessDebounceMs);
+
+  /** 取消某会话挂起或已就绪的猜测结果。 */
+  void cancel(uint64_t sessionId);
+
+  /** 取消全部会话并让工作线程卸载模型（关闭开关或模型版本号变更时调用）。 */
+  void requestUnload();
+
+  /** 非阻塞取回某会话指定代次的结果；若未就绪或代次已过期返回 std::nullopt。 */
+  std::optional<std::string> takeReady(uint64_t sessionId,
+                                       uint64_t expectedGeneration);
+
+  /** 停止后台线程并释放资源。 */
+  void shutdown();
+
+ private:
+  struct PendingTask {
+    uint64_t sessionId = 0;
+    uint64_t generation = 0;
+    SentenceGuessRequest request;
+    std::chrono::steady_clock::time_point runAt;
+  };
+
+  struct ReadyResult {
+    uint64_t generation = 0;
+    std::string text;
+  };
+
+  void ensureThreadStartedLocked();
+  void workerLoop();
+
+  std::mutex mutex_;
+  std::condition_variable cv_;
+  bool threadStarted_ = false;
+  bool stopping_ = false;
+  bool unloadRequested_ = false;
+  std::optional<PendingTask> pending_;
+  std::unordered_map<uint64_t, uint64_t> latestGen_;
+  std::unordered_map<uint64_t, ReadyResult> ready_;
+  ReadyCallback readyCb_;
+  CustomInferFn customInfer_;
+  OnnxSentenceGuessRunner runner_;
+  std::thread worker_;
+};
+
+}  // namespace zg
+
+#endif  // ZG_CORE_SENTENCE_GUESS_ENGINE_H_

@@ -167,6 +167,7 @@ jobs:
           done
 
           python3 linux/tools/build_assets.py --out "$STAGE/usr/share/zheguang/rime"
+          cp -a linux/build-release/runtime/. "$STAGE/usr/share/zheguang/rime/rerank/"
           install -m644 core/src/main/resources/han_t2s.tsv.gz \
                         core/src/main/resources/han_s2t.tsv.gz \
                         core/src/main/resources/symbol_names.tsv \

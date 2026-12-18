@@ -6,6 +6,7 @@ package dev.yunluo.zheguang.desktop
 import dev.yunluo.zheguang.core.RimeUserDb
 import dev.yunluo.zheguang.core.SyncMerge
 import dev.yunluo.zheguang.core.UserDictRepository
+import dev.yunluo.zheguang.core.UserWordEntry
 import java.io.File
 
 /**
@@ -78,19 +79,49 @@ object RimeBridge {
         return added
     }
 
+    /**
+     * 过滤导出到 Rime 表的词条：
+     * - `custom_phrase` 不导出单字，避免导入/学习词库里的生僻单字抢占主词库首选；
+     * - `zheguang_synced` 仅保留多字词与显式手动添加的单字，自动学习单字与导入词库单字不导出抢位。
+     */
+    internal fun filterExportEntries(
+        entries: List<UserWordEntry>,
+        manualEntries: List<UserWordEntry>,
+    ): Pair<List<UserWordEntry>, List<UserWordEntry>> {
+        val manualKeys = HashSet<String>(manualEntries.size * 2)
+        for (entry in manualEntries) {
+            manualKeys.add("${entry.word.trim()}\t${entry.pinyin.trim()}")
+        }
+        val phraseEntries = ArrayList<UserWordEntry>(entries.size)
+        val userEntries = ArrayList<UserWordEntry>(entries.size)
+        for (entry in entries) {
+            val trimmed = entry.word.trim()
+            val single = trimmed.codePointCount(0, trimmed.length) <= 1
+            if (!single) {
+                phraseEntries.add(entry)
+                userEntries.add(entry)
+            } else if ("$trimmed\t${entry.pinyin.trim()}" in manualKeys) {
+                userEntries.add(entry)
+            }
+        }
+        return phraseEntries to userEntries
+    }
+
     /** 生成 rime 侧的文本表；返回写的行数。 */
     fun export(repo: UserDictRepository, out: (String) -> Unit): Int {
         val entries = repo.userEntries()
-        val resolved = RimeTables.resolve(entries)
-        if (resolved.words.isEmpty() && !java.nio.file.Files.isRegularFile(Paths.userDir().resolve(QUICK_PHRASE_FILE))) {
+        val (phraseEntries, userEntries) = filterExportEntries(entries, repo.baseEntries())
+        val phraseResolved = RimeTables.resolve(phraseEntries)
+        val userResolved = RimeTables.resolve(userEntries)
+        if (entries.isEmpty() && !java.nio.file.Files.isRegularFile(Paths.userDir().resolve(QUICK_PHRASE_FILE))) {
             out("用户词库里没有能写进 rime 表的词")
             return 0
         }
         Paths.ensureDir(Paths.userDir())
         // 快捷短语并进自定义短语表：这一槽位是实测能生效的那条路
         val quickRows = quickPhraseRows()
-        val phraseRows = RimeTables.phraseRows(resolved.words) + quickRows
-        val userRows = RimeTables.userRows(resolved.words)
+        val phraseRows = RimeTables.phraseRows(phraseResolved.words) + quickRows
+        val userRows = RimeTables.userRows(userResolved.words)
         Paths.writeText(
             Paths.userDir().resolve(PHRASE_FILE),
             RimeTables.text("custom_phrase", phraseRows),
@@ -103,7 +134,7 @@ object RimeBridge {
             "已写 ${Paths.userDir().resolve(PHRASE_FILE)}（${phraseRows.size} 行，其中快捷短语 ${quickRows.size} 行）与 " +
                 "${Paths.userDir().resolve(USER_WORDS_FILE)}（${userRows.size} 行）",
         )
-        if (resolved.skipped > 0) out("有 ${resolved.skipped} 条推不出拼音，已跳过")
+        if (userResolved.skipped > 0) out("有 ${userResolved.skipped} 条推不出拼音，已跳过")
         return phraseRows.size + userRows.size
     }
 

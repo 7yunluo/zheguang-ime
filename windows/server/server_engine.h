@@ -20,6 +20,7 @@
 #include "config_watcher.h"
 #include "core/fuzzy.h"
 #include "core/pipeline.h"
+#include "core/sentence_guess_engine.h"
 #include "core/settings.h"
 #include "core/typing_stats.h"
 #include "ipc_protocol.h"
@@ -46,6 +47,8 @@ class ServerEngine final : public IPopupActions {
   void setTrayVisibilityCallback(std::function<void(bool)> onTrayVisible);
   void setClientNotifyCallback(
       std::function<void(uint64_t sessionId, uint32_t kind, uint32_t param)> cb);
+  void setGuessWakeCallback(std::function<void()> cb);
+  void onGuessReady();
   void saveSkinKeysFromUi(const std::vector<std::pair<std::string, std::string>>& updates);
 
   // Must be called once on startup before accepting pipe connections.
@@ -131,6 +134,9 @@ class ServerEngine final : public IPopupActions {
   std::string commitComposing(SessionState& s);
   std::string commitPreview(SessionState& s);
   void clearCompositionState(SessionState& s);
+  void cancelSessionGuess(SessionState& s);
+  void scheduleSessionGuess(SessionState& s, const std::string& input,
+                            const std::string& schema, bool traditional);
   void handlePunctuation(SessionState& s, const TranslatedKey& tk,
                          const zg::ipc::WireKeyEvent& ev,
                          std::string& outCommit, int32_t& outCursorBackSteps);
@@ -187,6 +193,8 @@ class ServerEngine final : public IPopupActions {
   std::function<void()> statusBarSkinCb_;
   std::function<void(bool)> trayVisibilityCb_;
   std::function<void(uint64_t sessionId, uint32_t kind, uint32_t param)> clientNotifyCb_;
+  std::function<void()> guessWakeCb_;
+  zg::SentenceGuessWorker guessWorker_;
   uint64_t configGeneration_ = 0;
   std::thread deployThread_;
 };

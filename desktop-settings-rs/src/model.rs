@@ -82,7 +82,6 @@ pub struct CoreInputSettings {
     pub correction_strength: String,
     pub rare_chars: bool,
     pub mixed_input: bool,
-    pub context_reorder: bool,
     pub capital_english_compose: bool,
     pub chinese_punct: bool,
     pub auto_pair: bool,
@@ -104,6 +103,8 @@ pub struct CoreInputSettings {
     pub fuzzy_rules: BTreeSet<String>,
     pub grammar_model: String,
     pub grammar_model_revision: i64,
+    pub sentence_guess: bool,
+    pub sentence_guess_model_revision: i64,
     pub page_size: i32,
     pub candidate_limit: i32,
     pub typing_today_enabled: bool,
@@ -128,7 +129,6 @@ impl Default for CoreInputSettings {
             correction_strength: "careful".into(),
             rare_chars: false,
             mixed_input: true,
-            context_reorder: true,
             capital_english_compose: true,
             chinese_punct: true,
             auto_pair: cfg!(any(windows, target_os = "macos")),
@@ -150,6 +150,8 @@ impl Default for CoreInputSettings {
             fuzzy_rules: BTreeSet::new(),
             grammar_model: "builtin".into(),
             grammar_model_revision: 0,
+            sentence_guess: false,
+            sentence_guess_model_revision: 0,
             page_size: 9,
             candidate_limit: 40,
             typing_today_enabled: true,
@@ -359,6 +361,8 @@ fn is_core_settings_key(key: &str) -> bool {
             | "fuzzy_rules"
             | "grammar_model"
             | "grammar_model_revision"
+            | "sentence_guess"
+            | "sentence_guess_model_revision"
             | "page_size"
             | "candidate_limit"
             | "typing_today_enabled"
@@ -487,9 +491,6 @@ pub fn parse_app_settings_content(content: &str) -> AppSettingsState {
             "mixed_input" => {
                 state.core.mixed_input = parse_bool_loose(value, state.core.mixed_input)
             }
-            "context_reorder" => {
-                state.core.context_reorder = parse_bool_loose(value, state.core.context_reorder)
-            }
             "capital_english_compose" => {
                 state.core.capital_english_compose =
                     parse_bool_loose(value, state.core.capital_english_compose)
@@ -546,6 +547,12 @@ pub fn parse_app_settings_content(content: &str) -> AppSettingsState {
             }
             "grammar_model_revision" => {
                 state.core.grammar_model_revision = value.parse().unwrap_or(0);
+            }
+            "sentence_guess" => {
+                state.core.sentence_guess = parse_bool_loose(value, state.core.sentence_guess);
+            }
+            "sentence_guess_model_revision" => {
+                state.core.sentence_guess_model_revision = value.parse().unwrap_or(0);
             }
             "page_size" => state.core.page_size = clamp_page_size(value.parse().unwrap_or(0)),
             "candidate_limit" => {
@@ -627,10 +634,6 @@ pub fn serialize_app_settings(input: &AppSettingsState) -> String {
     out.push_str(&format!("rare_chars={}\n", bool_str(state.core.rare_chars)));
     out.push_str(&format!("mixed_input={}\n", bool_str(state.core.mixed_input)));
     out.push_str(&format!(
-        "context_reorder={}\n",
-        bool_str(state.core.context_reorder)
-    ));
-    out.push_str(&format!(
         "capital_english_compose={}\n",
         bool_str(state.core.capital_english_compose)
     ));
@@ -683,6 +686,14 @@ pub fn serialize_app_settings(input: &AppSettingsState) -> String {
     out.push_str(&format!(
         "grammar_model_revision={}\n",
         state.core.grammar_model_revision
+    ));
+    out.push_str(&format!(
+        "sentence_guess={}\n",
+        bool_str(state.core.sentence_guess)
+    ));
+    out.push_str(&format!(
+        "sentence_guess_model_revision={}\n",
+        state.core.sentence_guess_model_revision
     ));
     out.push_str(&format!("page_size={}\n", state.core.page_size));
     out.push_str(&format!("candidate_limit={}\n", state.core.candidate_limit));
@@ -1456,21 +1467,22 @@ custom_plugin_flag=hello_world\n";
     }
 
     #[test]
-    fn context_reorder_defaults_true_and_roundtrips() {
+    fn sentence_guess_defaults_false_and_roundtrips() {
         let def = AppSettingsState::default();
-        assert!(def.core.context_reorder);
+        assert!(!def.core.sentence_guess);
+        assert_eq!(def.core.sentence_guess_model_revision, 0);
 
-        let parsed = parse_app_settings_content("context_reorder=1\n");
-        assert!(parsed.core.context_reorder);
+        let parsed = parse_app_settings_content(
+            "sentence_guess=true\nsentence_guess_model_revision=4\n",
+        );
+        assert!(parsed.core.sentence_guess);
+        assert_eq!(parsed.core.sentence_guess_model_revision, 4);
         let serialized = serialize_app_settings(&parsed);
-        assert!(serialized.contains("context_reorder=true\n"));
-        assert!(parse_app_settings_content(&serialized).core.context_reorder);
-
-        let off = parse_app_settings_content("context_reorder=0\n");
-        assert!(!off.core.context_reorder);
-        let off_serialized = serialize_app_settings(&off);
-        assert!(off_serialized.contains("context_reorder=false\n"));
-        assert!(!parse_app_settings_content(&off_serialized).core.context_reorder);
+        assert!(serialized.contains("sentence_guess=true\n"));
+        assert!(serialized.contains("sentence_guess_model_revision=4\n"));
+        let reloaded = parse_app_settings_content(&serialized);
+        assert!(reloaded.core.sentence_guess);
+        assert_eq!(reloaded.core.sentence_guess_model_revision, 4);
     }
 
     #[test]

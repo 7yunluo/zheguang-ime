@@ -61,7 +61,7 @@ internal data class SettingsUiState(
     val fuzzyPinyinEnabled: Boolean,
     val fuzzyPinyinRules: Set<String>,
     val grammarModel: String,
-    val contextReorderEnabled: Boolean,
+    val sentenceGuessEnabled: Boolean,
     val emojiSpellEnabled: Boolean,
     val mixedInputEnabled: Boolean,
     val rareCharsEnabled: Boolean,
@@ -319,7 +319,7 @@ internal class SettingsModel(context: Context) {
         fuzzyPinyinEnabled = ZgSettings.fuzzyPinyinEnabled(appContext),
         fuzzyPinyinRules = ZgSettings.fuzzyPinyinRules(appContext),
         grammarModel = ZgSettings.grammarModel(appContext),
-        contextReorderEnabled = ZgSettings.contextReorderEnabled(appContext),
+        sentenceGuessEnabled = ZgSettings.sentenceGuessEnabled(appContext),
         emojiSpellEnabled = ZgSettings.emojiSpellEnabled(appContext),
         mixedInputEnabled = ZgSettings.mixedInputEnabled(appContext),
         rareCharsEnabled = ZgSettings.rareCharsEnabled(appContext),
@@ -961,9 +961,9 @@ internal class SettingsModel(context: Context) {
         state = state.copy(grammarModel = ZgSettings.grammarModel(appContext))
     }
 
-    fun setContextReorderEnabled(value: Boolean) {
-        state = state.copy(contextReorderEnabled = value)
-        ZgSettings.setContextReorderEnabled(appContext, value)
+    fun setSentenceGuessEnabled(value: Boolean) {
+        state = state.copy(sentenceGuessEnabled = value)
+        ZgSettings.setSentenceGuessEnabled(appContext, value)
     }
 
     fun setEmojiSpellEnabled(value: Boolean) {

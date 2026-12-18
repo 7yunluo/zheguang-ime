@@ -29,6 +29,11 @@ object UserPriorityOrder {
     /** 系统词库已有多字词进入置顶队列所需的累计主动选择次数门槛。 */
     const val SYSTEM_WORD_PROMOTE_COUNT = 3
 
+    /** 手动词直接参组，自动学习的多字片段需稳定选中后再影响其他整句。 */
+    fun canCompose(entry: UserWordEntry, manual: Boolean): Boolean =
+        manual || entry.word.codePointCount(0, entry.word.length) == 1 ||
+            entry.count >= SYSTEM_WORD_PROMOTE_COUNT
+
     /** 短时间内连续主动选中同一系统已有词 2 次即可临时置顶的时间窗口（5 分钟）。 */
     const val SHORT_REPEAT_WINDOW_MS = 5 * 60_000L
 

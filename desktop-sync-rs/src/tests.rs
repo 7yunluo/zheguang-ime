@@ -13,6 +13,7 @@ use crate::han_variant;
 use crate::paths;
 use crate::pinyin_lexicon;
 use crate::quick_phrases;
+use crate::rime_bridge;
 use crate::rime_codes::{self, Scheme};
 use crate::rime_tables;
 use crate::sync_bundle;
@@ -395,4 +396,21 @@ fn paths_macos_resolution() {
         uh,
     );
     assert_eq!(h_override, Path::new("/tmp/custom_zg"));
+}
+
+#[test]
+fn rime_bridge_export_filters_non_manual_single_chars() {
+    let entries = vec![
+        UserWordEntry::new("鲃", "ba", 2),
+        UserWordEntry::new("𬶋", "ju", 2),
+        UserWordEntry::new("吧", "ba", 3851),
+        UserWordEntry::new("喵", "miao", 5),
+        UserWordEntry::new("晢珖", "zhe guang", 9),
+    ];
+    let manual = vec![UserWordEntry::new("喵", "miao", 5)];
+    let (phrase, user) = rime_bridge::filter_export_entries(&entries, &manual);
+    assert_eq!(phrase.len(), 1);
+    assert_eq!(phrase[0].word, "晢珖");
+    let user_words: Vec<&str> = user.iter().map(|e| e.word.as_str()).collect();
+    assert_eq!(user_words, vec!["喵", "晢珖"]);
 }

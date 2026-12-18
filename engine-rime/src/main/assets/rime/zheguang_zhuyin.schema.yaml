@@ -105,7 +105,7 @@ translator:
   enable_user_dict: true
   initial_quality: 1.0
   contextual_suggestions: false
-  spelling_hints: 9
+  spelling_hints: 48
   always_show_comments: true
   max_sentences: 1
   max_homophones: 8

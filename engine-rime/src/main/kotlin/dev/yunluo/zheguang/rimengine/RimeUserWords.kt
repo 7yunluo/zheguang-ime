@@ -75,11 +75,12 @@ internal object RimeUserWords {
         schema: String,
         entry: RimePhraseTable.Entry,
         pinToTop: Boolean = true,
+        compose: Boolean = true,
     ): Int {
         val dict = RimePhraseTable.USER_DICTS[schema] ?: return NOT_APPLICABLE
         val list = listOf(entry)
         val written = if (pinToTop) upsertDict(userDataDir, dict, desiredCounts(schema, list)) else 0
-        val scriptWritten = upsertDict(userDataDir, SCRIPT_USER_DICT, desiredScriptCounts(list))
+        val scriptWritten = if (compose) upsertDict(userDataDir, SCRIPT_USER_DICT, desiredScriptCounts(list)) else 0
         return written.coerceAtLeast(0) + scriptWritten.coerceAtLeast(0)
     }
 

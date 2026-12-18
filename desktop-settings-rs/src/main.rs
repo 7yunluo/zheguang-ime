@@ -6,6 +6,7 @@
 mod fcitx5_theme;
 mod fuzzy;
 mod grammar_model;
+mod guess_model;
 mod model;
 mod paths;
 mod platform;
@@ -25,6 +26,10 @@ use crate::grammar_model::{
     inspect_wanxiang_status, DownloadOutcome, GrammarUiState, WanxiangDiskStatus,
     GRAMMAR_ID_BUILTIN, GRAMMAR_ID_WANXIANG, WANXIANG_APPROX_BYTES,
 };
+use crate::guess_model::{
+    delete_guess_files_with_retry, download_guess_model, inspect_guess_status, GuessDiskStatus,
+    GuessUiState, GUESS_TOTAL_APPROX_BYTES,
+};
 use crate::model::{
     clamp_candidate_limit, clamp_page_size, cloud_brand_label, cloud_mode_pill_label,
     effective_device_name, first_meaningful_line, format_skin_seed_hex, has_fixed_cloud,
@@ -37,7 +42,8 @@ use crate::model::{
     DEFAULT_CLOUD_URL, DEFAULT_WEBDAV_PATH,
 };
 use crate::paths::{
-    config_dir, default_hardware_device_name, grammar_models_dir, home_dir, persistent_device_id,
+    config_dir, default_hardware_device_name, grammar_models_dir, guess_models_dir, home_dir,
+    persistent_device_id,
     phrases_file_path, quick_phrase_table_paths, self_exe_dir, set_home_override,
     settings_file_path, skins_dir, sync_config_file_path, sync_state_file_path, typing_stats_dir,
     update_state_file_path, updates_cache_dir, user_avatar_file_path, user_dir,
@@ -207,7 +213,6 @@ struct AppState {
     settings: AppSettingsState,
     last_applied_fuzzy: BTreeSet<String>,
     last_applied_fuzzy_enabled: bool,
-    last_applied_context_reorder: bool,
     sync_conf: SyncConfState,
     cloud_logged_in: bool,
     cloud_auth_error: String,
@@ -244,6 +249,10 @@ struct AppState {
     grammar_ui: GrammarUiState,
     grammar_busy: bool,
     grammar_cancel: Arc<AtomicBool>,
+    guess_disk: GuessDiskStatus,
+    guess_ui: GuessUiState,
+    guess_busy: bool,
+    guess_cancel: Arc<AtomicBool>,
     installed_skins: Vec<InstalledSkin>,
     editor_pkg: Option<SkinPackage>,
     editor_dir: Option<PathBuf>,
@@ -259,7 +268,6 @@ impl AppState {
         let settings = load_app_settings_from_file(&settings_file_path());
         let last_applied_fuzzy = settings.core.fuzzy_rules.clone();
         let last_applied_fuzzy_enabled = settings.core.fuzzy_enabled;
-        let last_applied_context_reorder = settings.core.context_reorder;
         let sync_conf = load_sync_conf_from_file(&sync_config_file_path());
         let cloud_logged_in = is_cloud_logged_in(&sync_conf);
         let phrases = load_phrases_from_file(&phrases_file_path());
@@ -268,11 +276,11 @@ impl AppState {
         let (cal_year, cal_month) = parse_year_month(&today_str);
         let installed_skins = list_installed_skins(&skins_dir());
         let grammar_disk = inspect_wanxiang_status(&grammar_models_dir());
+        let guess_disk = inspect_guess_status(&guess_models_dir());
         Self {
             settings,
             last_applied_fuzzy,
             last_applied_fuzzy_enabled,
-            last_applied_context_reorder,
             sync_conf,
             cloud_logged_in,
             cloud_auth_error: String::new(),
@@ -309,6 +317,10 @@ impl AppState {
             grammar_ui: GrammarUiState::Idle,
             grammar_busy: false,
             grammar_cancel: Arc::new(AtomicBool::new(false)),
+            guess_disk,
+            guess_ui: GuessUiState::Idle,
+            guess_busy: false,
+            guess_cancel: Arc::new(AtomicBool::new(false)),
             installed_skins,
             editor_pkg: None,
             editor_dir: None,
@@ -2265,7 +2277,6 @@ fn sync_input_to_ui(ui: &AppWindow, state: &AppState) {
     ui.set_fuzzy_initial_row_1(ModelRc::new(VecModel::from(pills[3..6].to_vec())));
     ui.set_fuzzy_final_row(ModelRc::new(VecModel::from(pills[6..11].to_vec())));
 
-    ui.set_context_reorder(c.context_reorder);
     ui.set_rare_chars(c.rare_chars);
     ui.set_mixed_input(c.mixed_input);
     ui.set_capital_english_compose(c.capital_english_compose);
@@ -3103,6 +3114,325 @@ fn delete_wanxiang_model(ui: &AppWindow, state_rc: &Rc<RefCell<AppState>>) {
     });
 }
 
+fn sync_guess_to_ui(ui: &AppWindow, state: &AppState) {
+    let installed = matches!(state.guess_disk, GuessDiskStatus::Installed { .. });
+    let partial = matches!(state.guess_disk, GuessDiskStatus::Partial { .. });
+    ui.set_sentence_guess_enabled(state.settings.core.sentence_guess && installed);
+    ui.set_guess_model_installed(installed);
+    ui.set_guess_model_partial(partial);
+
+    let (downloading, deleting, status_text, error_text, ratio) = match &state.guess_ui {
+        GuessUiState::Downloading {
+            downloaded,
+            total,
+            speed_bps,
+        } => {
+            let denom = (*total).max(1);
+            let r = (*downloaded as f64 / denom as f64).clamp(0.0, 1.0) as f32;
+            let spd = format_speed(*speed_bps);
+            let text = if spd.is_empty() {
+                format!(
+                    "正在下载 {} / {}",
+                    format_bytes(*downloaded),
+                    format_bytes(denom)
+                )
+            } else {
+                format!(
+                    "正在下载 {} / {} · {}",
+                    format_bytes(*downloaded),
+                    format_bytes(denom),
+                    spd
+                )
+            };
+            (true, false, text, String::new(), r)
+        }
+        GuessUiState::Deleting => (
+            false,
+            true,
+            "正在停用并释放模型文件…".to_string(),
+            String::new(),
+            0.0,
+        ),
+        GuessUiState::Failed { message } => {
+            let base = match state.guess_disk {
+                GuessDiskStatus::Installed {
+                    bytes,
+                } => format!(
+                    "预测模型已就绪 {} · 已内置候选重排（Apache-2.0）",
+                    format_bytes(bytes)
+                ),
+                GuessDiskStatus::Partial { bytes } => format!(
+                    "已下载 {} / {}（支持断点续传）",
+                    format_bytes(bytes),
+                    format_bytes(GUESS_TOTAL_APPROX_BYTES)
+                ),
+                GuessDiskStatus::NotInstalled => {
+                    "未下载 · 约 99 MB（MacBERT 纠错 · 已内置候选重排 · Apache-2.0）"
+                        .to_string()
+                }
+            };
+            let r = match state.guess_disk {
+                GuessDiskStatus::Partial { bytes } => {
+                    (bytes as f64 / GUESS_TOTAL_APPROX_BYTES as f64).clamp(0.0, 1.0) as f32
+                }
+                _ => 0.0,
+            };
+            (false, false, base, message.clone(), r)
+        }
+        GuessUiState::Idle => match state.guess_disk {
+            GuessDiskStatus::Installed {
+                bytes,
+            } => (
+                false,
+                false,
+                format!(
+                    "预测模型已就绪 {} · 已内置候选重排（Apache-2.0）",
+                    format_bytes(bytes)
+                ),
+                String::new(),
+                1.0,
+            ),
+            GuessDiskStatus::Partial { bytes } => {
+                let r = (bytes as f64 / GUESS_TOTAL_APPROX_BYTES as f64).clamp(0.0, 1.0) as f32;
+                (
+                    false,
+                    false,
+                    format!(
+                        "已暂停 {} / {}（支持断点续传）",
+                        format_bytes(bytes),
+                        format_bytes(GUESS_TOTAL_APPROX_BYTES)
+                    ),
+                    String::new(),
+                    r,
+                )
+            }
+            GuessDiskStatus::NotInstalled => (
+                false,
+                false,
+                "未下载 · 约 99 MB（MacBERT 纠错 · 已内置候选重排 · Apache-2.0）".to_string(),
+                String::new(),
+                0.0,
+            ),
+        },
+    };
+
+    ui.set_guess_downloading(downloading);
+    ui.set_guess_deleting(deleting);
+    ui.set_guess_status_text(SharedString::from(status_text));
+    ui.set_guess_error_text(SharedString::from(error_text));
+    ui.set_guess_progress_ratio(ratio);
+}
+
+fn refresh_guess_status(ui: &AppWindow, state_rc: &Rc<RefCell<AppState>>) {
+    let mut st = state_rc.borrow_mut();
+    st.guess_disk = inspect_guess_status(&guess_models_dir());
+    sync_guess_to_ui(ui, &st);
+}
+
+fn apply_sentence_guess_setting(
+    ui: &AppWindow,
+    state_rc: &Rc<RefCell<AppState>>,
+    enabled: bool,
+    bump_revision: bool,
+    toast: &str,
+) {
+    let mut st = state_rc.borrow_mut();
+    st.settings.core.sentence_guess = enabled;
+    if bump_revision {
+        st.settings.core.sentence_guess_model_revision = st
+            .settings
+            .core
+            .sentence_guess_model_revision
+            .saturating_add(1);
+    }
+    save_app_settings_to_file(&settings_file_path(), &st.settings);
+    if IS_MACOS {
+        notify_macos_config_changed();
+    }
+    let log_line = format!(
+        "$ 智能预测已更新：sentence_guess={} (rev={})",
+        st.settings.core.sentence_guess, st.settings.core.sentence_guess_model_revision
+    );
+    append_output(ui, &mut st, &log_line);
+    sync_guess_to_ui(ui, &st);
+    show_toast(ui, &mut st, toast);
+}
+
+fn start_guess_download(ui: &AppWindow, state_rc: &Rc<RefCell<AppState>>) {
+    let cancel_flag = {
+        let mut st = state_rc.borrow_mut();
+        if st.guess_busy {
+            return;
+        }
+        st.guess_disk = inspect_guess_status(&guess_models_dir());
+        if matches!(st.guess_disk, GuessDiskStatus::Installed { .. }) {
+            sync_guess_to_ui(ui, &st);
+            return;
+        }
+        st.guess_busy = true;
+        let flag = Arc::new(AtomicBool::new(false));
+        st.guess_cancel = Arc::clone(&flag);
+        let initial_bytes = match st.guess_disk {
+            GuessDiskStatus::Partial { bytes } => bytes,
+            _ => 0,
+        };
+        st.guess_ui = GuessUiState::Downloading {
+            downloaded: initial_bytes,
+            total: GUESS_TOTAL_APPROX_BYTES,
+            speed_bps: 0,
+        };
+        append_output(
+            ui,
+            &mut st,
+            "$ 开始下载智能预测模型（MacBERT4CSC）…",
+        );
+        sync_guess_to_ui(ui, &st);
+        flag
+    };
+
+    let weak = ui.as_weak();
+    let models_dir = guess_models_dir();
+    std::thread::spawn(move || {
+        let weak_prog = weak.clone();
+        let res = download_guess_model(
+            &models_dir,
+            &cancel_flag,
+            move |downloaded, total, speed_bps| {
+                let w = weak_prog.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    let Some(win) = w.upgrade() else { return };
+                    UI_STATE.with(|cell| {
+                        let Some(rc) = cell.borrow().clone() else {
+                            return;
+                        };
+                        let mut st = rc.borrow_mut();
+                        if matches!(st.guess_ui, GuessUiState::Downloading { .. }) {
+                            st.guess_ui = GuessUiState::Downloading {
+                                downloaded,
+                                total,
+                                speed_bps,
+                            };
+                            sync_guess_to_ui(&win, &st);
+                        }
+                    });
+                });
+            },
+        );
+
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(win) = weak.upgrade() else { return };
+            UI_STATE.with(|cell| {
+                let Some(rc) = cell.borrow().clone() else {
+                    return;
+                };
+                let mut should_activate = false;
+                {
+                    let mut st = rc.borrow_mut();
+                    st.guess_busy = false;
+                    st.guess_disk = inspect_guess_status(&guess_models_dir());
+                    match res {
+                        Ok(DownloadOutcome::Completed { bytes }) => {
+                            st.guess_ui = GuessUiState::Idle;
+                            append_output(
+                                &win,
+                                &mut st,
+                                &format!("$ 智能预测模型校验通过（{}）", format_bytes(bytes)),
+                            );
+                            should_activate = true;
+                        }
+                        Ok(DownloadOutcome::Paused { downloaded, .. }) => {
+                            st.guess_ui = GuessUiState::Idle;
+                            append_output(
+                                &win,
+                                &mut st,
+                                &format!(
+                                    "$ 已暂停下载智能预测模型（已缓存 {}）",
+                                    format_bytes(downloaded)
+                                ),
+                            );
+                            show_toast(&win, &mut st, "已暂停下载");
+                        }
+                        Err(msg) => {
+                            append_output(
+                                &win,
+                                &mut st,
+                                &format!("$ 下载智能预测模型失败：{msg}"),
+                            );
+                            st.guess_ui = GuessUiState::Failed {
+                                message: msg.clone(),
+                            };
+                            show_toast(&win, &mut st, "模型下载失败");
+                        }
+                    }
+                    sync_guess_to_ui(&win, &st);
+                }
+                if should_activate {
+                    apply_sentence_guess_setting(
+                        &win,
+                        &rc,
+                        true,
+                        true,
+                        "已下载并启用智能预测",
+                    );
+                }
+            });
+        });
+    });
+}
+
+fn delete_guess_model_files(ui: &AppWindow, state_rc: &Rc<RefCell<AppState>>) {
+    let was_enabled = {
+        let mut st = state_rc.borrow_mut();
+        if st.guess_busy {
+            return;
+        }
+        st.guess_busy = true;
+        st.guess_ui = GuessUiState::Deleting;
+        sync_guess_to_ui(ui, &st);
+        st.settings.core.sentence_guess
+    };
+
+    // Disable & bump revision first so desktop IME backends unload the ONNX session
+    // and release file handles on Windows before we delete the files.
+    if was_enabled {
+        apply_sentence_guess_setting(ui, state_rc, false, true, "已停用智能预测，正在删除模型…");
+    } else {
+        apply_sentence_guess_setting(ui, state_rc, false, true, "正在删除智能预测模型…");
+    }
+
+    let weak = ui.as_weak();
+    let models_dir = guess_models_dir();
+    std::thread::spawn(move || {
+        let res = delete_guess_files_with_retry(&models_dir);
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(win) = weak.upgrade() else { return };
+            UI_STATE.with(|cell| {
+                let Some(rc) = cell.borrow().clone() else {
+                    return;
+                };
+                let mut st = rc.borrow_mut();
+                st.guess_busy = false;
+                st.guess_disk = inspect_guess_status(&guess_models_dir());
+                match res {
+                    Ok(()) => {
+                        st.guess_ui = GuessUiState::Idle;
+                        append_output(&win, &mut st, "$ 已删除智能预测模型");
+                        show_toast(&win, &mut st, "已删除智能预测模型");
+                    }
+                    Err(msg) => {
+                        append_output(&win, &mut st, &format!("$ 删除智能预测模型失败：{msg}"));
+                        st.guess_ui = GuessUiState::Failed {
+                            message: msg.clone(),
+                        };
+                        show_toast(&win, &mut st, "模型文件仍被占用，请稍后重试");
+                    }
+                }
+                sync_guess_to_ui(&win, &st);
+            });
+        });
+    });
+}
+
 fn sync_sync_to_ui(ui: &AppWindow, state: &AppState) {
     ui.set_sync_mode(SharedString::from(&state.sync_conf.mode));
     ui.set_sync_busy(state.sync_busy);
@@ -3562,17 +3892,13 @@ fn persist_input_settings(
 
     let fuzzy_changed = st.settings.core.fuzzy_rules != st.last_applied_fuzzy
         || st.settings.core.fuzzy_enabled != st.last_applied_fuzzy_enabled;
-    let context_reorder_changed =
-        st.settings.core.context_reorder != st.last_applied_context_reorder;
-    let patch_changed = fuzzy_changed || context_reorder_changed;
     st.last_applied_fuzzy = st.settings.core.fuzzy_rules.clone();
     st.last_applied_fuzzy_enabled = st.settings.core.fuzzy_enabled;
-    st.last_applied_context_reorder = st.settings.core.context_reorder;
 
     show_toast(ui, &mut st, &effective_toast);
 
     if check_fuzzy_deploy
-        && patch_changed
+        && fuzzy_changed
         && !is_server_process_running()
         && resolve_sibling_executable(CLI_EXE_NAME).is_some()
     {
@@ -3589,7 +3915,6 @@ fn persist_input_settings(
                         "config".to_string(),
                         format!("fuzzy_enabled={}", s.settings.core.fuzzy_enabled),
                         format!("fuzzy_rules={csv}"),
-                        format!("context_reorder={}", s.settings.core.context_reorder),
                     ]
                 };
                 spawn_async_cli_or_sync(
@@ -3783,6 +4108,7 @@ fn main() -> Result<(), slint::PlatformError> {
         sync_phrases_to_ui(&ui, &st);
         sync_update_to_ui(&ui, &st);
         sync_grammar_to_ui(&ui, &st);
+        sync_guess_to_ui(&ui, &st);
     }
     refresh_desktop_status(&ui);
     refresh_dict_summary(&ui);
@@ -5710,7 +6036,6 @@ fn main() -> Result<(), slint::PlatformError> {
                 let mut st = st_rc.borrow_mut();
                 let c = &mut st.settings.core;
                 match key.as_str() {
-                    "context_reorder" => c.context_reorder = !c.context_reorder,
                     "rare_chars" => c.rare_chars = !c.rare_chars,
                     "mixed_input" => c.mixed_input = !c.mixed_input,
                     "capital_english_compose" => {
@@ -5730,13 +6055,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     apply_theme_and_skin(&win, &st);
                 }
             }
-            let is_patch_toggle = key.as_str() == "context_reorder";
-            let toast = if is_patch_toggle {
-                "已更新上下文重排设置"
-            } else {
-                "已保存设置"
-            };
-            persist_input_settings(&win, &st_rc, is_patch_toggle, toast);
+            persist_input_settings(&win, &st_rc, false, "已保存设置");
         });
     }
     {
@@ -6412,13 +6731,16 @@ fn main() -> Result<(), slint::PlatformError> {
                 let device_name = st.settings.core.device_name.clone();
                 let grammar_model = st.settings.core.grammar_model.clone();
                 let grammar_rev = st.settings.core.grammar_model_revision;
+                let guess_rev = st.settings.core.sentence_guess_model_revision;
                 st.settings = AppSettingsState::default();
                 st.settings.core.device_name = device_name;
                 st.settings.core.grammar_model = grammar_model;
                 st.settings.core.grammar_model_revision = grammar_rev;
+                st.settings.core.sentence_guess_model_revision = guess_rev;
                 st.settings.skin = skin;
                 st.settings.extras = extras;
                 sync_input_to_ui(&win, &st);
+                sync_guess_to_ui(&win, &st);
                 sync_stats_to_ui(&win, &st);
             }
             persist_input_settings(&win, &st_rc, true, "已恢复默认输入设置");
@@ -6446,6 +6768,7 @@ fn main() -> Result<(), slint::PlatformError> {
             let Some(win) = weak.upgrade() else { return };
             refresh_dict_summary(&win);
             refresh_grammar_status(&win, &st_rc);
+            refresh_guess_status(&win, &st_rc);
             show_toast(&win, &mut st_rc.borrow_mut(), "已刷新词库统计");
         });
     }
@@ -6506,6 +6829,61 @@ fn main() -> Result<(), slint::PlatformError> {
         ui.on_delete_grammar_model(move || {
             let Some(win) = weak.upgrade() else { return };
             delete_wanxiang_model(&win, &st_rc);
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st_rc = Rc::clone(&state_rc);
+        ui.on_toggle_sentence_guess(move || {
+            let Some(win) = weak.upgrade() else { return };
+            let target = {
+                let mut st = st_rc.borrow_mut();
+                if st.guess_busy {
+                    return;
+                }
+                st.guess_disk = inspect_guess_status(&guess_models_dir());
+                let installed = matches!(st.guess_disk, GuessDiskStatus::Installed { .. });
+                let next = !(st.settings.core.sentence_guess && installed);
+                if next && !installed {
+                    sync_guess_to_ui(&win, &st);
+                    show_toast(&win, &mut st, "请先下载智能预测模型");
+                    return;
+                }
+                st.guess_ui = GuessUiState::Idle;
+                next
+            };
+            let toast = if target {
+                "已开启智能预测"
+            } else {
+                "已关闭智能预测"
+            };
+            apply_sentence_guess_setting(&win, &st_rc, target, false, toast);
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st_rc = Rc::clone(&state_rc);
+        ui.on_download_guess_model(move || {
+            let Some(win) = weak.upgrade() else { return };
+            start_guess_download(&win, &st_rc);
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st_rc = Rc::clone(&state_rc);
+        ui.on_pause_guess_download(move || {
+            let Some(win) = weak.upgrade() else { return };
+            let mut st = st_rc.borrow_mut();
+            st.guess_cancel.store(true, Ordering::Relaxed);
+            show_toast(&win, &mut st, "正在暂停下载…");
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st_rc = Rc::clone(&state_rc);
+        ui.on_delete_guess_model(move || {
+            let Some(win) = weak.upgrade() else { return };
+            delete_guess_model_files(&win, &st_rc);
         });
     }
     {

@@ -45,6 +45,15 @@ void testCommitContextAndBreak() {
   CHECK(pairs.activeLastWord().empty());
   CHECK(!pairs.onCommittedText("部门"));
   CHECK(pairs.observations("采购") == 0);
+
+  CHECK(!pairs.onCommittedText("其实我想明天出去玩"));
+  CHECK(pairs.activeRecentContext() == "部门其实我想明天出去玩");
+  CHECK(pairs.activeLastWord().empty() && pairs.observations("部门") == 0);
+  CHECK(pairs.onCommittedText("可以吗"));
+  CHECK(pairs.observations("出去玩") == 1);
+  CHECK(!pairs.onCommittedText("如果明天不下雨我们就一起出去玩吧"));
+  CHECK(pairs.activeRecentContext() == "如果明天不下雨我们就一起出去玩吧");
+  CHECK(!pairs.onCommittedText("。") && pairs.activeRecentContext().empty());
 }
 
 void testRowFullEvictionNeverLocksOut() {
@@ -94,62 +103,12 @@ void testPersistenceRoundTrip() {
   std::filesystem::remove_all(dir);
 }
 
-void testSilentAssemblePromotion() {
-  zg::WordPairs &pairs = zg::WordPairs::instance();
-  pairs.reset();
-  for (int i = 0; i < 3; ++i) {
-    pairs.record("人工智能", "发展");
-    pairs.record("前往", "市");
-  }
-
-  // 1. 同读音单字静默调序（shi: 是 / 事 / 市 -> 市 提至首位）
-  zg::Candidates homophones = {
-      {"是", "shi", 0, false},
-      {"事", "shi", 1, false},
-      {"市", "shi", 2, false},
-  };
-  zg::AssembleOptions shiOpts;
-  shiOpts.correction = false;
-  shiOpts.mixed = false;
-  shiOpts.contextReorder = true;
-  shiOpts.precedingContext = "前往";
-  shiOpts.precedingWord = "前往";
-  const zg::Candidates shiOut = zg::assemble(
-      homophones, "shi", shiOpts,
-      [](const std::string &) { return zg::Candidates{}; });
-  CHECK(shiOut.size() == 3);
-  CHECK(shiOut[0].text == "市" && shiOut[0].index == 2);
-
-  // 2. 多音节简拼跨读音静默提权（fz: 负责 / 发自 / 发展 -> 发展 前移，且绝不越过置顶用户词「法制」）
-  zg::Candidates fzRaw = {
-      {"负责", "fu ze", 0, false},
-      {"发自", "fa zi", 1, false},
-      {"发展", "fa zhan", 2, false},
-      {"发", "fa", 3, false},
-  };
-  zg::AssembleOptions fzOpts;
-  fzOpts.correction = false;
-  fzOpts.mixed = false;
-  fzOpts.contextReorder = true;
-  fzOpts.priorityWords = {"法制"};
-  fzOpts.precedingContext = "人工智能";
-  fzOpts.precedingWord = "人工智能";
-  const zg::Candidates fzOut = zg::assemble(
-      fzRaw, "fz", fzOpts,
-      [](const std::string &) { return zg::Candidates{}; });
-  CHECK(fzOut.size() >= 4);
-  CHECK(fzOut[0].text == "法制");
-  CHECK(fzOut[1].text == "发展" && fzOut[1].index == 2);
-  CHECK(fzOut[2].text == "负责");
-}
-
 }  // namespace
 
 int main() {
   testCommitContextAndBreak();
   testRowFullEvictionNeverLocksOut();
   testPersistenceRoundTrip();
-  testSilentAssemblePromotion();
 
   if (gFailures == 0) {
     std::cout << "OK: " << gChecks << " checks passed\n";

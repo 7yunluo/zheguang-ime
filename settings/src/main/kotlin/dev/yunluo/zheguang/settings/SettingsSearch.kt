@@ -299,9 +299,9 @@ internal object SettingsSearch {
             listOf("语言模型", "语法模型", "万象", "大模型", "墨奇", "整句", "预测", "gram", "可选下载"),
         ),
         SettingsEntry(
-            SettingsPage.INPUT, "智能输入", "上下文重排候选词",
-            "根据上文和本次会话刚打过的词，优先调整候选顺序",
-            listOf("上下文", "上文", "重排", "调序", "候选", "候选词", "排序", "context"),
+            SettingsPage.SENTENCE_GUESS, "智能输入", "智能预测",
+            "停顿时由端侧离线模型预测可能想打的整句，独立于智能纠错",
+            listOf("智能预测", "猜你想打", "错句", "错别字", "语义纠错", "整句纠错", "模型", "onnx", "macbert", "二号位", "气泡"),
         ),
         SettingsEntry(
             SettingsPage.INPUT, "智能输入", "Emoji 候选",

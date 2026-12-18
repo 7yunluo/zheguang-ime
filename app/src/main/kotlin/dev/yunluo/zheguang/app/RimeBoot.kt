@@ -35,7 +35,6 @@ internal object RimeBoot {
     private var cachedCantonese = false
     private var cachedFuzzy: Set<String> = emptySet()
     private var cachedGrammar: GrammarKey? = null
-    private var cachedContextualSuggestions = false
 
     /** [japanese] / [cantonese] 为真时顺带铺对应的可选方案包，默认只铺中文与英文。 */
     fun create(
@@ -43,7 +42,6 @@ internal object RimeBoot {
         japanese: Boolean,
         cantonese: Boolean = false,
         fuzzyIds: Set<String> = fuzzyIds(context),
-        contextualSuggestions: Boolean = ZgSettings.contextReorderEnabled(context),
     ): RimeEngine? = synchronized(cacheLock) {
         val (grammarKey, externalGrammar) = resolveGrammar(context)
         cachedEngine
@@ -51,8 +49,7 @@ internal object RimeBoot {
                 cachedJapanese == japanese &&
                     cachedCantonese == cantonese &&
                     cachedFuzzy == fuzzyIds &&
-                    cachedGrammar == grammarKey &&
-                    cachedContextualSuggestions == contextualSuggestions
+                    cachedGrammar == grammarKey
             }
             ?.let { return it }
         val previous = cachedEngine
@@ -60,7 +57,6 @@ internal object RimeBoot {
         previous?.close()
         cachedEngine = null
         cachedGrammar = null
-        cachedContextualSuggestions = false
         if (needRuntimeReset) {
             RimeEngine.resetRuntime()
         }
@@ -70,7 +66,6 @@ internal object RimeBoot {
             cantonese,
             fuzzyIds,
             externalGrammar,
-            contextualSuggestions,
         ) { progress ->
             RimeWarmup.onEngineProgress(progress)
         }
@@ -80,7 +75,6 @@ internal object RimeBoot {
             cachedCantonese = cantonese
             cachedFuzzy = fuzzyIds
             cachedGrammar = grammarKey
-            cachedContextualSuggestions = contextualSuggestions
         }
         engine
     }
@@ -100,7 +94,6 @@ internal object RimeBoot {
                 cachedCantonese = false
                 cachedFuzzy = emptySet()
                 cachedGrammar = null
-                cachedContextualSuggestions = false
             }
             engine?.close()
             if (resetRuntime && hadExternal) {

@@ -48,15 +48,11 @@ std::string fuzzyPatch(const std::vector<std::string> &base,
                        const std::vector<std::string> &rules);
 
 /**
- * 统一生成方案 `<schema>.custom.yaml` 补丁（模糊音 speller/algebra、可选外置语言模型 grammar 段
- * 与上文调序 translator/contextual_suggestions）。
- *
- * 三者均未启用时返回空串，调用方据此删掉补丁文件。
+ * 生成模糊音、外置语言模型补丁。两者均未启用时返回空串，调用方据此删除旧补丁。
  */
 std::string schemaPatch(const std::vector<std::string> &base,
                         const std::vector<std::string> &rules,
-                        const std::optional<GrammarPatch> &grammar,
-                        bool contextualSuggestions = false);
+                        const std::optional<GrammarPatch> &grammar);
 
 struct SchemaPatchResult {
   int written = 0;
@@ -65,14 +61,13 @@ struct SchemaPatchResult {
 };
 
 /**
- * 给四个拼音方案统一写模糊音、语言模型与上文调序补丁（或删掉空补丁）。
+ * 给四个拼音方案统一写模糊音与语言模型补丁（或删掉空补丁）。
  * 仅在内容与磁盘现有补丁不同时重写，避免无变化时刷新 mtime 触发多余部署。
  */
 SchemaPatchResult writeSchemaPatches(const std::string &sharedDir,
                                      const std::string &userDir,
                                      const std::set<std::string> &ids,
-                                     const std::optional<GrammarPatch> &grammar,
-                                     bool contextualSuggestions = false);
+                                     const std::optional<GrammarPatch> &grammar);
 
 /**
  * 给四个拼音方案写补丁（或删掉）；返回写了几个文件。

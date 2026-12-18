@@ -71,23 +71,18 @@ int main() {
 
     const zg::Settings defaults = zg::Settings::load();
     check("embed_preedit 默认为 false（显示在输入法框里）", !defaults.embedPreedit);
-    check("context_reorder 默认为 true（默认开启）", defaults.contextReorder);
 
     zg::Settings enabled = defaults;
     enabled.embedPreedit = true;
-    enabled.contextReorder = true;
-    check("保存 embed_preedit=true / context_reorder=true 成功", enabled.save());
+    check("保存 embed_preedit=true 成功", enabled.save());
     const zg::Settings reloadedOn = zg::Settings::load();
     check("读取 embed_preedit=true 生效", reloadedOn.embedPreedit);
-    check("读取 context_reorder=true 生效", reloadedOn.contextReorder);
 
     zg::Settings disabled = reloadedOn;
     disabled.embedPreedit = false;
-    disabled.contextReorder = false;
-    check("保存 embed_preedit=false / context_reorder=false 成功", disabled.save());
+    check("保存 embed_preedit=false 成功", disabled.save());
     const zg::Settings reloadedOff = zg::Settings::load();
     check("读取 embed_preedit=false 生效", !reloadedOff.embedPreedit);
-    check("读取 context_reorder=false 生效", !reloadedOff.contextReorder);
 
     // switch_behavior 默认 clear，四个合法值可存取，非法值回落默认
     check("switch_behavior 默认为 clear", defaults.switchBehavior == "clear");

@@ -30,22 +30,20 @@ internal object FuzzySchemaPatch {
     )
 
     /**
-     * 按 [ids]、[grammar] 与 [contextualSuggestions] 同步补丁，有任意文件变化返回 true。
+     * 按 [ids] 与 [grammar] 同步补丁，有任意文件变化返回 true。
      */
     fun sync(
         userDir: File,
         sharedDir: File,
         ids: Set<String>,
         grammar: GrammarPatch? = null,
-        contextualSuggestions: Boolean = false,
     ): Boolean {
         var changed = false
         for (schema in FUZZY_SCHEMAS) {
-            if (write(userDir, sharedDir, schema, ids, grammar, contextualSuggestions)) changed = true
+            if (write(userDir, sharedDir, schema, ids, grammar)) changed = true
         }
         for (schema in GRAMMAR_ONLY_SCHEMAS) {
-            val schemaContextual = contextualSuggestions && schema != "zheguang_stroke"
-            if (write(userDir, sharedDir, schema, emptySet(), grammar, schemaContextual)) changed = true
+            if (write(userDir, sharedDir, schema, emptySet(), grammar)) changed = true
         }
         return changed
     }
@@ -57,7 +55,6 @@ internal object FuzzySchemaPatch {
         schema: String,
         ids: Set<String>,
         grammar: GrammarPatch?,
-        contextualSuggestions: Boolean,
     ): Boolean {
         val rules = FuzzySchema.algebraRules(ids)
         val file = File(userDir, schema + FuzzySchema.PATCH_SUFFIX)
@@ -68,7 +65,7 @@ internal object FuzzySchemaPatch {
         } else {
             emptyList()
         }
-        val content = FuzzySchema.patch(base, rules, grammar, contextualSuggestions)
+        val content = FuzzySchema.patch(base, rules, grammar)
         if (content == null) {
             if (file.isFile && file.delete()) return true
             return false

@@ -179,24 +179,11 @@ int main() {
           w3.written == 0 && w3.anyDeleted && w3.anyChanged &&
               !std::filesystem::exists(user / "zheguang_pinyin.custom.yaml", ec));
 
-    const auto w4 = zg::writeSchemaPatches(
-        zg::pathToUtf8(shared), zg::pathToUtf8(user), {}, std::nullopt, true);
-    const std::string ctxPatch =
-        zg::readFile(zg::pathToUtf8(user / "zheguang_pinyin.custom.yaml"));
-    check("仅开启上文调序时写入 translator/contextual_suggestions",
-          w4.written == 1 && w4.anyChanged && !w4.anyDeleted &&
-              ctxPatch.find("translator/contextual_suggestions: true") != std::string::npos);
-
-    const auto w5 = zg::writeSchemaPatches(
-        zg::pathToUtf8(shared), zg::pathToUtf8(user), {}, std::nullopt, true);
-    check("上文调序未变化时不标记 anyChanged",
-          w5.written == 1 && !w5.anyChanged && !w5.anyDeleted);
-
-    const auto w6 = zg::writeSchemaPatches(
-        zg::pathToUtf8(shared), zg::pathToUtf8(user), {}, std::nullopt, false);
-    check("关闭上文调序后删除补丁文件",
-          w6.written == 0 && w6.anyDeleted && w6.anyChanged &&
-              !std::filesystem::exists(user / "zheguang_pinyin.custom.yaml", ec));
+    const auto legacy = zg::pathToUtf8(user / "zheguang_pinyin.custom.yaml");
+    check("写入旧版候选补丁", zg::writeFile(legacy, "patch:\n  translator/contextual_suggestions: true\n"));
+    const auto migrated = zg::writeSchemaPatches(
+        zg::pathToUtf8(shared), zg::pathToUtf8(user), {}, std::nullopt);
+    check("升级后清除旧版调序补丁", migrated.anyDeleted && migrated.anyChanged);
 
     std::filesystem::remove_all(tmpRoot, ec);
   }

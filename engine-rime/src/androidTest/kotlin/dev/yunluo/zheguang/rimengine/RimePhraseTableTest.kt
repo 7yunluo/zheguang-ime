@@ -76,7 +76,7 @@ class RimePhraseTableTest {
             file.writeText(text)
             hash.writeText("3:old-stamp")
             assertTrue("旧格式签名不该被认成最新", RimePhraseTable.build(context, "zheguang_ziranma", text))
-            assertTrue(hash.readText().startsWith("5:"))
+            assertTrue(hash.readText().startsWith("6:"))
         } finally {
             file.delete()
             hash.delete()
@@ -99,6 +99,24 @@ class RimePhraseTableTest {
             // 指纹变了才重写
             assertTrue(RimePhraseTable.build(context, "zheguang_flypy", "v2") { calls++; text })
             assertEquals(2, calls)
+        } finally {
+            file.delete()
+            File(install.userDataDir, "${file.name}.hash").delete()
+        }
+    }
+
+    @Test
+    fun 静态短语表过滤单字以免下载词库生僻单字抢首位() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val install = RimeAssets.install(context)
+        val file = File(install.userDataDir, "custom_phrase_flypy.txt")
+        val text = "鲌\tba\t168\n𬶋\tju\t88\n晢珖输入法\tzhe guang shu ru fa\t9\n"
+        try {
+            assertTrue(RimePhraseTable.build(context, "zheguang_flypy", text))
+            val content = file.readText()
+            assertFalse("BMP 单字不应写入 custom_phrase", content.contains("鲌\t"))
+            assertFalse("扩展区单字不应写入 custom_phrase", content.contains("𬶋\t"))
+            assertTrue("多字词应正常写入 custom_phrase", content.contains("晢珖输入法\t"))
         } finally {
             file.delete()
             File(install.userDataDir, "${file.name}.hash").delete()

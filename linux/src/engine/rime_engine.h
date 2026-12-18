@@ -72,6 +72,8 @@ class RimeEngine {
   bool deleteCandidate(int64_t session, int index);
   std::string commit(int64_t session);
   void clearComposition(int64_t session);
+  /** 清空组字并重置会话的 commit_history（换焦点、重置或断句时用）。 */
+  void clearCommitHistory(int64_t session);
   bool commitComposition(int64_t session);
   bool composing(int64_t session) const;
   std::string input(int64_t session) const;

@@ -19,6 +19,7 @@ struct PopupCandidateView {
   std::string text;
   std::string comment;
   bool rare = false;
+  bool guessed = false;
 };
 
 struct PopupState {

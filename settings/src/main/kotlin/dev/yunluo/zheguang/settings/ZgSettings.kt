@@ -235,8 +235,11 @@ object ZgSettingsKeys {
     /** 语法模型文件变更版本号（下载完成或删除时递增，用于通知 IME 立即重建或释放 mmap）。 */
     const val GRAMMAR_MODEL_REVISION = "grammar_model_revision"
 
-    /** 上文调序：按上文与本会话已选词在同读音候选之间重排顺序。 */
-    const val CONTEXT_REORDER_ENABLED = "context_reorder_enabled"
+    /** 「猜你想打」独立开关：输入停顿时用端侧 ONNX 模型猜测可能想打的整句。 */
+    const val SENTENCE_GUESS_ENABLED = "sentence_guess_enabled"
+
+    /** 「猜你想打」模型文件变更版本号（下载完成或删除时递增，用于通知推理进程重载/释放）。 */
+    const val SENTENCE_GUESS_MODEL_REVISION = "sentence_guess_model_revision"
 
     /** 拼音拼写整串对上 emoji 关键词时是否把 emoji 放进候选。 */
     const val EMOJI_SPELL_ENABLED = "emoji_spell_enabled"
@@ -828,7 +831,7 @@ object ZgSettings {
     const val DEFAULT_CORRECTION_OMISSION_ENABLED = true
     const val DEFAULT_FUZZY_PINYIN_ENABLED = false
     val DEFAULT_GRAMMAR_MODEL: String = GrammarModelId.DEFAULT.code
-    const val DEFAULT_CONTEXT_REORDER_ENABLED = true
+    const val DEFAULT_SENTENCE_GUESS_ENABLED = false
     const val DEFAULT_EMOJI_SPELL_ENABLED = true
     const val DEFAULT_TRADITIONAL_ENABLED = false
     const val DEFAULT_MIXED_INPUT_ENABLED = true
@@ -1351,12 +1354,21 @@ object ZgSettings {
         prefs(context).edit().putLong(ZgSettingsKeys.GRAMMAR_MODEL_REVISION, next).apply()
     }
 
-    /** 上文调序开关：按上文在同读音候选之间重排顺序。 */
-    fun contextReorderEnabled(context: Context): Boolean =
-        getBoolean(context, ZgSettingsKeys.CONTEXT_REORDER_ENABLED, DEFAULT_CONTEXT_REORDER_ENABLED)
+    /** 「猜你想打」独立开关。 */
+    fun sentenceGuessEnabled(context: Context): Boolean =
+        getBoolean(context, ZgSettingsKeys.SENTENCE_GUESS_ENABLED, DEFAULT_SENTENCE_GUESS_ENABLED)
 
-    fun setContextReorderEnabled(context: Context, value: Boolean) =
-        putBoolean(context, ZgSettingsKeys.CONTEXT_REORDER_ENABLED, value)
+    fun setSentenceGuessEnabled(context: Context, value: Boolean) =
+        putBoolean(context, ZgSettingsKeys.SENTENCE_GUESS_ENABLED, value)
+
+    /** 「猜你想打」模型文件变更序号，下载或删除后递增。 */
+    fun sentenceGuessModelRevision(context: Context): Long =
+        prefs(context).getLong(ZgSettingsKeys.SENTENCE_GUESS_MODEL_REVISION, 0L)
+
+    fun bumpSentenceGuessModelRevision(context: Context) {
+        val next = sentenceGuessModelRevision(context) + 1L
+        prefs(context).edit().putLong(ZgSettingsKeys.SENTENCE_GUESS_MODEL_REVISION, next).apply()
+    }
 
     /** emoji 拼写候选开关。 */
     fun emojiSpellEnabled(context: Context): Boolean =

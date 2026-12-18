@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 cmake_minimum_required(VERSION 3.20)
-project(zheguang VERSION 0.5.3 LANGUAGES CXX)
+project(zheguang VERSION 0.5.6 LANGUAGES CXX)
 
 include(GNUInstallDirs)
 
@@ -21,7 +21,10 @@ option(ZG_BUILD_TESTS "构建单元测试" ON)
 
 find_package(PkgConfig REQUIRED)
 find_package(ZLIB REQUIRED)
+find_package(Threads REQUIRED)
 pkg_check_modules(RIME REQUIRED IMPORTED_TARGET rime)
+
+include(tools/onnxruntime.cmake)
 
 # 引擎与智能输入逻辑：不依赖 fcitx5，命令行与插件共用
 file(GLOB ZG_CORE_SOURCES CONFIGURE_DEPENDS
@@ -30,7 +33,10 @@ file(GLOB ZG_CORE_SOURCES CONFIGURE_DEPENDS
 list(FILTER ZG_CORE_SOURCES EXCLUDE REGEX "(^|/)\\._")
 add_library(zg_core STATIC ${ZG_CORE_SOURCES})
 target_include_directories(zg_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(zg_core PUBLIC PkgConfig::RIME ZLIB::ZLIB)
+if(ZG_ONNXRUNTIME_INCLUDE_DIR)
+  target_include_directories(zg_core PRIVATE "${ZG_ONNXRUNTIME_INCLUDE_DIR}")
+endif()
+target_link_libraries(zg_core PUBLIC PkgConfig::RIME ZLIB::ZLIB Threads::Threads ${CMAKE_DL_LIBS})
 
 add_executable(zheguang-cli src/app/cli_main.cpp)
 target_link_libraries(zheguang-cli PRIVATE zg_core PkgConfig::RIME)

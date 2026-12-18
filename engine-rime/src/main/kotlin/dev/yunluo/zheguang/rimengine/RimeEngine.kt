@@ -15,8 +15,7 @@ import dev.yunluo.zheguang.engine.DoublePinyinScheme
 import dev.yunluo.zheguang.engine.InputEngine
 import dev.yunluo.zheguang.engine.PreeditText
 import dev.yunluo.zheguang.engine.UserWordCode
-import dev.yunluo.zheguang.engine.CodeWeights
-import dev.yunluo.zheguang.engine.WordList
+import dev.yunluo.zheguang.engine.SentenceLexicon
 import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicBoolean
@@ -79,13 +78,11 @@ class RimeEngine private constructor(
     /** 笔画通配符输入展开出来的「词 → 真正喂给 rime 的码」，上屏时按它重放。 */
     private var wildcardSource: Map<String, String> = emptyMap()
 
-    /** 随包词库里两个字以上的词；首次判词时在后台读一次，读好之前为 null。 */
+    /** 在后台一次读入，按键线程只查已完成的索引。 */
     @Volatile
-    private var dictionaryWords: WordList? = null
+    var sentenceLexicon: SentenceLexicon? = null
+        private set
 
-    /** 随包词库的读音词频表，纠错变体按它排先后；读好之前为 null。 */
-    @Volatile
-    private var dictionaryWeights: CodeWeights? = null
     @Volatile
     private var currentSchema: String = ""
 
@@ -759,6 +756,20 @@ class RimeEngine private constructor(
         lastPredictions = emptyList()
     }
 
+    /**
+     * 换输入框、发送消息或标点断句后清空主会话的上屏历史。
+     */
+    fun clearContextHistory() = lockedQuickly("clearContextHistory") {
+        if (session == 0L) return@lockedQuickly
+        RimeNative.nativeClearComposition(session)
+        // librime 的 CommitHistory::Push 收到无修饰 XK_Return 时会清空 commit_history；
+        // 组字为空时所有 processor 均不拦截，随后再清一次组字确保不留预测段。
+        RimeNative.nativeProcessKey(session, KEY_RETURN, 0)
+        RimeNative.nativeClearComposition(session)
+        lastPredictions = emptyList()
+        lastCommitViaRime = false
+    }
+
     /** 用独立会话查询任意编码，主会话的组字与选词状态不受影响。 */
     override fun probe(input: String): List<String> = probeList(input).texts
 
@@ -807,21 +818,21 @@ class RimeEngine private constructor(
         if (word.length <= 1) return true
         // 词表是普通话音表，繁体模式与粤拼下都对不上
         if (traditionalEnabled || currentSchema == CANTONESE_SCHEMA_ID) return null
-        dictionaryWords?.let { return word in it }
+        sentenceLexicon?.let { return word in it.words }
         loadDictionaryWords()
         return null
     }
 
     /** [code] 这个读音（无分隔）在词库里的最高词频，没读好或没有这个读音时是 0。 */
     fun codeWeight(code: String): Int {
-        dictionaryWeights?.let { return it.weightOf(code) }
+        sentenceLexicon?.let { return it.codeWeights.weightOf(code) }
         loadDictionaryWords()
         return 0
     }
 
     /** 后台预热随包词表与读音词频表，可在引擎就绪后错峰调用。 */
     fun warmDictionaryWords() {
-        if (dictionaryWords != null && dictionaryWeights != null) return
+        if (sentenceLexicon != null) return
         loadDictionaryWords()
     }
 
@@ -831,8 +842,7 @@ class RimeEngine private constructor(
         val key = DictionaryKey.of(file)
         synchronized(DICTIONARY_LOCK) {
             DICTIONARY_CACHE[key]?.let {
-                dictionaryWords = it
-                dictionaryWeights = DICTIONARY_WEIGHTS_CACHE[key]
+                sentenceLexicon = it
                 return
             }
             if (dictionaryLoading) return
@@ -843,47 +853,10 @@ class RimeEngine private constructor(
             android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
             val started = SystemClock.elapsedRealtime()
             try {
-                // 单趟扫描 6.8MB 词库同时生成 WordList 与 CodeWeights，避免两次全量读盘与 split 分配
-                val wordBuffer = ArrayList<String>(65536)
-                val bestWeights = HashMap<String, Int>(32768)
-                file.bufferedReader().useLines { lines ->
-                    var body = false
-                    for (line in lines) {
-                        if (!body) {
-                            if (line.trim() == "...") body = true
-                            continue
-                        }
-                        if (line.isEmpty() || line[0] == '#') continue
-                        val tab1 = line.indexOf('\t')
-                        if (tab1 < 0) continue
-                        if (tab1 >= 2) {
-                            wordBuffer.add(line.substring(0, tab1))
-                        }
-                        val tab2 = line.indexOf('\t', tab1 + 1)
-                        if (tab2 <= tab1) continue
-                        val tab3 = line.indexOf('\t', tab2 + 1)
-                        val weightText = if (tab3 < 0) line.substring(tab2 + 1) else line.substring(tab2 + 1, tab3)
-                        val weight = weightText.toIntOrNull() ?: continue
-                        if (weight < CodeWeights.MIN_WEIGHT) continue
-                        val code = line.substring(tab1 + 1, tab2).replace(" ", "")
-                        if (code.isNotEmpty() && weight > (bestWeights[code] ?: 0)) {
-                            bestWeights[code] = weight
-                        }
-                    }
-                }
-                val words = WordList.of(wordBuffer.asSequence())
-                val weights = CodeWeights.of(bestWeights.asSequence().map { it.key to it.value })
-                synchronized(DICTIONARY_LOCK) {
-                    DICTIONARY_CACHE[key] = words
-                    DICTIONARY_WEIGHTS_CACHE[key] = weights
-                }
-                dictionaryWords = words
-                dictionaryWeights = weights
-                Log.i(
-                    TAG,
-                    "dictionary words ${words.size} weights ${weights.size} " +
-                        "${SystemClock.elapsedRealtime() - started}ms",
-                )
+                val lexicon = file.bufferedReader().useLines { SentenceLexicon.read(it) }
+                synchronized(DICTIONARY_LOCK) { DICTIONARY_CACHE[key] = lexicon }
+                sentenceLexicon = lexicon
+                Log.i(TAG, "dictionary words ${lexicon.words.size} in ${SystemClock.elapsedRealtime() - started}ms")
             } catch (error: Exception) {
                 // 读失败不缓存，下次判词再试
                 Log.w(TAG, "读词表失败：$file", error)
@@ -1087,13 +1060,17 @@ class RimeEngine private constructor(
     }
 
     /** 即时补写一条刚学到的用户词进当前方案 userdb（当 [pinToTop] 为真时）与组句用户词典。 */
-    fun upsertUserWord(entry: RimePhraseTable.Entry, pinToTop: Boolean = true): Int {
+    fun upsertUserWord(
+        entry: RimePhraseTable.Entry,
+        pinToTop: Boolean = true,
+        compose: Boolean = true,
+    ): Int {
         val schema = synchronized(this) {
             if (session == 0L) "" else currentSchema
         }
         if (schema.isEmpty()) return RimeUserWords.NOT_APPLICABLE
         val written = synchronized(userWordsLock) {
-            RimeUserWords.upsert(userDataDir, schema, entry, pinToTop)
+            RimeUserWords.upsert(userDataDir, schema, entry, pinToTop, compose)
         }
         if (written > 0) {
             synchronized(this) { clearProbeCaches() }
@@ -1296,10 +1273,7 @@ class RimeEngine private constructor(
         private val DICTIONARY_LOCK = Any()
 
         /** 进程级词表缓存：同一份词库只解析一次。 */
-        private val DICTIONARY_CACHE = HashMap<DictionaryKey, WordList>()
-
-        /** 进程级读音词频缓存，和词表同一趟读盘。 */
-        private val DICTIONARY_WEIGHTS_CACHE = HashMap<DictionaryKey, CodeWeights>()
+        private val DICTIONARY_CACHE = HashMap<DictionaryKey, SentenceLexicon>()
 
         /** 有没有正在读词表的线程。 */
         private var dictionaryLoading = false
@@ -1333,6 +1307,9 @@ class RimeEngine private constructor(
         /** BackSpace 的 keysym。 */
         private const val KEY_BACKSPACE = 0xff08
 
+        /** Return 的 keysym：空组字下喂给 librime 用于清空 `commit_history`。 */
+        private const val KEY_RETURN = 0xff0d
+
         /** 日语方案在会话里的 id；只有这个方案的大写编码有含义（强制片假名）。 */
         private const val JAPANESE_SCHEMA_ID = "jaroomaji"
 
@@ -1363,7 +1340,6 @@ class RimeEngine private constructor(
             cantonese: Boolean = false,
             fuzzyIds: Set<String> = emptySet(),
             grammar: ExternalGrammar? = null,
-            contextualSuggestions: Boolean = false,
             onProgress: ((EngineProgress) -> Unit)? = null,
         ): RimeEngine? {
             if (!RimeNative.ensureLoaded()) {
@@ -1379,7 +1355,6 @@ class RimeEngine private constructor(
                     cantonese,
                     fuzzyIds,
                     grammar,
-                    contextualSuggestions,
                     onProgress,
                 )?.let { return it }
                 Log.w(TAG, "rime 首次初始化失败（$lastFailure），清空配置后重试")
@@ -1391,7 +1366,6 @@ class RimeEngine private constructor(
                     cantonese,
                     fuzzyIds,
                     grammar,
-                    contextualSuggestions,
                     onProgress,
                 )
             }
@@ -1421,7 +1395,6 @@ class RimeEngine private constructor(
             cantonese: Boolean,
             fuzzyIds: Set<String>,
             grammar: ExternalGrammar?,
-            contextualSuggestions: Boolean,
             onProgress: ((EngineProgress) -> Unit)? = null,
         ): RimeEngine? = try {
             val install = RimeAssets.install(context, japanese, cantonese) { done, total ->
@@ -1429,13 +1402,12 @@ class RimeEngine private constructor(
             }
             // 外置语法模型校验并通过软链挂到 user 目录（零拷贝、不随 RimeAssets.reset 被删）
             val activePatch = syncExternalGrammarLink(install.userDataDir, grammar)
-            // 模糊音、可选语法模型与上文调序统一写进方案补丁；补丁变了要重新部署才能生效
+            // 模糊音与可选语法模型统一写进方案补丁；补丁变了要重新部署才能生效
             val patchChanged = FuzzySchemaPatch.sync(
                 install.userDataDir,
                 install.sharedDataDir,
                 fuzzyIds,
                 activePatch,
-                contextualSuggestions,
             )
             // 中英混输的表要赶在建会话之前写好
             RimeMixedTable.sync(install.userDataDir, install.sharedDataDir)
@@ -1559,7 +1531,7 @@ class RimeEngine private constructor(
 internal object RimeAssets {
 
     /** 随包配置的版本；内容变了就抬一号，下次启动整批重拷。 */
-    internal const val VERSION = 99
+    internal const val VERSION = 100
     private const val TAG = "ZheGuangRime"
 
     /** 完整性检查要看的文件，缺一个就认为这份副本不可用。 */

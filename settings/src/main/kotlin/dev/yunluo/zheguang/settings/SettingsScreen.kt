@@ -1580,6 +1580,8 @@ private fun SettingsPageContent(
 
         SettingsPage.CORRECTION -> CorrectionPage(model)
 
+        SettingsPage.SENTENCE_GUESS -> GuessModelPage(model = model, onToast = onToast)
+
         SettingsPage.BACKSPACE -> BackspacePage(model)
 
         SettingsPage.HANDWRITING -> HandwritingPage(model = model)
@@ -1638,6 +1640,7 @@ private val LICENSE_ENTRIES: List<Pair<String, String>> = listOf(
     // rime 与原生依赖
     "librime" to "BSD 3-Clause",
     "librime-octagram" to "BSD 3-Clause",
+    "macbert4csc-base-chinese" to "Apache 2.0",
     "librime-predict" to "BSD 3-Clause",
     "boost" to "Boost Software License 1.0",
     "glog" to "BSD 3-Clause",

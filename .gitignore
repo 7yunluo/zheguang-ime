@@ -43,3 +43,6 @@ workshop/node_modules/
 nul
 /linux/*.pkg.tar.zst
 /macos/dist/
+
+/windows/build-x64/
+/windows/build-x86/

@@ -159,6 +159,14 @@ bool MacImeBridge::ensureStarted() {
         }
       });
 
+  engine_.setGuessWakeCallback([this]() {
+    dispatch_async(dispatch_get_main_queue(), ^{
+      if (started_) {
+        engine_.onGuessReady();
+      }
+    });
+  });
+
   if (!engine_.initialize(/*deferStartupWork=*/true)) {
     return false;
   }
@@ -190,6 +198,7 @@ void MacImeBridge::shutdown() {
   }
   removeNotificationObservers();
   controllers_.clear();
+  engine_.setGuessWakeCallback({});
   engine_.shutdown();
   statusBar_.reset();
   popupRaw_ = nullptr;

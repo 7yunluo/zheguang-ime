@@ -72,7 +72,8 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 private fun rootCategoryOf(page: SettingsPage?): SettingsPage? = when (page) {
     SettingsPage.KEYBOARD, SettingsPage.MULTILINGUAL, SettingsPage.PUNCTUATION,
     SettingsPage.BACKSPACE -> SettingsPage.KEYBOARD
-    SettingsPage.FUZZY, SettingsPage.GRAMMAR_MODEL, SettingsPage.CORRECTION, SettingsPage.QUICK_PHRASE,
+    SettingsPage.FUZZY, SettingsPage.GRAMMAR_MODEL, SettingsPage.CORRECTION, SettingsPage.SENTENCE_GUESS,
+    SettingsPage.QUICK_PHRASE,
     SettingsPage.HANDWRITING, SettingsPage.VOICE, SettingsPage.TRANSLATE -> SettingsPage.INPUT
     SettingsPage.DICTIONARY_USER, SettingsPage.DICTIONARY_DOWNLOAD,
     SettingsPage.DICTIONARY_SOGOU, SettingsPage.DICTIONARY_DETAIL,
@@ -212,12 +213,28 @@ internal fun InputPage(model: SettingsModel, onOpen: (SettingsPage) -> Unit) {
     ) {
         value = withContext(Dispatchers.IO) { grammarModelSummary(context, state) }
     }
+    val guessDownloadState by GuessModelDownloadManager.state.collectAsState()
+    val guessText by produceState(
+        initialValue = "",
+        context,
+        state.sentenceGuessEnabled,
+        guessDownloadState.revision,
+    ) {
+        value = withContext(Dispatchers.IO) { sentenceGuessSummary(context, state) }
+    }
     SettingsGroup(title = "智能输入") {
         ArrowPreference(
             title = "智能纠错",
             summary = correctionSummary(state),
             startAction = { SettingIcon(MiuixIcons.Tune) },
             onClick = { onOpen(SettingsPage.CORRECTION) },
+        )
+        GroupDivider()
+        ArrowPreference(
+            title = "智能预测",
+            summary = guessText.ifEmpty { null },
+            startAction = { SettingIcon(BrainOutlineIcon) },
+            onClick = { onOpen(SettingsPage.SENTENCE_GUESS) },
         )
         GroupDivider()
         ArrowPreference(
@@ -232,14 +249,6 @@ internal fun InputPage(model: SettingsModel, onOpen: (SettingsPage) -> Unit) {
             summary = grammarText.ifEmpty { null },
             startAction = { SettingIcon(MiuixIcons.Download) },
             onClick = { onOpen(SettingsPage.GRAMMAR_MODEL) },
-        )
-        GroupDivider()
-        GlassSwitchPreference(
-            title = "上下文重排候选词",
-            summary = "根据上文和本次会话刚打过的词，优先调整候选顺序",
-            startAction = { SettingIcon(MiuixIcons.Tune) },
-            checked = state.contextReorderEnabled,
-            onCheckedChange = model::setContextReorderEnabled,
         )
         GroupDivider()
         GlassSwitchPreference(

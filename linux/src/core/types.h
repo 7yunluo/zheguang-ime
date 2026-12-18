@@ -17,6 +17,7 @@ struct Candidate {
   int index = -1;
   bool rare = false;
   bool corrected = false;
+  bool guessed = false;
 };
 
 using Candidates = std::vector<Candidate>;

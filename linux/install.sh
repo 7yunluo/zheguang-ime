@@ -47,6 +47,7 @@ python3 "$ROOT/tools/build_assets.py" --out "$ROOT/build/rime" >/dev/null
 echo "==> 铺资源到 $DATA_HOME"
 mkdir -p "$DATA_HOME/shared" "$DATA_HOME/data" "$DATA_HOME/user"
 cp -a "$ROOT/build/rime/." "$DATA_HOME/shared/"
+cp -a "$ROOT/build/runtime/." "$DATA_HOME/shared/rerank/"
 
 # 应用层数据表：繁简、生僻字、常用字
 for item in \

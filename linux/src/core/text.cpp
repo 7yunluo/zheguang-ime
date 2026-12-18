@@ -141,7 +141,8 @@ bool isHan(uint32_t codepoint) {
   return (codepoint >= 0x4E00 && codepoint <= 0x9FFF) ||
          (codepoint >= 0x3400 && codepoint <= 0x4DBF) ||
          (codepoint >= 0xF900 && codepoint <= 0xFAFF) ||
-         (codepoint >= 0x20000 && codepoint <= 0x2FA1F);
+         (codepoint >= 0x20000 && codepoint <= 0x2FA1F) ||
+         (codepoint >= 0x30000 && codepoint <= 0x3FFFF);
 }
 
 bool isLatinAlpha(uint32_t codepoint) {

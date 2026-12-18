@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { Theme, FuzzyPillItem } from "theme.slint";
-import { SectionCard, M3SwitchRow, PillButton, M3Button, M3TextInput, Divider } from "widgets.slint";
+import { SectionCard, NavIcon, M3SwitchRow, PillButton, M3Button, M3TextInput, Divider } from "widgets.slint";
 
 export component InputPage inherits VerticalLayout {
     in property <bool> is-windows: true;
@@ -38,6 +38,20 @@ export component InputPage inherits VerticalLayout {
     callback toggle-correction-sub(int);
     callback select-correction-strength(string);
 
+    // 2b. Sentence Guess ("智能预测", independent dual-model ONNX/ORT semantic guessing)
+    in property <bool> sentence-guess-enabled: false;
+    in property <bool> guess-model-installed: false;
+    in property <bool> guess-model-partial: false;
+    in property <bool> guess-downloading: false;
+    in property <bool> guess-deleting: false;
+    in property <string> guess-status-text: "未下载 · 约 99 MB";
+    in property <string> guess-error-text: "";
+    in property <float> guess-progress-ratio: 0.0;
+    callback toggle-sentence-guess();
+    callback download-guess-model();
+    callback pause-guess-download();
+    callback delete-guess-model();
+
     // 4. Fuzzy Pinyin (Initials 3x2 + Finals 5x1 = symmetric zero-gap grid)
     in property <bool> fuzzy-enabled: false;
     in property <[FuzzyPillItem]> fuzzy-initial-row-0;
@@ -47,7 +61,6 @@ export component InputPage inherits VerticalLayout {
     callback toggle-fuzzy-rule(string);
 
     // 5. Behavior toggles
-    in property <bool> context-reorder: false;
     in property <bool> rare-chars: false;
     in property <bool> mixed-input: true;
     in property <bool> capital-english-compose: true;
@@ -460,19 +473,167 @@ export component InputPage inherits VerticalLayout {
         }
     }
 
+    // 4b. 智能预测（独立于智能纠错的端侧整句语义预测）
+    VerticalLayout {
+        spacing: 8px;
+
+        HorizontalLayout {
+            spacing: 6px;
+            alignment: start;
+
+            NavIcon {
+                kind: "brain";
+                width: 16px;
+                height: 16px;
+                icon-color: Theme.primary;
+            }
+
+            Text {
+                text: "智能预测";
+                color: Theme.primary;
+                font-size: 13px;
+                font-weight: 700;
+                vertical-alignment: center;
+            }
+        }
+
+        SectionCard {
+            VerticalLayout {
+                spacing: 12px;
+
+                M3SwitchRow {
+                    title: "启用智能预测";
+                    subtitle: "输入至少 2 个音节停顿后，在候选第 2 位提供语义预测（不改变第 1 位，独立于智能纠错）";
+                    checked: root.sentence-guess-enabled;
+                    enabled: (root.guess-model-installed || root.sentence-guess-enabled) && !root.guess-deleting;
+                    toggled => { root.toggle-sentence-guess(); }
+                }
+
+            Divider {}
+
+            VerticalLayout {
+                spacing: 8px;
+
+                HorizontalLayout {
+                    spacing: 12px;
+                    alignment: space-between;
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        spacing: 2px;
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: start;
+
+                            Text {
+                                text: "智能预测模型（MacBERT）";
+                                color: Theme.on-surface;
+                                font-size: 13.5px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+
+                            if root.sentence-guess-enabled && root.guess-model-installed: Rectangle {
+                                height: 20px;
+                                border-radius: 10px;
+                                background: Theme.primary-container;
+
+                                HorizontalLayout {
+                                    padding-left: 8px;
+                                    padding-right: 8px;
+                                    alignment: center;
+
+                                    Text {
+                                        text: "已启用";
+                                        color: Theme.on-primary-container;
+                                        font-size: 11px;
+                                        font-weight: 600;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+
+                        Text {
+                            text: root.guess-status-text;
+                            color: Theme.on-surface-variant;
+                            font-size: 12px;
+                            wrap: word-wrap;
+                        }
+
+                        if root.guess-error-text != "": Text {
+                            text: root.guess-error-text;
+                            color: Theme.error;
+                            font-size: 11.5px;
+                            wrap: word-wrap;
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: end;
+
+                        if root.guess-downloading: M3Button {
+                            label: "暂停";
+                            variant: "secondary";
+                            min-width: 82px;
+                            clicked => { root.pause-guess-download(); }
+                        }
+
+                        if !root.guess-downloading && !root.guess-model-installed: M3Button {
+                            label: root.guess-model-partial ? "继续下载" : "下载模型";
+                            variant: "primary";
+                            min-width: 88px;
+                            enabled: !root.guess-deleting;
+                            clicked => { root.download-guess-model(); }
+                        }
+
+                        if !root.guess-downloading && root.guess-model-partial && !root.guess-model-installed: M3Button {
+                            label: "清除";
+                            variant: "secondary";
+                            min-width: 72px;
+                            enabled: !root.guess-deleting;
+                            clicked => { root.delete-guess-model(); }
+                        }
+
+                        if !root.guess-downloading && root.guess-model-installed: M3Button {
+                            label: root.guess-deleting ? "删除中…" : "删除模型";
+                            variant: "destructive";
+                            min-width: 88px;
+                            enabled: !root.guess-deleting;
+                            clicked => { root.delete-guess-model(); }
+                        }
+                    }
+                }
+
+                if root.guess-downloading || (root.guess-model-partial && root.guess-progress-ratio > 0.0): Rectangle {
+                    height: 6px;
+                    border-radius: 3px;
+                    background: Theme.surface-container-highest;
+                    clip: true;
+
+                    Rectangle {
+                        x: 0px;
+                        y: 0px;
+                        height: parent.height;
+                        width: parent.width * Math.max(0.0, Math.min(1.0, root.guess-progress-ratio));
+                        border-radius: 3px;
+                        background: Theme.primary;
+                    }
+                }
+            }
+        }
+        }
+    }
+
     // 5. 输入行为与候选
     SectionCard {
         title: "输入行为与候选";
 
         VerticalLayout {
             spacing: 4px;
-            M3SwitchRow {
-                title: "上下文重排候选词";
-                subtitle: "根据上文已输入内容重新调整候选词顺序，更改后自动重新部署";
-                checked: root.context-reorder;
-                toggled => { root.toggle-behavior("context_reorder"); }
-            }
-            Divider {}
             M3SwitchRow {
                 title: "生僻字候选";
                 subtitle: "关闭时把生僻字后置";

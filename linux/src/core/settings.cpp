@@ -201,8 +201,6 @@ Settings Settings::load() {
       settings.rareChars = toBool(value, settings.rareChars);
     } else if (key == "mixed_input") {
       settings.mixedInput = toBool(value, settings.mixedInput);
-    } else if (key == "context_reorder") {
-      settings.contextReorder = toBool(value, settings.contextReorder);
     } else if (key == "capital_english_compose") {
       settings.capitalEnglishCompose =
           toBool(value, settings.capitalEnglishCompose);
@@ -252,6 +250,11 @@ Settings Settings::load() {
       settings.grammarModel = grammarModelIdToString(parseGrammarModelId(value));
     } else if (key == "grammar_model_revision") {
       settings.grammarModelRevision = std::strtoll(value.c_str(), nullptr, 10);
+    } else if (key == "sentence_guess") {
+      settings.sentenceGuess = toBool(value, settings.sentenceGuess);
+    } else if (key == "sentence_guess_model_revision") {
+      settings.sentenceGuessModelRevision =
+          std::strtoll(value.c_str(), nullptr, 10);
     } else if (key == "show_pinyin") {
       settings.showPinyin = toBool(value, settings.showPinyin);
     } else if (key == "embed_preedit") {
@@ -317,7 +320,6 @@ bool Settings::save() const {
           normalizeCorrectionStrength(correctionStrength) + "\n";
   data += "rare_chars=" + boolText(rareChars) + "\n";
   data += "mixed_input=" + boolText(mixedInput) + "\n";
-  data += "context_reorder=" + boolText(contextReorder) + "\n";
   data += "capital_english_compose=" + boolText(capitalEnglishCompose) + "\n";
   data += "chinese_punct=" + boolText(chinesePunct) + "\n";
   data += "auto_pair=" + boolText(autoPair) + "\n";
@@ -357,6 +359,9 @@ bool Settings::save() const {
   data += "grammar_model=" +
           grammarModelIdToString(parseGrammarModelId(grammarModel)) + "\n";
   data += "grammar_model_revision=" + std::to_string(grammarModelRevision) + "\n";
+  data += "sentence_guess=" + boolText(sentenceGuess) + "\n";
+  data += "sentence_guess_model_revision=" +
+          std::to_string(sentenceGuessModelRevision) + "\n";
   data += "page_size=" + std::to_string(pageSize) + "\n";
   data += "candidate_limit=" + std::to_string(candidateLimit) + "\n";
   data += "typing_today_enabled=" + boolText(typingTodayEnabled) + "\n";

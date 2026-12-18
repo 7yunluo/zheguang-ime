@@ -117,6 +117,21 @@ class WindowsPortTest {
     }
 
     @Test
+    fun rimeBridgeExportFiltersNonManualSingleChars() {
+        val entries = listOf(
+            dev.yunluo.zheguang.core.UserWordEntry("鲃", "ba", 2),
+            dev.yunluo.zheguang.core.UserWordEntry("𬶋", "ju", 2),
+            dev.yunluo.zheguang.core.UserWordEntry("吧", "ba", 3851),
+            dev.yunluo.zheguang.core.UserWordEntry("喵", "miao", 5),
+            dev.yunluo.zheguang.core.UserWordEntry("晢珖", "zhe guang", 9),
+        )
+        val manual = listOf(dev.yunluo.zheguang.core.UserWordEntry("喵", "miao", 5))
+        val (phrase, user) = RimeBridge.filterExportEntries(entries, manual)
+        assertEquals(listOf("晢珖"), phrase.map { it.word })
+        assertEquals(listOf("喵", "晢珖"), user.map { it.word })
+    }
+
+    @Test
     fun webDavEnsureDirectoryDoesNotDoubleRoot() {
         val seenPaths = ArrayList<String>()
         val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)

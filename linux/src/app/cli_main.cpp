@@ -299,8 +299,7 @@ int main(int argc, char **argv) {
     const std::set<std::string> effectiveFuzzy =
         settings.fuzzyEnabled ? settings.fuzzyRules : std::set<std::string>();
     const auto patchRes = zg::writeSchemaPatches(
-        zg::sharedDir(), zg::userDir(), effectiveFuzzy, activeGrammar,
-        settings.contextReorder);
+        zg::sharedDir(), zg::userDir(), effectiveFuzzy, activeGrammar);
     const bool full = (argc > 2 && std::strcmp(argv[2], "--full") == 0) ||
                       patchRes.anyChanged || patchRes.anyDeleted;
     const bool ok = engine.deploy(full);
@@ -364,9 +363,6 @@ int main(int argc, char **argv) {
         settings.rareChars = on;
       } else if (key == "mixed_input") {
         settings.mixedInput = on;
-      } else if (key == "context_reorder") {
-        settings.contextReorder = on;
-        patchChanged = true;
       } else if (key == "capital_english_compose") {
         settings.capitalEnglishCompose = on;
       } else if (key == "chinese_punct") {
@@ -456,7 +452,7 @@ int main(int argc, char **argv) {
       const auto res = zg::writeSchemaPatches(
           zg::sharedDir(), zg::userDir(),
           settings.fuzzyEnabled ? settings.fuzzyRules : std::set<std::string>(),
-          nextGrammar, settings.contextReorder);
+          nextGrammar);
       std::printf("方案补丁：写了 %d 个方案，跑一次 zheguang-cli deploy 生效\n",
                   res.written);
     }
@@ -478,7 +474,7 @@ int main(int argc, char **argv) {
         "schema=%s\nlast_double_schema=%s\ncorrection=%d\ncorrection_neighbor=%d\n"
         "correction_transposition=%d\ncorrection_extra=%d\n"
         "correction_omission=%d\ncorrection_strength=%s\n"
-        "rare_chars=%d\nmixed_input=%d\ncontext_reorder=%d\n"
+        "rare_chars=%d\nmixed_input=%d\n"
         "capital_english_compose=%d\n"
         "chinese_punct=%d\nauto_pair=%d\nshow_pinyin=%d\nembed_preedit=%d\n"
         "switch_behavior=%s\ntraditional=%d\n"
@@ -495,7 +491,6 @@ int main(int argc, char **argv) {
         settings.extra ? 1 : 0, settings.omission ? 1 : 0,
         settings.correctionStrength.c_str(),
         settings.rareChars ? 1 : 0, settings.mixedInput ? 1 : 0,
-        settings.contextReorder ? 1 : 0,
         settings.capitalEnglishCompose ? 1 : 0,
         settings.chinesePunct ? 1 : 0, settings.autoPair ? 1 : 0,
         settings.showPinyin ? 1 : 0, settings.embedPreedit ? 1 : 0,

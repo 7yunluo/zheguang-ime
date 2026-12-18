@@ -16,6 +16,7 @@
 
 #include "core/correction_gate.h"
 #include "core/fuzzy.h"
+#include "core/han_variant.h"
 #include "core/paths.h"
 #include "core/shape.h"
 #include "core/syllable.h"
@@ -33,6 +34,10 @@ constexpr double kRecentMaxBonus = 2.5;
 constexpr double kRecentHalfLifeMs = 5.0 * 60 * 1000.0;
 /** 目录时间戳检查的最小间隔，避免每次按键高频 stat 磁盘。 */
 constexpr int64_t kStampCheckIntervalMs = 1500;
+
+bool canCompose(const std::string &word, int count, bool manuallyAdded) {
+  return manuallyAdded || count >= kSystemWordPromoteCount || utf8Length(word) == 1;
+}
 
 int64_t nowMs() {
   return std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -544,7 +549,11 @@ void UserWords::loadFromDir(const std::string &dir) {
   keyBuf.reserve(64);
   for (const fs::path &file : files) {
     const bool isManualFile = (file.filename() != "learned.txt");
+    const bool explicitlyAdded = file == root / "user_words.txt";
     readEntriesFileFast(file, [&](std::string_view word, std::string_view pinyin, int count) {
+      std::string wordStr(word);
+      const bool composable = explicitlyAdded ||
+          (!isManualFile && canCompose(wordStr, count, false));
       keyBuf.clear();
       keyBuf.append(word.data(), word.size());
       keyBuf.push_back('\t');
@@ -554,16 +563,16 @@ void UserWords::loadFromDir(const std::string &dir) {
         Entry &existing = entries_[found->second];
         existing.count = std::max(existing.count, count);
         existing.manual = existing.manual || isManualFile;
+        existing.composable = existing.composable || composable;
         return;
       }
       const auto slot = static_cast<uint32_t>(entries_.size());
       entryByKey_.emplace(keyBuf, slot);
-      std::string wordStr(word.data(), word.size());
       if (count > 0) {
         ++wordRefCount_[wordStr];
       }
       entries_.push_back(Entry{std::move(wordStr), std::string(pinyin.data(), pinyin.size()),
-                               count, static_cast<int>(slot), isManualFile});
+                               count, static_cast<int>(slot), isManualFile, composable});
     });
   }
 }
@@ -574,6 +583,20 @@ bool UserWords::contains(const std::string &word) const {
   }
   const auto it = wordRefCount_.find(word);
   return it != wordRefCount_.end() && it->second > 0;
+}
+
+bool UserWords::hasRepeatedSelection(const std::string &word, const std::string &reading) const {
+  const auto it = entryByKey_.find(word + '\t' + reading);
+  if (it == entryByKey_.end()) return false;
+  const auto &entry = entries_[it->second];
+  return entry.composable && entry.count >= kSystemWordPromoteCount;
+}
+
+bool UserWords::isOneOffSentence(const std::string &word, const std::string &reading) const {
+  const auto it = entryByKey_.find(word + '\t' + reading);
+  if (it == entryByKey_.end()) return false;
+  const auto &entry = entries_[it->second];
+  return !entry.manual && entry.count == 1 && !recentlyLearned_.count(word);
 }
 
 void UserWords::upsert(const std::string &word, const std::string &pinyin,
@@ -590,6 +613,7 @@ void UserWords::upsert(const std::string &word, const std::string &pinyin,
     const bool wasPositive = entry.count > 0;
     entry.count = std::max(entry.count, count);
     entry.manual = entry.manual || manual;
+    entry.composable = entry.composable || canCompose(word, count, manual);
     finalCount = entry.count;
     if (!wasPositive && entry.count > 0) {
       ++wordRefCount_[word];
@@ -598,7 +622,8 @@ void UserWords::upsert(const std::string &word, const std::string &pinyin,
   } else {
     const auto slot = static_cast<uint32_t>(entries_.size());
     entries_.push_back(
-        Entry{word, pinyin, count, static_cast<int>(slot), manual});
+        Entry{word, pinyin, count, static_cast<int>(slot), manual,
+              canCompose(word, count, manual)});
     entryByKey_.emplace(key, slot);
     ++wordRefCount_[word];
     // 增量写入当前方案索引，避免每次上屏新词触发全表重建
@@ -947,7 +972,7 @@ std::vector<std::string> UserWords::priorityFor(
 
 std::vector<std::string> UserWords::priorityForNoReload(
     const std::string &input, const std::string &schemaId,
-    const std::set<std::string> &fuzzyIds) {
+    const std::set<std::string> &fuzzyIds, bool forComposition) {
   if (!loaded_ || schemaId.empty()) {
     return {};
   }
@@ -971,6 +996,9 @@ std::vector<std::string> UserWords::priorityForNoReload(
     if (found == index_.end()) continue;
     for (const uint32_t slot : found->second) {
       const Entry &entry = entries_[slot];
+      if (forComposition && !entry.composable) {
+        continue;
+      }
       if (!shouldPromote(entry, now)) {
         continue;
       }
@@ -1052,7 +1080,7 @@ std::pair<std::string, int> UserWords::topSingleCharFor(
     const bool exact = (i == 0);
     for (const uint32_t slot : found->second) {
       const Entry &entry = entries_[slot];
-      if (utf8Length(entry.word) != 1 ||
+      if (!entry.composable || utf8Length(entry.word) != 1 ||
           splitPinyin(entry.pinyin).size() != 1) {
         continue;
       }
@@ -1116,10 +1144,14 @@ std::vector<std::string> UserWords::sentenceWordsFor(
     }
   }
   // 系统词典已有与整串等长的现成词（如「疫苗」「一秒」「中国」）时，不拿拼句盖掉它
-  if (!firstFull.empty() && WordSet::instance().contains(firstFull)) {
+  const auto &dict = WordSet::instance();
+  const auto &variants = HanVariant::instance();
+  const std::string simplified = variants.toSimplified(firstFull);
+  if (!firstFull.empty() && dict.contains(simplified)) {
     return {};
   }
   const std::vector<std::string> firstFullChars = utf8Split(firstFull);
+  const auto simplifiedChars = utf8Split(simplified);
 
   const auto joinSegs = [&segs](size_t begin, size_t end) {
     std::string out;
@@ -1129,11 +1161,11 @@ std::vector<std::string> UserWords::sentenceWordsFor(
     return out;
   };
 
-  const auto topUserPhrase = [this, &schemaId, &fuzzyIds](
+  const auto topUserPhrase = [this, &schemaId, &fuzzyIds, n](
                                  const std::string &spanCode,
                                  size_t expectedLen) -> std::string {
     for (const std::string &word :
-         priorityForNoReload(spanCode, schemaId, fuzzyIds)) {
+         priorityForNoReload(spanCode, schemaId, fuzzyIds, expectedLen < n)) {
       if (utf8Length(word) == expectedLen) {
         return word;
       }
@@ -1150,6 +1182,10 @@ std::vector<std::string> UserWords::sentenceWordsFor(
     const size_t len = end - begin;
     if (len == 0 || len >= n) {
       return {};
+    }
+    // 已有完整组句时，沿用原句上下文。单独重查左右两段会把「我想来」改成「我向来」。
+    if (firstFullChars.size() == n) {
+      return utf8Slice(firstFullChars, begin, end);
     }
     const std::string spanCode = joinSegs(begin, end);
     if (len >= 2) {
@@ -1172,36 +1208,36 @@ std::vector<std::string> UserWords::sentenceWordsFor(
         }
       }
     }
-    if (firstFullChars.size() == n) {
-      return utf8Slice(firstFullChars, begin, end);
-    }
     return {};
   };
 
-  // 判断首选整句末尾的字是否已绑定在多字词内（如「我们去吃饭」里的「吃饭」）
-  bool tailBoundInDict = false;
-  if (firstFullChars.size() == n) {
-    for (size_t start = 0; start + 2 <= n; ++start) {
-      const std::string suffix = utf8Slice(firstFullChars, start, n);
-      if (WordSet::instance().contains(suffix) || contains(suffix)) {
-        tailBoundInDict = true;
-        break;
+  // 标出词内边界，避免一个局部命中拆掉前后的整词（如「试试看」）。
+  std::vector<bool> insideWord(n + 1, false);
+  if (simplifiedChars.size() == n) {
+    for (size_t begin = 0; begin < n; ++begin) {
+      std::string word = simplifiedChars[begin];
+      for (size_t end = begin + 1; end < n && end < begin + 8; ++end) {
+        word += simplifiedChars[end];
+        if (dict.contains(word) || contains(word)) {
+          std::fill(insideWord.begin() + begin + 1, insideWord.begin() + end + 1, true);
+        }
       }
     }
   }
+  const bool tailBoundInDict = insideWord[n - 1];
 
   std::vector<std::string> results;
   if (!tailBoundInDict) {
     const auto [userTail, userCount] =
         topSingleCharFor(segs[n - 1], schemaId, fuzzyIds);
     const std::string sysTail =
-        firstFullChars.size() == n ? firstFullChars[n - 1] : std::string();
-    const int sysWeight =
-        sysTail.empty() ? 0 : WordSet::instance().weightOf(sysTail);
-    const bool strongEnough = WordSet::instance().loaded()
-                                  ? (userCount >= 1 && userCount * 5000 > sysWeight)
+        simplifiedChars.size() == n ? simplifiedChars.back() : std::string();
+    const int sysWeight = dict.weightOf(sysTail);
+    const bool strongEnough = dict.loaded()
+                                  ? (userCount >= 1 && userCount * 5000LL > sysWeight &&
+                                     (sysWeight < 10000 || dict.weightOf(userTail) >= sysWeight))
                                   : (userCount >= 2);
-    if (!userTail.empty() && strongEnough) {
+    if (!userTail.empty() && userTail != sysTail && strongEnough) {
       const std::string headWord = resolveSpan(0, n - 1);
       if (!headWord.empty() && utf8Length(headWord) == n - 1) {
         appendUniqueCode(&results, headWord + userTail);
@@ -1212,6 +1248,7 @@ std::vector<std::string> UserWords::sentenceWordsFor(
   if (n >= 3) {
     // 句尾命中词典外多音节用户词（如「我不认识李织烟」里的「李织烟」）
     for (size_t splitAt = 1; splitAt + 2 <= n; ++splitAt) {
+      if (insideWord[splitAt]) continue;
       const size_t suffixLen = n - splitAt;
       const std::string userSuffix =
           topUserPhrase(joinSegs(splitAt, n), suffixLen);
@@ -1225,6 +1262,7 @@ std::vector<std::string> UserWords::sentenceWordsFor(
     }
     // 句首命中多音节用户词（如「不对喵 / 不对秒」里的「不对」，或「李织烟说的」）
     for (size_t prefixLen = n - 1; prefixLen >= 2; --prefixLen) {
+      if (insideWord[prefixLen]) continue;
       const std::string userPrefix =
           topUserPhrase(joinSegs(0, prefixLen), prefixLen);
       if (userPrefix.empty()) {
@@ -1232,20 +1270,7 @@ std::vector<std::string> UserWords::sentenceWordsFor(
       }
       const size_t rem = n - prefixLen;
       if (rem == 1) {
-        bool allowPrefixStitch = true;
-        if (WordSet::instance().loaded() &&
-            WordSet::instance().contains(userPrefix)) {
-          allowPrefixStitch = false;
-          for (const Entry &e : entries_) {
-            if (e.word == userPrefix &&
-                (e.manual || e.count >= kSystemWordPromoteCount)) {
-              allowPrefixStitch = true;
-              break;
-            }
-          }
-        }
-        if (allowPrefixStitch && !tailBoundInDict &&
-            firstFullChars.size() == n) {
+        if (firstFullChars.size() == n) {
           appendUniqueCode(&results, userPrefix + firstFullChars[n - 1]);
         }
       } else if (!WordSet::instance().contains(userPrefix)) {
@@ -1257,7 +1282,9 @@ std::vector<std::string> UserWords::sentenceWordsFor(
     }
     // 句中命中词典外多音节用户词
     for (size_t begin = 1; begin + 2 < n; ++begin) {
+      if (insideWord[begin]) continue;
       for (size_t end = n - 1; end >= begin + 2; --end) {
+        if (insideWord[end]) continue;
         const std::string userMid =
             topUserPhrase(joinSegs(begin, end), end - begin);
         if (userMid.empty() || WordSet::instance().contains(userMid)) {
@@ -1272,6 +1299,7 @@ std::vector<std::string> UserWords::sentenceWordsFor(
       }
     }
   }
+  results.erase(std::remove(results.begin(), results.end(), firstFull), results.end());
   return results;
 }
 

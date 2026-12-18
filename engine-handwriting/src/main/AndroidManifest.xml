@@ -7,6 +7,11 @@
             android:name=".HandwritingService"
             android:exported="false"
             android:process=":inference" />
+        <!-- 「猜你想打」端侧 ONNX 推理复用同一 :inference 进程 -->
+        <service
+            android:name=".SentenceGuessService"
+            android:exported="false"
+            android:process=":inference" />
     </application>
 
 </manifest>

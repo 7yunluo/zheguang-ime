@@ -437,6 +437,63 @@ bool D2dPopupWindow::ensureD2dResources() {
   if (clipLayer_ == nullptr) {
     (void)dcTarget_->CreateLayer(nullptr, clipLayer_.GetAddressOf());
   }
+  if (roundStrokeStyle_ == nullptr && d2dFactory_ != nullptr) {
+    const D2D1_STROKE_STYLE_PROPERTIES strokeProps = D2D1::StrokeStyleProperties(
+        D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND, D2D1_CAP_STYLE_ROUND,
+        D2D1_LINE_JOIN_ROUND, 10.0f, D2D1_DASH_STYLE_SOLID, 0.0f);
+    (void)d2dFactory_->CreateStrokeStyle(strokeProps, nullptr, 0,
+                                         roundStrokeStyle_.GetAddressOf());
+  }
+  if (brainGeometry_ == nullptr && d2dFactory_ != nullptr) {
+    Microsoft::WRL::ComPtr<ID2D1PathGeometry> geo;
+    if (SUCCEEDED(d2dFactory_->CreatePathGeometry(geo.GetAddressOf())) && geo != nullptr) {
+      Microsoft::WRL::ComPtr<ID2D1GeometrySink> sink;
+      if (SUCCEEDED(geo->Open(sink.GetAddressOf())) && sink != nullptr) {
+        auto pt = [](float x, float y) { return D2D1::Point2F(x, y); };
+        auto bez = [&](float x1, float y1, float x2, float y2, float x3, float y3) {
+          sink->AddBezier(D2D1::BezierSegment(pt(x1, y1), pt(x2, y2), pt(x3, y3)));
+        };
+        // Center fissure
+        sink->BeginFigure(pt(12.0f, 5.5f), D2D1_FIGURE_BEGIN_HOLLOW);
+        sink->AddLine(pt(12.0f, 18.2f));
+        sink->EndFigure(D2D1_FIGURE_END_OPEN);
+        // Left hemisphere
+        sink->BeginFigure(pt(12.0f, 5.5f), D2D1_FIGURE_BEGIN_HOLLOW);
+        bez(12.0f, 3.3f, 9.0f, 2.5f, 7.2f, 4.0f);
+        bez(5.8f, 4.0f, 4.5f, 5.3f, 4.8f, 7.0f);
+        bez(3.0f, 7.7f, 2.4f, 10.2f, 3.8f, 12.0f);
+        bez(2.5f, 13.7f, 3.3f, 16.5f, 5.4f, 17.0f);
+        bez(5.6f, 19.3f, 8.0f, 20.6f, 10.2f, 19.8f);
+        bez(11.2f, 19.5f, 12.0f, 18.8f, 12.0f, 18.0f);
+        sink->EndFigure(D2D1_FIGURE_END_OPEN);
+        // Right hemisphere (mirror around x = 12)
+        sink->BeginFigure(pt(12.0f, 5.5f), D2D1_FIGURE_BEGIN_HOLLOW);
+        bez(12.0f, 3.3f, 15.0f, 2.5f, 16.8f, 4.0f);
+        bez(18.2f, 4.0f, 19.5f, 5.3f, 19.2f, 7.0f);
+        bez(21.0f, 7.7f, 21.6f, 10.2f, 20.2f, 12.0f);
+        bez(21.5f, 13.7f, 20.7f, 16.5f, 18.6f, 17.0f);
+        bez(18.4f, 19.3f, 16.0f, 20.6f, 13.8f, 19.8f);
+        bez(12.8f, 19.5f, 12.0f, 18.8f, 12.0f, 18.0f);
+        sink->EndFigure(D2D1_FIGURE_END_OPEN);
+        // Inner sulci folds (left & right)
+        sink->BeginFigure(pt(12.0f, 9.2f), D2D1_FIGURE_BEGIN_HOLLOW);
+        bez(10.2f, 9.2f, 9.0f, 8.2f, 8.4f, 6.8f);
+        sink->EndFigure(D2D1_FIGURE_END_OPEN);
+        sink->BeginFigure(pt(6.2f, 12.5f), D2D1_FIGURE_BEGIN_HOLLOW);
+        bez(7.8f, 12.5f, 9.0f, 13.5f, 9.2f, 15.2f);
+        sink->EndFigure(D2D1_FIGURE_END_OPEN);
+        sink->BeginFigure(pt(12.0f, 9.2f), D2D1_FIGURE_BEGIN_HOLLOW);
+        bez(13.8f, 9.2f, 15.0f, 8.2f, 15.6f, 6.8f);
+        sink->EndFigure(D2D1_FIGURE_END_OPEN);
+        sink->BeginFigure(pt(17.8f, 12.5f), D2D1_FIGURE_BEGIN_HOLLOW);
+        bez(16.2f, 12.5f, 15.0f, 13.5f, 14.8f, 15.2f);
+        sink->EndFigure(D2D1_FIGURE_END_OPEN);
+        if (SUCCEEDED(sink->Close())) {
+          brainGeometry_ = std::move(geo);
+        }
+      }
+    }
+  }
   if (preeditFmt_ == nullptr || candNormalFmt_ == nullptr || candBoldFmt_ == nullptr ||
       numberFmt_ == nullptr || commentFmt_ == nullptr || controlFmt_ == nullptr) {
     if (!rebuildTextFormats()) {
@@ -1585,6 +1642,9 @@ bool D2dPopupWindow::drawScene() {
     drawUtf8Text(slot.text,
                  slot.isBold ? candBoldFmt_.Get() : candNormalFmt_.Get(),
                  textDrawRc, slot.textArgb);
+    if (slot.guessed && !slot.guessIconRect.empty()) {
+      drawBrainIcon(slot.guessIconRect, slot.guessIconArgb);
+    }
     if (!slot.comment.empty() && !slot.commentRect.empty()) {
       RectF commentDrawRc = slot.commentRect;
       commentDrawRc.right += 4.0f;
@@ -1778,6 +1838,27 @@ void D2dPopupWindow::drawWideText(const wchar_t* text,
   }
   brush_->SetColor(argbToD2d(argb));
   dcTarget_->DrawText(text, static_cast<UINT32>(len), fmt, toD2dRect(rect), brush_.Get(), drawOpts);
+}
+
+void D2dPopupWindow::drawBrainIcon(const RectF& rect, uint32_t argb) const {
+  if (dcTarget_ == nullptr || brush_ == nullptr || brainGeometry_ == nullptr ||
+      rect.empty() || ((argb >> 24) & 0xFFu) == 0u) {
+    return;
+  }
+  const float size = std::min(rect.width(), rect.height());
+  if (size <= 0.5f) {
+    return;
+  }
+  const float scale = size / 24.0f;
+  const float ox = rect.left + (rect.width() - size) * 0.5f;
+  const float oy = rect.top + (rect.height() - size) * 0.5f;
+  D2D1_MATRIX_3X2_F prev{};
+  dcTarget_->GetTransform(&prev);
+  dcTarget_->SetTransform(D2D1::Matrix3x2F::Scale(scale, scale) *
+                          D2D1::Matrix3x2F::Translation(ox, oy) * prev);
+  brush_->SetColor(argbToD2d(argb));
+  dcTarget_->DrawGeometry(brainGeometry_.Get(), brush_.Get(), 1.8f, roundStrokeStyle_.Get());
+  dcTarget_->SetTransform(prev);
 }
 
 }  // namespace zg::server

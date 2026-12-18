@@ -34,9 +34,8 @@ struct AssembleOptions {
   bool omission = true;       // 纠错：漏键
   std::string correctionStrength = "careful";  // 纠错强度：never / careful / standard / eager
   bool hasNativeCorrection = false;  // librime 内核本轮已带 \x02 纠错结果
-  bool contextReorder = true;        // 开启基于上文词对的静默推测重排（不弹独立联想窗）
   std::string precedingContext;      // 本会话刚上屏的连续中文上文（最多末 16 字）
-  std::string precedingWord;         // 上一次刚上屏的中文词
+  std::string guessCandidate;        // 「猜你想打」产出的整句候选（摆在候选二号位）
 };
 
 /** 纠错时用来向引擎要某个编码的候选（返回空表示这编码没有词）。 */
@@ -52,6 +51,9 @@ int expectedSyllables(const std::string &input, bool doublePinyin);
 /** 拼装候选：长度裁剪 → 中英混输摆放 → 生僻字后置 → 纠错追加 → 用户词置顶 → 表情挂回。 */
 Candidates assemble(const Candidates &raw, const std::string &input,
                     const AssembleOptions &options, const ProbeFn &probe);
+
+/** 将「猜你想打」整句插到候选二号位（一号位保持引擎原首选；若猜测词已靠后则提至二号位去重）。 */
+Candidates insertGuessCandidate(Candidates items, const std::string &guess);
 }  // namespace zg
 
 #endif  // ZG_CORE_PIPELINE_H_

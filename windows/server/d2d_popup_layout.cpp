@@ -173,6 +173,7 @@ void applyNineSlicePanelOffsets(PopupLayout& layout) {
       shiftRect(sl.pillRect, tx, ty);
       shiftRect(sl.numberRect, tx, ty);
       shiftRect(sl.textRect, tx, ty);
+      shiftRect(sl.guessIconRect, tx, ty);
       shiftRect(sl.commentRect, tx, ty);
     }
     shiftRect(layout.prevRect, tx, ty);
@@ -290,8 +291,10 @@ struct MeasuredCand {
   std::string numberLabel;
   std::string text;
   std::string comment;
+  bool guessed = false;
   float numberWidth = 0.0f;
   float textWidth = 0.0f;
+  float guessIconSize = 0.0f;
   float commentWidth = 0.0f;
   float totalWidth = 0.0f;
 };
@@ -398,6 +401,8 @@ PopupLayout computeM3Layout(const PopupState& state,
 
   float candidatesRowWidth = 0.0f;
   float maxSingleCandWidth = 0.0f;
+  const float guessIconPx = std::clamp(dp(effCandSp * 0.92f), dp(13.0f), dp(22.0f));
+  const float guessIconGap = dp(4.0f);
   for (int i = 0; i < maxSlots; ++i) {
     const auto& c = state.candidates[static_cast<size_t>(i)];
     MeasuredCand mc;
@@ -406,12 +411,15 @@ PopupLayout computeM3Layout(const PopupState& state,
     mc.numberWidth = digitWidth;
     mc.text = c.text;
     mc.comment = c.comment;
+    mc.guessed = c.guessed;
+    mc.guessIconSize = c.guessed ? guessIconPx : 0.0f;
     mc.textWidth = measurer.measureWidth(
         c.text, (i == activeIndex) ? PopupFontRole::CandidateBold : PopupFontRole::CandidateNormal);
     if (!c.comment.empty()) {
       mc.commentWidth = measurer.measureWidth(c.comment, PopupFontRole::Comment);
     }
     mc.totalWidth = itemPadding + mc.numberWidth + numberGap + mc.textWidth +
+                    (mc.guessed ? (guessIconGap + mc.guessIconSize) : 0.0f) +
                     (c.comment.empty() ? 0.0f : (commentGap + mc.commentWidth));
     if (i > 0) {
       candidatesRowWidth += itemGap;
@@ -493,6 +501,10 @@ PopupLayout computeM3Layout(const PopupState& state,
     slot.commentArgb = (cfg.colorComment != 0)
                            ? cfg.colorComment
                            : zg::ColorMath::withAlpha(slot.textArgb, 0xB0);
+    const uint32_t preferredGuessIcon =
+        (cfg.colorComment != 0) ? cfg.colorComment : skin.tokens.candidateHighlight;
+    slot.guessIconArgb = zg::CandidatePill::ink(
+        slot.pillFillArgb, skin.effectiveBackdrop, preferredGuessIcon);
   };
 
   if (!isVertical) {
@@ -559,6 +571,7 @@ PopupLayout computeM3Layout(const PopupState& state,
       slot.numberLabel = mc.numberLabel;
       slot.text = mc.text;
       slot.comment = mc.comment;
+      slot.guessed = mc.guessed;
       const bool isActive = (mc.index == activeIndex);
       slot.isBold = isActive;
       const bool isHovered = (hovered.kind == PopupHitKind::Slot && hovered.slotIndex == mc.index);
@@ -574,8 +587,18 @@ PopupLayout computeM3Layout(const PopupState& state,
       }
       const float textRight = std::min(slotRight, cx + mc.textWidth + 2.0f);
       slot.textRect = {cx, slot.pillRect.top, textRight, slot.pillRect.bottom};
+      float trailingX = cx + mc.textWidth;
+      if (mc.guessed) {
+        const float iconLeft = trailingX + guessIconGap;
+        const float iconTop = slot.pillRect.centerY() - mc.guessIconSize * 0.5f;
+        if (iconLeft + mc.guessIconSize <= slotRight + 1.0f) {
+          slot.guessIconRect = {iconLeft, iconTop, iconLeft + mc.guessIconSize,
+                                iconTop + mc.guessIconSize};
+        }
+        trailingX = iconLeft + mc.guessIconSize;
+      }
       if (!mc.comment.empty()) {
-        const float commentLeft = cx + mc.textWidth + commentGap;
+        const float commentLeft = trailingX + commentGap;
         slot.commentRect = {commentLeft, slot.pillRect.top, slotRight, slot.pillRect.bottom};
       }
 
@@ -650,6 +673,7 @@ PopupLayout computeM3Layout(const PopupState& state,
     slot.numberLabel = mc.numberLabel;
     slot.text = mc.text;
     slot.comment = mc.comment;
+    slot.guessed = mc.guessed;
     const bool isActive = (mc.index == activeIndex);
     slot.isBold = isActive;
     const bool isHovered = (hovered.kind == PopupHitKind::Slot && hovered.slotIndex == mc.index);
@@ -665,8 +689,18 @@ PopupLayout computeM3Layout(const PopupState& state,
     }
     const float textRight = std::min(contentRight - dp(4.0f), cx + mc.textWidth + 2.0f);
     slot.textRect = {cx, slot.pillRect.top, textRight, slot.pillRect.bottom};
+    float trailingX = cx + mc.textWidth;
+    if (mc.guessed) {
+      const float iconLeft = trailingX + guessIconGap;
+      const float iconTop = slot.pillRect.centerY() - mc.guessIconSize * 0.5f;
+      if (iconLeft + mc.guessIconSize <= contentRight - dp(4.0f) + 1.0f) {
+        slot.guessIconRect = {iconLeft, iconTop, iconLeft + mc.guessIconSize,
+                              iconTop + mc.guessIconSize};
+      }
+      trailingX = iconLeft + mc.guessIconSize;
+    }
     if (!mc.comment.empty()) {
-      const float commentLeft = cx + mc.textWidth + commentGap;
+      const float commentLeft = trailingX + commentGap;
       slot.commentRect = {commentLeft, slot.pillRect.top, contentRight - dp(4.0f),
                           slot.pillRect.bottom};
     }
@@ -828,6 +862,8 @@ PopupLayout computeImageSkinnedLayout(const PopupState& state,
   measured.reserve(static_cast<size_t>(maxSlots));
   float horizCandsW = 0.0f;
   float maxSingleCandW = 0.0f;
+  const float guessIconPx = std::clamp(baseFontPx * 0.92f, 13.0f * s, 22.0f * s);
+  const float guessIconGap = 4.0f * s;
   for (int i = 0; i < maxSlots; ++i) {
     const auto& c = state.candidates[static_cast<size_t>(i)];
     MeasuredCand mc;
@@ -838,6 +874,8 @@ PopupLayout computeImageSkinnedLayout(const PopupState& state,
                          : measurer.measureWidth(mc.numberLabel, PopupFontRole::Number);
     mc.text = c.text;
     mc.comment = c.comment;
+    mc.guessed = c.guessed;
+    mc.guessIconSize = c.guessed ? guessIconPx : 0.0f;
     const PopupFontRole role = (i == activeIndex && disp.firstBold)
                                    ? PopupFontRole::CandidateBold
                                    : PopupFontRole::CandidateNormal;
@@ -846,6 +884,7 @@ PopupLayout computeImageSkinnedLayout(const PopupState& state,
       mc.commentWidth = measurer.measureWidth(c.comment, PopupFontRole::Comment);
     }
     mc.totalWidth = mc.numberWidth + mc.textWidth +
+                    (mc.guessed ? (guessIconGap + mc.guessIconSize) : 0.0f) +
                     (c.comment.empty() ? 0.0f : (commentGap + mc.commentWidth));
     if (i > 0) horizCandsW += candGap;
     horizCandsW += mc.totalWidth;
@@ -1880,6 +1919,7 @@ PopupLayout computeImageSkinnedLayout(const PopupState& state,
       slot.numberLabel = mc.numberLabel;
       slot.text = mc.text;
       slot.comment = mc.comment;
+      slot.guessed = mc.guessed;
       slot.isBold = isActive && disp.firstBold;
       slot.strong = isActive || isHovered || isPressed;
       slot.pillRadiusPx = pillRadius;
@@ -1897,6 +1937,7 @@ PopupLayout computeImageSkinnedLayout(const PopupState& state,
       slot.textArgb = isActive ? firstCol : candCol;
       slot.numArgb = isActive ? firstNumCol : numCol;
       slot.commentArgb = commentCol;
+      slot.guessIconArgb = (commentCol != 0) ? commentCol : firstCol;
 
       float cx = x;
       if (!mc.numberLabel.empty()) {
@@ -1905,8 +1946,18 @@ PopupLayout computeImageSkinnedLayout(const PopupState& state,
       }
       slot.textRect = {cx, candStartY, std::min(slotRight, cx + mc.textWidth + 2.0f),
                        candStartY + lineH};
+      float trailingX = cx + mc.textWidth;
+      if (mc.guessed) {
+        const float iconLeft = trailingX + guessIconGap;
+        const float iconTop = candStartY + (lineH - mc.guessIconSize) * 0.5f;
+        if (iconLeft + mc.guessIconSize <= slotRight + 1.0f) {
+          slot.guessIconRect = {iconLeft, iconTop, iconLeft + mc.guessIconSize,
+                                iconTop + mc.guessIconSize};
+        }
+        trailingX = iconLeft + mc.guessIconSize;
+      }
       if (!mc.comment.empty()) {
-        const float commentLeft = cx + mc.textWidth + commentGap;
+        const float commentLeft = trailingX + commentGap;
         slot.commentRect = {commentLeft, candStartY, slotRight, candStartY + lineH};
       }
 
@@ -1932,6 +1983,7 @@ PopupLayout computeImageSkinnedLayout(const PopupState& state,
       slot.numberLabel = mc.numberLabel;
       slot.text = mc.text;
       slot.comment = mc.comment;
+      slot.guessed = mc.guessed;
       slot.isBold = isActive && disp.firstBold;
       slot.strong = isActive || isHovered || isPressed;
       slot.pillRadiusPx = pillRadius;
@@ -1949,6 +2001,7 @@ PopupLayout computeImageSkinnedLayout(const PopupState& state,
       slot.textArgb = isActive ? firstCol : candCol;
       slot.numArgb = isActive ? firstNumCol : numCol;
       slot.commentArgb = commentCol;
+      slot.guessIconArgb = (commentCol != 0) ? commentCol : firstCol;
 
       float cx = candStartX;
       if (!mc.numberLabel.empty()) {
@@ -1956,8 +2009,18 @@ PopupLayout computeImageSkinnedLayout(const PopupState& state,
         cx += mc.numberWidth;
       }
       slot.textRect = {cx, y, std::min(rowRight, cx + mc.textWidth + 2.0f), y + lineH};
+      float trailingX = cx + mc.textWidth;
+      if (mc.guessed) {
+        const float iconLeft = trailingX + guessIconGap;
+        const float iconTop = y + (lineH - mc.guessIconSize) * 0.5f;
+        if (iconLeft + mc.guessIconSize <= rowRight + 1.0f) {
+          slot.guessIconRect = {iconLeft, iconTop, iconLeft + mc.guessIconSize,
+                                iconTop + mc.guessIconSize};
+        }
+        trailingX = iconLeft + mc.guessIconSize;
+      }
       if (!mc.comment.empty()) {
-        const float commentLeft = cx + mc.textWidth + commentGap;
+        const float commentLeft = trailingX + commentGap;
         if (commentLeft < rowRight) {
           slot.commentRect = {commentLeft, y, rowRight, y + lineH};
         }

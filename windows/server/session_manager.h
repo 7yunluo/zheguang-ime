@@ -42,6 +42,9 @@ struct SessionState {
   std::string spelledInput;
   std::string pickedText;
   std::string pickedPinyin;
+  uint64_t guessGeneration = 0;
+  std::string guessInput;
+  std::string guessCandidate;
   std::vector<zg::Literal> literals;
   std::string englishWord;
   zg::BackspaceDemoteTracker demote;

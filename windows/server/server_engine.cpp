@@ -332,6 +332,81 @@ void ServerEngine::setClientNotifyCallback(
   clientNotifyCb_ = std::move(cb);
 }
 
+void ServerEngine::setGuessWakeCallback(std::function<void()> cb) {
+  guessWakeCb_ = std::move(cb);
+  if (guessWakeCb_) {
+    guessWorker_.setReadyCallback([this](uint64_t /*sessionId*/, uint64_t /*generation*/) {
+      if (guessWakeCb_) {
+        guessWakeCb_();
+      }
+    });
+  } else {
+    guessWorker_.setReadyCallback({});
+  }
+}
+
+void ServerEngine::cancelSessionGuess(SessionState& s) {
+  ++s.guessGeneration;
+  s.guessInput.clear();
+  s.guessCandidate.clear();
+  guessWorker_.cancel(s.sessionId);
+}
+
+void ServerEngine::scheduleSessionGuess(SessionState& s, const std::string& input,
+                                        const std::string& schema, bool traditional) {
+  if (!settings_.sentenceGuess || input.empty() || !s.englishWord.empty() ||
+      s.assembled.empty()) {
+    cancelSessionGuess(s);
+    return;
+  }
+  const zg::Candidate& top = s.assembled.front();
+  if (!zg::shouldTriggerSentenceGuess(input, top.text, doublePinyinSchema_)) {
+    cancelSessionGuess(s);
+    return;
+  }
+  if (s.guessInput == input && !s.guessCandidate.empty()) {
+    return;
+  }
+  ++s.guessGeneration;
+  s.guessInput = input;
+  s.guessCandidate.clear();
+
+  zg::SentenceGuessRequest req;
+  req.candidate = top.text;
+  req.rawInput = input;
+  req.reading = pinyinOfComment(top.comment);
+  req.precedingContext = zg::WordPairs::instance().activeRecentContext();
+  req.schema = schema;
+  req.doublePinyin = doublePinyinSchema_;
+  req.traditional = traditional;
+  guessWorker_.schedule(s.sessionId, s.guessGeneration, std::move(req));
+}
+
+void ServerEngine::onGuessReady() {
+  if (!initialized_ || !settings_.sentenceGuess) {
+    return;
+  }
+  SessionState* s = sessions_.find(activeSessionId_);
+  if (!s || !s->focused || s->assembled.empty() || !s->englishWord.empty()) {
+    return;
+  }
+  const auto ready = guessWorker_.takeReady(s->sessionId, s->guessGeneration);
+  if (!ready.has_value() || ready->empty()) {
+    return;
+  }
+  if (s->spelledInput != s->guessInput || s->assembled.front().text == *ready) {
+    return;
+  }
+  s->guessCandidate = *ready;
+  s->assembled = zg::insertGuessCandidate(std::move(s->assembled), *ready);
+  bool showPopup = false;
+  std::string preedit;
+  updateSessionAndPopup(*s, showPopup, preedit, /*reuseAssembled=*/true);
+  if (s->clientPopup) {
+    notifyClientPopupFrame(s->sessionId);
+  }
+}
+
 void ServerEngine::onConfigFileChanged() {
   maybeReloadSettings(/*forceContentCheck=*/true);
 }
@@ -412,8 +487,7 @@ zg::SchemaPatchResult ServerEngine::applySchemaPatchesOnDisk() const {
                              : std::set<std::string>{};
   const auto activeGrammar = zg::resolveActiveGrammarPatch(settings_, uDir);
   zg::RimeEngine::instance().setExternalGrammarActive(activeGrammar.has_value());
-  return zg::writeSchemaPatches(zg::sharedDir(), uDir, effectiveIds, activeGrammar,
-                                settings_.contextReorder);
+  return zg::writeSchemaPatches(zg::sharedDir(), uDir, effectiveIds, activeGrammar);
 }
 
 bool ServerEngine::initialize(bool deferStartupWork) {
@@ -515,6 +589,7 @@ bool ServerEngine::initialize(bool deferStartupWork) {
 }
 
 void ServerEngine::shutdown() {
+  guessWorker_.shutdown();
   joinDeployThread();
   const int64_t strayWarmed = warmedProbeSession_.exchange(0);
   if (strayWarmed != 0) {
@@ -554,7 +629,7 @@ void ServerEngine::maybeReloadSettings(bool forceContentCheck) {
   }
   updateDoublePinyinFlag();
 
-  if (diff.fuzzyChanged || diff.grammarChanged || diff.contextReorderChanged) {
+  if (diff.fuzzyChanged || diff.grammarChanged) {
     const zg::SchemaPatchResult patchRes = applySchemaPatchesOnDisk();
     const bool fullCheck =
         patchRes.anyDeleted || patchRes.anyChanged || diff.grammarChanged;
@@ -607,6 +682,10 @@ void ServerEngine::maybeReloadSettings(bool forceContentCheck) {
         s.appliedConfigGen = configGeneration_;
       }
     });
+  }
+  if (diff.sentenceGuessChanged) {
+    guessWorker_.requestUnload();
+    sessions_.forEach([this](SessionState& s) { cancelSessionGuess(s); });
   }
   if (diff.traditionalChanged) {
     traditionalAtomic_.store(settings_.traditional, std::memory_order_relaxed);
@@ -827,11 +906,7 @@ zg::AssembleOptions ServerEngine::assembleOptions(const std::string& input) cons
   options.rareChars = settings_.rareChars;
   options.mixed = settings_.mixedInput;
   options.mixedPinyinValid = readsAsPinyin(input);
-  options.contextReorder = settings_.contextReorder;
-  if (settings_.contextReorder) {
-    options.precedingContext = zg::WordPairs::instance().activeRecentContext();
-    options.precedingWord = zg::WordPairs::instance().activeLastWord();
-  }
+  options.precedingContext = zg::WordPairs::instance().activeRecentContext();
   options.blocked.insert(settings_.blockedWords.begin(), settings_.blockedWords.end());
   return options;
 }
@@ -984,6 +1059,9 @@ void ServerEngine::updateSessionAndPopup(SessionState& s, bool& outShowPopup,
       options.schema = currentSchema;
       options.fuzzyRules = fuzzyIds;
       options.demoted = s.demote.activeDemoted();
+      if (settings_.sentenceGuess && s.guessInput == input && !s.guessCandidate.empty()) {
+        options.guessCandidate = s.guessCandidate;
+      }
       bool demotedApplied = false;
 
       for (;;) {
@@ -1042,6 +1120,7 @@ void ServerEngine::updateSessionAndPopup(SessionState& s, bool& outShowPopup,
 
       s.demote.setApplied(demotedApplied);
       s.spelledInput = input;
+      scheduleSessionGuess(s, input, currentSchema, traditional);
     }
     const zg::CandidateCursor clamped = zg::clampCandidateCursor(
         {s.page, s.highlighted}, static_cast<int>(s.assembled.size()), pageSize);
@@ -1081,7 +1160,8 @@ void ServerEngine::updateSessionAndPopup(SessionState& s, bool& outShowPopup,
         const auto& c = s.assembled[static_cast<size_t>(i)];
         PopupCandidateView pv;
         pv.text = c.text;
-        if (settings_.showPinyin) {
+        pv.guessed = c.guessed;
+        if (settings_.showPinyin && !c.guessed) {
           pv.comment = c.comment;
         }
         pv.rare = c.rare;
@@ -1339,6 +1419,7 @@ bool ServerEngine::selectSlot(SessionState& s, int slot, std::string& outCommitt
   }
   auto& rime = zg::RimeEngine::instance();
   const zg::Candidate candidate = s.assembled[static_cast<size_t>(slot)];
+  cancelSessionGuess(s);
   const std::string selectedPinyin = pinyinOfComment(candidate.comment);
   s.spelledInput = rime.input(s.rimeSession);
   bool splitWord = false;
@@ -1365,26 +1446,30 @@ bool ServerEngine::selectSlot(SessionState& s, int slot, std::string& outCommitt
   if (rime.input(s.rimeSession).empty()) {
     const bool hadPicked = !s.pickedText.empty();
     reviveBlocked(s.pickedText + candidate.text);
-    if (hadPicked) {
-      if (!selectedPinyin.empty()) {
-        std::string composed = hv.toSimplified(s.pickedText + candidate.text);
-        std::string composedPinyin = s.pickedPinyin;
-        if (!composedPinyin.empty()) {
-          composedPinyin.push_back(' ');
+    if (!candidate.guessed) {
+      if (hadPicked) {
+        if (!selectedPinyin.empty()) {
+          std::string composed = hv.toSimplified(s.pickedText + candidate.text);
+          std::string composedPinyin = s.pickedPinyin;
+          if (!composedPinyin.empty()) {
+            composedPinyin.push_back(' ');
+          }
+          composedPinyin += selectedPinyin;
+          zg::UserWords::instance().learnPinyin(composed, composedPinyin, false, true);
         }
-        composedPinyin += selectedPinyin;
-        zg::UserWords::instance().learnPinyin(composed, composedPinyin, false, true);
-      }
-      if (isHanWord(learnCandidate) && !selectedPinyin.empty()) {
-        zg::UserWords::instance().learnPinyin(learnCandidate, selectedPinyin, slot == 0, true);
-      }
-      clearPicked(s);
-    } else if (isHanWord(learnCandidate) && !selectedPinyin.empty()) {
-      if (!zg::UserWords::instance().learnPinyin(learnCandidate, selectedPinyin, slot == 0, true)) {
+        if (isHanWord(learnCandidate) && !selectedPinyin.empty()) {
+          zg::UserWords::instance().learnPinyin(learnCandidate, selectedPinyin, slot == 0, true);
+        }
+        clearPicked(s);
+      } else if (isHanWord(learnCandidate) && !selectedPinyin.empty()) {
+        if (!zg::UserWords::instance().learnPinyin(learnCandidate, selectedPinyin, slot == 0, true)) {
+          zg::UserWords::instance().learn(learnCandidate, s.spelledInput, currentSchema, slot == 0);
+        }
+      } else {
         zg::UserWords::instance().learn(learnCandidate, s.spelledInput, currentSchema, slot == 0);
       }
-    } else {
-      zg::UserWords::instance().learn(learnCandidate, s.spelledInput, currentSchema, slot == 0);
+    } else if (hadPicked) {
+      clearPicked(s);
     }
     if (!splitWord && !hadPicked &&
         zg::EnglishLearned::isPureEnglish(candidate.text)) {
@@ -1538,6 +1623,7 @@ std::string ServerEngine::commitPreview(SessionState& s) {
 }
 
 void ServerEngine::clearCompositionState(SessionState& s) {
+  cancelSessionGuess(s);
   if (s.rimeSession != 0) {
     auto& rime = zg::RimeEngine::instance();
     rime.commit(s.rimeSession);
@@ -1877,6 +1963,7 @@ void ServerEngine::onIdleTick() {
   if (!initialized_) {
     return;
   }
+  onGuessReady();
   if (!deployRunning_.load() &&
       (deployThread_.joinable() || warmedProbeSession_.load() != 0)) {
     adoptWarmedProbeSession();
@@ -2319,6 +2406,9 @@ std::vector<uint8_t> ServerEngine::handleRequest(uint64_t connectionId,
         }
       }
       clearCompositionState(*s);
+      if (s->rimeSession != 0) {
+        rime.clearCommitHistory(s->rimeSession);
+      }
       s->smartPunct.reset();
       if (activeSessionId_ == s->sessionId) {
         popup_->hide();
@@ -2353,6 +2443,9 @@ std::vector<uint8_t> ServerEngine::handleRequest(uint64_t connectionId,
       } else {
         if (activeSessionId_ != 0 && activeSessionId_ != s->sessionId) {
           zg::WordPairs::instance().clearActiveContext();
+          if (s->rimeSession != 0 && !rime.composing(s->rimeSession)) {
+            rime.clearCommitHistory(s->rimeSession);
+          }
         }
         if (!wasFocused || !isWireRectZero(req.caret)) {
           s->caretRect = req.caret;

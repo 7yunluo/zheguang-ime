@@ -57,6 +57,7 @@ internal enum class SettingsPage(val title: String) {
     FUZZY("模糊音"),
     GRAMMAR_MODEL("语言模型"),
     CORRECTION("智能纠错"),
+    SENTENCE_GUESS("智能预测"),
     BACKSPACE("退格"),
     HANDWRITING("手写"),
     VOICE("语音输入"),

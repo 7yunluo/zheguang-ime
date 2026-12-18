@@ -5,10 +5,10 @@ package dev.yunluo.zheguang.rimengine
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import dev.yunluo.zheguang.core.ContextReorder
+import dev.yunluo.zheguang.engine.CandidateReranker
+import dev.yunluo.zheguang.handwriting.SentenceGuessEngine
 import dev.yunluo.zheguang.engine.BarCandidates
 import java.io.File
-import java.util.zip.GZIPInputStream
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -17,8 +17,7 @@ import org.junit.runner.RunWith
  *
  * 1. rime 侧录制（`PRED` 事件）：把每条探针的上一条上屏词真的提交一次，取 predictor 的预测段；
  * 2. 上文调序（`EVAL` 事件，config 为 `reorder_before` / `reorder_after`）：打目标词的码取候选，
- *    看 `ContextReorder` 在有本机词对证据时能不能把目标词往上挪。证据用 `personal_pairs.tsv.gz`
- *    这份代理词对（LCCC 训练段统计），与服务侧 `ChineseAssociation` 的口径一致。
+ *    比较内置重排模型结合前词打分前后的目标词名次。
  */
 @RunWith(AndroidJUnit4::class)
 class EvalPredictTest {
@@ -28,8 +27,8 @@ class EvalPredictTest {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val cases = readCases(instrumentation)
         check(cases.isNotEmpty()) { "夹具没读到：$FIXTURE" }
-        val pairs = readPairs(instrumentation, cases.mapTo(HashSet()) { it.lastWord })
-        println("EVALINFO cases=${cases.size} pairs=${pairs.size}")
+        SentenceGuessEngine.warmupRanking(instrumentation.targetContext)
+        println("EVALINFO cases=" + cases.size)
         val engine = RimeEngine.createOrNull(instrumentation.targetContext)
             ?: error("engine null: ${RimeEngine.lastFailure}")
         check(engine.switchSchema("zheguang_pinyin"))
@@ -41,7 +40,7 @@ class EvalPredictTest {
                 val predict = recordPrediction(engine, case)
                 println(predict)
                 predicts.add(predict)
-                for (event in recordReorder(engine, case, pairs)) {
+                for (event in recordReorder(engine, case)) {
                     println(event)
                     reorders.add(event)
                 }
@@ -65,7 +64,7 @@ class EvalPredictTest {
     }
 
     /** 打目标词的码取候选，比较调序前后目标词的名次。 */
-    private fun recordReorder(engine: RimeEngine, case: Case, pairs: Map<String, Map<String, Int>>): List<String> {
+    private fun recordReorder(engine: RimeEngine, case: Case): List<String> {
         engine.reset()
         val code = case.targetSyllables.joinToString("")
         val raw = engine.candidates(code, CANDIDATE_LIMIT)
@@ -77,15 +76,10 @@ class EvalPredictTest {
             chinese = true,
         )
         val before = assembled.indexOf(case.target) + 1
-        val context = pairs[case.lastWord].orEmpty()
-        val total = context.values.sum()
-        val reordered = if (total <= 0) {
-            assembled
-        } else {
-            ContextReorder.reorder(assembled, { word -> spellingOf(engine, word) }) { word ->
-                (context[word] ?: 0).toDouble() / total
-            }
-        }
+        val reading = assembled.firstOrNull()?.let { spellingOf(engine, it) }.orEmpty()
+        val reordered = CandidateReranker.rank(
+            assembled, case.lastWord, emptySet(), reading, { spellingOf(engine, it) }, SentenceGuessEngine::rank,
+        )
         val after = reordered.indexOf(case.target) + 1
         return listOf(
             "EVAL\t${case.id}\treorder_before\t${if (before == 0) -1 else before}\t-",
@@ -121,32 +115,6 @@ class EvalPredictTest {
         return cases
     }
 
-    /** 只留上文词出现在探针里的那些词对，别把 20 万条整份读进测试进程。 */
-    private fun readPairs(
-        instrumentation: android.app.Instrumentation,
-        lastWords: Set<String>,
-    ): Map<String, Map<String, Int>> {
-        val pairs = HashMap<String, HashMap<String, Int>>()
-        // 打包时 aapt 会把 .gz 解压、去掉后缀存进 assets，所以两种名字都试，按魔数决定解不解压
-        val assets = instrumentation.context.assets
-        val name = if (assets.list("").orEmpty().contains(PAIRS_FIXTURE)) PAIRS_FIXTURE else PAIRS_FIXTURE_GZ
-        val raw = assets.open(name).buffered()
-        raw.mark(2)
-        val gzipped = raw.read() == 0x1f && raw.read() == 0x8b
-        raw.reset()
-        val stream = if (gzipped) GZIPInputStream(raw) else raw
-        stream.bufferedReader().useLines { lines ->
-            for (line in lines) {
-                val fields = line.split('\t')
-                if (fields.size < 3) continue
-                if (fields[0] !in lastWords) continue
-                val count = fields[2].toIntOrNull() ?: continue
-                pairs.getOrPut(fields[0]) { HashMap() }[fields[1]] = count
-            }
-        }
-        return pairs
-    }
-
     /** 事件落在被测应用的 filesDir 下，跑完用 `run-as` 取；再往 additional_test_output 放一份。 */
     private fun writeEvents(name: String, events: List<String>) {
         val text = events.joinToString("\n", postfix = "\n")
@@ -170,8 +138,6 @@ class EvalPredictTest {
 
     private companion object {
         const val FIXTURE = "prediction_cases.tsv"
-        const val PAIRS_FIXTURE = "personal_pairs.tsv"
-        const val PAIRS_FIXTURE_GZ = "personal_pairs.tsv.gz"
 
         /** 录制时读多少条候选来找上文词。 */
         const val CONTEXT_LIMIT = 60

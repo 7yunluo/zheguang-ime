@@ -52,14 +52,19 @@ find_library(MARISA_LIBRARY NAMES libmarisa marisa PATHS "${ZG_DEPS_DIR}/lib" NO
 find_library(OPENCC_LIBRARY NAMES libopencc opencc PATHS "${ZG_DEPS_DIR}/lib" NO_DEFAULT_PATH REQUIRED)
 find_library(YAML_CPP_LIBRARY NAMES libyaml-cpp yaml-cpp PATHS "${ZG_DEPS_DIR}/lib" NO_DEFAULT_PATH REQUIRED)
 
+include("${ZG_LINUX_DIR}/tools/onnxruntime.cmake")
+
 # 纯核心逻辑（C++20，不依赖平台 UI）
 file(GLOB ZG_CORE_SOURCES CONFIGURE_DEPENDS
   "${ZG_LINUX_DIR}/src/core/*.cpp"
 )
 add_library(zg_core STATIC ${ZG_CORE_SOURCES})
 target_include_directories(zg_core PUBLIC "${ZG_LINUX_DIR}/src")
+if(ZG_ONNXRUNTIME_INCLUDE_DIR)
+  target_include_directories(zg_core PRIVATE "${ZG_ONNXRUNTIME_INCLUDE_DIR}")
+endif()
 target_compile_options(zg_core PRIVATE -Wall -Wextra)
-target_link_libraries(zg_core PUBLIC ZLIB::ZLIB)
+target_link_libraries(zg_core PUBLIC ZLIB::ZLIB ${CMAKE_DL_LIBS})
 
 # Rime 引擎封装（静态链接 librime + librime-octagram）
 add_library(zg_engine STATIC

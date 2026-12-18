@@ -139,6 +139,7 @@ class D2dPopupWindow final : public IPopupPresenter, private ITextMeasurer {
                     IDWriteTextFormat* fmt,
                     const RectF& rect,
                     uint32_t argb) const;
+  void drawBrainIcon(const RectF& rect, uint32_t argb) const;
 
   IPopupActions& actions_;
   HINSTANCE hInstance_ = nullptr;
@@ -188,6 +189,8 @@ class D2dPopupWindow final : public IPopupPresenter, private ITextMeasurer {
   Microsoft::WRL::ComPtr<ID2D1DCRenderTarget> dcTarget_;
   Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush_;
   Microsoft::WRL::ComPtr<ID2D1Layer> clipLayer_;
+  Microsoft::WRL::ComPtr<ID2D1PathGeometry> brainGeometry_;
+  Microsoft::WRL::ComPtr<ID2D1StrokeStyle> roundStrokeStyle_;
 
   Microsoft::WRL::ComPtr<IDWriteTextFormat> preeditFmt_;
   Microsoft::WRL::ComPtr<IDWriteTextFormat> candNormalFmt_;

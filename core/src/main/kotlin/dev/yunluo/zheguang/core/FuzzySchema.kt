@@ -76,25 +76,23 @@ object FuzzySchema {
      * 没有规则时返回 null，调用方据此删掉补丁文件。
      */
     fun patch(base: List<String>, rules: List<String>): String? =
-        patch(base = base, rules = rules, grammar = null, contextualSuggestions = false)
+        patch(base = base, rules = rules, grammar = null)
 
     /**
      * 生成统一方案补丁正文：同时支持模糊音（`speller/algebra`）、可选语法模型（`grammar` 段）
-     * 与上文调序（`translator/contextual_suggestions`）。
      *
-     * 三者都未启用时返回 null，调用方据此删掉补丁文件。
+     * 两者都未启用时返回 null，调用方据此删掉补丁文件。
      */
     fun patch(
         base: List<String>,
         rules: List<String>,
         grammar: GrammarPatch? = null,
-        contextualSuggestions: Boolean = false,
     ): String? {
         val hasFuzzy = rules.isNotEmpty() && base.isNotEmpty()
-        if (!hasFuzzy && grammar == null && !contextualSuggestions) return null
+        if (!hasFuzzy && grammar == null) return null
         return buildString {
             appendLine(
-                if (grammar == null && !contextualSuggestions) {
+                if (grammar == null) {
                     "# 模糊音补丁：由设置生成，改动后需要重新部署"
                 } else {
                     "# 方案补丁：由设置生成，改动后需要重新部署"
@@ -115,9 +113,6 @@ object FuzzySchema {
                 appendLine("  grammar/non_collocation_penalty: ${grammar.nonCollocationPenalty}")
                 appendLine("  grammar/weak_collocation_penalty: ${grammar.weakCollocationPenalty}")
                 appendLine("  grammar/rear_penalty: ${grammar.rearPenalty}")
-            }
-            if (contextualSuggestions) {
-                appendLine("  translator/contextual_suggestions: true")
             }
         }
     }

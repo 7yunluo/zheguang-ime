@@ -34,6 +34,7 @@
 namespace {
 
 constexpr UINT WM_APP_IPC_DISPATCH = WM_APP + 1;
+constexpr UINT WM_APP_GUESS_READY = WM_APP + 2;
 constexpr UINT_PTR kTimerIdleId = 1;
 constexpr UINT kTimerIdleMs = 100;
 constexpr UINT_PTR kTimerWarmupId = 2;
@@ -292,6 +293,11 @@ LRESULT CALLBACK ServerWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_APP_IPC_DISPATCH:
       if (app && app->dispatcher) {
         app->dispatcher->drainPending();
+      }
+      return 0;
+    case WM_APP_GUESS_READY:
+      if (app && app->engine) {
+        app->engine->onGuessReady();
       }
       return 0;
     case WM_TIMER:
@@ -591,12 +597,14 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int) {
   }
 
   dispatcher.setHwnd(hwnd);
+  engine.setGuessWakeCallback([hwnd]() { PostMessageW(hwnd, WM_APP_GUESS_READY, 0, 0); });
   AddClipboardFormatListener(hwnd);
 
   zg::server::PipeServer pipeServer(
       zg::ipc::buildPipeName(), zg::ipc::buildPipeSddl(), dispatcher);
   if (!pipeServer.start()) {
     std::fprintf(stderr, "PipeServer start failed (%lu)\n", GetLastError());
+    engine.setGuessWakeCallback({});
     DestroyWindow(hwnd);
     engine.setStatusBarCallbacks({}, {});
     statusBar.reset();
@@ -625,6 +633,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int) {
 
   KillTimer(hwnd, kTimerWarmupId);
   KillTimer(hwnd, kTimerIdleId);
+  engine.setGuessWakeCallback({});
   appState.pipeServer = nullptr;
   engine.setTrayVisibilityCallback({});
   tray.stop();

@@ -78,13 +78,22 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 8 AND NOT ZG_TSF_ONLY)
   find_library(OPENCC_LIBRARY NAMES opencc PATHS "${ZG_DEPS_DIR}/lib" NO_DEFAULT_PATH REQUIRED)
   find_library(YAML_CPP_LIBRARY NAMES yaml-cpp PATHS "${ZG_DEPS_DIR}/lib" NO_DEFAULT_PATH REQUIRED)
 
-  # Pure desktop core (no librime dependency -> all 14 shared tests run standalone)
+  # 候选重排与智能预测共用 ONNX Runtime。
+  find_path(ZG_ONNXRUNTIME_INCLUDE_DIR
+    NAMES onnxruntime_c_api.h REQUIRED
+    PATHS "${ZG_DEPS_DIR}/include" "${ZG_DEPS_DIR}/include/onnxruntime"
+  )
+
+  # Pure desktop core (no librime dependency -> all shared tests run standalone)
   file(GLOB ZG_CORE_SOURCES CONFIGURE_DEPENDS
     "${ZG_LINUX_DIR}/src/core/*.cpp"
   )
   list(FILTER ZG_CORE_SOURCES EXCLUDE REGEX "(^|/)\\._")
   add_library(zg_core STATIC ${ZG_CORE_SOURCES})
   target_include_directories(zg_core PUBLIC "${ZG_LINUX_DIR}/src")
+  if(ZG_ONNXRUNTIME_INCLUDE_DIR)
+    target_include_directories(zg_core PRIVATE "${ZG_ONNXRUNTIME_INCLUDE_DIR}")
+  endif()
   target_link_libraries(zg_core PUBLIC ZLIB::ZLIB shell32 ole32)
   zg_apply_msvc_flags(zg_core)
 
@@ -177,6 +186,20 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 8 AND NOT ZG_TSF_ONLY)
   )
   target_link_libraries(ZheGuangServer PRIVATE zg_server_core)
   zg_apply_msvc_flags(ZheGuangServer)
+
+  # 将模型运行库放到服务程序所在目录。
+  find_file(ZG_ONNXRUNTIME_DLL
+    NAMES onnxruntime.dll REQUIRED
+    PATHS "${ZG_DEPS_DIR}/bin" "${ZG_DEPS_DIR}/lib"
+    NO_DEFAULT_PATH
+  )
+  if(ZG_ONNXRUNTIME_DLL)
+    add_custom_command(TARGET ZheGuangServer POST_BUILD
+      COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${ZG_ONNXRUNTIME_DLL}" "$<TARGET_FILE_DIR:ZheGuangServer>/onnxruntime.dll"
+      COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${ZG_ONNXRUNTIME_DLL}" "${CMAKE_BINARY_DIR}/onnxruntime.dll"
+      COMMENT "Staging onnxruntime.dll next to ZheGuangServer.exe"
+    )
+  endif()
 
   find_program(ZG_CARGO_EXE NAMES cargo
     PATHS "$ENV{USERPROFILE}/.cargo/bin" "$ENV{CARGO_HOME}/bin" "$ENV{HOME}/.cargo/bin"
@@ -291,6 +314,9 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 8 AND NOT ZG_TSF_ONLY)
         COMMAND "${ZG_PYTHON_EXE}" "${ZG_LINUX_DIR}/tools/build_assets.py"
           --target-os windows --out "${ZG_TEST_SHARED_DIR}"
         DEPENDS "${ZG_LINUX_DIR}/tools/build_assets.py"
+                "${CMAKE_CURRENT_SOURCE_DIR}/../engine-handwriting/src/main/assets/rerank/lm_step.ort"
+                "${CMAKE_CURRENT_SOURCE_DIR}/../engine-handwriting/src/main/assets/rerank/rerank-vocab.json"
+                "${CMAKE_CURRENT_SOURCE_DIR}/../engine-handwriting/src/main/assets/rerank/rerank-model.json"
         COMMENT "Building desktop Rime assets for test_server_session"
       )
       add_custom_target(zg_test_assets DEPENDS "${ZG_TEST_SHARED_DIR}/default.yaml")

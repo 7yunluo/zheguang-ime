@@ -306,7 +306,6 @@ export component AppWindow inherits Window {
     in-out property <[FuzzyPillItem]> fuzzy-initial-row-0;
     in-out property <[FuzzyPillItem]> fuzzy-initial-row-1;
     in-out property <[FuzzyPillItem]> fuzzy-final-row;
-    in-out property <bool> context-reorder: false;
     in-out property <bool> rare-chars: false;
     in-out property <bool> mixed-input: true;
     in-out property <bool> capital-english-compose: true;
@@ -361,6 +360,16 @@ export component AppWindow inherits Window {
     in-out property <string> grammar-status-text: "未下载 · 约 373 MB";
     in-out property <string> grammar-error-text: "";
     in-out property <float> grammar-progress-ratio: 0.0;
+
+    // ---- Sentence Guess ("智能预测") props ----
+    in-out property <bool> sentence-guess-enabled: false;
+    in-out property <bool> guess-model-installed: false;
+    in-out property <bool> guess-model-partial: false;
+    in-out property <bool> guess-downloading: false;
+    in-out property <bool> guess-deleting: false;
+    in-out property <string> guess-status-text: "未下载 · 约 99 MB";
+    in-out property <string> guess-error-text: "";
+    in-out property <float> guess-progress-ratio: 0.0;
 
     // ---- Sync props ----
     in-out property <string> sync-mode: "none";
@@ -544,6 +553,10 @@ export component AppWindow inherits Window {
     callback download-grammar-model();
     callback pause-grammar-download();
     callback delete-grammar-model();
+    callback toggle-sentence-guess();
+    callback download-guess-model();
+    callback pause-guess-download();
+    callback delete-guess-model();
 
     // Sync
     callback select-sync-mode(string);
@@ -1258,11 +1271,18 @@ export component AppWindow inherits Window {
                             correction-extra: root.correction-extra;
                             correction-omission: root.correction-omission;
                             correction-strength: root.correction-strength;
+                            sentence-guess-enabled: root.sentence-guess-enabled;
+                            guess-model-installed: root.guess-model-installed;
+                            guess-model-partial: root.guess-model-partial;
+                            guess-downloading: root.guess-downloading;
+                            guess-deleting: root.guess-deleting;
+                            guess-status-text: root.guess-status-text;
+                            guess-error-text: root.guess-error-text;
+                            guess-progress-ratio: root.guess-progress-ratio;
                             fuzzy-enabled: root.fuzzy-enabled;
                             fuzzy-initial-row-0: root.fuzzy-initial-row-0;
                             fuzzy-initial-row-1: root.fuzzy-initial-row-1;
                             fuzzy-final-row: root.fuzzy-final-row;
-                            context-reorder: root.context-reorder;
                             rare-chars: root.rare-chars;
                             mixed-input: root.mixed-input;
                             capital-english-compose: root.capital-english-compose;
@@ -1303,6 +1323,10 @@ export component AppWindow inherits Window {
                             toggle-correction => { root.toggle-correction(); }
                             toggle-correction-sub(i) => { root.toggle-correction-sub(i); }
                             select-correction-strength(s) => { root.select-correction-strength(s); }
+                            toggle-sentence-guess => { root.toggle-sentence-guess(); }
+                            download-guess-model => { root.download-guess-model(); }
+                            pause-guess-download => { root.pause-guess-download(); }
+                            delete-guess-model => { root.delete-guess-model(); }
                             toggle-fuzzy-enabled => { root.toggle-fuzzy-enabled(); }
                             toggle-fuzzy-rule(id) => { root.toggle-fuzzy-rule(id); }
                             toggle-behavior(k) => { root.toggle-behavior(k); }

@@ -202,11 +202,18 @@ class UserDictRepository(private val root: File) {
     }
 
     /** 添加或累加一条手动词。 */
-    fun add(word: String, pinyin: String, count: Int = 1) = appendTo(baseFile, word, pinyin, count)
+    fun add(word: String, pinyin: String, count: Int = 1) {
+        appendTo(baseFile, word, pinyin, count)
+    }
 
     /** 记一个学到的词，词频累加。 */
-    fun learn(word: String, pinyin: String, count: Int = 1) =
+    fun learn(word: String, pinyin: String, count: Int = 1) {
         appendTo(learnedFile, word, pinyin, count)
+    }
+
+    /** 组句准入只看本人累计次数，导入词库的初始权重另计。 */
+    fun learnAndGetEntry(word: String, pinyin: String): UserWordEntry? =
+        appendTo(learnedFile, word, pinyin, 1)
 
     /** 修改一条手动词。 */
     fun update(
@@ -936,12 +943,12 @@ class UserDictRepository(private val root: File) {
         dictsDir.listFiles()?.sortedBy { it.name }?.forEach { appendVersion(this, it) }
     }
 
-    private fun appendTo(file: File, word: String, pinyin: String, count: Int) =
+    private fun appendTo(file: File, word: String, pinyin: String, count: Int): UserWordEntry? =
         writeLock.withLock {
             // 词面在 merge 里已经归一成简体并做过合法性检查，落盘用归一后的那个，
             // 否则同一个词换个字形写进来会在文件里留下两行
             val entry = UserWords.merge(listOf(UserWordEntry(word, pinyin, count))).firstOrNull()
-                ?: return@withLock
+                ?: return@withLock null
             val current = readEntries(file).toMutableList()
             val key = "${entry.word}\t${UserWords.normalizePinyin(entry.pinyin)}"
             val index = current.indexOfFirst { "${it.word}\t${it.pinyin}" == key }
@@ -953,6 +960,7 @@ class UserDictRepository(private val root: File) {
                 current.add(entry)
             }
             writeAtomically(file, UserWords.format(current))
+            if (index >= 0) current[index] else entry
         }
 
     private fun saveLearned(entries: List<UserWordEntry>) {

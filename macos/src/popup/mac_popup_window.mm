@@ -153,6 +153,57 @@ void setStrokeArgb(CGContextRef ctx, uint32_t argb) {
   CGContextSetRGBStrokeColor(ctx, r, g, b, a);
 }
 
+void drawBrainIcon(CGContextRef ctx, const zg::server::RectF& rc, uint32_t argb) {
+  if (!ctx || rc.empty() || ((argb >> 24) & 0xFFu) == 0u) return;
+  const CGFloat size = std::min(rc.width(), rc.height());
+  if (size <= 0.5) return;
+  const CGFloat scale = size / 24.0;
+  const CGFloat ox = rc.left + (rc.width() - size) * 0.5;
+  const CGFloat oy = rc.top + (rc.height() - size) * 0.5;
+
+  CGMutablePathRef path = CGPathCreateMutable();
+  // Center fissure
+  CGPathMoveToPoint(path, nullptr, 12.0, 5.5);
+  CGPathAddLineToPoint(path, nullptr, 12.0, 18.2);
+  // Left hemisphere
+  CGPathMoveToPoint(path, nullptr, 12.0, 5.5);
+  CGPathAddCurveToPoint(path, nullptr, 12.0, 3.3, 9.0, 2.5, 7.2, 4.0);
+  CGPathAddCurveToPoint(path, nullptr, 5.8, 4.0, 4.5, 5.3, 4.8, 7.0);
+  CGPathAddCurveToPoint(path, nullptr, 3.0, 7.7, 2.4, 10.2, 3.8, 12.0);
+  CGPathAddCurveToPoint(path, nullptr, 2.5, 13.7, 3.3, 16.5, 5.4, 17.0);
+  CGPathAddCurveToPoint(path, nullptr, 5.6, 19.3, 8.0, 20.6, 10.2, 19.8);
+  CGPathAddCurveToPoint(path, nullptr, 11.2, 19.5, 12.0, 18.8, 12.0, 18.0);
+  // Right hemisphere
+  CGPathMoveToPoint(path, nullptr, 12.0, 5.5);
+  CGPathAddCurveToPoint(path, nullptr, 12.0, 3.3, 15.0, 2.5, 16.8, 4.0);
+  CGPathAddCurveToPoint(path, nullptr, 18.2, 4.0, 19.5, 5.3, 19.2, 7.0);
+  CGPathAddCurveToPoint(path, nullptr, 21.0, 7.7, 21.6, 10.2, 20.2, 12.0);
+  CGPathAddCurveToPoint(path, nullptr, 21.5, 13.7, 20.7, 16.5, 18.6, 17.0);
+  CGPathAddCurveToPoint(path, nullptr, 18.4, 19.3, 16.0, 20.6, 13.8, 19.8);
+  CGPathAddCurveToPoint(path, nullptr, 12.8, 19.5, 12.0, 18.8, 12.0, 18.0);
+  // Inner sulci folds
+  CGPathMoveToPoint(path, nullptr, 12.0, 9.2);
+  CGPathAddCurveToPoint(path, nullptr, 10.2, 9.2, 9.0, 8.2, 8.4, 6.8);
+  CGPathMoveToPoint(path, nullptr, 6.2, 12.5);
+  CGPathAddCurveToPoint(path, nullptr, 7.8, 12.5, 9.0, 13.5, 9.2, 15.2);
+  CGPathMoveToPoint(path, nullptr, 12.0, 9.2);
+  CGPathAddCurveToPoint(path, nullptr, 13.8, 9.2, 15.0, 8.2, 15.6, 6.8);
+  CGPathMoveToPoint(path, nullptr, 17.8, 12.5);
+  CGPathAddCurveToPoint(path, nullptr, 16.2, 12.5, 15.0, 13.5, 14.8, 15.2);
+
+  CGContextSaveGState(ctx);
+  CGContextTranslateCTM(ctx, ox, oy);
+  CGContextScaleCTM(ctx, scale, scale);
+  setStrokeArgb(ctx, argb);
+  CGContextSetLineWidth(ctx, 1.8);
+  CGContextSetLineCap(ctx, kCGLineCapRound);
+  CGContextSetLineJoin(ctx, kCGLineJoinRound);
+  CGContextAddPath(ctx, path);
+  CGContextStrokePath(ctx);
+  CGContextRestoreGState(ctx);
+  CGPathRelease(path);
+}
+
 CGPathRef createRoundedRectPath(CGRect rc, CGFloat radius) {
   if (rc.size.width <= 0 || rc.size.height <= 0) {
     return CGPathCreateWithRect(CGRectZero, nullptr);
@@ -911,6 +962,9 @@ void MacPopupPresenter::drawInView(CGContextRef ctx, NSRect /*bounds*/) {
       drawTextUtf8(ctx, slot.text,
                    fontForRole(slot.isBold ? Role::CandidateBold : Role::CandidateNormal),
                    textRc, slot.textArgb, false, layout_.textShadowArgb);
+      if (slot.guessed && !slot.guessIconRect.empty()) {
+        drawBrainIcon(ctx, slot.guessIconRect, slot.guessIconArgb);
+      }
       if (!slot.comment.empty() && !slot.commentRect.empty()) {
         auto commentRc = slot.commentRect;
         commentRc.right += 4.0f;

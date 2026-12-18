@@ -25,7 +25,6 @@ struct Settings {
   std::string correctionStrength = "careful";  // 纠错强度：never / careful / standard / eager
   bool rareChars = false;                  // 生僻字候选
   bool mixedInput = true;                  // 中英混输
-  bool contextReorder = true;              // 根据上下文重排候选词（Rime contextual_suggestions + 词对静默推测）
   bool capitalEnglishCompose = true;       // 中文模式下按 Shift 输入大写字母进入英文单词模式
   bool chinesePunct = true;                // 中文标点
 #if defined(_WIN32) || defined(__APPLE__)
@@ -51,6 +50,8 @@ struct Settings {
   std::set<std::string> fuzzyRules;         // 勾选的模糊音组（总开关关掉时不生效）
   std::string grammarModel = "builtin";    // 语言模型：builtin（内置墨奇） / wanxiang_lts（可选万象 LTS 大模型）
   int64_t grammarModelRevision = 0;        // 递增版本号，用于触发模型切换/重下/删除后的热重载与句柄释放
+  bool sentenceGuess = false;              // 「猜你想打」独立开关：输入停顿时由端侧 ONNX 模型在二号位给出整句猜测
+  int64_t sentenceGuessModelRevision = 0;  // 「猜你想打」模型文件变更版本号（下载或删除后递增，触发后台卸载/重载）
   int pageSize = 9;                        // 候选每页条数
   int candidateLimit = 40;                 // 一次向后读多少条候选
   bool typingTodayEnabled = true;          // 记录今日输入（字数、速度、按键、退格）

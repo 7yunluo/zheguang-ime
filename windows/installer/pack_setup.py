@@ -92,6 +92,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--sync-dir", default="")
     parser.add_argument("--shared-dir", default="")
     parser.add_argument("--data-dir", default="")
+    parser.add_argument("--ort-dir", default="")
     parser.add_argument("--out", default=str(win_root / "build" / "ZheGuangSetup.exe"))
     parser.add_argument("--also-copy", default=str(win_root / "build-x64" / "ZheGuangSetup.exe"))
     parser.add_argument("--skip-sync", action="store_true", help="Do not fail if zheguang-sync is absent")
@@ -135,6 +136,22 @@ def main(argv: list[str] | None = None) -> int:
         "ZheGuangTSF32.dll",
     )
     entries.append(("ZheGuangTSF32.dll", tsf32.read_bytes()))
+
+    # Both candidate ranking and optional sentence correction use this runtime.
+    ort_candidates: list[Path] = []
+    if args.ort_dir:
+        ort_candidates.append(Path(args.ort_dir) / "onnxruntime.dll")
+    ort_candidates += [
+        bin_dir / "onnxruntime.dll",
+        bin_dir / "Release" / "onnxruntime.dll",
+        Path("C:/deps/bin/onnxruntime.dll"),
+    ]
+    for ort_dll in ort_candidates:
+        if ort_dll.is_file():
+            entries.append(("onnxruntime.dll", ort_dll.read_bytes()))
+            break
+    else:
+        raise FileNotFoundError("Missing onnxruntime.dll for candidate ranking")
 
     # Locate or build standalone Rust zheguang-sync.exe (or legacy app-image fallback).
     sync_candidates = [Path(args.sync_dir)] if args.sync_dir else []
@@ -201,6 +218,9 @@ def main(argv: list[str] | None = None) -> int:
                 check=True,
             )
         _collect_dir_entries(shared_dir, "shared", entries)
+        # Prebuilt Rime directories may predate the bundled model.
+        entries[:] = [entry for entry in entries if not entry[0].startswith("shared/rerank/")]
+        _collect_dir_entries(repo_root / "engine-handwriting/src/main/assets/rerank", "shared/rerank", entries)
 
         # Locate or collect data/ pipeline tables.
         data_dir = (

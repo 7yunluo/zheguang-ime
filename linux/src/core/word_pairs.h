@@ -1,8 +1,7 @@
 // SPDX-FileCopyrightText: 2026 7yunluo
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// 桌面端静默推测（Silent Prediction）：不弹任何额外上屏后联想框，
-// 在后台静默学习中文上屏二元/多字后缀词对并结合静态搭配表，在用户输入下一词编码时静默提权高概率续写候选。
+// 记录会话上文与用户词对，为整句词尾纠错提供搭配证据。
 #ifndef ZG_CORE_WORD_PAIRS_H_
 #define ZG_CORE_WORD_PAIRS_H_
 
@@ -41,7 +40,7 @@ class WordPairs {
 
   /**
    * 处理一次实际文本上屏：
-   * - 纯汉字词（1–8 字）：按当前会话上文与上一词静默学习词对，并推进上文滑窗；
+   * - 纯汉字推进最近上文滑窗，1–8 字的词还会按会话上文与上一词学习词对；
    * - 非纯汉字（标点、英文、数字等）：视为断句，自动清空活跃上文。
    */
   bool onCommittedText(const std::string &committedText);
@@ -70,18 +69,6 @@ class WordPairs {
       const std::string &recentContext,
       const std::string &lastWord,
       size_t limit = 16) const;
-
-  /**
-   * 组字期静默重排：不增删候选、不弹独立预测窗；
-   * 1. 同读音（同拼写注释）候选组内按上文证据提权；
-   * 2. 多音节输入（activeExpected >= 2）首段等长整词中，将具备显著上文续写证据的候选静默前移（不越过置顶用户词）。
-   */
-  Candidates silentReorder(Candidates items,
-                           int activeExpected,
-                           bool validFullPinyin,
-                           const std::set<std::string> &pinnedWords,
-                           const std::string &recentContext,
-                           const std::string &lastWord) const;
 
  private:
   WordPairs() = default;

@@ -191,8 +191,10 @@ dependencies {
 val releaseApkPath = layout.buildDirectory.file("outputs/apk/release/app-release.apk").get().asFile.absolutePath
 
 if (canPublishPrivate) {
+    val isWindowsHost = System.getProperty("os.name").lowercase().contains("win")
+    val pythonCmd = if (isWindowsHost) "python" else "python3"
     val notesFile = (project.findProperty("notesFile") as String?)?.let { rootProject.file(it) }
-    val notesArgs: List<String> = notesFile?.takeIf { it.isFile }?.let { listOf("--notes", it.readText().trim()) }
+    val notesArgs: List<String> = notesFile?.takeIf { it.isFile }?.let { listOf("--notes", it.readText(Charsets.UTF_8).trim()) }
         ?: run {
             if (notesFile != null && publishingStable) logger.warn("找不到更新说明文件 ${notesFile.path}，这次用最后一条提交标题")
             emptyList()
@@ -204,9 +206,10 @@ if (canPublishPrivate) {
             group = "publishing"
             description = "把这次构建发到构建版通道"
             workingDir = rootDir
+            environment("PYTHONUTF8", "1")
             commandLine(
                 listOf(
-                    "python3", publishScriptPath,
+                    pythonCmd, publishScriptPath,
                     "--channel", "build",
                     "--apk", releaseApkPath,
                     "--version-name", publishVersionName,
@@ -231,9 +234,10 @@ if (canPublishPrivate) {
         description = "把这次构建发到正式版通道"
         dependsOn("assembleRelease")
         workingDir = rootDir
+        environment("PYTHONUTF8", "1")
         commandLine(
             listOf(
-                "python3", publishScriptPath,
+                pythonCmd, publishScriptPath,
                 "--channel", "stable",
                 "--apk", releaseApkPath,
                 "--version-name", publishVersionName,

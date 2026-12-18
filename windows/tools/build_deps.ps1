@@ -8,7 +8,8 @@ param(
     [string]$LibrimeVersion = "1.17.0",
     [string]$BoostVersion = "1.92.0",
     [string]$SnappyVersion = "1.2.2",
-    [string]$ZlibVersion = "1.3.1"
+    [string]$ZlibVersion = "1.3.1",
+    [string]$OrtVersion = "1.22.0"
 )
 
 $ErrorActionPreference = "Stop"
@@ -25,8 +26,9 @@ $RequiredLibs = @(
 )
 $AllCached = ($RequiredLibs | ForEach-Object { Test-Path "$Prefix\lib\$_" } | Where-Object { -not $_ }).Count -eq 0
 $HasRime = (Test-Path "$Prefix\lib\rime.lib") -or (Test-Path "$Prefix\lib\librime.lib")
-if ($AllCached -and $HasRime) {
-    Write-Host "== Windows static /MT dependencies already cached at $Prefix =="
+$HasOrt = (Test-Path "$Prefix\include\onnxruntime_c_api.h") -and (Test-Path "$Prefix\bin\onnxruntime.dll")
+if ($AllCached -and $HasRime -and $HasOrt) {
+    Write-Host "== Windows static /MT dependencies + ONNX Runtime already cached at $Prefix =="
     exit 0
 }
 
@@ -37,7 +39,7 @@ if (-not $WorkDir) {
 $SrcDir = Join-Path $WorkDir "src"
 $BuildDir = Join-Path $WorkDir "build"
 
-New-Item -ItemType Directory -Force -Path $SrcDir, $BuildDir, "$Prefix\include", "$Prefix\lib" | Out-Null
+New-Item -ItemType Directory -Force -Path $SrcDir, $BuildDir, "$Prefix\include", "$Prefix\lib", "$Prefix\bin" | Out-Null
 
 function Invoke-Checked {
     param([scriptblock]$Cmd)
@@ -216,4 +218,20 @@ if (-not ((Test-Path "$Prefix\lib\rime.lib") -or (Test-Path "$Prefix\lib\librime
     )
 }
 
-Write-Host "== Windows static /MT dependencies ready at $Prefix =="
+if (-not ((Test-Path "$Prefix\include\onnxruntime_c_api.h") -and (Test-Path "$Prefix\bin\onnxruntime.dll"))) {
+    $OrtArchive = "$SrcDir\onnxruntime-win-x64-$OrtVersion.zip"
+    $OrtExtract = "$SrcDir\onnxruntime-win-x64-$OrtVersion"
+    $OrtUrl = "https://github.com/microsoft/onnxruntime/releases/download/v$OrtVersion/onnxruntime-win-x64-$OrtVersion.zip"
+    if (-not (Test-Path $OrtArchive)) {
+        Write-Host "== Downloading ONNX Runtime $OrtVersion (win-x64) =="
+        Invoke-Checked { curl.exe -fSL --retry 3 --retry-delay 5 --connect-timeout 30 --max-time 600 -o $OrtArchive $OrtUrl }
+    }
+    if (-not (Test-Path "$OrtExtract\include\onnxruntime_c_api.h")) {
+        Write-Host "== Extracting ONNX Runtime $OrtVersion =="
+        Expand-Archive -LiteralPath $OrtArchive -DestinationPath $SrcDir -Force
+    }
+    Copy-Item -Path "$OrtExtract\include\*.h" -Destination "$Prefix\include\" -Force
+    Copy-Item -Path "$OrtExtract\lib\onnxruntime.dll" -Destination "$Prefix\bin\onnxruntime.dll" -Force
+}
+
+Write-Host "== Windows static /MT dependencies + ONNX Runtime ready at $Prefix =="

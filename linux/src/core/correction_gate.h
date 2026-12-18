@@ -39,6 +39,9 @@ struct CorrectionPlan {
 
 CorrectionPlan planCorrection(const CorrectionGateInputs &inputs);
 
+/** 原码也合法时，邻键修正超过原词所需的最小词频倍率。0 表示禁止抢首。 */
+int correctionLeadRatio(const std::string &strength);
+
 /** 严格音节切分：整串都能切成常规音节，单字母乱码（womn）不算读得通。 */
 bool strictSplits(const std::string &input);
 /** 双拼码能否解成完整音节。 */

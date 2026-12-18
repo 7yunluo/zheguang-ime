@@ -378,6 +378,10 @@ pub fn grammar_models_dir() -> PathBuf {
     home_dir().join("grammar").join("models")
 }
 
+pub fn guess_models_dir() -> PathBuf {
+    home_dir().join("guess").join("models")
+}
+
 pub fn self_exe_dir() -> PathBuf {
     env::current_exe()
         .ok()

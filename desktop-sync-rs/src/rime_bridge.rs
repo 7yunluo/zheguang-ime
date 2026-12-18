@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 7yunluo
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use std::collections::HashSet;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -126,13 +127,43 @@ fn collect_db_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// 过滤导出到 Rime 表的词条：
+/// - `custom_phrase_*`（`initial_quality: 5.0`）：不导出任何单字，避免导入/学习词库里的生僻单字压过主词库首选；
+/// - `zheguang_synced_*`（`initial_quality: 6.0`）：对齐「自动学习单字锁首」策略，仅显式手动添加的单字保留，
+///   自动学习单字与批量导入词库单字一律不导出抢位。
+pub fn filter_export_entries(
+    entries: &[user_words::UserWordEntry],
+    manual_entries: &[user_words::UserWordEntry],
+) -> (Vec<user_words::UserWordEntry>, Vec<user_words::UserWordEntry>) {
+    let manual_keys: HashSet<(&str, &str)> = manual_entries
+        .iter()
+        .map(|e| (e.word.trim(), e.pinyin.trim()))
+        .collect();
+    let mut phrase_entries = Vec::with_capacity(entries.len());
+    let mut user_entries = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let trimmed = entry.word.trim();
+        let is_single = trimmed.chars().count() <= 1;
+        if !is_single {
+            phrase_entries.push(entry.clone());
+            user_entries.push(entry.clone());
+        } else if manual_keys.contains(&(trimmed, entry.pinyin.trim())) {
+            user_entries.push(entry.clone());
+        }
+    }
+    (phrase_entries, user_entries)
+}
+
 pub fn export(repo: &UserDictRepository, out: &mut dyn FnMut(&str)) -> Result<usize> {
     let entries = repo.user_entries();
-    let resolved = rime_tables::resolve(&entries);
+    let manual = repo.base_entries();
+    let (phrase_entries, user_entries) = filter_export_entries(&entries, &manual);
+    let phrase_resolved = rime_tables::resolve(&phrase_entries);
+    let user_resolved = rime_tables::resolve(&user_entries);
     let has_any_quick = rime_tables::TABLE_TARGETS
         .iter()
         .any(|t| paths::user_dir().join(table_file_name(QUICK_PHRASE_PREFIX, t.suffix)).is_file());
-    if resolved.words.is_empty() && !has_any_quick {
+    if entries.is_empty() && !has_any_quick {
         out("用户词库里没有能写进 rime 表的词");
         return Ok(0);
     }
@@ -140,9 +171,9 @@ pub fn export(repo: &UserDictRepository, out: &mut dyn FnMut(&str)) -> Result<us
     let mut total_rows = 0usize;
     for target in rime_tables::TABLE_TARGETS {
         let quick_rows = quick_phrase_rows(target.suffix);
-        let mut phrase_rows = rime_tables::rows_for_target(&resolved.words, target.scheme);
+        let mut phrase_rows = rime_tables::rows_for_target(&phrase_resolved.words, target.scheme);
         phrase_rows.extend(quick_rows.iter().cloned());
-        let user_rows = rime_tables::rows_for_target(&resolved.words, target.scheme);
+        let user_rows = rime_tables::rows_for_target(&user_resolved.words, target.scheme);
 
         let phrase_db = table_db_name(PHRASE_PREFIX, target.suffix);
         let user_db = table_db_name(USER_WORDS_PREFIX, target.suffix);
@@ -168,8 +199,8 @@ pub fn export(repo: &UserDictRepository, out: &mut dyn FnMut(&str)) -> Result<us
         rime_tables::TABLE_TARGETS.len(),
         total_rows
     ));
-    if resolved.skipped > 0 {
-        out(&format!("有 {} 条推不出拼音，已跳过", resolved.skipped));
+    if user_resolved.skipped > 0 {
+        out(&format!("有 {} 条推不出拼音，已跳过", user_resolved.skipped));
     }
     Ok(total_rows)
 }

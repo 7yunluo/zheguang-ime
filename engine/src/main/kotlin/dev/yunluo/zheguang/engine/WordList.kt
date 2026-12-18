@@ -13,7 +13,9 @@ class WordList private constructor(
     val size: Int get() = starts.size - 1
 
     /** [word] 是否在词表里。 */
-    operator fun contains(word: String): Boolean {
+    operator fun contains(word: String): Boolean = indexOf(word) >= 0
+
+    internal fun indexOf(word: String): Int {
         var low = 0
         var high = size - 1
         while (low <= high) {
@@ -22,10 +24,10 @@ class WordList private constructor(
             when {
                 order < 0 -> low = middle + 1
                 order > 0 -> high = middle - 1
-                else -> return true
+                else -> return middle
             }
         }
-        return false
+        return -1
     }
 
     private fun compareAt(index: Int, word: String): Int {

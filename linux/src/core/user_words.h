@@ -60,6 +60,12 @@ class UserWords {
                                        const std::string &schemaId,
                                        const std::set<std::string> &fuzzyIds = {});
 
+  /** 历史上仅自动学过一次的整句。手动词和本次会话刚选过的词仍按用户选择优先。 */
+  bool isOneOffSentence(const std::string &word, const std::string &reading) const;
+
+  /** 仅按完整读音匹配，避免把导入词的权重当作本人实际使用次数。 */
+  bool hasRepeatedSelection(const std::string &word, const std::string &reading) const;
+
   /**
    * 常用字词参与整句：当整串输入对应多音节组句（首选并非系统词典现成整词）时，
    * 用用户词与高频习得单字拼出整句候选，排在系统默认组句前面。
@@ -77,6 +83,8 @@ class UserWords {
     int count = 1;
     int order = 0;
     bool manual = false;
+    // 导入词仍可按整码置顶。句内替换只采纳手动添加或有重复选词记录的词。
+    bool composable = false;
   };
 
   void reloadIfChanged(bool force = false);
@@ -91,7 +99,7 @@ class UserWords {
   /** 不触发磁盘时间戳检查的内部查询，供 priorityFor 与整句组合内层复用。 */
   std::vector<std::string> priorityForNoReload(
       const std::string &input, const std::string &schemaId,
-      const std::set<std::string> &fuzzyIds);
+      const std::set<std::string> &fuzzyIds, bool forComposition = false);
 
   /** 查单音节下次数最高的单字及其使用次数。 */
   std::pair<std::string, int> topSingleCharFor(

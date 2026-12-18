@@ -18,6 +18,8 @@
 #include <vector>
 
 #include "core/paths.h"
+#include "core/pipeline.h"
+#include "core/sentence_guess_engine.h"
 #include "core/typing_stats.h"
 #include "ipc_protocol.h"
 #include "popup_presenter.h"
@@ -219,6 +221,27 @@ int runTests() {
   RecordingPopup* popup = popupHolder.get();
   eng.setPopupPresenter(std::move(popupHolder));
   ZG_CHECK(eng.initialize());
+
+  // 未下载预测模型的全新安装，普通候选直接使用内置模型。
+  {
+    ZG_CHECK(zg::OnnxSentenceGuessRunner::loadBundledReranker(zg::sharedDir()));
+    zg::AssembleOptions opts;
+    opts.correction = false;
+    opts.mixed = false;
+    opts.schema = "zheguang_pinyin";
+    opts.doublePinyin = false;
+    const zg::Candidates input = {{"实施", "shi shi", 0}, {"事实", "shi shi", 1},
+                                  {"试试", "shi shi", 2}};
+    opts.precedingContext = "我来";
+    auto ranked = zg::assemble(input, "shishi", opts, {});
+    ZG_CHECK(ranked.front().text == "试试" && ranked.front().index == 2);
+    opts.precedingContext = "我们要尊重";
+    ranked = zg::assemble(input, "shishi", opts, {});
+    ZG_CHECK(ranked.front().text == "事实" && ranked.front().index == 1);
+    opts.priorityWords = {"实施"};
+    ranked = zg::assemble(input, "shishi", opts, {});
+    ZG_CHECK(ranked.front().text == "实施");
+  }
   ZG_CHECK(eng.deploySyncNow(false));
 
   // 1. Multi-session isolation, embed_preedit=false (default: popup preedit) & basic commit
@@ -248,6 +271,19 @@ int runTests() {
 
     sendEnd(eng, 1, s1);
     sendEnd(eng, 2, s2);
+  }
+
+  // 全拼逐键输入和空格上屏必须使用刚才显示的重排结果。
+  {
+    const uint64_t sid = sendHello(eng, 11);
+    for (const auto &keys : {"wolai", "shishi"}) {
+      for (char c : std::string(keys)) sendKey(eng, 11, sid, c, c);
+      const std::string shown = popup->lastState.candidates.front().text;
+      const auto committed = sendKey(eng, 11, sid, 0, VK_SPACE);
+      ZG_CHECK(committed.commitTextUTF8 == shown);
+      ZG_CHECK(shown == (std::string(keys) == "wolai" ? "我来" : "试试"));
+    }
+    sendEnd(eng, 11, sid);
   }
 
   // 1b. embed_preedit=true routes preedit to TSF textbox and hides popup preedit row
@@ -443,9 +479,24 @@ int runTests() {
     for (char c : std::string("nihc")) sendKey(eng, 5, s, c, c);
     auto sp = sendKey(eng, 5, s, 0, VK_SPACE);
     ZG_CHECK(sp.commitTextUTF8 == "你好");
+    // 逐键输入，核对窗口首选与空格实际提交的文本，覆盖合法双拼邻键和同音句尾。
+    const auto checkSentence = [&](const std::string& keys, const std::string& expected) {
+      for (char c : keys) sendKey(eng, 5, s, c, c);
+      ZG_CHECK(popup->visible && !popup->lastState.candidates.empty());
+      ZG_CHECK(popup->lastState.candidates.front().text == expected);
+      ZG_CHECK(sendKey(eng, 5, s, 0, VK_SPACE).commitTextUTF8 == expected);
+    };
+    checkSentence("qiuiwoxlmktkiuquwj", "其实我想明天出去玩");
+    checkSentence("qiuiwoxlmktmiuquwj", "其实我想明天出去玩");
+    checkSentence("qiuiwoxlmktkiuquwjyixx", "其实我想明天出去玩一下");
+    checkSentence("wolduiuikj", "我来试试看");
+    checkSentence("woxllduiuikj", "我想来试试看");
+    checkSentence("vuychduikjzijiba", "主要还是看自己吧");
+    checkSentence("zdgwwoyiba", "再给我一把");
     sendEnd(eng, 5, s);
 
     // Switch back to full pinyin with fuzzy disabled; check "zongguo" -> "总过" WITHOUT committing
+    // Turn off context reordering during this test, as it also owns a schema patch.
     ZG_CHECK(zg::writeFile(zg::settingsFilePath(),
                          "schema=zheguang_pinyin\n"
                          "fuzzy_enabled=false\n"

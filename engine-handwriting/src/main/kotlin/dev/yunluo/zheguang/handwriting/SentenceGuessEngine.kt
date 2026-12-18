@@ -1,0 +1,300 @@
+// SPDX-FileCopyrightText: 2026 7yunluo
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package dev.yunluo.zheguang.handwriting
+
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.ServiceConnection
+import android.os.Build
+import android.os.DeadObjectException
+import android.os.IBinder
+import android.os.RemoteException
+import android.os.SystemClock
+import dev.yunluo.zheguang.core.SentenceGuessModels
+import dev.yunluo.zheguang.engine.Correction
+import dev.yunluo.zheguang.engine.SentenceGuessRequest
+import dev.yunluo.zheguang.engine.SentenceGuessScorer
+import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+
+/**
+ * 主进程侧的「猜你想打」入口：通过 AIDL 与独立 `:inference` 进程通信。
+ *
+ * 模型未下载、ABI 不支持、推理进程崩溃或超时一律静默返回 null，绝不影响主输入流畅度。
+ */
+object SentenceGuessEngine {
+
+    private const val ARM64_ABI = "arm64-v8a"
+    private const val CONNECT_TIMEOUT_MS = 3_000L
+    private const val GUESS_TIMEOUT_MS = 6_000L
+    private const val WARMUP_THROTTLE_MS = 5_000L
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val connectLock = Any()
+
+    @Volatile
+    private var appContext: Context? = null
+
+    @Volatile
+    private var remote: ISentenceGuessService? = null
+
+    @Volatile
+    private var connection: ServiceConnection? = null
+
+    @Volatile
+    private var connectLatch: CountDownLatch? = null
+
+    @Volatile
+    private var lastWarmupAtMs = 0L
+
+    @Volatile
+    private var cachedInstalledStamp: String = ""
+
+    @Volatile
+    private var cachedInstalled: Boolean = false
+
+    fun supportedAbi(): Boolean = Build.SUPPORTED_ABIS.any { it == ARM64_ABI }
+
+    /** 快速检查磁盘上是否已完整安装端侧模型与词表（按文件大小与修改时间缓存校验结果）。 */
+    fun isModelInstalled(context: Context): Boolean {
+        if (!supportedAbi()) return false
+        val app = context.applicationContext
+        val dir = File(app.filesDir, SentenceGuessModels.STORAGE_RELATIVE_DIR)
+        val qiModel = File(dir, SentenceGuessModels.QIDEBERTA_MODEL_FILE_NAME)
+        val qiVocab = File(dir, SentenceGuessModels.QIDEBERTA_VOCAB_FILE_NAME)
+        val macModel = File(dir, SentenceGuessModels.MODEL_FILE_NAME)
+        val macVocab = File(dir, SentenceGuessModels.VOCAB_FILE_NAME)
+        val pair = when {
+            qiModel.isFile && qiVocab.isFile -> qiModel to qiVocab
+            macModel.isFile && macVocab.isFile -> macModel to macVocab
+            else -> null
+        }
+        if (pair == null) {
+            cachedInstalledStamp = ""
+            cachedInstalled = false
+            return false
+        }
+        val (model, vocab) = pair
+        val stamp = "${model.name}:${model.length()}:${model.lastModified()}:${vocab.length()}:${vocab.lastModified()}"
+        if (stamp == cachedInstalledStamp) return cachedInstalled
+        val valid = SentenceGuessModels.resolveActiveCscPair(dir) != null
+        cachedInstalledStamp = stamp
+        cachedInstalled = valid
+        return valid
+    }
+
+    /** 通知模型文件发生变更（下载完成或删除后调用），清空安装态缓存并按需释放会话。 */
+    fun invalidateModelCache() {
+        cachedInstalledStamp = ""
+        cachedInstalled = false
+        remote?.let { target ->
+            scope.launch { runCatching { target.unloadModel() } }
+        }
+    }
+
+    private val rankingBusy = AtomicBoolean()
+    private const val RANK_BUDGET_MS = 14L
+
+    @Volatile
+    private var rankingReady = false
+
+    @Volatile
+    private var lastRankWarmupAt = 0L
+
+    private data class Ranking(val context: String, val words: List<String>, val scores: FloatArray)
+    @Volatile
+    private var lastRanking: Ranking? = null
+
+    fun warmupRanking(context: Context) {
+        if (!supportedAbi()) return
+        appContext = context.applicationContext
+        if (rankingReady && remote != null && SystemClock.elapsedRealtime() - lastRankWarmupAt < WARMUP_THROTTLE_MS) return
+        if (!rankingBusy.compareAndSet(false, true)) return
+        lastRankWarmupAt = SystemClock.elapsedRealtime()
+        scope.launch {
+            try {
+                rankingReady = runCatching { connect(CONNECT_TIMEOUT_MS)?.warmupRanking() == true }
+                    .getOrDefault(false)
+            } finally {
+                rankingBusy.set(false)
+            }
+        }
+    }
+
+    /** 候选栏与展开面板共用同一批结果。超时直接沿用原序，迟到的结果不能改变上屏目标。 */
+    fun rank(context: String, words: List<String>): FloatArray? {
+        lastRanking?.let {
+            if (it.context == context && it.words == words) return it.scores
+        }
+        val target = remote
+        if (target == null || !rankingReady) {
+            appContext?.let(::warmupRanking)
+            return null
+        }
+        if (!rankingBusy.compareAndSet(false, true)) return null
+        val pending = CompletableFuture<FloatArray?>()
+        scope.launch {
+            try {
+                val scores = runCatching { target.rank(context, words.toTypedArray()) }.getOrNull()
+                pending.complete(scores?.takeIf { it.size == words.size })
+            } finally {
+                rankingBusy.set(false)
+            }
+        }
+        val scores = runCatching { pending.get(RANK_BUDGET_MS, TimeUnit.MILLISECONDS) }.getOrNull()
+        if (scores != null) lastRanking = Ranking(context, words, scores)
+        return scores
+    }
+
+    fun clearRanking() {
+        lastRanking = null
+    }
+
+    /** 后台预热端侧模型会话（受节流窗口保护，不阻塞主线程）。 */
+    fun warmup(context: Context) {
+        appContext = context.applicationContext
+        if (!supportedAbi()) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastWarmupAtMs < WARMUP_THROTTLE_MS) return
+        lastWarmupAtMs = now
+        scope.launch {
+            if (!isModelInstalled(context)) return@launch
+            val target = connect(CONNECT_TIMEOUT_MS) ?: return@launch
+            runCatching { target.warmup() }
+        }
+    }
+
+    /** 释放远端模型并断开绑定。 */
+    fun release() {
+        clearRanking()
+        rankingReady = false
+        dropConnection()
+    }
+
+    /** 在 IO 线程执行一次整句猜测，返回猜测后的整句；无更优结果或不可用时返回 null。 */
+    suspend fun guess(
+        context: Context,
+        request: SentenceGuessRequest,
+        neighbors: Map<Char, List<Char>> = Correction.defaultNeighbors,
+    ): String? {
+        appContext = context.applicationContext
+        if (!supportedAbi()) return null
+        if (!SentenceGuessScorer.shouldTrigger(request.rawInput, request.candidate, request.inputKind)) {
+            return null
+        }
+        return withContext(Dispatchers.IO) {
+            if (!isModelInstalled(context)) return@withContext null
+            val target = connect(CONNECT_TIMEOUT_MS) ?: return@withContext null
+            val encodedNeighbors = if (neighbors.isEmpty()) "" else Correction.encodeNeighbors(neighbors)
+            val protectedArr = if (request.protectedWords.isEmpty()) {
+                emptyArray()
+            } else {
+                request.protectedWords.take(64).toTypedArray()
+            }
+            val result = withTimeoutOrNull(GUESS_TIMEOUT_MS) {
+                withContext(Dispatchers.IO) {
+                    callGuess(target, request, encodedNeighbors, protectedArr)
+                }
+            }
+            result?.takeIf { it.isNotEmpty() && it != request.candidate }
+        }
+    }
+
+    private fun callGuess(
+        target: ISentenceGuessService,
+        request: SentenceGuessRequest,
+        encodedNeighbors: String,
+        protectedWords: Array<String>,
+    ): String? = try {
+        target.guess(
+            request.candidate,
+            request.rawInput,
+            request.reading,
+            request.precedingContext,
+            request.inputKind.code,
+            request.doublePinyinScheme.name,
+            request.traditional,
+            encodedNeighbors,
+            protectedWords,
+        )
+    } catch (_: DeadObjectException) {
+        dropConnection()
+        null
+    } catch (_: RemoteException) {
+        null
+    } catch (_: Throwable) {
+        null
+    }
+
+    private fun connect(timeoutMs: Long): ISentenceGuessService? {
+        remote?.let { return it }
+        val latch = synchronized(connectLock) {
+            remote?.let { return it }
+            connectLatch ?: startBind()
+        } ?: return null
+        if (!latch.await(timeoutMs, TimeUnit.MILLISECONDS)) return null
+        return remote
+    }
+
+    private fun startBind(): CountDownLatch? {
+        val context = appContext ?: return null
+        connection?.let { stale -> runCatching { context.unbindService(stale) } }
+        connection = null
+        val latch = CountDownLatch(1)
+        connectLatch = latch
+        val attached = object : ServiceConnection {
+            override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
+                remote = binder?.let { ISentenceGuessService.Stub.asInterface(it) }
+                latch.countDown()
+            }
+
+            override fun onServiceDisconnected(name: ComponentName?) {
+                dropConnection()
+            }
+
+            override fun onBindingDied(name: ComponentName?) {
+                dropConnection()
+            }
+
+            override fun onNullBinding(name: ComponentName?) {
+                latch.countDown()
+            }
+        }
+        val bound = runCatching {
+            context.bindService(
+                Intent(context, SentenceGuessService::class.java),
+                attached,
+                Context.BIND_AUTO_CREATE,
+            )
+        }.getOrDefault(false)
+        if (!bound) {
+            connectLatch = null
+            return null
+        }
+        connection = attached
+        return latch
+    }
+
+    private fun dropConnection() {
+        synchronized(connectLock) {
+            val context = appContext
+            val stale = connection
+            connection = null
+            connectLatch = null
+            rankingReady = false
+            remote = null
+            if (context != null && stale != null) runCatching { context.unbindService(stale) }
+        }
+    }
+}

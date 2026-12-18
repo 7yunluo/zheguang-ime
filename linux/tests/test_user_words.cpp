@@ -10,6 +10,7 @@
 
 #include "paths.h"
 #include "pipeline.h"
+#include "sentence_guess_scorer.h"
 #include "syllable.h"
 #include "text.h"
 #include "user_words.h"
@@ -60,13 +61,19 @@ std::filesystem::path makeFixture() {
             "能干\tneng gan\t12\n");
   writeFile(root / "learned.txt",
             "测试\tce shi\t9\n"
+            "我来试是\two lai shi shi\t1\n"
+            "看\tkan\t1253\n"
+            "是\tshi\t17495\n"
             "次\tci\t1\n");
   // 清单里 source = user 的那份进索引，download 的分类词库不进
   writeFile(root / "dicts.tsv",
             "user-imported\timported\t导入\t本地文件\tuser\t1\t1\t0\n"
             "dl-big\tbig\t下载\t本地文件\tdownload\t1\t1\t0\n");
   writeFile(root / "dicts" / "user-imported.txt",
-            "词库\tci ku\t7\n");
+            "词库\tci ku\t7\n"
+            "是我想\tshi wo xiang\t2\n"
+            "是看\tshi kan\t2\n"
+            "自己把\tzi ji ba\t2\n");
   writeFile(root / "dicts" / "dl-big.txt",
             "大词库\tda ci ku\t9\n");
   return root;
@@ -342,7 +349,7 @@ void testHybridPromotionRules() {
 
   // 3. 系统已有词（如「时常」）：默认首槽上屏无竞争时不污染词库；单次选第 2 槽不立即篡改首选；短时连续第 2 次选中才触发置顶
   CHECK(zg::WordSet::instance().contains("时常"));
-  CHECK(!words.learnPinyin("时常", "shi chang", /*wasFirstSlot=*/true,
+  CHECK(!words.learnPinyin("天气", "tian qi", /*wasFirstSlot=*/true,
                            /*persist=*/false));
   CHECK(words.learnPinyin("时常", "shi chang", /*wasFirstSlot=*/false,
                           /*persist=*/false));
@@ -358,6 +365,89 @@ void testHybridPromotionRules() {
   CHECK(words.priorityFor("shich", "zheguang_pinyin") ==
         (std::vector<std::string>{"市场"}));
   words.remove("时常", false);
+}
+
+void testSentenceBoundaries() {
+  zg::UserWords &words = zg::UserWords::instance();
+  CHECK(words.priorityFor("uikj", "zheguang_flypy") ==
+        std::vector<std::string>{"是看"});
+  // 单独查片段时，词义可能完全不同。整句已覆盖时不要重新解码左右文。
+  int probes = 0;
+  const auto probe = [&probes](const std::string &) -> zg::Candidates {
+    ++probes;
+    return {{"我向来是", ""}};
+  };
+  const auto checkSentence = [&](const std::string &code, const std::string &text,
+                                 const std::string &reading) {
+    zg::AssembleOptions opts;
+    opts.doublePinyin = true;
+    opts.schema = "zheguang_flypy";
+    opts.correction = false;
+    const auto out = zg::assemble({{text, reading, 7}}, code, opts, probe);
+    CHECK(out.size() == 1 && out[0].text == text && out[0].index == 7);
+  };
+  checkSentence("qiuiwoxlmktmiuquwj", "其实我想明天出去玩",
+                "qi shi wo xiang ming tian chu qu wan");
+  checkSentence("wolduiuikj", "我来试试看", "wo lai shi shi kan");
+  checkSentence("woxllduiuikj", "我想来试试看", "wo xiang lai shi shi kan");
+  checkSentence("vuychduikjzijiba", "主要还是看自己吧", "zhu yao hai shi kan zi ji ba");
+  // 局部词即使已达到学习门槛，也不能从「试试看」中间切开。
+  words.upsert("是看", "shi kan", 100, false, false);
+  checkSentence("nixmuiuikj", "你先试试看", "ni xian shi shi kan");
+  CHECK(words.sentenceWordsFor("wolaishishikan", "zheguang_pinyin", {},
+                              {{"我来试试看", "wo lai shi shi kan", 0}}, probe).empty());
+  CHECK(probes == 0);
+
+  zg::AssembleOptions opts;
+  opts.doublePinyin = true;
+  opts.schema = "zheguang_flypy";
+  opts.priorityWords = words.priorityFor("wolduiui", opts.schema);
+  const zg::Candidates raw = {{"我来试是", "", 0}, {"我来试试", "wo lai shi shi", 1}};
+  const auto repaired = zg::assemble(raw, "wolduiui", opts, probe);
+  CHECK(repaired.size() == 2 && repaired[0].index == 1 && repaired[1].index == 0);
+  words.upsert("我来试是", "wo lai shi shi", 1, false, true);
+  CHECK(zg::assemble(raw, "wolduiui", opts, probe).front().text == "我来试是");
+}
+
+void testSentenceCorrection() {
+  CHECK(zg::CharReadings::instance().loadFromDictBuffer(zg::readTextFile(
+      std::string(ZG_ASSETS_DIR) + "/zheguang_pinyin_26.dict.yaml")));
+  zg::UserWords::instance().upsert("收到", "shou dao", 12, false, false);
+  const auto alternatives = zg::assemble({{"受到谢谢", "shou dao xie xie", 4}},
+                                         "shoudaoxiexie", {}, {});
+  CHECK(alternatives.size() == 2 && alternatives[0].index == 4 &&
+        alternatives[1].text == "收到谢谢" && alternatives[1].index == -1);
+  const zg::Candidates raw = {
+      {"其实我想明廷出去玩", "qi shi wo xiang ming ting chu qu wan", 5},
+  };
+  zg::AssembleOptions opts;
+  opts.schema = "zheguang_flypy";
+  opts.doublePinyin = true;
+  const auto assemble = [&] {
+    return zg::assemble(raw, "qiuiwoxlmktkiuquwj", opts, {});
+  };
+  const auto out = assemble();
+  CHECK(out.size() >= 2 && out.front().text == "其实我想明天出去玩");
+  CHECK(out.front().corrected && out.front().index == -1);
+  CHECK(out.front().comment == "qi shi wo xiang ming tian chu qu wan");
+  CHECK(out.size() >= 2 && out[1].text == raw[0].text && out[1].index == 5);
+  opts.correction = false;
+  CHECK(assemble().front().text == raw[0].text);
+  opts.correction = true;
+  opts.neighbor = false;
+  CHECK(assemble().front().text == raw[0].text);
+  opts.neighbor = true;
+  opts.correctionStrength = "never";
+  CHECK(assemble().front().text == raw[0].text);
+  opts.correctionStrength = "careful";
+  opts.priorityWords = {raw.front().text};
+  CHECK(assemble().front().text == raw[0].text);
+  opts.priorityWords.clear();
+  const auto history = zg::assemble(
+      {{"明廷的历史", "ming ting de li shi", 0}}, "mktkdeliui", opts, {});
+  CHECK(history.front().text == "明廷的历史");
+  zg::UserWords::instance().upsert("明廷", "ming ting", 1);
+  CHECK(assemble().front().text == raw[0].text);
 }
 
 void testRemovePersisted(const std::filesystem::path &root) {
@@ -388,7 +478,12 @@ int main() {
   testFuzzyPriority();
   testRecentLearning();
   testSentenceComposition();
+  // 重新加载，隔离前一用例手动写入的「秒」「妙」等同音竞争项。
+  zg::UserWords::instance().reset();
+  zg::UserWords::instance().load(zg::pathToUtf8(root));
+  testSentenceBoundaries();
   testHybridPromotionRules();
+  testSentenceCorrection();
   testRemovePersisted(root);
 
   std::filesystem::remove_all(root);
