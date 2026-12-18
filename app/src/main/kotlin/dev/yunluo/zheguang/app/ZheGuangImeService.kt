@@ -133,8 +133,10 @@ import dev.yunluo.zheguang.core.VoiceCorrectionRules
 import dev.yunluo.zheguang.core.VoiceCorrector
 import dev.yunluo.zheguang.core.VoiceDictCorrector
 import dev.yunluo.zheguang.core.SymbolNames
+import dev.yunluo.zheguang.core.ToolBarShortcuts
 import dev.yunluo.zheguang.core.withActiveTools
 import dev.yunluo.zheguang.core.withToolNoticeDot
+import dev.yunluo.zheguang.core.withToolState
 import dev.yunluo.zheguang.core.AppWords
 import dev.yunluo.zheguang.core.AssociationTable
 import dev.yunluo.zheguang.core.ContinuationTable
@@ -3687,7 +3689,11 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         val nineSplit = nineSplitForm(provisional.posture, width, dm.density, floating, oneHanded)
         appliedNineSplit = nineSplit
         val baseLayout = when {
-            page == Page.NUMBER -> KeyboardLayouts.numberPad(showToolbar = !barActive, tools = tools)
+            page == Page.NUMBER -> KeyboardLayouts.numberPad(
+                showToolbar = !barActive,
+                tools = tools,
+                toolbarAppIcon = toolbarAppIcon,
+            )
             inputMode == InputMode.HANDWRITING -> KeyboardLayouts.handwriting(
                 showToolbar = !barActive,
                 languageLabel = languageLabel,
@@ -3777,12 +3783,16 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             if (kbHandwriting) add("tool_handwriting")
             if (glideTyping) add("tool_glide")
             if (oneHanded) add("tool_one_handed")
+            if (translateBarOpen) add("tool_instant_translate")
         }
         if (::gestureController.isInitialized) {
             gestureController.glideTypingEnabled = glideTypingActive
             gestureController.glideNineKeyMode = inputMode == InputMode.NINE
         }
-        val layout = baseLayout.withToolNoticeDot(updateNoticeDot).withActiveTools(activeTools)
+        val layout = baseLayout
+            .withToolNoticeDot(updateNoticeDot)
+            .withToolState(currentToolState())
+            .withActiveTools(activeTools)
         appliedContentWeight = KeyboardMetricsCalculator.scalableContentWeight(layout)
         val topBarDp = if (barActive) KeyboardMetricsCalculator.CANDIDATE_BAR_DP else 0f
         val topBarPx = (topBarDp * dm.density).toInt()
@@ -11298,6 +11308,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
                 backspaceDemote.reset()
                 recallDemoteWord = null
                 panelHost.hide(animated = false)
+                rebuildLayout("切换简繁")
                 updateCandidates()
                 val suffix = if (chinese && !japanese) "" else "（中文键盘生效）"
                 toast((if (enabled) "已切换为繁体" else "已切换为简体") + suffix)
@@ -11389,6 +11400,17 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         }
     }
 
+    /** 工具栏与定制面板共用的当前动态状态。 */
+    private fun currentToolState(): ToolBarShortcuts.State {
+        val doublePinyin = doublePinyinActive()
+        return ToolBarShortcuts.State(
+            traditional = ZgSettings.traditionalEnabled(this),
+            doublePinyin = doublePinyin,
+            doublePinyinScheme = if (doublePinyin) doublePinyinName(activeDoublePinyin()) else "",
+            dark = isDarkTheme(),
+        )
+    }
+
     /** 定制候选区工具栏：一行工具栏加一片可加入口的网格。 */
     private fun showToolBarCustomize() {
         togglePanel(PANEL_TOOLBAR, "定制工具栏") {
@@ -11396,7 +11418,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
                 this,
                 currentSkin(),
                 panelFont(),
-                isDarkTheme(),
+                currentToolState(),
                 ZgSettings.toolbarAppIcon(this),
                 ZgSettings.toolBarTools(this),
                 object : ToolBarCustomizeView.Callback {
@@ -11930,6 +11952,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         // 否则按一下这颗键就把九键、手写、注音用户的布局悄悄改成了 26 键
         if (!chinese) {
             lastQwertyMode = target
+            rebuildLayout("切换双拼")
             toast((if (enable) "已开启双拼" else "已关闭双拼") + "（中文键盘生效）")
             return
         }
@@ -12734,6 +12757,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         ZgSettings.keyboardHandwriting(this).toString(),
         ZgSettings.glideTyping(this).toString(),
         ZgSettings.doublePinyin(this),
+        ZgSettings.traditionalEnabled(this).toString(),
         ZgSettings.fuzzyPinyinEnabled(this).toString(),
         ZgSettings.fuzzyPinyinRules(this).sorted().joinToString(","),
         ZgSettings.quickPunctuation(this),
@@ -12894,11 +12918,17 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
     private fun applyAppearance() {
         if (!::keyboardView.isInitialized) return
         val previousSkin = skinCache
+        val previousDark = appliedDarkTheme
         invalidateThemeCache()
         val tokens = currentTokens()
         val skin = currentSkin()
         applySkinToViews(skin)
         if (::preeditView.isInitialized) applyPreeditColors(tokens)
+        if (previousDark != null && previousDark != appliedDarkTheme &&
+            ToolBarShortcuts.NIGHT in ZgSettings.toolBarTools(this)
+        ) {
+            rebuildLayout("切换深浅色")
+        }
         // 配色真的变了才重建已经打开的面板/整页视图
         if (previousSkin != skin) rebuildThemedContent()
         updateCandidates()

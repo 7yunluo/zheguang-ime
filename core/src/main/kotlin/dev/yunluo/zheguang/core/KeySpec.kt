@@ -9,7 +9,7 @@ enum class KeyIcon {
     SHIFT, CAPS, BACKSPACE, RETURN, SEND,
     LOCK, LOCK_OPEN, BACK, MIC, LANGUAGE, SPACE,
     DICTIONARY, DICTIONARY_OPEN,
-    TUNE, TRANSLATE, INSTANT_TRANSLATE, SCREEN_TRANSLATE, PHRASE, NIGHT, SOUND, HANDWRITING, FLOATING, ONE_HANDED, SETTINGS,
+    TUNE, TRANSLATE, INSTANT_TRANSLATE, SCREEN_TRANSLATE, PHRASE, NIGHT, LIGHT, SOUND, HANDWRITING, FLOATING, ONE_HANDED, SETTINGS,
 
     /** 应用自己的封面图标，工具条最左边那颗用。 */
     APP,
@@ -143,4 +143,20 @@ fun KeyboardSpec.withActiveTools(activeToolIds: Set<String>): KeyboardSpec {
         },
     )
 }
+
+/** 按当前工具状态更新工具栏动态入口的图标与文字（简/繁、全/双拼方案、日/夜）。 */
+fun KeyboardSpec.withToolState(state: ToolBarShortcuts.State): KeyboardSpec = copy(
+    rows = rows.map { row ->
+        row.map { key ->
+            if (key.action == KeyAction.TOOL_SHORTCUT) {
+                key.copy(
+                    icon = ToolBarShortcuts.iconOf(key.toolId, state),
+                    label = ToolBarShortcuts.cellLabelOf(key.toolId, state),
+                )
+            } else {
+                key
+            }
+        }
+    },
+)
 

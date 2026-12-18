@@ -7,6 +7,9 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import dev.yunluo.zheguang.core.KeyIcon
+import dev.yunluo.zheguang.core.ToolBarShortcuts
+import dev.yunluo.zheguang.imeview.KeyIconRes
 import dev.yunluo.zheguang.imeview.KeyboardSkin
 
 /** 工具菜单：圆形入口，窄屏一行四个、宽屏一行六个。 */
@@ -34,63 +37,70 @@ class ToolMenuView(
         fun onItem(id: String, centerX: Int, centerY: Int)
     }
 
+    private val toolState = ToolBarShortcuts.State(
+        traditional = traditional,
+        doublePinyin = doublePinyin,
+        doublePinyinScheme = doublePinyinScheme,
+        dark = dark,
+    )
+
     private val items = listOf(
-        PanelEntryGrid.Entry("tool_keyboard_settings", "键盘调节", R.drawable.ic_tool_tune),
-        PanelEntryGrid.Entry("tool_language", "更多语言", R.drawable.ic_tool_language),
+        PanelEntryGrid.Entry("tool_keyboard_settings", "键盘调节", KeyIconRes.of(KeyIcon.TUNE)),
+        PanelEntryGrid.Entry("tool_language", "更多语言", KeyIconRes.of(KeyIcon.LANGUAGE)),
         PanelEntryGrid.Entry(
             "tool_instant_translate",
             "即时翻译",
-            R.drawable.ic_tool_instant_translate,
+            KeyIconRes.of(KeyIcon.INSTANT_TRANSLATE),
             selected = instantTranslate,
         ),
         PanelEntryGrid.Entry(
             "tool_screen_translate",
             "识屏翻译",
-            R.drawable.ic_tool_screen_translate,
+            KeyIconRes.of(KeyIcon.SCREEN_TRANSLATE),
             selected = screenFloating,
         ),
         PanelEntryGrid.Entry(
-            "tool_traditional",
+            ToolBarShortcuts.TRADITIONAL,
             "简繁切换",
             selected = traditional,
-            circleText = if (traditional) "繁" else "简",
+            circleText = ToolBarShortcuts.cellLabelOf(ToolBarShortcuts.TRADITIONAL, toolState),
         ),
         PanelEntryGrid.Entry(
-            "tool_double_pinyin",
+            ToolBarShortcuts.DOUBLE_PINYIN,
             "双拼切换",
             selected = doublePinyin,
-            circleText = if (doublePinyin) doublePinyinScheme.take(1) else "全",
+            circleText = ToolBarShortcuts.cellLabelOf(ToolBarShortcuts.DOUBLE_PINYIN, toolState),
         ),
-        PanelEntryGrid.Entry("tool_quick_phrase", "快捷短语", R.drawable.ic_tool_quick_phrase),
-        PanelEntryGrid.Entry("tool_toolbar", "定制工具栏", R.drawable.ic_tool_dashboard_customize),
+        PanelEntryGrid.Entry("tool_quick_phrase", "快捷短语", KeyIconRes.of(KeyIcon.PHRASE)),
+        PanelEntryGrid.Entry("tool_toolbar", "定制工具栏", dev.yunluo.zheguang.imeview.R.drawable.ic_dashboard),
         PanelEntryGrid.Entry(
-            "tool_night",
-            if (dark) "浅色模式" else "深色模式",
-            if (dark) R.drawable.ic_tool_light_mode else R.drawable.ic_tool_dark_mode,
+            ToolBarShortcuts.NIGHT,
+            ToolBarShortcuts.labelOf(ToolBarShortcuts.NIGHT, toolState),
+            KeyIconRes.of(ToolBarShortcuts.iconOf(ToolBarShortcuts.NIGHT, toolState)),
             selected = dark,
         ),
-        PanelEntryGrid.Entry("tool_sound", "音效与震动", R.drawable.ic_tool_volume_up),
+        PanelEntryGrid.Entry("tool_sound", "音效与震动", KeyIconRes.of(KeyIcon.SOUND)),
         PanelEntryGrid.Entry(
             "tool_handwriting",
             "键盘手写",
-            R.drawable.ic_tool_draw,
+            KeyIconRes.of(KeyIcon.HANDWRITING),
             selected = keyboardHandwriting,
         ),
-        PanelEntryGrid.Entry("tool_voice", "语音键盘", R.drawable.ic_tool_mic),
+        PanelEntryGrid.Entry("tool_voice", "语音键盘", KeyIconRes.of(KeyIcon.MIC)),
         PanelEntryGrid.Entry(
             "tool_glide",
             "滑行输入",
-            R.drawable.ic_tool_swipe,
+            dev.yunluo.zheguang.imeview.R.drawable.ic_swipe,
             selected = glideTyping,
         ),
         PanelEntryGrid.Entry(
             "tool_one_handed",
             "单手模式",
-            R.drawable.ic_tool_one_handed,
+            KeyIconRes.of(KeyIcon.ONE_HANDED),
             selected = oneHanded,
         ),
-        PanelEntryGrid.Entry("tool_floating", "悬浮键盘", R.drawable.ic_tool_floating),
-        PanelEntryGrid.Entry("tool_app_settings", "输入法设置", R.drawable.ic_tool_settings),
+        PanelEntryGrid.Entry("tool_floating", "悬浮键盘", KeyIconRes.of(KeyIcon.FLOATING)),
+        PanelEntryGrid.Entry("tool_app_settings", "输入法设置", KeyIconRes.of(KeyIcon.SETTINGS)),
     )
 
     init {
