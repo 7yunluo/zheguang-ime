@@ -1,0 +1,328 @@
+// SPDX-FileCopyrightText: 2026 7yunluo
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import { Theme, ClipboardRowItem } from "theme.slint";
+import { SectionCard, M3Button, PillButton, M3TextInput, Divider } from "widgets.slint";
+
+export component ClipboardPage inherits VerticalLayout {
+    in-out property <string> query: "";
+    in property <string> source-filter: "all";
+    in property <string> summary-text: "共 0 条";
+    in property <int> total-count: 0;
+    in property <int> history-limit: 100;
+    in property <string> shortcut-hint: "";
+    in property <int> focus-seq: 0;
+    in property <[ClipboardRowItem]> items;
+
+    callback query-changed(string);
+    callback select-filter(string);
+    callback copy-item(int);
+    callback copy-first();
+    callback delete-item(int);
+    callback set-limit(int);
+
+    init => {
+        search-input.focus-input();
+    }
+
+    changed focus-seq => {
+        search-input.focus-input();
+    }
+
+    spacing: 16px;
+
+    SectionCard {
+        title: "搜索剪贴板";
+
+        HorizontalLayout {
+            spacing: 8px;
+
+            search-input := M3TextInput {
+                horizontal-stretch: 1;
+                label: "搜索剪贴板";
+                placeholder: "输入关键词搜索（支持空格多词、设备名；回车复制首条匹配）";
+                text <=> root.query;
+                edited(val) => { root.query-changed(val); }
+                accepted => { root.copy-first(); }
+            }
+
+            if root.query != "": M3Button {
+                label: "清除";
+                variant: "secondary";
+                min-width: 68px;
+                clicked => {
+                    root.query = "";
+                    root.query-changed("");
+                    search-input.focus-input();
+                }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: space-between;
+
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+
+                PillButton {
+                    label: "全部";
+                    selected: root.source-filter == "all";
+                    min-width: 64px;
+                    min-height: 30px;
+                    clicked => { root.select-filter("all"); }
+                }
+
+                PillButton {
+                    label: "本机";
+                    selected: root.source-filter == "local";
+                    min-width: 64px;
+                    min-height: 30px;
+                    clicked => { root.select-filter("local"); }
+                }
+
+                PillButton {
+                    label: "云端";
+                    selected: root.source-filter == "cloud";
+                    min-width: 64px;
+                    min-height: 30px;
+                    clicked => { root.select-filter("cloud"); }
+                }
+            }
+
+            Text {
+                text: root.summary-text;
+                color: Theme.on-surface-variant;
+                font-size: 12.5px;
+                vertical-alignment: center;
+            }
+        }
+
+        Divider {}
+
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: space-between;
+
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+
+                Text {
+                    text: "本地保留上限";
+                    color: Theme.on-surface-variant;
+                    font-size: 12.5px;
+                    vertical-alignment: center;
+                }
+
+                PillButton {
+                    label: "50 条";
+                    selected: root.history-limit == 50;
+                    min-width: 58px;
+                    min-height: 28px;
+                    clicked => { root.set-limit(50); }
+                }
+
+                PillButton {
+                    label: "100 条";
+                    selected: root.history-limit == 100;
+                    min-width: 64px;
+                    min-height: 28px;
+                    clicked => { root.set-limit(100); }
+                }
+
+                PillButton {
+                    label: "200 条";
+                    selected: root.history-limit == 200;
+                    min-width: 64px;
+                    min-height: 28px;
+                    clicked => { root.set-limit(200); }
+                }
+
+                PillButton {
+                    label: "500 条";
+                    selected: root.history-limit == 500;
+                    min-width: 64px;
+                    min-height: 28px;
+                    clicked => { root.set-limit(500); }
+                }
+            }
+
+            if root.shortcut-hint != "": Text {
+                text: root.shortcut-hint;
+                color: Theme.on-surface-variant;
+                font-size: 11.5px;
+                vertical-alignment: center;
+            }
+        }
+    }
+
+    SectionCard {
+        title: "剪贴板记录";
+
+        if root.total-count == 0: VerticalLayout {
+            spacing: 6px;
+            padding-top: 8px;
+            padding-bottom: 8px;
+
+            Text {
+                text: "暂无剪贴板历史记录";
+                color: Theme.on-surface;
+                font-size: 14px;
+                font-weight: 600;
+            }
+
+            Text {
+                text: "当你在本机复制文本或收到云端同步剪贴板时，晢珖会自动保存在本地供随时搜索与复制（密码管理器标记的敏感内容会自动跳过）。";
+                color: Theme.on-surface-variant;
+                font-size: 12.5px;
+                wrap: word-wrap;
+            }
+        }
+
+        if root.total-count > 0 && root.items.length == 0: HorizontalLayout {
+            spacing: 12px;
+            alignment: space-between;
+            padding-top: 6px;
+            padding-bottom: 6px;
+
+            Text {
+                horizontal-stretch: 1;
+                text: root.query != ""
+                    ? ("没有匹配「" + root.query + "」的剪贴板记录")
+                    : "当前筛选条件下没有剪贴板记录";
+                color: Theme.on-surface-variant;
+                font-size: 13px;
+                vertical-alignment: center;
+                wrap: word-wrap;
+            }
+
+            M3Button {
+                label: "重置筛选";
+                variant: "secondary";
+                min-width: 86px;
+                min-height: 30px;
+                clicked => {
+                    root.query = "";
+                    root.query-changed("");
+                    root.select-filter("all");
+                    search-input.focus-input();
+                }
+            }
+        }
+
+        if root.items.length > 0: VerticalLayout {
+            spacing: 8px;
+
+            for item[idx] in root.items: VerticalLayout {
+                spacing: 8px;
+
+                if idx > 0: Divider {}
+
+                Rectangle {
+                    border-radius: 10px;
+                    background: row-ta.has-hover ? Theme.on-surface.with-alpha(0.04) : transparent;
+                    animate background { duration: 100ms; }
+
+                    row-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.copy-item(item.entry-index); }
+                    }
+
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 6px;
+                        padding-top: 6px;
+                        padding-bottom: 6px;
+                        spacing: 12px;
+                        alignment: space-between;
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 5px;
+                            alignment: center;
+
+                            Text {
+                                text: item.preview;
+                                color: Theme.on-surface;
+                                font-size: 13.5px;
+                                wrap: word-wrap;
+                            }
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+
+                                Rectangle {
+                                    height: 20px;
+                                    border-radius: 6px;
+                                    background: item.from-cloud
+                                        ? Theme.primary-container
+                                        : Theme.surface-container-highest;
+
+                                    HorizontalLayout {
+                                        padding-left: 7px;
+                                        padding-right: 7px;
+                                        alignment: center;
+
+                                        Text {
+                                            text: item.source-label;
+                                            color: item.from-cloud
+                                                ? Theme.on-primary-container
+                                                : Theme.on-surface-variant;
+                                            font-size: 11px;
+                                            font-weight: 600;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+
+                                if item.meta != "": Text {
+                                    text: item.meta;
+                                    color: Theme.on-surface-variant;
+                                    font-size: 11.5px;
+                                    vertical-alignment: center;
+                                }
+
+                                Text {
+                                    text: item.char-count;
+                                    color: Theme.on-surface-variant;
+                                    font-size: 11.5px;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 6px;
+                            alignment: end;
+
+                            VerticalLayout {
+                                alignment: center;
+                                M3Button {
+                                    label: "复制";
+                                    variant: "primary";
+                                    min-width: 64px;
+                                    min-height: 30px;
+                                    clicked => { root.copy-item(item.entry-index); }
+                                }
+                            }
+
+                            VerticalLayout {
+                                alignment: center;
+                                M3Button {
+                                    label: "删除";
+                                    variant: "destructive";
+                                    min-width: 64px;
+                                    min-height: 30px;
+                                    clicked => { root.delete-item(item.entry-index); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

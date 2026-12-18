@@ -448,13 +448,19 @@ void MacImeBridge::showToast(const std::string& text, const zg::ipc::WireRect& c
   }
 }
 
-void MacImeBridge::openSettingsApp() {
+void MacImeBridge::openSettingsApp(const std::string& tab) {
   NSURL* url = findSettingsAppUrl();
   if (!url) {
     return;
   }
   NSWorkspaceOpenConfiguration* cfg = [NSWorkspaceOpenConfiguration configuration];
   cfg.activates = YES;
+  if (!tab.empty()) {
+    NSString* nsTab = [NSString stringWithUTF8String:tab.c_str()];
+    if (nsTab.length > 0) {
+      cfg.arguments = @[ @"--tab", nsTab ];
+    }
+  }
   [NSWorkspace.sharedWorkspace openApplicationAtURL:url
                                       configuration:cfg
                                   completionHandler:nil];

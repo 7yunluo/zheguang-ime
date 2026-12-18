@@ -40,6 +40,8 @@ std::string configDir();
 std::string settingsFilePath();
 /** 每日输入统计目录：<home>/data/typing_stats。 */
 std::string typingStatsDir();
+/** 本地剪贴板历史文件：<home>/data/clipboard/history.json。 */
+std::string clipboardHistoryFilePath();
 
 /**
  * 保证 rime 的三张文本表存在（空表也要有表头）。

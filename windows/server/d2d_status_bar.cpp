@@ -161,6 +161,7 @@ constexpr UINT kCmdSbToggleFull = 41004;
 constexpr UINT kCmdSbAppearance = 41005;
 constexpr UINT kCmdSbSettings = 41006;
 constexpr UINT kCmdSbHide = 41007;
+constexpr UINT kCmdSbClipboard = 41008;
 
 D2D1_COLOR_F argbToD2d(uint32_t argb) {
   return D2D1::ColorF(
@@ -1270,6 +1271,7 @@ void D2dStatusBarWindow::showContextMenu(int screenX, int screenY) {
   AppendMenuW(menu, MF_STRING, kCmdSbToggleFull,
               uiState_.fullShape ? L"切换为半角" : L"切换为全角");
   AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+  AppendMenuW(menu, MF_STRING, kCmdSbClipboard, L"剪贴板历史...");
   AppendMenuW(menu, MF_STRING, kCmdSbAppearance, L"外观与皮肤设置...");
   AppendMenuW(menu, MF_STRING, kCmdSbSettings, L"打开晢珖设置...");
   AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
@@ -1290,6 +1292,7 @@ void D2dStatusBarWindow::showContextMenu(int screenX, int screenY) {
     case kCmdSbTogglePunct: actions_.onStatusBarTogglePunct(); break;
     case kCmdSbToggleTrad: actions_.onStatusBarToggleTraditional(); break;
     case kCmdSbToggleFull: actions_.onStatusBarToggleFullShape(); break;
+    case kCmdSbClipboard: actions_.onStatusBarOpenClipboard(); break;
     case kCmdSbAppearance: actions_.onStatusBarOpenAppearance(); break;
     case kCmdSbSettings: actions_.onStatusBarOpenSettings(); break;
     case kCmdSbHide: actions_.onStatusBarHide(); break;

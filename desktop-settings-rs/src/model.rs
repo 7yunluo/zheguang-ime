@@ -100,6 +100,8 @@ pub struct CoreInputSettings {
     pub chinese_punct_shortcut: String,
     pub page_prev_shortcuts: String,
     pub page_next_shortcuts: String,
+    pub clipboard_shortcut: String,
+    pub clipboard_history_limit: i32,
     pub fuzzy_enabled: bool,
     pub fuzzy_rules: BTreeSet<String>,
     pub grammar_model: String,
@@ -146,6 +148,8 @@ impl Default for CoreInputSettings {
             chinese_punct_shortcut: "Ctrl+Period".into(),
             page_prev_shortcuts: "Minus".into(),
             page_next_shortcuts: "Equal".into(),
+            clipboard_shortcut: "Ctrl+Alt+V".into(),
+            clipboard_history_limit: 100,
             fuzzy_enabled: false,
             fuzzy_rules: BTreeSet::new(),
             grammar_model: "builtin".into(),
@@ -278,6 +282,14 @@ pub fn clamp_candidate_limit(value: i32) -> i32 {
     value.clamp(10, 200)
 }
 
+pub fn clamp_clipboard_history_limit(value: i32) -> i32 {
+    if value <= 0 {
+        100
+    } else {
+        value.clamp(20, 1000)
+    }
+}
+
 pub fn normalize_blocked_words(raw: &[String]) -> Vec<String> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
@@ -355,6 +367,8 @@ fn is_core_settings_key(key: &str) -> bool {
             | "chinese_punct_shortcut"
             | "page_prev_shortcuts"
             | "page_next_shortcuts"
+            | "clipboard_shortcut"
+            | "clipboard_history_limit"
             | "fuzzy_enabled"
             | "fuzzy_rules"
             | "grammar_model"
@@ -530,6 +544,13 @@ pub fn parse_app_settings_content(content: &str) -> AppSettingsState {
             "page_next_shortcuts" => {
                 state.core.page_next_shortcuts = normalize_paging_shortcut_list(value)
             }
+            "clipboard_shortcut" => {
+                state.core.clipboard_shortcut = normalize_shortcut(value)
+            }
+            "clipboard_history_limit" => {
+                state.core.clipboard_history_limit =
+                    clamp_clipboard_history_limit(value.parse().unwrap_or(100))
+            }
             "fuzzy_enabled" => {
                 state.core.fuzzy_enabled = parse_bool_loose(value, state.core.fuzzy_enabled)
             }
@@ -600,6 +621,8 @@ pub fn serialize_app_settings(input: &AppSettingsState) -> String {
     let mut state = input.clone();
     state.core.page_size = clamp_page_size(state.core.page_size);
     state.core.candidate_limit = clamp_candidate_limit(state.core.candidate_limit);
+    state.core.clipboard_history_limit =
+        clamp_clipboard_history_limit(state.core.clipboard_history_limit);
     state.core.blocked_words = normalize_blocked_words(&state.core.blocked_words);
     state.core.fuzzy_rules = normalize_fuzzy_ids(&state.core.fuzzy_rules);
     if matches!(
@@ -673,6 +696,14 @@ pub fn serialize_app_settings(input: &AppSettingsState) -> String {
     out.push_str(&format!(
         "page_next_shortcuts={}\n",
         normalize_paging_shortcut_list(&state.core.page_next_shortcuts)
+    ));
+    out.push_str(&format!(
+        "clipboard_shortcut={}\n",
+        normalize_shortcut(&state.core.clipboard_shortcut)
+    ));
+    out.push_str(&format!(
+        "clipboard_history_limit={}\n",
+        state.core.clipboard_history_limit
     ));
     out.push_str(&format!("fuzzy_enabled={}\n", bool_str(state.core.fuzzy_enabled)));
     out.push_str(&format!("fuzzy_rules={}\n", ordered_fuzzy_csv(&state.core.fuzzy_rules)));
@@ -1526,5 +1557,29 @@ custom_plugin_flag=hello_world\n";
         assert_eq!(cleared.core.chinese_punct_shortcut, "none");
         assert_eq!(cleared.core.page_prev_shortcuts, "none");
         assert_eq!(cleared.core.page_next_shortcuts, "none");
+    }
+
+    #[test]
+    fn clipboard_settings_roundtrip_and_clamp() {
+        let def = AppSettingsState::default();
+        assert_eq!(def.core.clipboard_shortcut, "Ctrl+Alt+V");
+        assert_eq!(def.core.clipboard_history_limit, 100);
+
+        let parsed = parse_app_settings_content(
+            "clipboard_shortcut=ctrl+shift+v\nclipboard_history_limit=500\n",
+        );
+        assert_eq!(parsed.core.clipboard_shortcut, "Ctrl+Shift+V");
+        assert_eq!(parsed.core.clipboard_history_limit, 500);
+        let serialized = serialize_app_settings(&parsed);
+        assert!(serialized.contains("clipboard_shortcut=Ctrl+Shift+V\n"));
+        assert!(serialized.contains("clipboard_history_limit=500\n"));
+
+        let clamped = parse_app_settings_content(
+            "clipboard_shortcut=off\nclipboard_history_limit=5000\n",
+        );
+        assert_eq!(clamped.core.clipboard_shortcut, "none");
+        assert_eq!(clamped.core.clipboard_history_limit, 1000);
+        assert_eq!(clamp_clipboard_history_limit(5), 20);
+        assert_eq!(clamp_clipboard_history_limit(0), 100);
     }
 }

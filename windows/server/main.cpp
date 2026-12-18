@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "autostart.h"
+#include "core/shortcut.h"
 #include "d2d_popup_window.h"
 #include "d2d_status_bar.h"
 #include "ipc_win32.h"
@@ -38,6 +39,52 @@ constexpr UINT_PTR kTimerIdleId = 1;
 constexpr UINT kTimerIdleMs = 100;
 constexpr UINT_PTR kTimerWarmupId = 2;
 constexpr UINT kTimerWarmupMs = 30;
+constexpr int kHotKeyClipboardId = 1;
+
+UINT winVkFromShortcutKeyName(const std::string& keyName) {
+  if (keyName.size() == 1) {
+    const unsigned char ch = static_cast<unsigned char>(keyName[0]);
+    if ((ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9')) {
+      return static_cast<UINT>(ch);
+    }
+  }
+  if (keyName.size() >= 2 && keyName[0] == 'F') {
+    int fn = 0;
+    bool allDigits = true;
+    for (size_t i = 1; i < keyName.size(); ++i) {
+      if (keyName[i] < '0' || keyName[i] > '9') {
+        allDigits = false;
+        break;
+      }
+      fn = fn * 10 + (keyName[i] - '0');
+    }
+    if (allDigits && fn >= 1 && fn <= 12) {
+      return static_cast<UINT>(VK_F1 + (fn - 1));
+    }
+  }
+  if (keyName == "Space") return VK_SPACE;
+  if (keyName == "Tab") return VK_TAB;
+  if (keyName == "Backspace") return VK_BACK;
+  if (keyName == "Delete") return VK_DELETE;
+  if (keyName == "PageUp") return VK_PRIOR;
+  if (keyName == "PageDown") return VK_NEXT;
+  if (keyName == "Up") return VK_UP;
+  if (keyName == "Down") return VK_DOWN;
+  if (keyName == "Left") return VK_LEFT;
+  if (keyName == "Right") return VK_RIGHT;
+  if (keyName == "Minus") return VK_OEM_MINUS;
+  if (keyName == "Equal") return VK_OEM_PLUS;
+  if (keyName == "BracketLeft") return VK_OEM_4;
+  if (keyName == "BracketRight") return VK_OEM_6;
+  if (keyName == "Semicolon") return VK_OEM_1;
+  if (keyName == "Apostrophe") return VK_OEM_7;
+  if (keyName == "Comma") return VK_OEM_COMMA;
+  if (keyName == "Period") return VK_OEM_PERIOD;
+  if (keyName == "Slash") return VK_OEM_2;
+  if (keyName == "Backslash") return VK_OEM_5;
+  if (keyName == "Grave") return VK_OEM_3;
+  return 0;
+}
 
 std::wstring selfExePath() {
   std::wstring buf(MAX_PATH, L'\0');
@@ -279,7 +326,39 @@ struct AppWindowState {
   zg::server::D2dStatusBarWindow* statusBar = nullptr;
   zg::server::PipeServer* pipeServer = nullptr;
   uint32_t idleTicks = 0;
+  std::string registeredClipboardHotKeySpec;
+  bool clipboardHotKeyRegistered = false;
 };
+
+void syncClipboardHotKey(HWND hwnd, AppWindowState& app) {
+  if (hwnd == nullptr || app.engine == nullptr) {
+    return;
+  }
+  const std::string desired = zg::normalizeShortcut(app.engine->settings().clipboardShortcut);
+  if (desired == app.registeredClipboardHotKeySpec) {
+    return;
+  }
+  if (app.clipboardHotKeyRegistered) {
+    UnregisterHotKey(hwnd, kHotKeyClipboardId);
+    app.clipboardHotKeyRegistered = false;
+  }
+  app.registeredClipboardHotKeySpec = desired;
+
+  const auto parsed = zg::parseShortcut(desired);
+  if (!parsed.has_value()) {
+    return;
+  }
+  UINT mods = MOD_NOREPEAT;
+  if (parsed->ctrl) mods |= MOD_CONTROL;
+  if (parsed->alt) mods |= MOD_ALT;
+  if (parsed->shift) mods |= MOD_SHIFT;
+  if (parsed->super) mods |= MOD_WIN;
+  const UINT vk = winVkFromShortcutKeyName(parsed->key);
+  if (vk == 0 || (mods & (MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_WIN)) == 0) {
+    return;
+  }
+  app.clipboardHotKeyRegistered = (RegisterHotKey(hwnd, kHotKeyClipboardId, mods, vk) != FALSE);
+}
 
 LRESULT CALLBACK ServerWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
   auto* app = reinterpret_cast<AppWindowState*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
@@ -311,6 +390,7 @@ LRESULT CALLBACK ServerWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       if (wp == kTimerIdleId && app) {
         if (app->engine) {
           app->engine->onIdleTick();
+          syncClipboardHotKey(hwnd, *app);
         }
         ++app->idleTicks;
         if (app->statusBar && (app->idleTicks % 10u) == 0u) {
@@ -334,6 +414,11 @@ LRESULT CALLBACK ServerWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_CLIPBOARDUPDATE:
       if (app && app->engine) {
         app->engine->onClipboardUpdate();
+      }
+      return 0;
+    case WM_HOTKEY:
+      if (wp == static_cast<WPARAM>(kHotKeyClipboardId)) {
+        launchSettingsApp(L"--tab clipboard");
       }
       return 0;
     case WM_COMMAND:
@@ -388,6 +473,9 @@ LRESULT CALLBACK ServerWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             app->engine->toggleFullShapeFromMenu();
           }
           return 0;
+        case zg::server::TrayIcon::kCmdClipboard:
+          launchSettingsApp(L"--tab clipboard");
+          return 0;
         case zg::server::TrayIcon::kCmdSettings:
           launchSettingsApp();
           return 0;
@@ -417,6 +505,10 @@ LRESULT CALLBACK ServerWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       DestroyWindow(hwnd);
       return 0;
     case WM_DESTROY:
+      if (app && app->clipboardHotKeyRegistered) {
+        UnregisterHotKey(hwnd, kHotKeyClipboardId);
+        app->clipboardHotKeyRegistered = false;
+      }
       RemoveClipboardFormatListener(hwnd);
       PostQuitMessage(0);
       return 0;
@@ -524,6 +616,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int) {
     void onStatusBarToggleTraditional() override { eng_.toggleTraditionalFromMenu(); }
     void onStatusBarToggleFullShape() override { eng_.toggleFullShapeFromMenu(); }
     void onStatusBarOpenAppearance() override { launchSettingsApp(L"--tab appearance"); }
+    void onStatusBarOpenClipboard() override { launchSettingsApp(L"--tab clipboard"); }
     void onStatusBarOpenSettings() override { launchSettingsApp(); }
     void onStatusBarHide() override {
       eng_.saveSkinKeysFromUi({{"skin_statusbar_mode", "off"}});
@@ -592,6 +685,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int) {
 
   dispatcher.setHwnd(hwnd);
   AddClipboardFormatListener(hwnd);
+  syncClipboardHotKey(hwnd, appState);
 
   zg::server::PipeServer pipeServer(
       zg::ipc::buildPipeName(), zg::ipc::buildPipeSddl(), dispatcher);

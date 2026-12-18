@@ -357,6 +357,7 @@ void TrayIcon::showContextMenu(HWND hwnd) {
   AppendMenuW(menu, MF_STRING, kCmdToggleFullShape,
               st.fullShape ? L"全角 → 半角" : L"半角 → 全角");
   AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+  AppendMenuW(menu, MF_STRING, kCmdClipboard, L"剪贴板历史 (Clipboard)");
   AppendMenuW(menu, MF_STRING, kCmdSettings, L"设置 (Settings)");
   SetMenuDefaultItem(menu, kCmdSettings, FALSE);
   AppendMenuW(menu, MF_STRING, kCmdAppearance, L"外观与皮肤 (Appearance)");

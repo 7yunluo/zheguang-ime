@@ -45,6 +45,7 @@ struct Settings {
   std::string asciiModeShortcut = "Shift";   // 中英切换快捷键：Shift / Shift_L / Shift_R / Ctrl / Ctrl_L / Ctrl_R / 自定义组合键 / none
   std::string fullShapeShortcut = "none";    // 半/全角切换快捷键：默认关闭（none），或如 Shift+Space / Ctrl+Alt+F
   std::string chinesePunctShortcut = "Ctrl+Period";  // 中/英文标点切换快捷键：默认 Ctrl+.（Ctrl+Period）
+  std::string clipboardShortcut = "Ctrl+Alt+V";      // 全局唤起剪贴板历史搜索快捷键（Windows 全局热键，默认 Ctrl+Alt+V，可设为 none 关闭）
   std::string pagePrevShortcuts = "Minus";   // 候选上一页快捷键（逗号分隔支持多个，默认 Minus，可加 PageUp/Comma/BracketLeft/Up/Shift+Tab 等）
   std::string pageNextShortcuts = "Equal";   // 候选下一页快捷键（逗号分隔支持多个，默认 Equal，可加 PageDown/Period/BracketRight/Down/Tab 等）
   bool fuzzyEnabled = false;               // 模糊音总开关
@@ -53,6 +54,7 @@ struct Settings {
   int64_t grammarModelRevision = 0;        // 递增版本号，用于触发模型切换/重下/删除后的热重载与句柄释放
   int pageSize = 9;                        // 候选每页条数
   int candidateLimit = 40;                 // 一次向后读多少条候选
+  int clipboardHistoryLimit = 100;         // 本地剪贴板历史保留条数（20..1000）
   bool typingTodayEnabled = true;          // 记录今日输入（字数、速度、按键、退格）
   bool typingAnalysisEnabled = true;       // 记录输入分析（按键次数、热力图、改错）
   bool typingWordsEnabled = true;          // 记录输入词（词频与词云）

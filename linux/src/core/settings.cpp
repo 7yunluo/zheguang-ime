@@ -234,6 +234,8 @@ Settings Settings::load() {
       settings.fullShapeShortcut = normalizeShortcut(value);
     } else if (key == "chinese_punct_shortcut") {
       settings.chinesePunctShortcut = normalizeShortcut(value);
+    } else if (key == "clipboard_shortcut") {
+      settings.clipboardShortcut = normalizeShortcut(value);
     } else if (key == "page_prev_shortcuts") {
       settings.pagePrevShortcuts = normalizePagingShortcutList(value);
     } else if (key == "page_next_shortcuts") {
@@ -269,6 +271,13 @@ Settings Settings::load() {
       settings.candidateLimit = std::atoi(value.c_str());
       if (settings.candidateLimit < 10) {
         settings.candidateLimit = 10;
+      }
+    } else if (key == "clipboard_history_limit") {
+      settings.clipboardHistoryLimit = std::atoi(value.c_str());
+      if (settings.clipboardHistoryLimit < 20) {
+        settings.clipboardHistoryLimit = 20;
+      } else if (settings.clipboardHistoryLimit > 1000) {
+        settings.clipboardHistoryLimit = 1000;
       }
     } else if (key == "typing_today_enabled") {
       settings.typingTodayEnabled = toBool(value, settings.typingTodayEnabled);
@@ -343,6 +352,7 @@ bool Settings::save() const {
   data += "ascii_mode_shortcut=" + normalizeAsciiModeShortcut(asciiModeShortcut) + "\n";
   data += "full_shape_shortcut=" + normalizeShortcut(fullShapeShortcut) + "\n";
   data += "chinese_punct_shortcut=" + normalizeShortcut(chinesePunctShortcut) + "\n";
+  data += "clipboard_shortcut=" + normalizeShortcut(clipboardShortcut) + "\n";
   data += "page_prev_shortcuts=" + normalizePagingShortcutList(pagePrevShortcuts) + "\n";
   data += "page_next_shortcuts=" + normalizePagingShortcutList(pageNextShortcuts) + "\n";
   data += "fuzzy_enabled=" + boolText(fuzzyEnabled) + "\n";
@@ -359,6 +369,9 @@ bool Settings::save() const {
   data += "grammar_model_revision=" + std::to_string(grammarModelRevision) + "\n";
   data += "page_size=" + std::to_string(pageSize) + "\n";
   data += "candidate_limit=" + std::to_string(candidateLimit) + "\n";
+  const int clampedClipLimit =
+      clipboardHistoryLimit < 20 ? 20 : (clipboardHistoryLimit > 1000 ? 1000 : clipboardHistoryLimit);
+  data += "clipboard_history_limit=" + std::to_string(clampedClipLimit) + "\n";
   data += "typing_today_enabled=" + boolText(typingTodayEnabled) + "\n";
   data += "typing_analysis_enabled=" + boolText(typingAnalysisEnabled) + "\n";
   data += "typing_words_enabled=" + boolText(typingWordsEnabled) + "\n";

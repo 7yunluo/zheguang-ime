@@ -1,0 +1,83 @@
+// SPDX-FileCopyrightText: 2026 7yunluo
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include "core/clipboard_history.h"
+
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+#define ZG_CHECK(expr)                                                     \
+  do {                                                                     \
+    if (!(expr)) {                                                         \
+      std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #expr); \
+      return 1;                                                            \
+    }                                                                      \
+  } while (0)
+
+int main() {
+  const std::filesystem::path tmpDir =
+      std::filesystem::temp_directory_path() / "zg_test_clipboard_history";
+  std::error_code ec;
+  std::filesystem::remove_all(tmpDir, ec);
+  std::filesystem::create_directories(tmpDir, ec);
+
+  const std::string histPath = (tmpDir / "history.json").string();
+  zg::ClipboardHistoryStore store(histPath);
+
+  // 1. Record, escape special JSON chars & UTF-8, dedup and promote to front.
+  ZG_CHECK(store.record("Hello \"World\"\nLine2\\Path", false, "WinPC", "win-1", 1000, 20));
+  ZG_CHECK(store.record("GitHub access token for CI", false, "WinPC", "win-1", 2000, 20));
+  ZG_CHECK(store.record("快递单号 SF123456", true, "Pixel 9", "and-1", 3000, 20));
+  ZG_CHECK(store.record("my github token ready", false, "MacBook", "mac-1", 4000, 20));
+
+  // Duplicate moves to top
+  ZG_CHECK(store.record("Hello \"World\"\nLine2\\Path", false, "WinPC", "win-1", 5000, 20));
+
+  auto loaded = store.load();
+  ZG_CHECK(loaded.size() == 4);
+  ZG_CHECK(loaded[0].text == "Hello \"World\"\nLine2\\Path");
+  ZG_CHECK(loaded[0].timeMs == 5000);
+  ZG_CHECK(loaded[2].fromCloud == true && loaded[2].device == "Pixel 9");
+
+  // 2. Do not overwrite fresh cloud record within 5s when OS clipboard listener fires locally.
+  ZG_CHECK(store.record("来自手机的验证码说明", true, "iPhone 16", "ios-1", 10000, 20));
+  ZG_CHECK(store.record("来自手机的验证码说明", false, "WinPC", "win-1", 11000, 20));
+  loaded = store.load();
+  ZG_CHECK(loaded[0].text == "来自手机的验证码说明");
+  ZG_CHECK(loaded[0].fromCloud == true && loaded[0].device == "iPhone 16");
+
+  // 3. Multi-token case-insensitive search + exact phrase priority + device match.
+  auto res1 = zg::ClipboardHistoryStore::search(loaded, "GitHub token");
+  ZG_CHECK(res1.size() == 2);
+  ZG_CHECK(res1[0].text == "my github token ready");
+  ZG_CHECK(res1[1].text == "GitHub access token for CI");
+
+  auto res2 = zg::ClipboardHistoryStore::search(loaded, "pixel sf123");
+  ZG_CHECK(res2.size() == 1);
+  ZG_CHECK(res2[0].text == "快递单号 SF123456");
+
+  auto resEmpty = zg::ClipboardHistoryStore::search(loaded, "   ");
+  ZG_CHECK(resEmpty.size() == loaded.size());
+
+  // 4. Limit trimming (min limit 20).
+  for (int i = 0; i < 25; ++i) {
+    ZG_CHECK(store.record("item-" + std::to_string(i), false, "WinPC", "win-1", 20000 + i, 20));
+  }
+  loaded = store.load();
+  ZG_CHECK(loaded.size() == 20);
+  ZG_CHECK(loaded[0].text == "item-24");
+
+  // 5. Remove and clear.
+  ZG_CHECK(store.removeByText("item-24"));
+  loaded = store.load();
+  ZG_CHECK(loaded.size() == 19 && loaded[0].text == "item-23");
+  ZG_CHECK(store.clear());
+  ZG_CHECK(store.load().empty());
+
+  std::filesystem::remove_all(tmpDir, ec);
+  std::printf("PASS test_clipboard_history\n");
+  return 0;
+}
