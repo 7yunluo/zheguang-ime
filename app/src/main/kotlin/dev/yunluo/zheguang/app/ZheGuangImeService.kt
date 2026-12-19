@@ -383,6 +383,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
     private lateinit var settingsStore: PostureSettings
     private lateinit var feedback: FeedbackController
     private lateinit var clipboardRepository: ClipboardRepository
+    private var cachedClipboardPanel: ClipboardPanelView? = null
 
     /** 剪贴板里新复制的内容，摆在工具栏那一行等一次快捷粘贴。 */
     private data class PasteSuggestion(
@@ -2524,6 +2525,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             onMissingModelTap = { openSettings(SettingsIntents.PAGE_VOICE) }
         }
         root.addView(voicePad, FrameLayout.LayoutParams(0, 0))
+        cachedClipboardPanel = null
         panelHost = PanelHost(this, theme)
         panelHost.onHidden = {
             refreshReadingPanel()
@@ -3349,6 +3351,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        cachedClipboardPanel = null
         dismissLanguagePicker(animated = false)
         // 整页视图的高度锁在旧形态上，形态变了先收起
         if (page != Page.LETTERS) hidePage()
@@ -3375,6 +3378,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
+        cachedClipboardPanel = null
         inputViewShown = false
         lastKeyAt = 0L
         JankWatch.stop()
@@ -3432,6 +3436,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         // UI_HIDDEN / RUNNING_MODERATE 仅清页表保页缓存；真正内存吃紧或进入后台（RUNNING_LOW/CRITICAL、BACKGROUND 以上）才提示页缓存回收
         val shouldTrim = level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE
         if (!shouldTrim) return
+        cachedClipboardPanel = null
         val evictCache = level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
             level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
             level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
@@ -6279,9 +6284,12 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             return
         }
         if (clipboardSearchOpen && clipboardSearchFocused) {
-            val first = if (::clipboardSearchBar.isInitialized) clipboardSearchBar.firstResult() else null
-            closeClipboardSearch(rebuild = true)
-            if (first != null) commitClipEntry(first)
+            clipboardSearchBar.withFirstResult { first ->
+                if (clipboardSearchOpen && clipboardSearchFocused) {
+                    closeClipboardSearch(rebuild = true)
+                    if (first != null) commitClipEntry(first)
+                }
+            }
             return
         }
         directEnglishTracker.flush()?.let { learnEnglishWord(it) }
@@ -11942,20 +11950,25 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
 
     private fun openClipboardPanel(initialSplitKey: String? = null) {
         if (clipboardSearchOpen) closeClipboardSearch(rebuild = false)
-        clipboardRepository.capture()
-        clipboardRepository.syncFromCloud(force = true)
         togglePanel(PANEL_CLIPBOARD, "剪贴板") {
+            val tokens = currentTokens()
+            val font = panelFont()
+            val cached = cachedClipboardPanel
+            if (cached != null && cached.parent == null && cached.matchesStyle(tokens, font)) {
+                cached.open(initialSplitKey)
+                return@togglePanel cached
+            }
             ClipboardPanelView(
                 this,
-                currentTokens(),
-                panelFont(),
+                tokens,
+                font,
                 clipboardRepository,
                 onPick = { commitClipEntry(it) },
                 onInsertText = { insertText(it, learn = false) },
                 onStep = { feedback.step(panelHost) },
                 onOpenSearch = { openClipboardSearch() },
                 initialSplitKey = initialSplitKey,
-            )
+            ).also { cachedClipboardPanel = it }
         }
     }
 
@@ -12037,6 +12050,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         if (::clipboardSearchBar.isInitialized) {
             clipboardSearchBar.setQuery("")
             clipboardSearchBar.setFocusedVisual(false)
+            clipboardSearchBar.clearResults()
             clipboardSearchBar.visibility = View.GONE
         }
         if (rebuild) {

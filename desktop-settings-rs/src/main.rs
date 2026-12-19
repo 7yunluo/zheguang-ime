@@ -27,7 +27,6 @@ use crate::clipboard::{
     file_modified_time, format_clipboard_char_count, format_clipboard_source,
     format_clipboard_time, load_clipboard_history, preview_clipboard_text,
     search_clipboard_entries, trim_clipboard_history, ClipboardSourceFilter,
-    DesktopClipboardEntry,
 };
 use crate::fuzzy::{ordered_fuzzy_csv, FUZZY_GROUPS};
 use crate::grammar_model::{
@@ -233,8 +232,9 @@ struct AppState {
     sync_busy: bool,
     sync_op_kind: String,
     phrases: Vec<QuickPhraseItem>,
-    clipboard_entries: Vec<DesktopClipboardEntry>,
-    clipboard_matched_indices: Vec<usize>,
+    clipboard_entries: Rc<clipboard::ClipboardHistory>,
+    clipboard_first: Option<usize>,
+    clipboard_date: String,
     clipboard_query: String,
     clipboard_filter: ClipboardSourceFilter,
     clipboard_file_mtime: Option<std::time::SystemTime>,
@@ -243,6 +243,10 @@ struct AppState {
     pending_solo_mod: Option<&'static str>,
     output_buffer: String,
     stats_snap: StatsSnapshot,
+    stats_request: u64,
+    dict_request: u64,
+    theme_refresh_pending: bool,
+    thumbnails: RefCell<std::collections::HashMap<PathBuf, (std::time::SystemTime, slint::Image)>>,
     stats_subpage: String,
     selected_stat_date: String,
     calendar_year: i32,
@@ -291,9 +295,6 @@ impl AppState {
         let sync_conf = load_sync_conf_from_file(&sync_config_file_path());
         let cloud_logged_in = is_cloud_logged_in(&sync_conf);
         let phrases = load_phrases_from_file(&phrases_file_path());
-        let clip_path = clipboard_history_file_path();
-        let clipboard_entries = load_clipboard_history(&clip_path);
-        let clipboard_file_mtime = file_modified_time(&clip_path);
         let today_str = default_today();
         let stats_snap = load_stats_snapshot(&typing_stats_dir(), &today_str);
         let (cal_year, cal_month) = parse_year_month(&today_str);
@@ -310,16 +311,21 @@ impl AppState {
             sync_busy: false,
             sync_op_kind: String::new(),
             phrases,
-            clipboard_entries,
-            clipboard_matched_indices: Vec::new(),
+            clipboard_entries: Rc::default(),
+            clipboard_first: None,
+            clipboard_date: String::new(),
             clipboard_query: String::new(),
             clipboard_filter: ClipboardSourceFilter::All,
-            clipboard_file_mtime,
+            clipboard_file_mtime: None,
             clipboard_focus_seq: 0,
             shortcut_capture: ShortcutCaptureTarget::None,
             pending_solo_mod: None,
             output_buffer: String::new(),
             stats_snap,
+            stats_request: 0,
+            dict_request: 0,
+            theme_refresh_pending: false,
+            thumbnails: RefCell::default(),
             stats_subpage: "overview".to_string(),
             selected_stat_date: today_str,
             calendar_year: cal_year,
@@ -434,7 +440,7 @@ fn active_installed_skin(state: &AppState) -> Option<&InstalledSkin> {
 }
 
 fn apply_theme_and_skin(ui: &AppWindow, state: &AppState) {
-    let sys = query_system_theme_state();
+    let sys = if IS_WINDOWS { query_system_theme_state() } else { state.last_sys_theme };
     let eff_skin = effective_ui_skin(state);
     let dark = resolve_is_dark(&eff_skin, sys);
     let sc = resolve_effective_scheme(&eff_skin, sys);
@@ -496,6 +502,16 @@ fn apply_theme_and_skin(ui: &AppWindow, state: &AppState) {
 
     let dwm_rounded = apply_window_chrome(ui.window(), dark, sc.outline_variant);
     ui.set_dwm_rounded(dwm_rounded);
+
+    if ui.get_active_tab() != 2 {
+        // collect_input_edits also reads these before the appearance page has been shown.
+        ui.set_skin_font_ch_text(SharedString::from(&state.settings.skin.font_ch));
+        ui.set_skin_font_en_text(SharedString::from(&state.settings.skin.font_en));
+        if ui.get_active_tab() == 0 {
+            sync_stats_details(ui, state, sc);
+        }
+        return;
+    }
 
     let using_package = !state.settings.skin.package.trim().is_empty()
         && state
@@ -582,10 +598,6 @@ fn apply_theme_and_skin(ui: &AppWindow, state: &AppState) {
     ui.set_swatches(ModelRc::new(VecModel::from(swatches)));
 
     sync_appearance_to_ui(ui, state);
-
-    // Recompute keyboard heatmap & stats detail colors with updated theme
-    sync_heatmap_and_words(ui, &state.stats_snap.aggregated, sc);
-    sync_stats_details(ui, state, sc);
 }
 
 fn rgba_to_slint_image(img: &image::RgbaImage) -> slint::Image {
@@ -597,7 +609,7 @@ fn rgba_to_slint_image(img: &image::RgbaImage) -> slint::Image {
     slint::Image::from_rgba8(buf)
 }
 
-fn load_skin_thumbnail(skin: &InstalledSkin) -> Option<slint::Image> {
+fn load_skin_thumbnail(state: &AppState, skin: &InstalledSkin) -> Option<slint::Image> {
     let candidates = [
         skin.package.square_preview_image.as_str(),
         skin.package.preview_image.as_str(),
@@ -610,9 +622,18 @@ fn load_skin_thumbnail(skin: &InstalledSkin) -> Option<slint::Image> {
             continue;
         }
         if let Some(path) = safe_asset_path(&skin.dir, rel) {
-            if let Ok(im) = image::open(path) {
-                let thumb = im.thumbnail(144, 92).to_rgba8();
-                return Some(rgba_to_slint_image(&thumb));
+            let modified = file_modified_time(&path);
+            if let Some((stamp, image)) = state.thumbnails.borrow().get(&path) {
+                if Some(*stamp) == modified {
+                    return Some(image.clone());
+                }
+            }
+            if let Ok(im) = image::open(&path) {
+                let thumb = rgba_to_slint_image(&im.thumbnail(144, 92).to_rgba8());
+                if let Some(stamp) = modified {
+                    state.thumbnails.borrow_mut().insert(path, (stamp, thumb.clone()));
+                }
+                return Some(thumb);
             }
         }
     }
@@ -1219,7 +1240,10 @@ fn sync_appearance_to_ui(ui: &AppWindow, state: &AppState) {
     ui.set_ov_pill_color(argb_to_slint(sk.color_pill));
     ui.set_ov_pill_set(sk.color_pill != 0);
 
-    // Installed skins list
+    // Drop thumbnails for removed packages, reuse the rest across edits and tab switches.
+    state.thumbnails.borrow_mut().retain(|path, _| {
+        state.installed_skins.iter().any(|skin| path.starts_with(&skin.dir))
+    });
     ui.set_has_installed_skins(!state.installed_skins.is_empty());
     let skin_items: Vec<InstalledSkinItem> = state
         .installed_skins
@@ -1230,7 +1254,7 @@ fn sync_appearance_to_ui(ui: &AppWindow, state: &AppState) {
                 "custom" => "自定义",
                 _ => "晢珖皮肤",
             };
-            let thumb = load_skin_thumbnail(ins);
+            let thumb = load_skin_thumbnail(state, ins);
             InstalledSkinItem {
                 id: SharedString::from(&ins.package.id),
                 name: SharedString::from(&ins.package.name),
@@ -1703,7 +1727,22 @@ fn sync_stats_details(
     let snap = &state.stats_snap;
     ui.set_stats_subpage(SharedString::from(&state.stats_subpage));
 
-    // ---- Subpage 1: 每日详情 ----
+    match state.stats_subpage.as_str() {
+        "analysis" => sync_analysis(ui, state, sc),
+        "words" => sync_words(ui, state, sc),
+        "today" => {
+            sync_day(ui, state, sc);
+            sync_devices(ui, state);
+        }
+        _ => {
+            sync_heatmap_and_words(ui, &snap.aggregated, sc);
+            sync_devices(ui, state);
+        }
+    }
+}
+
+fn sync_day(ui: &AppWindow, state: &AppState, sc: crate::skin_tokens::MaterialScheme) {
+    let snap = &state.stats_snap;
     let sel_date = if state.selected_stat_date.is_empty() {
         snap.today_date.as_str()
     } else {
@@ -1856,8 +1895,15 @@ fn sync_stats_details(
     ui.set_detail_week_summary(SharedString::from(format!(
         "7 天共输入 {week_sum} 字，日均 {week_avg} 字"
     )));
+}
 
-    // ---- 按设备统计 (Per-device stats inside 今日输入 / 每日详情) ----
+fn sync_devices(ui: &AppWindow, state: &AppState) {
+    let snap = &state.stats_snap;
+    let sel_date = if state.selected_stat_date.is_empty() {
+        snap.today_date.as_str()
+    } else {
+        state.selected_stat_date.as_str()
+    };
     let current_device = effective_device_name(&state.settings.core);
     let current_device_id = persistent_device_id();
     let device_summaries = snap.summarize_devices(sel_date, &current_device_id, &current_device);
@@ -2009,8 +2055,10 @@ fn sync_stats_details(
             format!("{} 天（最近活跃 {}）", sel_ds.active_days, sel_ds.last_active_date)
         }));
     }
+}
 
-    // ---- Subpage 2: 输入分析 ----
+fn sync_analysis(ui: &AppWindow, state: &AppState, sc: crate::skin_tokens::MaterialScheme) {
+    let snap = &state.stats_snap;
     let an_stats = snap.range_stats(state.analysis_range_days);
     let sel_key = state.analysis_selected_key.as_deref();
     ui.set_analysis_range_days(state.analysis_range_days);
@@ -2086,8 +2134,10 @@ fn sync_stats_details(
         })
         .collect();
     ui.set_analysis_key_ranks(ModelRc::new(VecModel::from(key_rank_models)));
+}
 
-    // ---- Subpage 3: 输入词可视化 ----
+fn sync_words(ui: &AppWindow, state: &AppState, sc: crate::skin_tokens::MaterialScheme) {
+    let snap = &state.stats_snap;
     let wd_stats = snap.range_stats(state.words_range_days);
     let sel_word = state.words_selected_word.as_deref();
     ui.set_words_range_days(state.words_range_days);
@@ -2200,7 +2250,35 @@ fn save_cropped_user_avatar(src_path: &std::path::Path) -> Result<(), String> {
     Ok(())
 }
 
-fn sync_stats_to_ui(ui: &AppWindow, state: &AppState) {
+// Only the latest disk read may replace the snapshot. Local edits invalidate older reads.
+fn reload_stats(state: &mut AppState, today: &str) {
+    state.stats_request = state.stats_request.wrapping_add(1);
+    state.stats_snap = load_stats_snapshot(&typing_stats_dir(), today);
+}
+
+fn open_stats(ui: &AppWindow, state: &mut AppState, subpage: &str) {
+    state.stats_subpage = subpage.to_string();
+    sync_stats_to_ui(ui, state);
+    state.stats_request = state.stats_request.wrapping_add(1);
+    let request = state.stats_request;
+    let weak = ui.as_weak();
+    std::thread::spawn(move || {
+        let snapshot = load_stats_snapshot(&typing_stats_dir(), &default_today());
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(win) = weak.upgrade() else { return };
+            UI_STATE.with(|cell| {
+                let Some(rc) = cell.borrow().clone() else { return };
+                let mut state = rc.borrow_mut();
+                if state.stats_request == request && state.stats_snap != snapshot {
+                    state.stats_snap = snapshot;
+                    sync_stats_to_ui(&win, &state);
+                }
+            });
+        });
+    });
+}
+
+fn sync_stats_summary(ui: &AppWindow, state: &AppState) {
     let default_hw = default_hardware_device_name();
     let eff_dev = effective_device_name(&state.settings.core);
     let custom_raw = sanitize_device_name(&state.settings.core.device_name);
@@ -2281,12 +2359,14 @@ fn sync_stats_to_ui(ui: &AppWindow, state: &AppState) {
         })
         .collect();
     ui.set_recent_7_days(ModelRc::new(VecModel::from(bars)));
+}
 
-    let sys = query_system_theme_state();
-    let eff_skin = effective_ui_skin(state);
-    let sc = resolve_effective_scheme(&eff_skin, sys);
-    sync_heatmap_and_words(ui, &snap.aggregated, sc);
-    sync_stats_details(ui, state, sc);
+fn sync_stats_to_ui(ui: &AppWindow, state: &AppState) {
+    sync_stats_summary(ui, state);
+    if ui.get_active_tab() == 0 {
+        let sc = resolve_effective_scheme(&effective_ui_skin(state), state.last_sys_theme);
+        sync_stats_details(ui, state, sc);
+    }
 }
 
 fn sync_input_to_ui(ui: &AppWindow, state: &AppState) {
@@ -2794,25 +2874,58 @@ fn install_ready_update(ui: &AppWindow, state_rc: &Rc<RefCell<AppState>>) {
     }
 }
 
-fn refresh_desktop_status(ui: &AppWindow) {
-    if IS_MACOS {
-        let imk_installed = is_macos_imk_installed();
-        let imk_running = is_macos_imk_running();
-        ui.set_desktop_status_text(SharedString::from(format!(
-            "macOS 输入法包：{}   ·   输入法进程：{}",
-            if imk_installed { "已安装" } else { "未检测到" },
-            if imk_running { "运行中" } else { "未运行" }
-        )));
+// macOS defaults and Linux desktop probes may start processes or read files.
+fn refresh_system_theme(ui: &AppWindow, state: &mut AppState) {
+    if state.theme_refresh_pending {
         return;
     }
-    if USES_FCITX5_SKIN {
-        let fcitx_running = is_fcitx5_running();
-        let addon_installed = is_zheguang_addon_installed();
-        ui.set_desktop_status_text(SharedString::from(format!(
-            "fcitx5 输入法框架：{}   ·   晢珖插件：{}",
-            if fcitx_running { "运行中" } else { "未运行" },
-            if addon_installed { "已安装" } else { "未检测到" }
-        )));
+    state.theme_refresh_pending = true;
+    let weak = ui.as_weak();
+    std::thread::spawn(move || {
+        let theme = query_system_theme_state();
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(win) = weak.upgrade() else { return };
+            UI_STATE.with(|cell| {
+                let Some(rc) = cell.borrow().clone() else { return };
+                let mut state = rc.borrow_mut();
+                state.theme_refresh_pending = false;
+                if theme != state.last_sys_theme {
+                    state.last_sys_theme = theme;
+                    apply_theme_and_skin(&win, &state);
+                }
+            });
+        });
+    });
+}
+
+fn refresh_desktop_status(ui: &AppWindow) {
+    if IS_MACOS || USES_FCITX5_SKIN {
+        static CHECKING: AtomicBool = AtomicBool::new(false);
+        if CHECKING.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        let weak = ui.as_weak();
+        std::thread::spawn(move || {
+            let status = if IS_MACOS {
+                format!(
+                    "macOS 输入法包：{}   ·   输入法进程：{}",
+                    if is_macos_imk_installed() { "已安装" } else { "未检测到" },
+                    if is_macos_imk_running() { "运行中" } else { "未运行" }
+                )
+            } else {
+                format!(
+                    "fcitx5 输入法框架：{}   ·   晢珖插件：{}",
+                    if is_fcitx5_running() { "运行中" } else { "未运行" },
+                    if is_zheguang_addon_installed() { "已安装" } else { "未检测到" }
+                )
+            };
+            let _ = slint::invoke_from_event_loop(move || {
+                CHECKING.store(false, Ordering::Relaxed);
+                if let Some(win) = weak.upgrade() {
+                    win.set_desktop_status_text(status.into());
+                }
+            });
+        });
         return;
     }
     let srv = is_server_process_running();
@@ -2830,16 +2943,34 @@ fn refresh_desktop_status(ui: &AppWindow) {
     }));
 }
 
-fn refresh_dict_summary(ui: &AppWindow) {
-    let summary = load_user_dict_summary(&home_dir());
-    ui.set_dict_stats_text(SharedString::from(format!(
-        "用户词库合计 {} 条（手动 {} · 学习 {} · 导入词典 {} 个 / {} 条）",
-        summary.total_words(),
-        summary.manual_words,
-        summary.learned_words,
-        summary.extra_dict_files,
-        summary.extra_dict_words
-    )));
+fn refresh_dict_summary(ui: &AppWindow, state: &mut AppState, notify: bool) {
+    state.dict_request = state.dict_request.wrapping_add(1);
+    let request = state.dict_request;
+    let weak = ui.as_weak();
+    std::thread::spawn(move || {
+        let summary = load_user_dict_summary(&home_dir());
+        let label = format!(
+            "用户词库合计 {} 条（手动 {} · 学习 {} · 导入词典 {} 个 / {} 条）",
+            summary.total_words(),
+            summary.manual_words,
+            summary.learned_words,
+            summary.extra_dict_files,
+            summary.extra_dict_words
+        );
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(win) = weak.upgrade() else { return };
+            UI_STATE.with(|cell| {
+                let Some(rc) = cell.borrow().clone() else { return };
+                let mut state = rc.borrow_mut();
+                if state.dict_request == request {
+                    win.set_dict_stats_text(label.into());
+                    if notify {
+                        show_toast(&win, &mut state, "已刷新词库统计");
+                    }
+                }
+            });
+        });
+    });
 }
 
 fn sync_grammar_to_ui(ui: &AppWindow, state: &AppState) {
@@ -3588,25 +3719,22 @@ fn sync_clipboard_to_ui(ui: &AppWindow, state: &mut AppState) {
         &state.clipboard_query,
         state.clipboard_filter,
     );
-    state.clipboard_matched_indices = matched.clone();
-
-    let rows: Vec<ClipboardRowItem> = matched
-        .iter()
-        .filter_map(|&idx| {
-            let entry = state.clipboard_entries.get(idx)?;
-            Some(ClipboardRowItem {
-                entry_index: idx as i32,
-                preview: SharedString::from(preview_clipboard_text(&entry.text)),
-                meta: SharedString::from(format_clipboard_time(entry.time)),
-                source_label: SharedString::from(format_clipboard_source(entry)),
-                from_cloud: entry.from_cloud,
-                char_count: SharedString::from(format_clipboard_char_count(&entry.text)),
-            })
-        })
-        .collect();
-
+    state.clipboard_first = matched.first().copied();
     let total = state.clipboard_entries.len();
-    let shown = rows.len();
+    let shown = matched.len();
+    // ListView 只请求可见记录，查询与滚动都复用同一份原文。
+    let entries = Rc::clone(&state.clipboard_entries);
+    let rows = VecModel::from(matched).map(move |idx| {
+        let entry = &entries[idx];
+        ClipboardRowItem {
+            entry_index: idx as i32,
+            preview: SharedString::from(preview_clipboard_text(&entry.text)),
+            meta: SharedString::from(format_clipboard_time(entry.time)),
+            source_label: SharedString::from(format_clipboard_source(entry)),
+            from_cloud: entry.from_cloud,
+            char_count: SharedString::from(format_clipboard_char_count(&entry.text)),
+        }
+    });
     let summary = if state.clipboard_query.trim().is_empty()
         && state.clipboard_filter == ClipboardSourceFilter::All
     {
@@ -3615,7 +3743,7 @@ fn sync_clipboard_to_ui(ui: &AppWindow, state: &mut AppState) {
         format!("匹配 {shown} / 共 {total} 条")
     };
 
-    ui.set_clipboard_items(ModelRc::new(VecModel::from(rows)));
+    ui.set_clipboard_items(ModelRc::new(rows));
     ui.set_clipboard_total_count(total as i32);
     ui.set_clipboard_summary_text(SharedString::from(summary));
     ui.set_clipboard_source_filter(SharedString::from(state.clipboard_filter.as_id()));
@@ -3627,9 +3755,47 @@ fn sync_clipboard_to_ui(ui: &AppWindow, state: &mut AppState) {
 
 fn reload_clipboard_from_disk(ui: &AppWindow, state: &mut AppState) {
     let path = clipboard_history_file_path();
-    state.clipboard_entries = load_clipboard_history(&path);
     state.clipboard_file_mtime = file_modified_time(&path);
+    state.clipboard_entries = Rc::new(load_clipboard_history(&path).into());
+    state.clipboard_date = default_today();
     sync_clipboard_to_ui(ui, state);
+}
+
+// Opening settings on another tab should not block its first frame on history JSON.
+fn preload_clipboard(ui: &AppWindow) {
+    let weak = ui.as_weak();
+    std::thread::spawn(move || {
+        let path = clipboard_history_file_path();
+        let modified = file_modified_time(&path);
+        let entries = load_clipboard_history(&path);
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(win) = weak.upgrade() else { return };
+            UI_STATE.with(|cell| {
+                let Some(rc) = cell.borrow().clone() else { return };
+                let mut state = rc.borrow_mut();
+                // Opening or refreshing the page in the meantime takes precedence.
+                if state.clipboard_date.is_empty() {
+                    state.clipboard_entries = Rc::new(entries.into());
+                    state.clipboard_file_mtime = modified;
+                    state.clipboard_date = default_today();
+                    sync_clipboard_to_ui(&win, &mut state);
+                }
+            });
+        });
+    });
+}
+
+fn open_clipboard(ui: &AppWindow, state: &mut AppState) {
+    if state.clipboard_date.is_empty()
+        || file_modified_time(&clipboard_history_file_path()) != state.clipboard_file_mtime
+    {
+        reload_clipboard_from_disk(ui, state);
+    } else if state.clipboard_date != default_today() {
+        state.clipboard_date = default_today();
+        sync_clipboard_to_ui(ui, state);
+    }
+    state.clipboard_focus_seq = state.clipboard_focus_seq.wrapping_add(1);
+    ui.set_clipboard_focus_seq(state.clipboard_focus_seq);
 }
 
 fn collect_input_edits(ui: &AppWindow, state: &mut AppState) {
@@ -3820,7 +3986,7 @@ fn shutdown_native_preview() {
 fn handle_async_done(ui: &AppWindow, state: &mut AppState, res: AsyncCommandOutput) {
     append_output(ui, state, &format!("{}\n{}", res.command_desc, res.output));
     if res.refresh_dict {
-        refresh_dict_summary(ui);
+        refresh_dict_summary(ui, state, false);
     }
     if res.refresh_sync {
         refresh_sync_status_label(ui);
@@ -3929,7 +4095,7 @@ fn handle_async_done(ui: &AppWindow, state: &mut AppState, res: AsyncCommandOutp
             sync_sync_to_ui(ui, state);
             refresh_sync_status_label(ui);
             if res.exit_code == 0 {
-                state.stats_snap = load_stats_snapshot(&typing_stats_dir(), &default_today());
+                reload_stats(state, &default_today());
                 sync_stats_to_ui(ui, state);
                 show_toast(ui, state, "同步完成");
             } else {
@@ -4235,17 +4401,23 @@ fn main() -> Result<(), slint::PlatformError> {
 
     {
         let mut st = state_rc.borrow_mut();
-        sync_stats_to_ui(&ui, &st);
+        sync_stats_summary(&ui, &st);
         sync_input_to_ui(&ui, &st);
         sync_sync_to_ui(&ui, &st);
         sync_phrases_to_ui(&ui, &st);
-        sync_clipboard_to_ui(&ui, &mut st);
+        if ui.get_active_tab() == 8 {
+            open_clipboard(&ui, &mut st);
+        } else {
+            preload_clipboard(&ui);
+        }
         sync_update_to_ui(&ui, &st);
         sync_grammar_to_ui(&ui, &st);
         sync_guess_to_ui(&ui, &st);
     }
-    refresh_desktop_status(&ui);
-    refresh_dict_summary(&ui);
+    if ui.get_active_tab() == 1 {
+        refresh_desktop_status(&ui);
+    }
+    refresh_dict_summary(&ui, &mut state_rc.borrow_mut(), false);
     refresh_sync_status_label(&ui);
 
     // Startup update cache cleanup & throttled silent beta update check (6h interval, Windows only)
@@ -4353,7 +4525,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     );
                 }
                 let next_cw = cloud_canvas_width(&win);
-                if (win.get_overview_cloud_width() - next_cw).abs() >= 24.0 {
+                if win.get_active_tab() == 0 && (win.get_overview_cloud_width() - next_cw).abs() >= 24.0 {
                     let weak_cloud = win.as_weak();
                     let st_cloud = Rc::clone(&st_rc);
                     st.resize_cloud_timer.start(
@@ -4364,8 +4536,9 @@ fn main() -> Result<(), slint::PlatformError> {
                                 let s = st_cloud.borrow();
                                 let eff = effective_ui_skin(&s);
                                 let scheme = resolve_effective_scheme(&eff, s.last_sys_theme);
-                                sync_heatmap_and_words(&w, &s.stats_snap.today, scheme);
-                                sync_stats_details(&w, &s, scheme);
+                                if w.get_active_tab() == 0 {
+                                    sync_stats_details(&w, &s, scheme);
+                                }
                             }
                         },
                     );
@@ -4391,27 +4564,18 @@ fn main() -> Result<(), slint::PlatformError> {
             if let Some(win) = weak.upgrade() {
                 let mut st = st_rc.borrow_mut();
                 let eff_skin = effective_ui_skin(&st);
-                let sys_before = query_system_theme_state();
+                let sys_before = st.last_sys_theme;
                 let dark = resolve_is_dark(&eff_skin, sys_before);
                 let sc = resolve_effective_scheme(&eff_skin, sys_before);
                 let dwm = apply_window_chrome(win.window(), dark, sc.outline_variant);
                 win.set_dwm_rounded(dwm);
-                let sys_after = query_system_theme_state();
-                st.last_sys_theme = sys_after;
-                if sys_after != sys_before {
-                    apply_theme_and_skin(&win, &st);
-                    let sc_new = resolve_effective_scheme(&eff_skin, sys_after);
-                    sync_heatmap_and_words(&win, &st.stats_snap.today, sc_new);
-                    sync_stats_details(&win, &st, sc_new);
-                } else {
-                    let next_cw = cloud_canvas_width(&win);
-                    if (win.get_overview_cloud_width() - next_cw).abs() >= 24.0 {
-                        sync_heatmap_and_words(&win, &st.stats_snap.today, sc);
-                        sync_stats_details(&win, &st, sc);
-                    }
-                    if preview_window_dpi(&win) != st.preview_metrics.get().dpi {
-                        render_live_preview_frame(&win, &st, true);
-                    }
+                refresh_system_theme(&win, &mut st);
+                let next_cw = cloud_canvas_width(&win);
+                if win.get_active_tab() == 0 && (win.get_overview_cloud_width() - next_cw).abs() >= 24.0 {
+                    sync_stats_details(&win, &st, sc);
+                }
+                if win.get_active_tab() == 2 && preview_window_dpi(&win) != st.preview_metrics.get().dpi {
+                    render_live_preview_frame(&win, &st, true);
                 }
             }
         });
@@ -4430,17 +4594,16 @@ fn main() -> Result<(), slint::PlatformError> {
                     st.pending_solo_mod = None;
                     sync_input_to_ui(&win, &st);
                 }
+                if idx != 2 {
+                    st.preview_anim_timer.borrow().stop();
+                }
                 if idx == 0 {
-                    st.stats_subpage = "overview".to_string();
-                    st.stats_snap = load_stats_snapshot(&typing_stats_dir(), &default_today());
-                    sync_stats_to_ui(&win, &st);
+                    open_stats(&win, &mut st, "overview");
                 } else if idx == 2 {
                     st.installed_skins = list_installed_skins(&skins_dir());
                     apply_theme_and_skin(&win, &st);
                 } else if idx == 8 {
-                    reload_clipboard_from_disk(&win, &mut st);
-                    st.clipboard_focus_seq = st.clipboard_focus_seq.wrapping_add(1);
-                    win.set_clipboard_focus_seq(st.clipboard_focus_seq);
+                    open_clipboard(&win, &mut st);
                 }
             }
             match idx {
@@ -4448,7 +4611,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     refresh_desktop_status(&win);
                     refresh_grammar_status(&win, &st_rc);
                 }
-                3 => refresh_dict_summary(&win),
+                3 => refresh_dict_summary(&win, &mut st_rc.borrow_mut(), false),
                 5 => refresh_sync_status_label(&win),
                 _ => {}
             }
@@ -4502,7 +4665,7 @@ fn main() -> Result<(), slint::PlatformError> {
         ui.on_refresh_stats(move || {
             let Some(win) = weak.upgrade() else { return };
             let mut st = st_rc.borrow_mut();
-            st.stats_snap = load_stats_snapshot(&typing_stats_dir(), &default_today());
+            reload_stats(&mut st, &default_today());
             sync_stats_to_ui(&win, &st);
             show_toast(&win, &mut st, "统计已刷新");
         });
@@ -4521,7 +4684,7 @@ fn main() -> Result<(), slint::PlatformError> {
             st.calendar_month = m;
             st.analysis_selected_key = None;
             st.words_selected_word = None;
-            st.stats_snap = load_stats_snapshot(&typing_stats_dir(), &today);
+            reload_stats(&mut st, &today);
             sync_stats_to_ui(&win, &st);
             append_output(&win, &mut st, "$ 已清空输入统计");
             show_toast(&win, &mut st, "已清空所有输入统计");
@@ -4534,15 +4697,13 @@ fn main() -> Result<(), slint::PlatformError> {
             let Some(win) = weak.upgrade() else { return };
             let mut st = st_rc.borrow_mut();
             let today = default_today();
-            st.stats_snap = load_stats_snapshot(&typing_stats_dir(), &today);
             if st.selected_stat_date.is_empty() {
                 st.selected_stat_date = today.clone();
                 let (y, m) = parse_year_month(&today);
                 st.calendar_year = y;
                 st.calendar_month = m;
             }
-            st.stats_subpage = subpage.to_string();
-            sync_stats_to_ui(&win, &st);
+            open_stats(&win, &mut st, subpage.as_str());
         });
     }
     {
@@ -4738,7 +4899,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 let _ = save_app_settings_to_file(&settings_file_path(), &st.settings);
                 if old_eff != new_eff {
                     let _ = rename_device_in_stats_dir(&typing_stats_dir(), &old_eff, &new_eff, &self_id);
-                    st.stats_snap = load_stats_snapshot(&typing_stats_dir(), &default_today());
+                    reload_stats(&mut st, &default_today());
                     if st.selected_device_stat.as_deref() == Some(format!("name:{old_eff}").as_str()) {
                         st.selected_device_stat = Some(format!("id:{self_id}"));
                     }
@@ -4754,7 +4915,7 @@ fn main() -> Result<(), slint::PlatformError> {
                             if rename_device_in_stats_dir(&typing_stats_dir(), &old_c, &new_c, &id_c) {
                                 if let Some(w) = weak_sweep.upgrade() {
                                     let mut s = st_sweep.borrow_mut();
-                                    s.stats_snap = load_stats_snapshot(&typing_stats_dir(), &default_today());
+                                    reload_stats(&mut s, &default_today());
                                     sync_stats_to_ui(&w, &s);
                                 }
                             }
@@ -4788,7 +4949,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 let _ = save_app_settings_to_file(&settings_file_path(), &st.settings);
                 if old_eff != new_eff {
                     let _ = rename_device_in_stats_dir(&typing_stats_dir(), &old_eff, &new_eff, &self_id);
-                    st.stats_snap = load_stats_snapshot(&typing_stats_dir(), &default_today());
+                    reload_stats(&mut st, &default_today());
                     if st.selected_device_stat.as_deref() == Some(format!("name:{old_eff}").as_str()) {
                         st.selected_device_stat = Some(format!("id:{self_id}"));
                     }
@@ -4804,7 +4965,7 @@ fn main() -> Result<(), slint::PlatformError> {
                             if rename_device_in_stats_dir(&typing_stats_dir(), &old_c, &new_c, &id_c) {
                                 if let Some(w) = weak_sweep.upgrade() {
                                     let mut s = st_sweep.borrow_mut();
-                                    s.stats_snap = load_stats_snapshot(&typing_stats_dir(), &default_today());
+                                    reload_stats(&mut s, &default_today());
                                     sync_stats_to_ui(&w, &s);
                                 }
                             }
@@ -4863,7 +5024,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 return;
             };
             let _ = delete_device_in_stats_dir(&typing_stats_dir(), &dev_name, &dev_id);
-            st.stats_snap = load_stats_snapshot(&typing_stats_dir(), &default_today());
+            reload_stats(&mut st, &default_today());
             let del_key = if !dev_id.is_empty() {
                 format!("id:{dev_id}")
             } else {
@@ -5057,7 +5218,6 @@ fn main() -> Result<(), slint::PlatformError> {
                             st.settings.skin.package = installed.package.id;
                             st.settings.skin.font_size = 0;
                             st.settings.skin.revision = st.settings.skin.revision.wrapping_add(1);
-                            sync_appearance_to_ui(win, &st);
                             apply_theme_and_skin(win, &st);
                         }
                         persist_input_settings(win, st_rc, false, &msg);
@@ -6917,10 +7077,9 @@ fn main() -> Result<(), slint::PlatformError> {
         let st_rc = Rc::clone(&state_rc);
         ui.on_refresh_dict(move || {
             let Some(win) = weak.upgrade() else { return };
-            refresh_dict_summary(&win);
+            refresh_dict_summary(&win, &mut st_rc.borrow_mut(), true);
             refresh_grammar_status(&win, &st_rc);
             refresh_guess_status(&win, &st_rc);
-            show_toast(&win, &mut st_rc.borrow_mut(), "已刷新词库统计");
         });
     }
     {
@@ -7623,9 +7782,8 @@ fn main() -> Result<(), slint::PlatformError> {
             let Some(win) = weak.upgrade() else { return };
             let text_opt = {
                 let st = st_rc.borrow();
-                st.clipboard_matched_indices
-                    .first()
-                    .and_then(|&idx| st.clipboard_entries.get(idx))
+                st.clipboard_first
+                    .and_then(|idx| st.clipboard_entries.get(idx))
                     .map(|e| e.text.clone())
             };
             let Some(text) = text_opt else {
@@ -7660,7 +7818,7 @@ fn main() -> Result<(), slint::PlatformError> {
             let remaining = delete_clipboard_entry(&path, &text);
             let mtime = file_modified_time(&path);
             let mut st = st_rc.borrow_mut();
-            st.clipboard_entries = remaining;
+            st.clipboard_entries = Rc::new(remaining.into());
             st.clipboard_file_mtime = mtime;
             sync_clipboard_to_ui(&win, &mut st);
             show_toast(&win, &mut st, "已删除该条剪贴板记录");
@@ -7684,7 +7842,7 @@ fn main() -> Result<(), slint::PlatformError> {
             let path = clipboard_history_file_path();
             if clear_clipboard_history(&path) {
                 let mut st = st_rc.borrow_mut();
-                st.clipboard_entries.clear();
+                st.clipboard_entries = Rc::default();
                 st.clipboard_file_mtime = file_modified_time(&path);
                 sync_clipboard_to_ui(&win, &mut st);
                 show_toast(&win, &mut st, "已清空剪贴板历史");
@@ -7702,7 +7860,6 @@ fn main() -> Result<(), slint::PlatformError> {
                     !st.settings.core.clipboard_history_enabled;
                 let now_on = st.settings.core.clipboard_history_enabled;
                 sync_input_to_ui(&win, &st);
-                sync_clipboard_to_ui(&win, &mut st);
                 now_on
             };
             persist_input_settings(
@@ -7727,7 +7884,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 let mut st = st_rc.borrow_mut();
                 st.settings.core.clipboard_history_limit = clamped;
                 let path = clipboard_history_file_path();
-                st.clipboard_entries = trim_clipboard_history(&path, clamped as usize);
+                st.clipboard_entries = Rc::new(trim_clipboard_history(&path, clamped as usize).into());
                 st.clipboard_file_mtime = file_modified_time(&path);
                 sync_input_to_ui(&win, &st);
                 sync_clipboard_to_ui(&win, &mut st);
@@ -7859,18 +8016,10 @@ fn main() -> Result<(), slint::PlatformError> {
                 if !IS_WINDOWS {
                     let mut st = st_rc.borrow_mut();
                     let eff_skin = effective_ui_skin(&st);
-                    let cur_before = query_system_theme_state();
-                    let dark_before = resolve_is_dark(&eff_skin, cur_before);
-                    let sc_before = resolve_effective_scheme(&eff_skin, cur_before);
-                    let _ = apply_window_chrome(win.window(), dark_before, sc_before.outline_variant);
-                    let cur_after = query_system_theme_state();
-                    if st.last_sys_theme != cur_after {
-                        st.last_sys_theme = cur_after;
-                        apply_theme_and_skin(&win, &st);
-                        let sc_new = resolve_effective_scheme(&eff_skin, cur_after);
-                        sync_heatmap_and_words(&win, &st.stats_snap.today, sc_new);
-                        sync_stats_details(&win, &st, sc_new);
-                    }
+                    let dark = resolve_is_dark(&eff_skin, st.last_sys_theme);
+                    let sc = resolve_effective_scheme(&eff_skin, st.last_sys_theme);
+                    let _ = apply_window_chrome(win.window(), dark, sc.outline_variant);
+                    refresh_system_theme(&win, &mut st);
                 }
             }
         });
@@ -7896,22 +8045,7 @@ fn main() -> Result<(), slint::PlatformError> {
                                 tab
                             };
                             win.set_active_tab(effective_tab);
-                            {
-                                let mut st = st_rc.borrow_mut();
-                                if effective_tab == 8 {
-                                    reload_clipboard_from_disk(&win, &mut st);
-                                    st.clipboard_focus_seq = st.clipboard_focus_seq.wrapping_add(1);
-                                    win.set_clipboard_focus_seq(st.clipboard_focus_seq);
-                                } else if effective_tab == 0 {
-                                    st.stats_subpage = "overview".to_string();
-                                    st.stats_snap =
-                                        load_stats_snapshot(&typing_stats_dir(), &default_today());
-                                    sync_stats_to_ui(&win, &st);
-                                } else if effective_tab == 2 {
-                                    st.installed_skins = list_installed_skins(&skins_dir());
-                                    apply_theme_and_skin(&win, &st);
-                                }
-                            }
+                            win.invoke_tab_selected(effective_tab);
                             if !IS_WINDOWS {
                                 focus_window(win.window());
                             }

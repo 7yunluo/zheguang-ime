@@ -65,6 +65,21 @@ class ClipboardSearchTest {
     }
 
     @Test
+    fun rankedItemsPreservesOrderAndOriginalTextWithoutComputingHighlights() {
+        val clips = listOf(
+            FakeClip(1, "Today", "Work PC"),
+            FakeClip(2, "Work notes for TODAY"),
+            FakeClip(3, "Work Today"),
+            FakeClip(4, "WORK today and tomorrow"),
+        )
+        val ranked = ClipboardSearch.rankedItems(clips, " WORK today ", { it.text.lowercase() }, { it.device })
+        assertEquals(listOf(3, 4, 2, 1), ranked.map { it.id })
+        assertEquals("Work Today", ranked.first().text)
+        val blank = ClipboardSearch.rankedItems(clips, " ", { error("blank query") }, { error("blank query") })
+        assertEquals(clips, blank)
+    }
+
+    @Test
     fun overlappingHighlightRangesAreMerged() {
         val ranges = ClipboardSearch.findHighlightRanges(
             textLower = "abcdefg",

@@ -54,46 +54,57 @@ object ClipboardSearch {
         previewOf: (T) -> String,
         deviceOf: (T) -> String = { "" },
     ): List<ClipboardSearchHit<T>> {
-        val trimmed = query.trim()
-        if (trimmed.isEmpty()) {
-            return items.map { ClipboardSearchHit(it, emptyList(), tier = 0) }
+        val tokens = tokenize(query)
+        return rank(items, query, tokens, { previewOf(it).lowercase(Locale.ROOT) }, deviceOf) { item, text, tier ->
+            ClipboardSearchHit(item, findHighlightRanges(text, tokens), tier)
         }
-        val phraseLower = trimmed.lowercase(Locale.ROOT)
-        val tokens = tokenize(trimmed)
-        if (tokens.isEmpty()) {
-            return items.map { ClipboardSearchHit(it, emptyList(), tier = 0) }
-        }
+    }
 
-        val hits = ArrayList<ClipboardSearchHit<T>>()
-        for (item in items) {
-            val preview = previewOf(item)
-            val previewLower = preview.lowercase(Locale.ROOT)
-            val deviceLower = deviceOf(item).trim().lowercase(Locale.ROOT)
+    /** 滚动列表只对可见行计算高亮，正文由调用方缓存为小写。 */
+    fun <T> rankedItems(
+        items: List<T>,
+        query: String,
+        previewLowerOf: (T) -> String,
+        deviceOf: (T) -> String,
+    ): List<T> {
+        val tokens = tokenize(query)
+        if (tokens.isEmpty()) return items
+        return rank(items, query, tokens, previewLowerOf, deviceOf) { item, _, _ -> item }
+    }
 
-            var allInPreview = true
-            var allMatched = true
+    private inline fun <T, R> rank(
+        items: List<T>,
+        query: String,
+        tokens: List<String>,
+        previewLowerOf: (T) -> String,
+        deviceOf: (T) -> String,
+        hit: (T, String, Int) -> R,
+    ): List<R> {
+        if (tokens.isEmpty()) return items.map { hit(it, "", 0) }
+        val phrase = query.trim().lowercase(Locale.ROOT)
+        val exact = ArrayList<R>()
+        val words = ArrayList<R>()
+        val devices = ArrayList<R>()
+        nextItem@ for (item in items) {
+            val text = previewLowerOf(item)
+            if (text.contains(phrase)) {
+                exact += hit(item, text, 0)
+                continue
+            }
+            var device: String? = null
             for (token in tokens) {
-                val inPreview = previewLower.contains(token)
-                if (!inPreview) {
-                    allInPreview = false
-                    if (deviceLower.isEmpty() || !deviceLower.contains(token)) {
-                        allMatched = false
-                        break
-                    }
+                if (token == phrase || !text.contains(token)) {
+                    if (device == null) device = deviceOf(item).trim().lowercase(Locale.ROOT)
+                    if (!device.contains(token)) continue@nextItem
                 }
             }
-            if (!allMatched) continue
-
-            val tier = when {
-                previewLower.contains(phraseLower) -> 0
-                allInPreview -> 1
-                else -> 2
-            }
-            val ranges = findHighlightRanges(previewLower, tokens)
-            hits += ClipboardSearchHit(item = item, matchRanges = ranges, tier = tier)
+            if (device == null) words += hit(item, text, 1)
+            else devices += hit(item, text, 2)
         }
-        // Kotlin sortedBy 是稳定排序：同一 tier 内严格保持原列表的最新时间倒序
-        return hits.sortedBy { it.tier }
+        // 各组按原顺序追加，保留同级记录的时间顺序。
+        exact.addAll(words)
+        exact.addAll(devices)
+        return exact
     }
 
     /** 计算所有命中 token 在文本中的区间并合并重叠或相邻区间。 */

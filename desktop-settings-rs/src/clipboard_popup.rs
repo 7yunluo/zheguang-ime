@@ -48,7 +48,7 @@ pub enum PopupEnterAction {
 
 #[derive(Debug, Default)]
 pub struct ClipboardPopupState {
-    all_entries: Vec<DesktopClipboardEntry>,
+    all_entries: crate::clipboard::ClipboardHistory,
     filtered_indices: Vec<usize>,
     query: String,
     expanded: bool,
@@ -59,7 +59,7 @@ pub struct ClipboardPopupState {
 
 impl ClipboardPopupState {
     pub fn set_entries(&mut self, entries: Vec<DesktopClipboardEntry>) {
-        self.all_entries = entries;
+        self.all_entries = entries.into();
         self.recompute_filtered();
     }
 

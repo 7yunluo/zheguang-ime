@@ -21,6 +21,20 @@ struct ClipboardHistoryEntry {
   std::string deviceId;
 };
 
+/** 弹窗连续输入时复用小写正文，结果只保存原列表下标。 */
+class ClipboardSearchIndex {
+ public:
+  explicit ClipboardSearchIndex(const std::vector<ClipboardHistoryEntry> &entries);
+  std::vector<size_t> search(const std::string &query) const;
+
+ private:
+  struct Row {
+    std::string text;
+    std::string device;
+  };
+  std::vector<Row> rows_;
+};
+
 class ClipboardHistoryStore {
  public:
   static constexpr size_t kMaxPersistUtf16Chars = 20000;

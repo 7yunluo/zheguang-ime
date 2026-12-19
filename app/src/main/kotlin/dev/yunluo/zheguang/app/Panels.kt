@@ -124,9 +124,23 @@ class ClipboardPanelView(
     initialSplitKey: String? = null,
 ) : LinearLayout(context) {
 
+    private val rows = ClipboardRows(
+        context, theme, font,
+        onPick = { if (SystemClock.elapsedRealtime() >= clickGuardUntil) onPick(it) },
+        onSplit = ::enterSplit,
+        onDelete = repository::deleteEntry,
+    )
+    private val history = clipboardList(context, 6).apply {
+        setPadding(0, 0, 0, dp(8))
+    }
     private val list = LinearLayout(context).apply {
         orientation = LinearLayout.VERTICAL
         setPadding(0, 0, 0, dp(8))
+    }
+    private val splitScroll = ScrollView(context).apply {
+        isFillViewport = true
+        visibility = GONE
+        addView(list)
     }
     private val footer = LinearLayout(context).apply {
         orientation = LinearLayout.HORIZONTAL
@@ -143,6 +157,7 @@ class ClipboardPanelView(
         setOnClickListener { insertPicked() }
     }
     private val refreshListener: () -> Unit = { refresh() }
+    private var displayedItems: List<ClipEntry>? = null
 
     /** 正在拆分选词的那条记录，null 表示普通的记录列表。 */
     private var splitKey: String? = null
@@ -165,42 +180,78 @@ class ClipboardPanelView(
     /** 长按进拆分选词之后，抬手那一下不再当作点击插入。 */
     private var clickGuardUntil = 0L
 
+    /** 底部按钮两种底色，一次建好反复用。 */
+    private val insertedIdleBackground by lazy {
+        panelStateBackground(context, theme.keyBackground, theme.keyPressed, CHIP_RADIUS_DP, Color.TRANSPARENT)
+    }
+    private val insertActiveBackground by lazy {
+        panelStateBackground(context, theme.candidateHighlight, theme.keyPressed, CHIP_RADIUS_DP, Color.TRANSPARENT)
+    }
+
     init {
         orientation = VERTICAL
         // 底部导航栏的留白由 PanelHost 统一让开
         setPadding(dp(12), dp(4), dp(12), 0)
-        val scroll = ScrollView(context).apply { isFillViewport = true }
-        scroll.addView(list, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-        addView(scroll, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+        val header = LinearLayout(context).apply {
+            orientation = VERTICAL
+            addView(searchEntryBar(), LayoutParams(LayoutParams.MATCH_PARENT, dp(36)).apply {
+                bottomMargin = dp(4)
+            })
+            addView(listHeader(), LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        }
+        history.addHeaderView(header, null, false)
+        history.adapter = rows
+        addView(history, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
+        addView(splitScroll, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f))
         footer.addView(footerToggle, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
         footer.addView(View(context), LayoutParams(0, dp(1), 1f))
         footer.addView(insertButton, LayoutParams(LayoutParams.WRAP_CONTENT, dp(BUTTON_HEIGHT_DP)))
         addView(footer, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-        repository.addChangeListener(refreshListener)
+        open(initialSplitKey)
+    }
+
+    internal fun matchesStyle(tokens: ThemeTokens, other: KeyboardFont): Boolean =
+        theme == tokens && font.typeface == other.typeface && font.scale == other.scale
+
+    internal fun open(initialSplitKey: String?) {
         repository.capture()
         repository.syncFromCloud(force = true)
-        if (initialSplitKey != null) {
-            val target = repository.items.firstOrNull { it.key == initialSplitKey }
-            if (target != null) enterSplit(target)
+        clickGuardUntil = 0L
+        if (splitKey != null) leaveSplit()
+        if (history.firstVisiblePosition != 0 || history.getChildAt(0)?.top != 0) {
+            history.setSelection(0)
         }
+        val target = initialSplitKey?.let { key -> repository.items.firstOrNull { it.key == key } }
+        if (target == null || !enterSplit(target)) refresh()
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        repository.addChangeListener(refreshListener)
         refresh()
     }
 
     fun refresh() {
-        list.removeAllViews()
-        chips.clear()
         val items = repository.items
-        val splitEntry = splitKey?.let { key -> items.firstOrNull { it.key == key } }
-        if (splitEntry != null) {
-            buildSplit()
+        val key = splitKey
+        if (key == null && items == displayedItems) return
+        if (key != null && items.any { it.key == key }) {
+            // 新复制或同步不应重建正在拖选的词格。
+            if (chips.isEmpty()) {
+                displayedItems = null
+                history.visibility = GONE
+                splitScroll.visibility = VISIBLE
+                list.removeAllViews()
+                buildSplit()
+                splitScroll.scrollTo(0, 0)
+            }
             return
         }
         leaveSplit()
-        buildList(items)
-    }
-
-    private fun buildList(items: List<ClipEntry>) {
+        list.removeAllViews()
         if (items.isEmpty()) {
+            history.visibility = GONE
+            splitScroll.visibility = VISIBLE
             list.addView(TextView(context).apply {
                 text = "剪贴板暂无内容\n复制文字或图片后会出现在这里"
                 font.applyTo(this, 14f)
@@ -208,17 +259,12 @@ class ClipboardPanelView(
                 gravity = Gravity.CENTER
                 setPadding(dp(16), dp(36), dp(16), dp(16))
             }, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-            return
+        } else {
+            splitScroll.visibility = GONE
+            history.visibility = VISIBLE
         }
-        list.addView(searchEntryBar(), LayoutParams(LayoutParams.MATCH_PARENT, dp(36)).apply {
-            bottomMargin = dp(4)
-        })
-        list.addView(listHeader(), LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-        items.forEach { entry ->
-            list.addView(buildEntry(entry), LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                topMargin = dp(6)
-            })
-        }
+        displayedItems = items
+        rows.submit(items)
     }
 
     /** 列表顶部搜索入口条：点击展开键盘上方搜索浮区，用哲光键盘实时检索剪贴板。 */
@@ -278,90 +324,6 @@ class ClipboardPanelView(
             LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT),
         )
     }
-
-    private fun buildEntry(entry: ClipEntry): View {
-        val row = LinearLayout(context).apply {
-            orientation = HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(10), dp(9), dp(6), dp(9))
-            background = panelStateBackground(
-                context,
-                theme.keyBackground,
-                theme.keyPressed,
-                CARD_RADIUS_DP,
-                Color.TRANSPARENT,
-            )
-            isClickable = true
-            setOnClickListener {
-                if (SystemClock.elapsedRealtime() >= clickGuardUntil) onPick(entry)
-            }
-            setOnLongClickListener { entry.text != null && enterSplit(entry) }
-        }
-        if (entry.fromCloud) {
-            val badge = ImageView(context).apply {
-                setImageResource(R.drawable.ic_tool_cloud)
-                scaleType = ImageView.ScaleType.FIT_CENTER
-                panelTint(theme.candidateHighlight)
-                contentDescription = "来自云端"
-                background = rounded(theme.keyPressed, 8)
-                setPadding(dp(6), dp(4), dp(6), dp(4))
-            }
-            row.addView(badge, LayoutParams(dp(CLOUD_BADGE_WIDTH_DP), dp(CLOUD_BADGE_HEIGHT_DP)))
-        } else {
-            val badge = TextView(context).apply {
-                text = if (entry.isImage) "图" else "文"
-                font.applyTo(this, 12f)
-                setTextColor(theme.keyText)
-                gravity = Gravity.CENTER
-                background = rounded(theme.keyPressed, 8)
-                setPadding(dp(8), dp(4), dp(8), dp(4))
-            }
-            row.addView(badge, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
-        }
-        val textCol = LinearLayout(context).apply {
-            orientation = VERTICAL
-            setPadding(dp(10), 0, dp(6), 0)
-        }
-        val preview = TextView(context).apply {
-            val label = entry.text?.replace('\n', ' ')
-                ?: entry.uri?.lastPathSegment ?: "图片"
-            text = label
-            font.applyTo(this, 14f)
-            setTextColor(theme.keyText)
-            maxLines = 2
-            ellipsize = TextUtils.TruncateAt.END
-        }
-        textCol.addView(preview, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-        if (entry.fromCloud && entry.device.isNotBlank()) {
-            val sourceView = TextView(context).apply {
-                text = "来自 ${entry.device}"
-                font.applyTo(this, 11f)
-                setTextColor(theme.keyHint)
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
-                setPadding(0, dp(2), 0, 0)
-            }
-            textCol.addView(sourceView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
-        }
-        row.addView(textCol, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-        row.addView(removeButton(entry), LayoutParams(dp(DELETE_BOX_DP), dp(DELETE_BOX_DP)))
-        return row
-    }
-
-    /** 行尾那个叉：删掉这一条记录。 */
-    private fun removeButton(entry: ClipEntry): View =
-        EditGlyphButton(context, EditGlyph.CLOSE, theme.keyHint, DELETE_BOX_DP).apply {
-            isClickable = true
-            contentDescription = "删除这条记录"
-            background = panelStateBackground(
-                context,
-                Color.TRANSPARENT,
-                theme.keyPressed,
-                CARD_RADIUS_DP,
-                Color.TRANSPARENT,
-            )
-            setOnClickListener { repository.deleteEntry(entry) }
-        }
 
     /** 长按一条文字记录：拆成词，滑动或点选挑出要插入的部分。 */
     private fun enterSplit(entry: ClipEntry): Boolean {
@@ -430,7 +392,7 @@ class ClipboardPanelView(
                         wrap.parent?.requestDisallowInterceptTouchEvent(true)
                     }
                 }
-                if (dragMoved && index >= 0) {
+                if (dragMoved && index >= 0 && index != stepIndex) {
                     picked.clear()
                     picked.addAll(dragBase)
                     val from = minOf(anchor, index)
@@ -439,11 +401,8 @@ class ClipboardPanelView(
                         if (dragRemove) picked -= slot else picked += slot
                     }
                     applyPicked()
-                    // 每路过一个新气泡震一下
-                    if (index != stepIndex) {
-                        stepIndex = index
-                        onStep()
-                    }
+                    stepIndex = index
+                    onStep()
                 }
                 return true
             }
@@ -510,6 +469,10 @@ class ClipboardPanelView(
 
     private fun leaveSplit() {
         splitKey = null
+        dragAnchor = -1
+        dragBase.clear()
+        dragMoved = false
+        stepIndex = -1
         pieces = emptyList()
         picked.clear()
         chips.clear()
@@ -543,14 +506,6 @@ class ClipboardPanelView(
         chip.background = rounded(fill, CHIP_RADIUS_DP)
     }
 
-    /** 底部按钮两种底色，一次建好反复用。 */
-    private val insertedIdleBackground by lazy {
-        panelStateBackground(context, theme.keyBackground, theme.keyPressed, CHIP_RADIUS_DP, Color.TRANSPARENT)
-    }
-    private val insertActiveBackground by lazy {
-        panelStateBackground(context, theme.candidateHighlight, theme.keyPressed, CHIP_RADIUS_DP, Color.TRANSPARENT)
-    }
-
     /** 底色上用什么字色：按底色明暗挑黑或白。 */
     private fun inkOn(color: Int): Int {
         val luma = (0.299f * Color.red(color) + 0.587f * Color.green(color) + 0.114f * Color.blue(color)) / 255f
@@ -581,14 +536,10 @@ class ClipboardPanelView(
     private companion object {
 
         /** 记录卡片与词格圆角、词格底色与选中底色透明度、底部按钮高度、叉的点击框。 */
-        const val CARD_RADIUS_DP = 10
         const val CHIP_RADIUS_DP = 8
         const val CHIP_ALPHA = 0x14
         const val PICKED_ALPHA = 0x40
         const val BUTTON_HEIGHT_DP = 34
-        const val DELETE_BOX_DP = 30
-        const val CLOUD_BADGE_WIDTH_DP = 28
-        const val CLOUD_BADGE_HEIGHT_DP = 24
 
         /** 长按之后多久内的点击不算点击。 */
         const val CLICK_GUARD_MS = 400L

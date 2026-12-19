@@ -10,7 +10,6 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.os.Build
-import android.os.SystemClock
 import android.util.DisplayMetrics
 import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
@@ -19,19 +18,13 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.ContentTransform
-import androidx.compose.animation.SizeTransform
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -63,13 +56,13 @@ import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Stable
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -86,10 +79,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
-import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.BlendMode
@@ -102,7 +94,6 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
@@ -557,7 +548,7 @@ private fun SettingsContent(
     val showHistory = current == null && (tab == SettingsTab.APPEARANCE || tab == SettingsTab.EFFECTS)
     // 双栏时设置页左右分栏：栈空也停在分类列表上，右栏默认显示输入页
     val twoPaneSettings = twoPane && tab == SettingsTab.SETTINGS
-    val detailStack = if (stack.isEmpty()) listOf(SettingsPage.INPUT) else stack
+    val detailStack = if (!twoPaneSettings || stack.isEmpty()) listOf(SettingsPage.INPUT) else stack
     // 返回上一页；双栏时右栏默认的「输入」页不算历史，弹到它就回到分类首页
     fun goBack() {
         val popped = stack.dropLast(1)
@@ -603,44 +594,23 @@ private fun SettingsContent(
         }
     }
 
-    // 进过的标签页列表，用来决定组合哪几页
+    // 当帧就组合当前标签。其余页在主队列空闲时逐个准备，点进子页时暂停。
     var visitedTabs by remember { mutableStateOf(listOf(tab)) }
-    LaunchedEffect(tab) {
+    LaunchedEffect(tab, current) {
         if (tab !in visitedTabs) visitedTabs = visitedTabs + tab
-    }
-    // 其余标签页紧跟着补齐：第一次打开设置页后不久就把四页都备好，切过去不再等组合
-    // 每次打开都先盖加载页，四页备好再掀开
-    var preparingPages by remember { mutableStateOf(true) }
-    // 备好之前内容透明，备完淡入
-    val contentAlphaState = animateFloatAsState(
-        targetValue = if (preparingPages) 0f else 1f,
-        animationSpec = tween(durationMillis = CONTENT_FADE_MS),
-        label = "settingsContent",
-    )
-    LaunchedEffect(Unit) {
-        val startedAt = SystemClock.uptimeMillis()
-        // 分帧逐个补齐其余标签页，低端机上避免单帧塞进四个页面的组合与测量导致加载动画卡死
-        for (entry in SettingsTab.entries) {
-            if (entry !in visitedTabs) {
-                visitedTabs = visitedTabs + entry
-                withFrameNanos { }
-            }
+        if (current != null) return@LaunchedEffect
+        // 优先准备设置首页，避免在标签切换动画中抢占主线程。
+        for (entry in listOf(SettingsTab.SETTINGS, SettingsTab.HOME, SettingsTab.APPEARANCE, SettingsTab.EFFECTS)) {
+            if (entry in visitedTabs) continue
+            delay(PAGE_SLIDE_MS.toLong())
+            awaitIdleQueue()
+            if (entry !in visitedTabs) visitedTabs = visitedTabs + entry
         }
-        // 等最后一页的透明预画落下去
-        withFrameNanos { }
-        // 加载页至少露这么久，备得太快也别一闪而过
-        val shown = SystemClock.uptimeMillis() - startedAt
-        if (shown < MIN_COVER_MS) delay(MIN_COVER_MS - shown)
-        preparingPages = false
     }
 
     val titleCollapse = remember { TitleCollapse() }
     // 双栏设置页左栏列表单独记滚动，顶栏取两栏里滚得多的那个
     val listCollapse = remember { TitleCollapse() }
-    LaunchedEffect(tab, current) {
-        titleCollapse.reset()
-        listCollapse.reset()
-    }
 
     // 分左右栏（或横屏上下不够高）时，撤销 / 重做落到内容区左下角；否则照旧浮在侧栏上下
     val railDropletsFit = configuration.screenHeightDp.dp >=
@@ -728,6 +698,50 @@ private fun SettingsContent(
         // 顶部留白交给各页自己加：二级页的内容要能滚到模糊顶栏底下
         val topInset = padding.calculateTopPadding()
     @Composable
+    fun DetailPage(page: SettingsPage, bottom: Dp) {
+        val onOpen: (SettingsPage) -> Unit = { next ->
+            stack = (if (twoPane) detailStack else stack) + next
+        }
+        if (page == SettingsPage.INPUT || page == SettingsPage.KEYBOARD) {
+            val scroll = rememberLazyListState()
+            titleCollapse.track {
+                if (scroll.firstVisibleItemIndex == 0) scroll.firstVisibleItemScrollOffset else Int.MAX_VALUE
+            }
+            CategoryList(
+                page = page,
+                model = model,
+                scroll = scroll,
+                top = topInset + 8.dp,
+                bottom = bottom,
+                imeShiftPx = { imeShiftPx.value },
+                onOpen = onOpen,
+            )
+            return
+        }
+        val scroll = rememberScrollState()
+        titleCollapse.track { scroll.value }
+        Column(Modifier.fillMaxSize().verticalScroll(scroll)) {
+            Spacer(modifier = Modifier.height(topInset + 8.dp))
+            SettingsPageContent(
+                page = page,
+                model = model,
+                dictionary = dictionary,
+                dictionaryVersion = dictionaryVersion,
+                dictionaryDetail = dictionaryDetail,
+                onOpen = onOpen,
+                onOpenDictionary = {
+                    dictionaryDetail = it
+                    onOpen(SettingsPage.DICTIONARY_DETAIL)
+                },
+                onImport = { importLauncher.launch(DICTIONARY_IMPORT_TYPES) },
+                onDictionaryChanged = { dictionaryVersion++ },
+                onToast = { toast(it) },
+            )
+            Spacer(Modifier.height(bottom).imeShiftExtra { imeShiftPx.value })
+        }
+    }
+
+    @Composable
     fun TabPageBody(entry: SettingsTab, page: SettingsPage?) {
         val isRootPage = page == null
         val baseBottomSpacer = if (!isRootPage || useSideBar) {
@@ -770,12 +784,13 @@ private fun SettingsContent(
                     .then(endClearance),
                 horizontalArrangement = Arrangement.spacedBy(TWO_PANE_GAP),
             ) {
+                val listScroll = rememberScrollState()
+                listCollapse.track { listScroll.value }
                 Column(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
-                        .nestedScroll(listCollapse.connection)
-                        .verticalScroll(rememberScrollState()),
+                        .verticalScroll(listScroll),
                 ) {
                     Spacer(modifier = Modifier.height(topInset + 8.dp))
                     RootPage(
@@ -806,56 +821,21 @@ private fun SettingsContent(
                     )
                 }
                 Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                    AnimatedContent(
-                        targetState = detailStack.last(),
-                        modifier = Modifier.fillMaxSize(),
-                        transitionSpec = { detailTransition() },
-                        label = "settingsDetail",
-                    ) { detail ->
-                        Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .nestedScroll(titleCollapse.connection)
-                                .verticalScroll(rememberScrollState()),
-                        ) {
-                            Spacer(modifier = Modifier.height(topInset + 8.dp))
-                            SettingsPageContent(
-                                page = detail,
-                                model = model,
-                                dictionary = dictionary,
-                                dictionaryVersion = dictionaryVersion,
-                                dictionaryDetail = dictionaryDetail,
-                                onOpen = { stack = detailStack + it },
-                                onOpenDictionary = {
-                                    dictionaryDetail = it
-                                    stack = detailStack + SettingsPage.DICTIONARY_DETAIL
-                                },
-                                onImport = { importLauncher.launch(DICTIONARY_IMPORT_TYPES) },
-                                onDictionaryChanged = { dictionaryVersion++ },
-                                onToast = { toast(it) },
-                            )
-                            Spacer(
-                                modifier = Modifier
-                                    .height(pageBottomSpacer)
-                                    .imeShiftExtra { imeShiftPx.value },
-                            )
-                        }
+                    PageStack(target = detailStack.last(), root = SettingsPage.INPUT) { detail ->
+                        DetailPage(requireNotNull(detail), pageBottomSpacer)
                     }
                 }
             }
+        } else if (entry == SettingsTab.SETTINGS && page != null) {
+            DetailPage(page, pageBottomSpacer)
         } else {
+        val scroll = rememberScrollState()
+        titleCollapse.track { scroll.value }
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .then(
-                    if (useSideBar && isRootPage) {
-                        Modifier.padding(end = sideBarClearance)
-                    } else {
-                        Modifier
-                    },
-                )
-                .nestedScroll(titleCollapse.connection)
-                .verticalScroll(rememberScrollState()),
+                .then(if (isRootPage) endClearance else Modifier)
+                .verticalScroll(scroll),
         ) {
             Spacer(modifier = Modifier.height(topInset + 8.dp))
 
@@ -879,7 +859,7 @@ private fun SettingsContent(
 
                 SettingsTab.EFFECTS -> Unit
 
-                SettingsTab.SETTINGS -> if (page == null) {
+                SettingsTab.SETTINGS -> {
                     RootPage(
                         model = model,
                         dictionary = dictionary,
@@ -899,22 +879,6 @@ private fun SettingsContent(
                         onUpdateAction = updateAction,
                         onExportLogs = { showLogExport = true },
                         onShowLicenses = { showLicenses = true },
-                    )
-                } else {
-                    SettingsPageContent(
-                        page = page,
-                        model = model,
-                        dictionary = dictionary,
-                        dictionaryVersion = dictionaryVersion,
-                        dictionaryDetail = dictionaryDetail,
-                        onOpen = { stack = stack + it },
-                        onOpenDictionary = {
-                            dictionaryDetail = it
-                            stack = stack + SettingsPage.DICTIONARY_DETAIL
-                        },
-                        onImport = { importLauncher.launch(DICTIONARY_IMPORT_TYPES) },
-                        onDictionaryChanged = { dictionaryVersion++ },
-                        onToast = { toast(it) },
                     )
                 }
             }
@@ -952,13 +916,9 @@ private fun SettingsContent(
                     ),
             ) {
                 // 进过的标签页都留在组合里，切回来只重新摆上屏幕，不重建页面
-                // 备好之前先把内容藏起来，背景播放的准备工作不会被看见
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer { alpha = contentAlphaState.value },
-                ) {
-                    visitedTabs.forEach { entry ->
+                Box(modifier = Modifier.fillMaxSize()) {
+                    SettingsTab.entries.forEach { entry ->
+                        if (entry != tab && entry !in visitedTabs) return@forEach
                         key(entry) {
                             TabSlot(active = entry == tab) {
                                 // 双栏设置页的右栏自己换页，整页不跟着二级页切换，左栏列表才不会跟着滑
@@ -967,14 +927,12 @@ private fun SettingsContent(
                                 } else {
                                     null
                                 }
-                                AnimatedContent(
-                                    // 只有当前标签的那一页跟着二级页切换；其余固定停在首页
-                                    targetState = pageTarget,
-                                    modifier = Modifier.fillMaxSize(),
-                                    transitionSpec = { pageTransition() },
-                                    label = "settingsPage",
-                                ) { page ->
-                                    TabPageBody(entry, page)
+                                if (entry == SettingsTab.HOME || (entry == SettingsTab.SETTINGS && !twoPane)) {
+                                    PageStack(target = pageTarget) { page ->
+                                        TabPageBody(entry, page)
+                                    }
+                                } else {
+                                    TabPageBody(entry, null)
                                 }
                             }
                         }
@@ -1164,15 +1122,18 @@ private fun SettingsContent(
             )
         }
 
-        // 其余标签页备好之前整页盖住，备好直接掀开
-        AnimatedVisibility(
-            visible = preparingPages,
-            exit = fadeOut(animationSpec = tween(durationMillis = COVER_FADE_MS)),
-            modifier = Modifier.fillMaxSize(),
-        ) {
-            LoadingCover()
-        }
     }
+}
+
+/** 只在主线程空闲时准备下一页，离开页面就撤销尚未执行的任务。 */
+private suspend fun awaitIdleQueue() = kotlinx.coroutines.suspendCancellableCoroutine<Unit> { continuation ->
+    val queue = android.os.Looper.myQueue()
+    val handler = android.os.MessageQueue.IdleHandler {
+        continuation.resumeWith(Result.success(Unit))
+        false
+    }
+    queue.addIdleHandler(handler)
+    continuation.invokeOnCancellation { queue.removeIdleHandler(handler) }
 }
 
 /** 短语表正在后台重建时的置顶气泡：左边转圈，右边一行说明。 */
@@ -1222,54 +1183,17 @@ private fun RebuildBubble(modifier: Modifier = Modifier) {
     }
 }
 
-/** 设置页还在准备其余标签页时盖住整页，中间转圈并显示「加载中」。 */
-@Composable
-private fun LoadingCover(modifier: Modifier = Modifier) {
-    val accent = MiuixTheme.colorScheme.primary
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(MiuixTheme.colorScheme.background),
-        contentAlignment = Alignment.Center,
-    ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            AndroidView(
-                factory = { ctx ->
-                    ProgressBar(ctx, null, android.R.attr.progressBarStyle).apply {
-                        indeterminateTintList = android.content.res.ColorStateList.valueOf(accent.toArgb())
-                    }
-                },
-                modifier = Modifier.size(64.dp),
-            )
-            Spacer(modifier = Modifier.height(18.dp))
-            Text(
-                text = "加载中",
-                fontSize = 18.sp,
-                color = MiuixTheme.colorScheme.onBackground,
-            )
-        }
-    }
-}
-
-/** 顶栏大标题的折叠进度：跟着页面已滚动的距离走，只观察滚动、不吃掉滚动。 */
+/** 跟随当前页面的真实滚动位置，切换和返回时复用滚动状态，绘制阶段再读偏移。 */
 @Stable
 private class TitleCollapse {
-    /** 当前页从顶部往下滚过的距离。 */
-    private var scrolledPx by mutableFloatStateOf(0f)
+    private var offset by mutableStateOf<() -> Int>({ 0 })
 
-    /** 0 为展开，1 为完全收起。 */
-    fun fraction(rangePx: Float): Float = (scrolledPx / rangePx).coerceIn(0f, 1f)
-
-    fun reset() {
-        scrolledPx = 0f
+    @Composable
+    fun track(position: () -> Int) {
+        if (LocalTabActive.current) SideEffect { offset = position }
     }
 
-    val connection = object : NestedScrollConnection {
-        override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
-            if (consumed.y != 0f) scrolledPx = (scrolledPx - consumed.y).coerceAtLeast(0f)
-            return Offset.Zero
-        }
-    }
+    fun fraction(rangePx: Float): Float = (offset() / rangePx).coerceIn(0f, 1f)
 }
 
 /**
@@ -1455,85 +1379,75 @@ private fun Modifier.blurFadeBackground(backdrop: LayerBackdrop, background: Col
 /** 顶栏模糊底板保持实心的比例，往下渐隐。 */
 private const val BLUR_SOLID_UNTIL = 0.8f
 
-/** 后台补组合其余标签页时两页之间的间隔。 */
-private const val PRELOAD_GAP_MS = 0L
-
-/** 备好之后内容淡入的时长。 */
-private const val CONTENT_FADE_MS = 200
-
-/** 加载页至少显示的时长。 */
-private const val MIN_COVER_MS = 260L
-
-/** 加载页掀开、内容淡入的时长。 */
-private const val COVER_FADE_MS = 200
-
 /** 大标题收起后的字号。 */
 private const val COLLAPSED_TITLE_SP = 26f
 
 /** 大标题缩到小标题所需的滚动距离。 */
 private val COLLAPSE_RANGE = 56.dp
 
-/** 同一标签内进出二级页：横向滑入淡入，回首页反过来。 */
-private fun AnimatedContentTransitionScope<SettingsPage?>.pageTransition(): ContentTransform {
-    val from = initialState
-    val to = targetState
-    val forward = when {
-        from == null -> true
-        to == null -> false
-        else -> to.ordinal > from.ordinal
-    }
-    val enter = slideInHorizontally(animationSpec = tween(durationMillis = 320)) { width ->
-        if (forward) width / 4 else -width / 4
-    } + fadeIn(animationSpec = tween(durationMillis = 220))
-    val exit = slideOutHorizontally(animationSpec = tween(durationMillis = 320)) { width ->
-        if (forward) -width / 12 else width / 12
-    } + fadeOut(animationSpec = tween(durationMillis = 220))
-    return (enter togetherWith exit).using(SizeTransform(clip = false))
-}
+private const val PAGE_SLIDE_MS = 320
 
-/**
- * 常驻标签页容器：不显示的页照样留在组合里，切回来只重新摆上屏幕。
- *
- * 每一页在还没显示时先透明地画一帧，把首帧的绘制开销也提前付掉。
- */
+/** 首页与两个常用分类在首次访问后保留。编辑器、下载页等在退出动画结束后释放。 */
 @Composable
-private fun TabSlot(active: Boolean, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
-    // 这一页是否已经透明地画过一帧
-    var painted by remember { mutableStateOf(false) }
-    val warmup = !active && !painted
-    LaunchedEffect(warmup) {
-        if (!warmup) return@LaunchedEffect
-        withFrameNanos { painted = true }
+private fun PageStack(
+    target: SettingsPage?,
+    root: SettingsPage? = null,
+    content: @Composable (SettingsPage?) -> Unit,
+) {
+    val tabActive = LocalTabActive.current
+    val transition = updateTransition(target, label = "settingsPage")
+    val previous = transition.currentState
+    var retained by remember(root) { mutableStateOf(emptySet<SettingsPage?>()) }
+    if (target == root || target == SettingsPage.INPUT || target == SettingsPage.KEYBOARD) {
+        if (target !in retained) SideEffect { retained = retained + target }
     }
-    Layout(
-        content = { CompositionLocalProvider(LocalTabActive provides active) { content() } },
-        modifier = modifier,
-    ) { measurables, constraints ->
-        // 隐藏页完成首帧预画后跳过测量与摆放，避免窗口/键盘动画时四个标签页一起重测
-        if (!active && !warmup) {
-            return@Layout layout(constraints.maxWidth, constraints.maxHeight) {}
-        }
-        val placeables = measurables.map { it.measure(constraints) }
-        layout(constraints.maxWidth, constraints.maxHeight) {
-            if (active) {
-                placeables.forEach { it.placeRelative(0, 0) }
-            } else {
-                placeables.forEach { it.placeWithLayer(0, 0) { alpha = 0f } }
+    val direction = if ((target?.ordinal ?: -1) > (previous?.ordinal ?: -1)) 1f else -1f
+    Box(Modifier.fillMaxSize()) {
+        for (page in retained + previous + target) {
+            key(page) {
+                val entering = page == target
+                val slide by transition.animateFloat({ tween(PAGE_SLIDE_MS) }, label = "slide") {
+                    if (it == page) 1f else 0f
+                }
+                val opacity by transition.animateFloat(
+                    { tween(if (root != null && !entering) 160 else 220) },
+                    label = "opacity",
+                ) { if (it == page) 1f else 0f }
+                TabSlot(
+                    active = tabActive && entering,
+                    visible = entering || page == previous,
+                    modifier = Modifier.fillMaxSize().zIndex(if (entering) 1f else 0f),
+                ) {
+                    // 在图层里读动画进度，转场期间无需逐帧重组和测量页面。
+                    Box(Modifier.fillMaxSize().graphicsLayer {
+                        alpha = opacity
+                        val distance = if (entering) size.width / 4f else -size.width / 12f
+                        translationX = direction * distance * (1f - slide)
+                    }) { content(page) }
+                }
             }
         }
     }
 }
 
-/** 双栏右栏换页：按页面顺序前后横向滑动。 */
-private fun AnimatedContentTransitionScope<SettingsPage>.detailTransition(): ContentTransform {
-    val forward = targetState.ordinal > initialState.ordinal
-    val enter = slideInHorizontally(animationSpec = tween(durationMillis = 320)) { width ->
-        if (forward) width / 4 else -width / 4
-    } + fadeIn(animationSpec = tween(durationMillis = 220))
-    val exit = slideOutHorizontally(animationSpec = tween(durationMillis = 320)) { width ->
-        if (forward) -width / 12 else width / 12
-    } + fadeOut(animationSpec = tween(durationMillis = 160))
-    return (enter togetherWith exit).using(SizeTransform(clip = false))
+/** 只保留隐藏页的组合和滚动状态，跳过测量、摆放与绘制。退出中的页面仍可见。 */
+@Composable
+private fun TabSlot(
+    active: Boolean,
+    modifier: Modifier = Modifier,
+    visible: Boolean = active,
+    content: @Composable () -> Unit,
+) {
+    Layout(
+        content = { CompositionLocalProvider(LocalTabActive provides active) { content() } },
+        modifier = modifier,
+    ) { measurables, constraints ->
+        if (!visible) return@Layout layout(constraints.maxWidth, constraints.maxHeight) {}
+        val placeables = measurables.map { it.measure(constraints) }
+        layout(constraints.maxWidth, constraints.maxHeight) {
+            placeables.forEach { it.placeRelative(0, 0) }
+        }
+    }
 }
 
 /** 词库导入可接受的文件类型。 */
@@ -1566,9 +1480,8 @@ private fun SettingsPageContent(
     onToast: (String) -> Unit,
 ) {
     when (page) {
-        SettingsPage.INPUT -> InputPage(model = model, onOpen = onOpen)
-
-        SettingsPage.KEYBOARD -> KeyboardPage(model = model, onOpen = onOpen)
+        // 输入、键盘由 DetailPage 的分类列表处理。
+        SettingsPage.INPUT, SettingsPage.KEYBOARD -> Unit
 
         SettingsPage.MULTILINGUAL -> MultilingualPage(model)
 

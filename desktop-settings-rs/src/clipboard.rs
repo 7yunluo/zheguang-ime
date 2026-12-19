@@ -7,6 +7,7 @@
 use crate::paths::{clipboard_reapply_marker_file_path, write_file_atomically};
 use chrono::{Datelike, Local, TimeZone};
 use serde::{Deserialize, Serialize};
+use std::cell::OnceCell;
 use std::fs;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -121,61 +122,84 @@ pub fn tokenize_query(query: &str) -> Vec<String> {
         .collect()
 }
 
+/// The normalized text belongs to a single immutable history snapshot.
+#[derive(Debug, Default)]
+pub struct ClipboardHistory {
+    entries: Vec<DesktopClipboardEntry>,
+    normalized: OnceCell<Vec<(String, String)>>,
+}
+
+impl From<Vec<DesktopClipboardEntry>> for ClipboardHistory {
+    fn from(entries: Vec<DesktopClipboardEntry>) -> Self {
+        Self { entries, normalized: OnceCell::new() }
+    }
+}
+
+impl std::ops::Deref for ClipboardHistory {
+    type Target = [DesktopClipboardEntry];
+
+    fn deref(&self) -> &Self::Target {
+        &self.entries
+    }
+}
+
 /// Multi-token case-insensitive AND search over clipboard entries with 3-tier stable ranking:
 ///   0: exact trimmed phrase appears in entry text
 ///   1: all tokens appear in entry text
 ///   2: all tokens appear across entry text + device label
 /// Returns indices into `entries`.
 pub fn search_clipboard_entries(
-    entries: &[DesktopClipboardEntry],
+    entries: &ClipboardHistory,
     query: &str,
     filter: ClipboardSourceFilter,
 ) -> Vec<usize> {
     let tokens = tokenize_query(query);
     let phrase = query.trim().to_lowercase();
 
-    let mut buckets: [Vec<usize>; 3] = [Vec::new(), Vec::new(), Vec::new()];
-    for (idx, entry) in entries.iter().enumerate() {
+    if tokens.is_empty() && filter == ClipboardSourceFilter::All {
+        return (0..entries.len()).collect();
+    }
+    let mut exact = Vec::with_capacity(entries.len());
+    let mut words = Vec::new();
+    let mut devices = Vec::new();
+    'entry: for (idx, entry) in entries.iter().enumerate() {
         match filter {
-            ClipboardSourceFilter::All => {}
             ClipboardSourceFilter::Local if entry.from_cloud => continue,
             ClipboardSourceFilter::Cloud if !entry.from_cloud => continue,
             _ => {}
         }
-
         if tokens.is_empty() {
-            buckets[0].push(idx);
+            exact.push(idx);
             continue;
         }
 
-        let text_lower = entry.text.to_lowercase();
-        let all_in_text = tokens.iter().all(|tok| text_lower.contains(tok.as_str()));
-        if all_in_text {
-            if !phrase.is_empty() && text_lower.contains(&phrase) {
-                buckets[0].push(idx);
-            } else {
-                buckets[1].push(idx);
-            }
+        let normalized = entries.normalized.get_or_init(|| {
+            entries.iter().map(|e| (e.text.to_lowercase(), e.device.to_lowercase())).collect()
+        });
+        let (text, device) = &normalized[idx];
+        if text.contains(&phrase) {
+            exact.push(idx);
             continue;
         }
-
-        if !entry.device.is_empty() {
-            let device_lower = entry.device.to_lowercase();
-            let all_across = tokens
-                .iter()
-                .all(|tok| text_lower.contains(tok.as_str()) || device_lower.contains(tok.as_str()));
-            if all_across {
-                buckets[2].push(idx);
+        let mut uses_device = false;
+        for token in &tokens {
+            if token != &phrase && text.contains(token) {
+                continue;
             }
+            if !device.contains(token) {
+                continue 'entry;
+            }
+            uses_device = true;
+        }
+        if uses_device {
+            devices.push(idx);
+        } else {
+            words.push(idx);
         }
     }
-
-    let total = buckets[0].len() + buckets[1].len() + buckets[2].len();
-    let mut out = Vec::with_capacity(total);
-    for bucket in buckets {
-        out.extend(bucket);
-    }
-    out
+    exact.extend(words);
+    exact.extend(devices);
+    exact
 }
 
 pub fn preview_clipboard_text(text: &str) -> String {
@@ -443,7 +467,7 @@ mod tests {
 
     #[test]
     fn search_ranks_exact_phrase_then_tokens_then_device() {
-        let entries = sample_entries();
+        let entries = ClipboardHistory::from(sample_entries());
 
         // Blank query returns all in original recency order
         assert_eq!(

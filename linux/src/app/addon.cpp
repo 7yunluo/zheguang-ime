@@ -1586,7 +1586,6 @@ class ZheGuangEngine : public InputMethodEngineV2 {
 
     clipboardAction_ = std::make_unique<ZheGuangAction>(
         [](InputContext *) { return std::string("剪贴板历史"); },
-        [](InputContext *) { return std::string("edit-paste"); },
         [this](InputContext *ic) { launchClipboardPopup(ic); });
     ui.registerAction("zheguang-clipboard", clipboardAction_.get());
   }

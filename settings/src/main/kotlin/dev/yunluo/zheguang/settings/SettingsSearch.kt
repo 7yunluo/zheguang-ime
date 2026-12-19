@@ -448,11 +448,16 @@ internal object SettingsSearch {
         ),
     )
 
+    private val index by lazy {
+        entries.map { entry -> entry to entryTexts(entry).map(FuzzyMatch::normalize) }
+    }
+
     /** 按模糊匹配打分排序，一条都没命中时返回空。 */
     fun search(query: String, limit: Int = MAX_RESULTS): List<SettingsEntry> {
         if (query.isBlank()) return emptyList()
-        val scored = entries.mapNotNull { entry ->
-            val score = FuzzyMatch.bestScore(query, entryTexts(entry))
+        val normalized = FuzzyMatch.normalize(query)
+        val scored = index.mapNotNull { (entry, texts) ->
+            val score = FuzzyMatch.bestScoreNormalized(normalized, texts)
             if (score > 0) entry to score else null
         }
         return scored.sortedByDescending { it.second }.take(limit).map { it.first }
@@ -462,8 +467,15 @@ internal object SettingsSearch {
     fun suggestions(query: String, limit: Int = MAX_SUGGESTIONS): List<SettingsEntry> {
         if (query.isBlank()) return emptyList()
         val allowed = FuzzyMatch.maxDistanceFor(query) + 1
-        val scored = entries.mapNotNull { entry ->
-            val distance = entryTexts(entry).minOf { FuzzyMatch.distance(query, it) }
+        val normalized = FuzzyMatch.normalize(query)
+        val scored = index.mapNotNull { (entry, texts) ->
+            // 长度差就是编辑距离的下界，长说明和长粘贴无需逐字比较。
+            var distance = allowed + 1
+            for (text in texts) {
+                if (kotlin.math.abs(text.length - normalized.length) >= distance) continue
+                distance = minOf(distance, FuzzyMatch.distanceNormalized(normalized, text))
+                if (distance == 0) break
+            }
             if (distance <= allowed) entry to distance else null
         }
         return scored.sortedBy { it.second }.take(limit).map { it.first }

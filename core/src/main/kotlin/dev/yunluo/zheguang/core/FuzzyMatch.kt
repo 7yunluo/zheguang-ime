@@ -40,9 +40,9 @@ object FuzzyMatch {
     }
 
     /** 查询与文本的匹配得分，0 表示不匹配。 */
-    fun score(query: String, text: String): Int {
-        val q = normalize(query)
-        val t = normalize(text)
+    fun score(query: String, text: String): Int = scoreNormalized(normalize(query), normalize(text))
+
+    private fun scoreNormalized(q: String, t: String): Int {
         if (q.isEmpty() || t.isEmpty()) return 0
         if (q == t) return SCORE_EXACT
         if (t.startsWith(q)) return SCORE_PREFIX - (t.length - q.length).coerceAtMost(100)
@@ -59,11 +59,15 @@ object FuzzyMatch {
      * 同一档里的加成：命中越多段越高，用来把「标题命中」排在「关键词命中」前面由调用方决定，
      * 这里只做同一档内的加分。
      */
-    fun bestScore(query: String, texts: List<String>): Int {
+    fun bestScore(query: String, texts: List<String>): Int =
+        bestScoreNormalized(normalize(query), texts.map(::normalize))
+
+    /** 用于固定索引，查询和各字段已经过 [normalize]。 */
+    fun bestScoreNormalized(query: String, texts: List<String>): Int {
         var best = 0
         var exactHits = 0
         for (text in texts) {
-            val s = score(query, text)
+            val s = scoreNormalized(query, text)
             if (s == SCORE_EXACT) exactHits++
             if (s > best) best = s
         }
@@ -71,9 +75,10 @@ object FuzzyMatch {
     }
 
     /** 编辑距离，用来在一条都没搜到时给「你要找的是不是」。 */
-    fun distance(a: String, b: String): Int {
-        val s = normalize(a)
-        val t = normalize(b)
+    fun distance(a: String, b: String): Int = distanceNormalized(normalize(a), normalize(b))
+
+    /** 同 [distance]，参数已经过 [normalize]。 */
+    fun distanceNormalized(s: String, t: String): Int {
         if (s.isEmpty()) return t.length
         if (t.isEmpty()) return s.length
         var previous = IntArray(t.length + 1) { it }

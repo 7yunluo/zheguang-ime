@@ -6,7 +6,6 @@
 use chrono::{Datelike, Duration, Local, NaiveDate};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::{BufRead, BufReader};
 use std::path::Path;
 
 const LEVEL_TITLES: [&str; 50] = [
@@ -160,7 +159,7 @@ impl DeviceStatsSummary {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct TypingStats {
     pub date: String,
     pub committed: i32,
@@ -172,6 +171,21 @@ pub struct TypingStats {
     pub word_counts: BTreeMap<String, i32>,
     pub typos: BTreeMap<KeyPair, i32>,
     pub devices: BTreeMap<DeviceKey, DeviceTypingStats>,
+}
+
+// 只复制最终展示的前几项。按键名打破同分，保持原有排序。
+fn top_counts<K: Ord + Clone>(counts: &BTreeMap<K, i32>, limit: usize) -> Vec<(K, i32)> {
+    if limit == 0 || counts.is_empty() {
+        return Vec::new();
+    }
+    let mut items: Vec<_> = counts.iter().collect();
+    let compare = |a: &(&K, &i32), b: &(&K, &i32)| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0));
+    if items.len() > limit {
+        items.select_nth_unstable_by(limit, compare);
+        items.truncate(limit);
+    }
+    items.sort_unstable_by(compare);
+    items.into_iter().map(|(key, &value)| (key.clone(), value)).collect()
 }
 
 impl TypingStats {
@@ -197,50 +211,21 @@ impl TypingStats {
     }
 
     pub fn top_words(&self, limit: usize) -> Vec<(String, i32)> {
-        if limit == 0 || self.word_counts.is_empty() {
-            return Vec::new();
-        }
-        let mut items: Vec<(String, i32)> = self
-            .word_counts
-            .iter()
-            .map(|(k, &v)| (k.clone(), v))
-            .collect();
-        items.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        items.truncate(limit);
-        items
+        top_counts(&self.word_counts, limit)
     }
 
     pub fn top_typos(&self, limit: usize) -> Vec<(KeyPair, i32)> {
-        if limit == 0 || self.typos.is_empty() {
-            return Vec::new();
-        }
-        let mut items: Vec<(KeyPair, i32)> = self
-            .typos
-            .iter()
-            .map(|(k, &v)| (k.clone(), v))
-            .collect();
-        items.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        items.truncate(limit);
-        items
+        top_counts(&self.typos, limit)
     }
 
     pub fn top_keys(&self, limit: usize) -> Vec<(String, i32)> {
-        if limit == 0 || self.key_counts.is_empty() {
-            return Vec::new();
-        }
-        let mut items: Vec<(String, i32)> = self
-            .key_counts
-            .iter()
-            .map(|(k, &v)| (k.clone(), v))
-            .collect();
-        items.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        items.truncate(limit);
-        items
+        top_counts(&self.key_counts, limit)
     }
 
-    pub fn sum(days: &[TypingStats]) -> TypingStats {
+    fn sum<'a>(days: impl Iterator<Item = &'a TypingStats>) -> TypingStats {
         let mut acc = TypingStats::default();
         for day in days {
+            acc.date.clone_from(&day.date);
             acc.committed += day.committed;
             acc.keystrokes += day.keystrokes;
             acc.typing_ms += day.typing_ms;
@@ -260,9 +245,6 @@ impl TypingStats {
                     acc.devices.entry(key.clone()).or_default().add_assign(dev);
                 }
             }
-        }
-        if let Some(last) = days.last() {
-            acc.date = last.date.clone();
         }
         acc
     }
@@ -350,7 +332,7 @@ impl TypingStats {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TypingLevelProgress {
     pub number: i32,
     pub title: String,
@@ -420,14 +402,14 @@ impl TypingLevelProgress {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct DayBarStat {
     pub date: String,
     pub short_label: String,
     pub committed: i32,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct StatsSnapshot {
     #[allow(dead_code)]
     pub total_chars: i32,
@@ -460,15 +442,10 @@ impl StatsSnapshot {
             return self.day_or_empty(&self.today_date);
         }
         let start = today - Duration::days((days - 1) as i64);
-        let mut matched = Vec::new();
-        for (date_str, st) in &self.by_date {
-            if let Ok(d) = NaiveDate::parse_from_str(date_str, "%Y-%m-%d") {
-                if d >= start && d <= today {
-                    matched.push(st.clone());
-                }
-            }
-        }
-        TypingStats::sum(&matched)
+        TypingStats::sum(self.by_date.iter().filter_map(|(date, stats)| {
+            let day = NaiveDate::parse_from_str(date, "%Y-%m-%d").ok()?;
+            (day >= start && day <= today).then_some(stats)
+        }))
     }
 
     pub fn week_ending(&self, anchor_date: &str) -> Vec<DayBarStat> {
@@ -775,60 +752,30 @@ pub fn list_stat_dates(stats_dir: &Path) -> Vec<String> {
     dates
 }
 
-pub fn total_committed(stats_dir: &Path) -> i32 {
-    let Ok(entries) = fs::read_dir(stats_dir) else {
-        return 0;
-    };
-    let mut total = 0i32;
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let name_str = name.to_string_lossy();
-        if !name_str.ends_with(".txt") {
-            continue;
-        }
-        let Ok(file) = fs::File::open(entry.path()) else {
-            continue;
-        };
-        let mut reader = BufReader::new(file);
-        let mut first_line = String::new();
-        if reader.read_line(&mut first_line).is_ok() {
-            if let Some(rest) = first_line.strip_prefix("committed\t") {
-                let value: i32 = rest.trim().parse().unwrap_or(0);
-                if value > 0 {
-                    total += value;
-                }
-            }
-        }
-    }
-    total
-}
-
-pub fn read_stat_day(stats_dir: &Path, date: &str) -> TypingStats {
-    let path = stats_dir.join(format!("{date}.txt"));
-    match fs::read_to_string(path) {
-        Ok(text) if !text.is_empty() => TypingStats::parse(date, &text),
-        _ => TypingStats {
-            date: date.to_string(),
-            ..Default::default()
-        },
-    }
-}
-
 pub fn load_stats_snapshot(stats_dir: &Path, today_date: &str) -> StatsSnapshot {
     let all_dates = list_stat_dates(stats_dir);
-    let total = total_committed(stats_dir);
-    let level = TypingLevelProgress::of(total);
-    let today = read_stat_day(stats_dir, today_date);
-
-    let all_days: Vec<TypingStats> = all_dates
-        .iter()
-        .map(|d| read_stat_day(stats_dir, d))
-        .collect();
-    let aggregated = TypingStats::sum(&all_days);
+    let mut total = 0;
     let mut by_date = BTreeMap::new();
-    for d in &all_days {
-        by_date.insert(d.date.clone(), d.clone());
+    for date in &all_dates {
+        let raw = fs::read(stats_dir.join(format!("{date}.txt"))).unwrap_or_default();
+        // 等级沿用首行正数的统计口径。即使后续有损坏的 UTF-8 也能计入。
+        let first_line = raw.split(|&byte| byte == b'\n').next().unwrap_or_default();
+        if let Some(value) = std::str::from_utf8(first_line)
+            .ok()
+            .and_then(|line| line.strip_prefix("committed\t"))
+            .and_then(|value| value.trim().parse::<i32>().ok())
+        {
+            total += value.max(0);
+        }
+        let text = std::str::from_utf8(&raw).unwrap_or_default();
+        by_date.insert(date.clone(), TypingStats::parse(date, text));
     }
+    let level = TypingLevelProgress::of(total);
+    let today = by_date.get(today_date).cloned().unwrap_or_else(|| TypingStats {
+        date: today_date.to_string(),
+        ..Default::default()
+    });
+    let aggregated = TypingStats::sum(by_date.values());
 
     let recent_7_days = if let Ok(today_d) = NaiveDate::parse_from_str(today_date, "%Y-%m-%d") {
         (0..7)
@@ -1155,6 +1102,14 @@ pub fn delete_device_in_stats_dir(stats_dir: &Path, device_name: &str, device_id
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn top_counts_preserves_tie_order_at_cutoff() {
+        let counts = BTreeMap::from([("d", 1), ("c", 5), ("b", 5), ("a", 2)]);
+        assert_eq!(top_counts(&counts, 1), vec![("b", 5)]);
+        assert_eq!(top_counts(&counts, 3), vec![("b", 5), ("c", 5), ("a", 2)]);
+        assert!(top_counts(&counts, 0).is_empty());
+    }
 
     #[test]
     fn level_progression_matches_formula() {

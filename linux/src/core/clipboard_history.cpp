@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <numeric>
 #include <set>
 #include <utility>
 #ifndef _WIN32
@@ -122,14 +123,14 @@ class JsonReader {
       return false;
     }
     while (pos_ < src_.size()) {
-      const char c = src_[pos_++];
-      if (c == '"') {
-        return true;
+      // 一次复制一段普通 UTF-8，仅对转义序列逐个解码。
+      const size_t start = pos_;
+      while (pos_ < src_.size() && src_[pos_] != '"' && src_[pos_] != '\\') {
+        ++pos_;
       }
-      if (c != '\\') {
-        out.push_back(c);
-        continue;
-      }
+      out.append(src_, start, pos_ - start);
+      if (pos_ == src_.size()) return false;
+      if (src_[pos_++] == '"') return true;
       if (pos_ >= src_.size()) {
         return false;
       }
@@ -489,7 +490,8 @@ std::vector<ClipboardHistoryEntry> ClipboardHistoryStore::parseJson(
         }
       }
     }
-    if (!entry.text.empty() && utf16Length(entry.text) <= kMaxPersistUtf16Chars) {
+    if (!entry.text.empty() && (entry.text.size() <= kMaxPersistUtf16Chars ||
+                                 utf16Length(entry.text) <= kMaxPersistUtf16Chars)) {
       if (entry.mime.empty()) {
         entry.mime = "text/plain";
       }
@@ -581,62 +583,55 @@ bool ClipboardHistoryStore::removeByText(const std::string &text) const {
 
 bool ClipboardHistoryStore::clear() const { return save({}); }
 
+ClipboardSearchIndex::ClipboardSearchIndex(const std::vector<ClipboardHistoryEntry> &entries) {
+  rows_.reserve(entries.size());
+  for (const auto &entry : entries) {
+    rows_.push_back({toLowerAscii(entry.text), toLowerAscii(entry.device)});
+  }
+}
+
+std::vector<size_t> ClipboardSearchIndex::search(const std::string &query) const {
+  const std::string phrase = toLowerAscii(trimWhitespace(query));
+  const auto tokens = tokenizeQuery(phrase);
+  if (tokens.empty()) {
+    std::vector<size_t> all(rows_.size());
+    std::iota(all.begin(), all.end(), size_t{0});
+    return all;
+  }
+
+  std::vector<size_t> exact, words, devices;
+  exact.reserve(rows_.size());
+  for (size_t i = 0; i < rows_.size(); ++i) {
+    const auto &row = rows_[i];
+    if (row.text.find(phrase) != std::string::npos) {
+      exact.push_back(i);
+      continue;
+    }
+    bool allInText = true;
+    bool matched = true;
+    for (const auto &token : tokens) {
+      if (token != phrase && row.text.find(token) != std::string::npos) continue;
+      allInText = false;
+      if (row.device.find(token) == std::string::npos) {
+        matched = false;
+        break;
+      }
+    }
+    if (matched) (allInText ? words : devices).push_back(i);
+  }
+  exact.insert(exact.end(), words.begin(), words.end());
+  exact.insert(exact.end(), devices.begin(), devices.end());
+  return exact;
+}
+
 std::vector<ClipboardHistoryEntry> ClipboardHistoryStore::search(
     const std::vector<ClipboardHistoryEntry> &entries,
     const std::string &query) {
-  const std::string trimmed = trimWhitespace(query);
-  if (trimmed.empty()) {
-    return entries;
-  }
-  const std::string phraseLower = toLowerAscii(trimmed);
-  const std::vector<std::string> tokens = tokenizeQuery(trimmed);
-  if (tokens.empty()) {
-    return entries;
-  }
-
-  struct Ranked {
-    int tier;
-    size_t index;
-  };
-  std::vector<Ranked> matched;
-  matched.reserve(entries.size());
-  for (size_t idx = 0; idx < entries.size(); ++idx) {
-    const auto &e = entries[idx];
-    const std::string textLower = toLowerAscii(e.text);
-    const std::string devLower = toLowerAscii(e.device);
-    bool allInText = true;
-    bool allMatched = true;
-    for (const auto &tok : tokens) {
-      const bool inText = textLower.find(tok) != std::string::npos;
-      if (!inText) {
-        allInText = false;
-        if (devLower.empty() || devLower.find(tok) == std::string::npos) {
-          allMatched = false;
-          break;
-        }
-      }
-    }
-    if (!allMatched) {
-      continue;
-    }
-    int tier = 2;
-    if (textLower.find(phraseLower) != std::string::npos) {
-      tier = 0;
-    } else if (allInText) {
-      tier = 1;
-    }
-    matched.push_back({tier, idx});
-  }
-
-  std::stable_sort(matched.begin(), matched.end(),
-                   [](const Ranked &a, const Ranked &b) {
-                     return a.tier < b.tier;
-                   });
+  if (trimWhitespace(query).empty()) return entries;
+  const auto indices = ClipboardSearchIndex(entries).search(query);
   std::vector<ClipboardHistoryEntry> out;
-  out.reserve(matched.size());
-  for (const auto &r : matched) {
-    out.push_back(entries[r.index]);
-  }
+  out.reserve(indices.size());
+  for (size_t index : indices) out.push_back(entries[index]);
   return out;
 }
 

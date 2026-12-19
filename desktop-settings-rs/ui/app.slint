@@ -1668,6 +1668,7 @@ export component AppWindow inherits Window {
                         }
 
                         if root.active-tab == 8: ClipboardPage {
+                            viewport-height: content-scroll.visible-height;
                             is-windows: root.is-windows;
                             is-macos: root.is-macos;
                             query <=> root.clipboard-query;

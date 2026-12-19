@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 7yunluo
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { ListView } from "std-widgets.slint";
 import { Theme, ClipboardRowItem } from "theme.slint";
 import { SectionCard, M3Button, M3SwitchRow, PillButton, M3TextInput, Divider } from "widgets.slint";
 
@@ -11,6 +12,7 @@ export component ClipboardPage inherits VerticalLayout {
     in property <string> source-filter: "all";
     in property <string> summary-text: "共 0 条";
     in property <int> total-count: 0;
+    in property <length> viewport-height;
     in property <bool> history-enabled: true;
     in property <int> history-limit: 100;
     in property <string> shortcut-hint: "";
@@ -35,7 +37,7 @@ export component ClipboardPage inherits VerticalLayout {
 
     spacing: 16px;
 
-    SectionCard {
+    search-card := SectionCard {
         title: "搜索剪贴板";
 
         HorizontalLayout {
@@ -229,10 +231,17 @@ export component ClipboardPage inherits VerticalLayout {
             }
         }
 
-        if root.items.length > 0: VerticalLayout {
-            spacing: 8px;
+        if root.items.length > 0: ListView {
+            height: max(160px, root.viewport-height - search-card.preferred-height - 118px);
+            content-width: self.visible-width;
+            in property <string> current-query: root.query;
+            in property <string> current-filter: root.source-filter;
+            changed current-query => { self.content-y = 0px; }
+            changed current-filter => { self.content-y = 0px; }
 
             for item[idx] in root.items: VerticalLayout {
+                width: parent.visible-width;
+                padding-bottom: 8px;
                 spacing: 8px;
 
                 if idx > 0: Divider {}

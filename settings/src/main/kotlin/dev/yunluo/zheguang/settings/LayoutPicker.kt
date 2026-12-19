@@ -113,6 +113,7 @@ internal fun SettingsModel.applyLayoutChoice(index: Int) {
 @Composable
 internal fun InputLayoutPicker(
     selectedIndex: Int,
+    state: SettingsUiState,
     modifier: Modifier = Modifier,
     onSelected: (Int) -> Unit,
 ) {
@@ -123,42 +124,13 @@ internal fun InputLayoutPicker(
     // 预览与真机同一个朝向与深浅色，外观也按这个配置取
     val orientation = remember(context) { defaultPreviewOrientation(context) }
     val realWidthPx = remember(context) { context.resources.displayMetrics.widthPixels }
-    val keyHeightDp = remember(context) { ZgSettings.keyHeightDp(context) }
-    val specs = remember(context, mode, orientation) {
-        LAYOUT_CHOICES.map { layoutChoiceSpec(context, it, showToolbar = true) }
-    }
-    // 背景图不参与选择页预览，按键配色、圆角、字体仍按各自配置走
-    val skins = remember(context, dark, mode, orientation) {
+    val keyHeightDp = state.keyHeightDp
+    val appearanceKey = state.appearanceRenderKey()
+    val effectKey = state.effectRenderKey()
+    // 翻页时才取对应布局，当前页和两侧露出的预览共享同一份布局声明。
+    val specs = remember(context, appearanceKey, orientation) {
         LAYOUT_CHOICES.map { choice ->
-            val scope = AppearanceScope(choice.kind, orientation, mode)
-            KeyboardLookSkins.skin(
-                context = context,
-                dark = dark,
-                backgroundImage = null,
-                look = ZgSettings.keyboardLook(context, scope),
-                boardAlpha = ZgSettings.keyboardAlpha(context, scope),
-                cornerRadiusDp = ZgSettings.keyCornerRadius(context, scope),
-                boardCornerRadiusDp = ZgSettings.keyboardCornerRadius(context, scope),
-                orientation = orientation,
-            )
-        }
-    }
-    val effects = remember(context, mode, orientation) {
-        LAYOUT_CHOICES.map { ZgSettings.effectConfig(context, AppearanceScope(it.kind, orientation, mode)) }
-    }
-    val keyGaps = remember(context, mode, orientation) {
-        LAYOUT_CHOICES.map { ZgSettings.keyGapDp(context, AppearanceScope(it.kind, orientation, mode)) }
-    }
-    // 九键与笔画的左列是标点条的占位键，预览里照真机铺上同一份标点
-    val marks = remember(context) {
-        LAYOUT_CHOICES.map { choice ->
-            when (choice.layout) {
-                ZgSettingsKeys.LAYOUT_NINE,
-                ZgSettingsKeys.LAYOUT_STROKE,
-                -> QuickPunctuation.resolveNine(ZgSettings.ninePunctuation(context))
-
-                else -> emptyList()
-            }
+            lazy(LazyThreadSafetyMode.NONE) { layoutChoiceSpec(context, choice, showToolbar = true) }
         }
     }
 
@@ -178,14 +150,13 @@ internal fun InputLayoutPicker(
         val pageWidth = (maxWidth - (PREVIEW_PEEK + PREVIEW_SIDE_INSET) * 2 - PREVIEW_PAGE_SPACING)
             .coerceAtLeast(1.dp)
         val scale = if (realWidthPx > 0) with(density) { pageWidth.toPx() } / realWidthPx else 1f
-        val heights = remember(specs, scale, keyHeightDp, density.density) {
-            specs.map {
-                (KeyboardMetricsCalculator.contentHeightPx(it, keyHeightDp, density.density) * scale /
-                    density.density).dp + CHOICE_ROW_HEIGHT
-            }
+        val currentSpec = specs[pager.currentPage].value
+        val height = remember(currentSpec, scale, keyHeightDp, density.density) {
+            val pixels = KeyboardMetricsCalculator.contentHeightPx(currentSpec, keyHeightDp, density.density)
+            (pixels * scale / density.density).dp + CHOICE_ROW_HEIGHT
         }
         val pageHeight by animateDpAsState(
-            targetValue = heights[pager.currentPage.coerceIn(heights.indices)],
+            targetValue = height,
             label = "layoutPreviewHeight",
         )
         HorizontalPager(
@@ -207,13 +178,31 @@ internal fun InputLayoutPicker(
                     alpha = lerp(PEEK_ALPHA, 1f, (1f - offset).coerceIn(0f, 1f))
                 },
             ) {
+                val choice = LAYOUT_CHOICES[page]
+                val scope = AppearanceScope(choice.kind, orientation, mode)
+                val skin = remember(context, scope, appearanceKey) {
+                    KeyboardLookSkins.skin(
+                        context = context,
+                        dark = dark,
+                        backgroundImage = null,
+                        look = ZgSettings.keyboardLook(context, scope),
+                        boardAlpha = ZgSettings.keyboardAlpha(context, scope),
+                        cornerRadiusDp = ZgSettings.keyCornerRadius(context, scope),
+                        boardCornerRadiusDp = ZgSettings.keyboardCornerRadius(context, scope),
+                        orientation = orientation,
+                    )
+                }
+                val marks = when (choice.layout) {
+                    ZgSettingsKeys.LAYOUT_NINE, ZgSettingsKeys.LAYOUT_STROKE -> state.ninePunctuation
+                    else -> emptyList()
+                }
                 LayoutChoicePage(
-                    choice = LAYOUT_CHOICES[page],
-                    spec = specs[page],
-                    skin = skins[page],
-                    effect = effects[page],
-                    marks = marks[page],
-                    keyGapDp = keyGaps[page],
+                    choice = choice,
+                    spec = specs[page].value,
+                    skin = skin,
+                    effect = remember(context, scope, effectKey) { ZgSettings.effectConfig(context, scope) },
+                    marks = marks,
+                    keyGapDp = remember(context, scope, appearanceKey) { ZgSettings.keyGapDp(context, scope) },
                     keyHeightDp = keyHeightDp,
                     realWidthPx = realWidthPx,
                     selected = page == selectedIndex,

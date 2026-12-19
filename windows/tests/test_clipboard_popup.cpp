@@ -86,6 +86,12 @@ void testDirectTypingAutoExpandsAndFiltersAndCollapses() {
   ZG_CHECK(m.selectedEntry()->text == "会议纪要 明天三点");
   ZG_CHECK(m.onEnterKey() == EnterAction::PasteSelected);
 
+  // A live history replacement must invalidate the text index and point at the new original.
+  m.setEntries({makeEntry("different"), makeEntry("会议安排", true, "Pixel 8")});
+  ZG_CHECK(m.filtered().size() == 1);
+  ZG_CHECK(m.selectedEntry() == &m.allEntries()[1]);
+  ZG_CHECK(m.selectedEntry()->text == "会议安排");
+
   // No match shows compact empty state
   ZG_CHECK(m.onQueryChanged("no-such-keyword"));
   ZG_CHECK(m.isExpanded());

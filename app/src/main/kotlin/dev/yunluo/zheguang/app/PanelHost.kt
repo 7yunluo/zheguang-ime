@@ -123,10 +123,7 @@ class PanelHost(context: Context, theme: ThemeTokens) : LinearLayout(context) {
 
     fun updateMaxHeight(px: Int) {
         maxHeightPx = px
-        if (isPanelVisible) {
-            applyHeight(targetHeight())
-            requestLayout()
-        }
+        if (isPanelVisible) applyHeight(targetHeight())
     }
 
     fun show(key: String, title: String, content: View, headerAction: View? = null) {
@@ -142,6 +139,7 @@ class PanelHost(context: Context, theme: ThemeTokens) : LinearLayout(context) {
 
     /** 从键盘顶边往下展开：高度一次到位，内容平移淡入。 */
     private fun revealFromTop() {
+        animate().cancel()
         revealAnimator?.cancel()
         visibility = VISIBLE
         alpha = 0f
@@ -169,6 +167,8 @@ class PanelHost(context: Context, theme: ThemeTokens) : LinearLayout(context) {
         if (!animated) {
             applyReveal(1f)
             visibility = GONE
+            contentView.removeAllViews()
+            actionSlot.removeAllViews()
             alpha = 1f
             onHidden()
             return
@@ -181,6 +181,8 @@ class PanelHost(context: Context, theme: ThemeTokens) : LinearLayout(context) {
         }
         animate().alpha(0f).setDuration(140L).withEndAction {
             visibility = GONE
+            contentView.removeAllViews()
+            actionSlot.removeAllViews()
             alpha = 1f
             applyReveal(1f)
             onHidden()
@@ -198,6 +200,7 @@ class PanelHost(context: Context, theme: ThemeTokens) : LinearLayout(context) {
     /** 直接设定面板高度，只有这里会改 layoutParams。 */
     private fun applyHeight(px: Int) {
         val params: ViewGroup.LayoutParams = layoutParams ?: LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px)
+        if (params === layoutParams && params.height == px) return
         params.height = px
         layoutParams = params
     }

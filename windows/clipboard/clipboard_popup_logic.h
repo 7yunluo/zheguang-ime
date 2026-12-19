@@ -7,6 +7,7 @@
 #define ZG_WINDOWS_CLIPBOARD_CLIPBOARD_POPUP_LOGIC_H_
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -45,7 +46,19 @@ class ClipboardPopupModel {
   bool isManualExpanded() const { return manualExpand_; }
   const std::string& query() const { return query_; }
   const std::vector<zg::ClipboardHistoryEntry>& allEntries() const { return allEntries_; }
-  const std::vector<zg::ClipboardHistoryEntry>& filtered() const { return filtered_; }
+  // 空查询直接借用原列表，搜索后按下标访问；滚动与粘贴始终读取原文。
+  struct FilteredEntries {
+    const std::vector<zg::ClipboardHistoryEntry>& entries;
+    const std::vector<size_t>& indices;
+    bool showAll;
+
+    size_t size() const { return showAll ? entries.size() : indices.size(); }
+    bool empty() const { return size() == 0; }
+    const zg::ClipboardHistoryEntry& operator[](size_t i) const {
+      return entries[showAll ? i : indices[i]];
+    }
+  };
+  FilteredEntries filtered() const { return {allEntries_, indices_, showAll_}; }
   int selectedIndex() const { return selectedIndex_; }
   int scrollOffset() const { return scrollOffset_; }
   int maxScrollOffset() const;
@@ -58,7 +71,9 @@ class ClipboardPopupModel {
   void ensureSelectionVisible();
 
   std::vector<zg::ClipboardHistoryEntry> allEntries_;
-  std::vector<zg::ClipboardHistoryEntry> filtered_;
+  std::optional<zg::ClipboardSearchIndex> searchIndex_;
+  std::vector<size_t> indices_;
+  bool showAll_ = false;
   std::string query_;
   bool expanded_ = false;
   bool manualExpand_ = false;

@@ -45,6 +45,7 @@ bool equalsIgnoreCase(const std::wstring& a, const wchar_t* b) {
 }  // namespace
 
 void ClipboardPopupModel::setEntries(std::vector<zg::ClipboardHistoryEntry> entries) {
+  searchIndex_.reset();
   allEntries_ = std::move(entries);
   recomputeFiltered();
 }
@@ -92,10 +93,10 @@ bool ClipboardPopupModel::moveSelection(int delta) {
     }
     return false;
   }
-  if (filtered_.empty()) {
+  if (filtered().empty()) {
     return false;
   }
-  const int count = static_cast<int>(filtered_.size());
+  const int count = static_cast<int>(filtered().size());
   const int next = std::clamp(selectedIndex_ + delta, 0, count - 1);
   if (next == selectedIndex_) {
     return false;
@@ -106,10 +107,10 @@ bool ClipboardPopupModel::moveSelection(int delta) {
 }
 
 bool ClipboardPopupModel::setSelectedIndex(int index) {
-  if (!expanded_ || filtered_.empty()) {
+  if (!expanded_ || filtered().empty()) {
     return false;
   }
-  const int count = static_cast<int>(filtered_.size());
+  const int count = static_cast<int>(filtered().size());
   const int clamped = std::clamp(index, 0, count - 1);
   if (clamped == selectedIndex_) {
     return false;
@@ -119,7 +120,7 @@ bool ClipboardPopupModel::setSelectedIndex(int index) {
 }
 
 bool ClipboardPopupModel::scrollByRows(int deltaRows) {
-  if (!expanded_ || filtered_.empty()) {
+  if (!expanded_ || filtered().empty()) {
     return false;
   }
   const int maxScroll = maxScrollOffset();
@@ -132,7 +133,7 @@ bool ClipboardPopupModel::scrollByRows(int deltaRows) {
 }
 
 int ClipboardPopupModel::maxScrollOffset() const {
-  const int total = static_cast<int>(filtered_.size());
+  const int total = static_cast<int>(filtered().size());
   return std::max(0, total - PopupMetricsDp::kMaxVisibleRows);
 }
 
@@ -140,14 +141,14 @@ int ClipboardPopupModel::visibleRowCount() const {
   if (!expanded_) {
     return 0;
   }
-  return std::min(static_cast<int>(filtered_.size()), PopupMetricsDp::kMaxVisibleRows);
+  return std::min(static_cast<int>(filtered().size()), PopupMetricsDp::kMaxVisibleRows);
 }
 
 int ClipboardPopupModel::desiredHeightDp() const {
   if (!expanded_) {
     return PopupMetricsDp::kSearchBarHeight;
   }
-  if (filtered_.empty()) {
+  if (filtered().empty()) {
     return PopupMetricsDp::kSearchBarHeight + PopupMetricsDp::kDividerHeight +
            PopupMetricsDp::kEmptyRowHeight;
   }
@@ -157,29 +158,28 @@ int ClipboardPopupModel::desiredHeightDp() const {
 }
 
 const zg::ClipboardHistoryEntry* ClipboardPopupModel::selectedEntry() const {
-  if (!expanded_ || filtered_.empty()) {
+  if (!expanded_ || filtered().empty()) {
     return nullptr;
   }
-  if (selectedIndex_ < 0 || selectedIndex_ >= static_cast<int>(filtered_.size())) {
+  if (selectedIndex_ < 0 || selectedIndex_ >= static_cast<int>(filtered().size())) {
     return nullptr;
   }
-  return &filtered_[static_cast<size_t>(selectedIndex_)];
+  return &filtered()[static_cast<size_t>(selectedIndex_)];
 }
 
 void ClipboardPopupModel::recomputeFiltered() {
-  if (!expanded_) {
-    filtered_.clear();
+  showAll_ = expanded_ && isBlankQuery(query_);
+  indices_.clear();
+  if (expanded_ && !showAll_) {
+    if (!searchIndex_) searchIndex_.emplace(allEntries_);
+    indices_ = searchIndex_->search(query_);
+  }
+  if (filtered().empty()) {
     selectedIndex_ = 0;
     scrollOffset_ = 0;
     return;
   }
-  filtered_ = zg::ClipboardHistoryStore::search(allEntries_, query_);
-  if (filtered_.empty()) {
-    selectedIndex_ = 0;
-    scrollOffset_ = 0;
-    return;
-  }
-  selectedIndex_ = std::clamp(selectedIndex_, 0, static_cast<int>(filtered_.size()) - 1);
+  selectedIndex_ = std::clamp(selectedIndex_, 0, static_cast<int>(filtered().size()) - 1);
   scrollOffset_ = std::clamp(scrollOffset_, 0, maxScrollOffset());
   ensureSelectionVisible();
 }

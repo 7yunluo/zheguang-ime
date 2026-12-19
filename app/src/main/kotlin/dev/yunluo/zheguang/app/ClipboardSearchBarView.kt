@@ -5,7 +5,6 @@ package dev.yunluo.zheguang.app
 
 import android.annotation.SuppressLint
 import android.content.Context
-import android.content.res.ColorStateList
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -26,14 +25,17 @@ import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import android.widget.FrameLayout
-import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.graphics.ColorUtils
 import dev.yunluo.zheguang.core.ClipboardSearch
-import dev.yunluo.zheguang.core.ClipboardSearchHit
 import dev.yunluo.zheguang.imeview.KeyboardSkin
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * 键盘顶部的剪贴板实时搜索区（168dp = 44dp 搜索输入行 + 124dp 可滚动匹配列表）：
@@ -117,23 +119,32 @@ internal class ClipboardSearchBarView(context: Context) : LinearLayout(context) 
 
     private val divider = View(context)
 
-    private val resultList = LinearLayout(context).apply {
-        orientation = VERTICAL
+    private val results = clipboardList(context, 4).apply {
         setPadding(dp(8), dp(4), dp(8), dp(6))
     }
-
-    private val resultScroll = ScrollView(context).apply {
-        isFillViewport = true
-        isVerticalScrollBarEnabled = true
-        isFocusable = false
-        isFocusableInTouchMode = false
-        addView(resultList, FrameLayout.LayoutParams(FILL, WRAP))
+    private val emptyResult = TextView(context).apply {
+        gravity = Gravity.CENTER_HORIZONTAL
+        setPadding(dp(16), dp(32), dp(16), dp(16))
+        visibility = GONE
     }
+    private lateinit var rows: ClipboardRows
 
     private var suppressTextEvents = false
     private var currentSkin: KeyboardSkin = KeyboardSkin.darkGlass()
     private var appliedSkin: KeyboardSkin? = null
-    private var latestHits: List<ClipboardSearchHit<ClipEntry>> = emptyList()
+    private var firstHit: ClipEntry? = null
+    private var pendingReturn: ((ClipEntry?) -> Unit)? = null
+    private var lastItems: List<ClipEntry> = emptyList()
+    private var lastQuery: String? = null
+    private var searchJob: Job? = null
+
+    // 索引只在搜索期间持有，换记录或关闭时释放。输入下一字时复用已规范化的全文。
+    private class SearchEntry(val entry: ClipEntry) {
+        val text by lazy {
+            (entry.text?.replace('\n', ' ') ?: entry.uri?.lastPathSegment ?: "图片").lowercase()
+        }
+    }
+    private var index: List<SearchEntry> = emptyList()
 
     init {
         orientation = VERTICAL
@@ -168,7 +179,8 @@ internal class ClipboardSearchBarView(context: Context) : LinearLayout(context) 
 
         addView(topRow, LayoutParams(FILL, dp(TOP_ROW_HEIGHT_DP)))
         addView(divider, LayoutParams(FILL, dp(1).coerceAtLeast(1)))
-        addView(resultScroll, LayoutParams(FILL, 0, 1f))
+        addView(results, LayoutParams(FILL, 0, 1f))
+        addView(emptyResult, LayoutParams(FILL, 0, 1f))
 
         applySkin(currentSkin)
     }
@@ -178,6 +190,20 @@ internal class ClipboardSearchBarView(context: Context) : LinearLayout(context) 
         appliedSkin = skin
         currentSkin = skin
         val font = KeyboardFont.of(skin)
+
+        rows = ClipboardRows(
+            context, skin.toThemeTokens(), font, compact = true,
+            onPick = { callback?.onPickEntry(it) },
+            onSplit = {
+                callback?.onLongPressEntry(it)
+                true
+            },
+            onDelete = { callback?.onDeleteEntry(it) },
+        )
+        results.adapter = rows
+        emptyResult.setTextColor(skin.keyHint)
+        font.applyTo(emptyResult, 13f)
+        lastQuery = null
 
         val inputBg = ColorUtils.setAlphaComponent(skin.keyBackground, 175)
         inputContainer.background = rounded(inputBg, 17)
@@ -221,132 +247,82 @@ internal class ClipboardSearchBarView(context: Context) : LinearLayout(context) 
 
     fun currentQuery(): String = editText.text?.toString().orEmpty()
 
-    fun firstResult(): ClipEntry? = latestHits.firstOrNull()?.item
-
-    /** 按当前查询词过滤并重绘结果列表。 */
-    fun renderResults(allItems: List<ClipEntry>, query: String = currentQuery()) {
-        val hits = ClipboardSearch.search(
-            items = allItems,
-            query = query,
-            previewOf = { previewOf(it) },
-            deviceOf = { it.device },
-        )
-        latestHits = hits
-        val trimmed = query.trim()
-        countBadge.text = if (trimmed.isEmpty()) {
-            "${allItems.size} 条"
-        } else {
-            "${hits.size}/${allItems.size}"
-        }
-        updateInputPadding()
-
-        resultList.removeAllViews()
-        val font = KeyboardFont.of(currentSkin)
-        if (allItems.isEmpty()) {
-            resultList.addView(emptyMessage("剪贴板暂无内容", font))
-            return
-        }
-        if (hits.isEmpty()) {
-            resultList.addView(emptyMessage("未找到与「$trimmed」匹配的内容", font))
-            return
-        }
-
-        val maxShow = hits.size.coerceAtMost(MAX_VISIBLE_RESULTS)
-        for (index in 0 until maxShow) {
-            val hit = hits[index]
-            resultList.addView(
-                buildResultRow(hit, font),
-                LayoutParams(FILL, WRAP).apply {
-                    if (index > 0) topMargin = dp(4)
-                },
-            )
-        }
-        resultScroll.scrollTo(0, 0)
+    /** 快速按回车时沿用正在进行的全文检索，避免在主线程上再扫描一次。 */
+    fun withFirstResult(onReady: (ClipEntry?) -> Unit) {
+        if (searchJob?.isActive == true) pendingReturn = onReady else onReady(firstHit)
     }
 
-    private fun buildResultRow(hit: ClipboardSearchHit<ClipEntry>, font: KeyboardFont): View {
-        val entry = hit.item
-        val rowBg = ColorUtils.setAlphaComponent(currentSkin.keyBackground, 200)
-        val pressedBg = ColorUtils.setAlphaComponent(currentSkin.keyPressed, 235)
-        val row = LinearLayout(context).apply {
-            orientation = HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(9), dp(7), dp(4), dp(7))
-            background = panelStateBackground(context, rowBg, pressedBg, 10, Color.TRANSPARENT)
-            isClickable = true
-            isFocusable = false
-            isFocusableInTouchMode = false
-            setOnClickListener { callback?.onPickEntry(entry) }
-            setOnLongClickListener {
-                if (entry.text != null) {
-                    callback?.onLongPressEntry(entry)
-                    true
-                } else {
-                    false
-                }
+    fun clearResults() {
+        searchJob?.cancel()
+        searchJob = null
+        lastItems = emptyList()
+        lastQuery = null
+        pendingReturn = null
+        firstHit = null
+        index = emptyList()
+        rows.submit(emptyList())
+    }
+
+    fun renderResults(allItems: List<ClipEntry>, query: String = currentQuery()) {
+        val trimmed = query.trim()
+        if (lastItems != allItems) {
+            lastItems = allItems
+            index = emptyList()
+        } else if (trimmed == lastQuery) return
+        if (trimmed != lastQuery) pendingReturn = null
+        lastQuery = trimmed
+        searchJob?.cancel()
+        searchJob = null
+        if (trimmed.isEmpty()) {
+            showHits(allItems, trimmed)
+            return
+        }
+        if (index.isEmpty()) index = allItems.map(::SearchEntry)
+        val snapshot = index
+        if (allItems.sumOf { it.key.length.toLong() } <= INLINE_SEARCH_CHARS) {
+            showHits(match(snapshot, trimmed), trimmed)
+            return
+        }
+        // 长文历史在后台检索，旧结果不能被误点或覆盖下一次查询。
+        results.visibility = INVISIBLE
+        emptyResult.visibility = GONE
+        countBadge.text = "…"
+        searchJob = CoroutineScope(Dispatchers.Main.immediate).launch {
+            val hits = withContext(Dispatchers.Default) {
+                match(snapshot, trimmed) { ensureActive() }
             }
+            showHits(hits, trimmed)
         }
+    }
 
-        if (entry.fromCloud) {
-            val badge = ImageView(context).apply {
-                setImageResource(R.drawable.ic_tool_cloud)
-                scaleType = ImageView.ScaleType.FIT_CENTER
-                imageTintList = ColorStateList.valueOf(currentSkin.candidateHighlight)
-                contentDescription = "来自云端"
-                background = rounded(ColorUtils.setAlphaComponent(currentSkin.keyPressed, 210), 7)
-                setPadding(dp(5), dp(3), dp(5), dp(3))
-            }
-            row.addView(badge, LayoutParams(dp(26), dp(22)))
-        } else {
-            val badge = TextView(context).apply {
-                text = if (entry.isImage) "图" else "文"
-                font.applyTo(this, 11f)
-                setTextColor(currentSkin.keyText)
-                gravity = Gravity.CENTER
-                background = rounded(ColorUtils.setAlphaComponent(currentSkin.keyPressed, 210), 7)
-                setPadding(dp(6), dp(2), dp(6), dp(2))
-            }
-            row.addView(badge, LayoutParams(WRAP, WRAP))
+    private fun match(items: List<SearchEntry>, query: String, checkActive: () -> Unit = {}): List<ClipEntry> =
+        ClipboardSearch.rankedItems(
+            items, query,
+            previewLowerOf = {
+                checkActive()
+                it.text
+            },
+            deviceOf = { it.entry.device },
+        ).map { it.entry }
+
+    private fun showHits(hits: List<ClipEntry>, query: String) {
+        firstHit = hits.firstOrNull()
+        val total = lastItems.size
+        countBadge.text = if (query.isEmpty()) "$total 条" else "${hits.size}/$total"
+        results.visibility = if (hits.isEmpty()) GONE else VISIBLE
+        emptyResult.visibility = if (hits.isEmpty()) VISIBLE else GONE
+        if (hits.isEmpty()) {
+            emptyResult.text = if (total == 0) "剪贴板暂无内容" else "未找到与「$query」匹配的内容"
         }
-
-        val textCol = LinearLayout(context).apply {
-            orientation = VERTICAL
-            setPadding(dp(8), 0, dp(4), 0)
+        val tokens = ClipboardSearch.tokenize(query)
+        rows.submit(hits.take(MAX_VISIBLE_RESULTS)) { preview ->
+            if (tokens.isEmpty()) preview
+            else highlightedText(preview, ClipboardSearch.findHighlightRanges(preview.lowercase(), tokens))
         }
-
-        val preview = previewOf(entry)
-        val previewView = TextView(context).apply {
-            text = highlightedText(preview, hit.matchRanges)
-            font.applyTo(this, 13.5f)
-            setTextColor(currentSkin.keyText)
-            maxLines = 2
-            ellipsize = TextUtils.TruncateAt.END
-        }
-        textCol.addView(previewView, LayoutParams(FILL, WRAP))
-
-        if (entry.fromCloud && entry.device.isNotBlank()) {
-            val metaView = TextView(context).apply {
-                text = "来自 ${entry.device}"
-                font.applyTo(this, 10.5f)
-                setTextColor(currentSkin.keyHint)
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
-                setPadding(0, dp(1), 0, 0)
-            }
-            textCol.addView(metaView, LayoutParams(FILL, WRAP))
-        }
-
-        row.addView(textCol, LayoutParams(0, WRAP, 1f))
-
-        val delBtn = CloseGlyphButton(context).apply {
-            tintColor = currentSkin.keyHint
-            contentDescription = "删除这条记录"
-            isFocusable = false
-            isFocusableInTouchMode = false
-            setOnClickListener { callback?.onDeleteEntry(entry) }
-        }
-        row.addView(delBtn, LayoutParams(dp(28), dp(28)))
-        return row
+        results.setSelection(0)
+        val onReady = pendingReturn
+        pendingReturn = null
+        onReady?.invoke(firstHit)
     }
 
     private fun highlightedText(
@@ -368,19 +344,6 @@ internal class ClipboardSearchBarView(context: Context) : LinearLayout(context) 
         }
         return span
     }
-
-    private fun emptyMessage(message: String, font: KeyboardFont): View = TextView(context).apply {
-        text = message
-        font.applyTo(this, 13f)
-        setTextColor(currentSkin.keyHint)
-        gravity = Gravity.CENTER
-        setPadding(dp(16), dp(28), dp(16), dp(16))
-    }
-
-    private fun previewOf(entry: ClipEntry): String =
-        entry.text?.replace('\n', ' ')
-            ?: entry.uri?.lastPathSegment
-            ?: "图片"
 
     private fun updateClearChipVisibility(query: String) {
         clearChip.visibility = if (query.isNotEmpty()) VISIBLE else GONE
@@ -479,6 +442,7 @@ internal class ClipboardSearchBarView(context: Context) : LinearLayout(context) 
         const val TOP_ROW_HEIGHT_DP = 44
         const val RESULT_HEIGHT_DP = 124
         const val TOTAL_HEIGHT_DP = TOP_ROW_HEIGHT_DP + RESULT_HEIGHT_DP
+        private const val INLINE_SEARCH_CHARS = 65_536L
         private const val MAX_VISIBLE_RESULTS = 60
         private const val FILL = ViewGroup.LayoutParams.MATCH_PARENT
         private const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT

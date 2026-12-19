@@ -6,16 +6,17 @@ package dev.yunluo.zheguang.settings
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -28,8 +29,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
-import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -199,30 +198,66 @@ internal fun cursorMoveSummary(mode: CursorMoveMode): String = when (mode) {
     CursorMoveMode.OFF -> "不用键盘移光标"
 }
 
-/** 智能输入、快捷短语、手写与语音、联想与剪贴板。 */
+/** 分类页按卡片加载，屏幕外的分组滚到附近时再创建控件和读取摘要。 */
 @Composable
-internal fun InputPage(model: SettingsModel, onOpen: (SettingsPage) -> Unit) {
-    val state = model.state
-    val context = LocalContext.current
-    val grammarDownloadState by GrammarModelDownloadManager.state.collectAsState()
-    val grammarText by produceState(
-        initialValue = "",
-        context,
-        state.grammarModel,
-        grammarDownloadState.revision,
+internal fun CategoryList(
+    page: SettingsPage,
+    model: SettingsModel,
+    scroll: LazyListState,
+    top: Dp,
+    bottom: Dp,
+    imeShiftPx: () -> Int,
+    onOpen: (SettingsPage) -> Unit,
+) {
+    val state = model.activeState()
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        state = scroll,
+        contentPadding = PaddingValues(top = top),
     ) {
-        value = withContext(Dispatchers.IO) { grammarModelSummary(context, state) }
+        when (page) {
+            SettingsPage.INPUT -> inputGroups(model, state, onOpen)
+            SettingsPage.KEYBOARD -> keyboardGroups(model, state, onOpen)
+            else -> error("Unsupported settings category $page")
+        }
+        item { Spacer(Modifier.height(bottom).imeShiftExtra(imeShiftPx)) }
     }
-    val guessDownloadState by GuessModelDownloadManager.state.collectAsState()
-    val guessText by produceState(
-        initialValue = "",
-        context,
-        state.sentenceGuessEnabled,
-        guessDownloadState.revision,
-    ) {
-        value = withContext(Dispatchers.IO) { sentenceGuessSummary(context, state) }
-    }
-    SettingsGroup(title = "智能输入") {
+}
+
+private fun LazyListScope.group(
+    title: String,
+    hint: String? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    item { SettingsGroup(title, hint, content) }
+}
+
+/** 智能输入、快捷短语、手写与语音、联想与剪贴板。 */
+private fun LazyListScope.inputGroups(
+    model: SettingsModel,
+    state: SettingsUiState,
+    onOpen: (SettingsPage) -> Unit,
+) {
+    group(title = "智能输入") {
+        val context = LocalContext.current
+        val grammarDownloadState by GrammarModelDownloadManager.state.collectAsState()
+        val grammarText by produceState(
+            initialValue = "",
+            context,
+            state.grammarModel,
+            grammarDownloadState.revision,
+        ) {
+            value = withContext(Dispatchers.IO) { grammarModelSummary(context, state) }
+        }
+        val guessDownloadState by GuessModelDownloadManager.state.collectAsState()
+        val guessText by produceState(
+            initialValue = "",
+            context,
+            state.sentenceGuessEnabled,
+            guessDownloadState.revision,
+        ) {
+            value = withContext(Dispatchers.IO) { sentenceGuessSummary(context, state) }
+        }
         ArrowPreference(
             title = "智能纠错",
             summary = correctionSummary(state),
@@ -292,7 +327,7 @@ internal fun InputPage(model: SettingsModel, onOpen: (SettingsPage) -> Unit) {
         )
     }
 
-    SettingsGroup(title = "快捷输入") {
+    group(title = "快捷输入") {
         ArrowPreference(
             title = "快捷短语",
             summary = quickPhraseSummary(state.quickPhrases),
@@ -301,7 +336,7 @@ internal fun InputPage(model: SettingsModel, onOpen: (SettingsPage) -> Unit) {
         )
     }
 
-    SettingsGroup(title = "手写与语音") {
+    group(title = "手写与语音") {
         val context = LocalContext.current
         // 语音与翻译摘要需要检查本地模型文件与原生库，放到 IO 线程并按相关字段缓存，避免本页切开关时卡主线程
         val voiceText by produceState(
@@ -349,7 +384,7 @@ internal fun InputPage(model: SettingsModel, onOpen: (SettingsPage) -> Unit) {
         )
     }
 
-    SettingsGroup(title = "联想") {
+    group(title = "联想") {
         GlassSwitchPreference(
             title = "中文联想",
             startAction = { SettingIcon(MiuixIcons.Tune) },
@@ -372,7 +407,7 @@ internal fun InputPage(model: SettingsModel, onOpen: (SettingsPage) -> Unit) {
         )
     }
 
-    SettingsGroup(title = "剪贴板") {
+    group(title = "剪贴板") {
         val limits = ZgSettings.CLIPBOARD_HISTORY_LIMIT_OPTIONS
         val selected = limits.indexOf(state.clipboardHistoryLimit).coerceAtLeast(0)
         OverlayDropdownPreference(
@@ -387,10 +422,12 @@ internal fun InputPage(model: SettingsModel, onOpen: (SettingsPage) -> Unit) {
 }
 
 /** 键盘：语言、布局与方案、按键、标点与实体键盘。 */
-@Composable
-internal fun KeyboardPage(model: SettingsModel, onOpen: (SettingsPage) -> Unit) {
-    val state = model.state
-    SettingsGroup(title = "语言") {
+private fun LazyListScope.keyboardGroups(
+    model: SettingsModel,
+    state: SettingsUiState,
+    onOpen: (SettingsPage) -> Unit,
+) {
+    group(title = "语言") {
         ArrowPreference(
             title = "多语言",
             summary = LanguageOptions.summary(state.enabledLanguages),
@@ -399,9 +436,10 @@ internal fun KeyboardPage(model: SettingsModel, onOpen: (SettingsPage) -> Unit) 
         )
     }
 
-    SettingsGroup(title = "输入方式", hint = "左右滑动切换键盘") {
+    group(title = "输入方式", hint = "左右滑动切换键盘") {
         InputLayoutPicker(
             selectedIndex = selectedLayoutIndex(state.inputLayout),
+            state = state,
             modifier = Modifier.padding(top = 4.dp),
             onSelected = model::applyLayoutChoice,
         )
@@ -422,7 +460,7 @@ internal fun KeyboardPage(model: SettingsModel, onOpen: (SettingsPage) -> Unit) 
         }
     }
 
-    SettingsGroup(title = "按键") {
+    group(title = "按键") {
         OverlayDropdownPreference(
             items = CursorMoveMode.options.map { it.label },
             selectedIndex = CursorMoveMode.indexOf(state.cursorMoveMode),
@@ -459,7 +497,7 @@ internal fun KeyboardPage(model: SettingsModel, onOpen: (SettingsPage) -> Unit) 
         }
     }
 
-    SettingsGroup(title = "标点") {
+    group(title = "标点") {
         ArrowPreference(
             title = "快捷标点",
             summary = punctuationSummary(state),
@@ -468,7 +506,7 @@ internal fun KeyboardPage(model: SettingsModel, onOpen: (SettingsPage) -> Unit) 
         )
     }
 
-    SettingsGroup(title = "实体键盘") {
+    group(title = "实体键盘") {
         GlassSwitchPreference(
             title = "只显示候选栏",
             summary = "接上实体键盘时收起屏幕键盘，只留一条桌面式候选栏",
@@ -487,7 +525,7 @@ internal fun KeyboardPage(model: SettingsModel, onOpen: (SettingsPage) -> Unit) 
         )
     }
 
-    SettingsGroup(title = "当前状态") {
+    group(title = "当前状态") {
         val detail = when {
             state.inputLanguage == ZgSettings.LANGUAGE_JAPANESE -> "日语 · 全键罗马音"
             state.inputLanguage == ZgSettings.LANGUAGE_CANTONESE -> "粵語 · 粵拼全键"

@@ -31,6 +31,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -52,6 +53,7 @@ data class ClipEntry(
 ) {
     val isImage: Boolean get() = uri != null && mime.startsWith("image/")
     val isText: Boolean get() = text != null
+    internal val syncHash by lazy { text?.let(ClipboardSync::keyHash) }
 }
 
 /** 监听系统剪贴板并保存最近记录，文字记录落盘保存，开启剪贴板同步后跨设备收发。 */
@@ -95,12 +97,6 @@ class ClipboardRepository(context: Context, private val scope: CoroutineScope) {
     @Volatile
     private var lastPullElapsed = 0L
 
-    init {
-        entries.addAll(loadHistory())
-        loadSyncState()
-        trimToLimit()
-    }
-
     private val listener = ClipboardManager.OnPrimaryClipChangedListener {
         capture()
     }
@@ -135,10 +131,29 @@ class ClipboardRepository(context: Context, private val scope: CoroutineScope) {
      */
     var onSensitiveText: ((String, Long) -> Unit)? = null
 
-    val items: List<ClipEntry> get() = synchronized(entries) { entries.toList() }
+    /** 界面只读已发布的快照，输入时不会等后台合并或反复复制整份列表。 */
+    @Volatile
+    var items: List<ClipEntry> = emptyList()
+        private set
+
+    private fun publishHistoryLocked() {
+        items = java.util.Collections.unmodifiableList(ArrayList(entries))
+    }
+
+    // 建立输入服务时先还原历史。采集和同步都等同一份结果，避免旧文件覆盖新复制。
+    private val initialLoad = scope.launch(start = CoroutineStart.LAZY) {
+        synchronized(entries) {
+            entries.addAll(loadHistory())
+            loadSyncState()
+            trimToLimit()
+            publishHistoryLocked()
+        }
+        if (items.isNotEmpty()) notifyChanged()
+    }
 
     /** 开始监听剪贴板变化。 */
     fun start() {
+        initialLoad.start()
         clipboard.addPrimaryClipChangedListener(listener)
     }
 
@@ -197,7 +212,10 @@ class ClipboardRepository(context: Context, private val scope: CoroutineScope) {
 
     /** 在后台读取当前剪贴板并更新最近记录。 */
     fun capture() {
-        scope.launch { readClipboard() }
+        scope.launch {
+            initialLoad.join()
+            readClipboard()
+        }
     }
 
     /**
@@ -213,12 +231,13 @@ class ClipboardRepository(context: Context, private val scope: CoroutineScope) {
 
     private fun launchLiveLoop(skipInitialPull: Boolean) {
         if (!liveActive) return
-        val mode = SyncLaunch.clipboardLiveMode(appContext)
-        if (mode == ClipboardLiveMode.NONE) return
         synchronized(liveLock) {
             if (!liveActive || liveJob?.isActive == true) return
             liveJob = scope.launch {
-                runLiveSyncLoop(skipInitialPull)
+                initialLoad.join()
+                if (SyncLaunch.clipboardLiveMode(appContext) != ClipboardLiveMode.NONE) {
+                    runLiveSyncLoop(skipInitialPull)
+                }
             }
         }
     }
@@ -238,13 +257,14 @@ class ClipboardRepository(context: Context, private val scope: CoroutineScope) {
      * @param force 为 true 时跳过节流（点开剪贴板面板时用）
      */
     fun syncFromCloud(force: Boolean = false) {
-        if (!SyncLaunch.isClipboardSyncEnabled(appContext)) return
         val nowElapsed = SystemClock.elapsedRealtime()
         if (!force && lastPullElapsed > 0L && nowElapsed - lastPullElapsed < PULL_MIN_INTERVAL_MS) {
             return
         }
-        if (!pulling.compareAndSet(false, true)) return
         scope.launch {
+            initialLoad.join()
+            if (!SyncLaunch.isClipboardSyncEnabled(appContext)) return@launch
+            if (!pulling.compareAndSet(false, true)) return@launch
             try {
                 pullFromCloudInternal()
             } catch (e: CancellationException) {
@@ -278,6 +298,7 @@ class ClipboardRepository(context: Context, private val scope: CoroutineScope) {
             val latestEntryTime = entries.maxOfOrNull { it.time } ?: 0L
             clearedBefore = maxOf(clearedBefore, maxOf(now, latestEntryTime))
             entries.clear()
+            publishHistoryLocked()
             deletedAt.clear()
             // 记住当前系统剪贴板里的条目，后续开关键盘的兜底 capture() 不把同一次复制读回来；用户再次复制时照常入库
             for (key in currentKeys) {
@@ -298,6 +319,7 @@ class ClipboardRepository(context: Context, private val scope: CoroutineScope) {
         var pushedChange = false
         synchronized(entries) {
             entries.removeAll { it.key == entry.key }
+            publishHistoryLocked()
             // 按删除时刻判断，之后用户再复制同一段文字照常入库
             if (deletedAt.size >= DELETED_KEEP) deletedAt.clear()
             deletedAt[entry.key] = now
@@ -350,6 +372,7 @@ class ClipboardRepository(context: Context, private val scope: CoroutineScope) {
         val now = System.currentTimeMillis()
         var changed = false
         var textChanged = false
+        var pushText = false
         var newest: String? = null
         synchronized(entries) {
             // 系统剪贴板与上次观测一致：不重复入库、不刷新时间戳、不重推云端，只把提示交给上层判重
@@ -404,15 +427,19 @@ class ClipboardRepository(context: Context, private val scope: CoroutineScope) {
             if (textChanged && SyncLaunch.isClipboardSyncEnabled(appContext)) {
                 pendingPush = true
                 syncMutationVersion++
+                pushText = true
             }
+            val previousSize = entries.size
             trimToLimit()
+            if (entries.size != previousSize) changed = true
+            if (changed) publishHistoryLocked()
         }
         if (!changed) {
             newest?.let { text -> mainHandler.post { onNewText?.invoke(text, stamp) } }
             return
         }
         persist()
-        if (textChanged && SyncLaunch.isClipboardSyncEnabled(appContext)) {
+        if (pushText) {
             persistSyncState()
             schedulePush(immediate = false)
         }
@@ -628,16 +655,11 @@ class ClipboardRepository(context: Context, private val scope: CoroutineScope) {
                 pruneSyncDeletedLocked(System.currentTimeMillis())
 
                 // 删掉已被其他设备删除的云端条目
-                val removedCount = entries.count { entry ->
-                    entry.fromCloud && entry.text != null &&
-                        entry.time <= (syncDeleted[ClipboardSync.keyHash(entry.text)] ?: 0L)
-                }
-                if (removedCount > 0) {
-                    entries.removeAll { entry ->
+                if (syncDeleted.isNotEmpty()) {
+                    historyChanged = entries.removeAll { entry ->
                         entry.fromCloud && entry.text != null &&
-                            entry.time <= (syncDeleted[ClipboardSync.keyHash(entry.text)] ?: 0L)
+                            entry.time <= (syncDeleted[entry.syncHash] ?: 0L)
                     }
-                    historyChanged = true
                 }
 
                 // 每次只接收其他设备最新的一条，避免一次拉入大量历史记录
@@ -703,6 +725,7 @@ class ClipboardRepository(context: Context, private val scope: CoroutineScope) {
                 if (historyChanged) {
                     entries.sortByDescending { it.time }
                     trimToLimit()
+                    publishHistoryLocked()
                 }
             }
             flushPush = pendingPush
@@ -724,10 +747,10 @@ class ClipboardRepository(context: Context, private val scope: CoroutineScope) {
     }
 
     private fun schedulePush(immediate: Boolean) {
-        if (!SyncLaunch.isClipboardSyncEnabled(appContext)) return
         synchronized(pushLock) {
             pushJob?.cancel()
             pushJob = scope.launch {
+                if (!SyncLaunch.isClipboardSyncEnabled(appContext)) return@launch
                 if (!immediate) delay(PUSH_DEBOUNCE_MS)
                 try {
                     pushNowInternal()
