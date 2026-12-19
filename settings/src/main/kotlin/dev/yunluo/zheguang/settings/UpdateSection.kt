@@ -142,9 +142,18 @@ private fun updateSummary(version: String, state: UpdateState): String = when (s
     UpdateState.Idle -> "现在是 $version，点一下检查最新版本"
     UpdateState.Checking -> "正在检查…"
     is UpdateState.UpToDate -> state.latest?.let { "已是最新，服务器上是 $it" } ?: "这个通道上还没有发布过版本"
-    is UpdateState.Available -> "${state.release.versionName} ${sizeText(state.release.sizeBytes)}，点一下更新"
-    is UpdateState.Downloading -> "正在下载 ${state.release.versionName}：${downloadPercent(state)}"
-    is UpdateState.Ready -> "${state.release.versionName} 已下载，点一下安装"
+    is UpdateState.Available -> if (state.release.isIncremental) {
+        "${state.release.versionName} 增量包 ${sizeText(state.release.downloadSizeBytes)}，点一下更新"
+    } else {
+        "${state.release.versionName} ${sizeText(state.release.sizeBytes)}，点一下更新"
+    }
+    is UpdateState.Downloading -> if (state.incremental) {
+        "正在下载增量包 ${state.release.versionName}：${downloadPercent(state)}"
+    } else {
+        "正在下载 ${state.release.versionName}：${downloadPercent(state)}"
+    }
+    is UpdateState.Patching -> "正在合成 ${state.release.versionName} 安装包：${patchingPercent(state)}"
+    is UpdateState.Ready -> "${state.release.versionName} 已就绪，点一下安装"
     is UpdateState.Failed -> "${state.message}，点一下重试"
 }
 
@@ -155,6 +164,7 @@ private fun updateBadge(state: UpdateState): String? = when (state) {
     is UpdateState.UpToDate -> "已是最新"
     is UpdateState.Available -> "新版本"
     is UpdateState.Downloading -> downloadPercent(state)
+    is UpdateState.Patching -> "合成中"
     is UpdateState.Ready -> "可安装"
     is UpdateState.Failed -> "失败"
 }
@@ -164,6 +174,9 @@ private const val NOTES_MAX_CHARS = 2000
 
 private fun downloadPercent(state: UpdateState.Downloading): String =
     if (state.total > 0) "${(state.downloaded * 100 / state.total).coerceIn(0, 100)}%" else "下载中"
+
+private fun patchingPercent(state: UpdateState.Patching): String =
+    if (state.total > 0) "${(state.written * 100 / state.total).coerceIn(0, 100)}%" else "合成中"
 
 private fun sizeText(bytes: Long): String = when {
     bytes <= 0 -> "大小未知"
@@ -192,6 +205,7 @@ internal fun UpdateDialog(
     val release = when (state) {
         is UpdateState.Available -> state.release
         is UpdateState.Downloading -> state.release
+        is UpdateState.Patching -> state.release
         is UpdateState.Ready -> state.release
         is UpdateState.Failed -> state.release
         else -> null
@@ -213,8 +227,13 @@ internal fun UpdateDialog(
                     fontWeight = FontWeight.SemiBold,
                     color = MiuixTheme.colorScheme.onSurface,
                 )
+                val sizeSummary = if (release.isIncremental) {
+                    "增量更新 ${sizeText(release.downloadSizeBytes)}（原包 ${sizeText(release.sizeBytes)}）"
+                } else {
+                    sizeText(release.sizeBytes)
+                }
                 Text(
-                    text = "现在是 $version · ${channel.label} · ${sizeText(release.sizeBytes)}",
+                    text = "现在是 $version · ${channel.label} · $sizeSummary",
                     fontSize = 11.sp,
                     color = MiuixTheme.colorScheme.onSurface.copy(alpha = 0.55f),
                 )
@@ -229,6 +248,9 @@ internal fun UpdateDialog(
                 )
                 if (state is UpdateState.Downloading) {
                     DownloadProgress(state)
+                }
+                if (state is UpdateState.Patching) {
+                    PatchingProgress(state)
                 }
                 if (state is UpdateState.Failed) {
                     Text(
@@ -245,6 +267,10 @@ internal fun UpdateDialog(
                     when (state) {
                         is UpdateState.Downloading -> {
                             TextButton(text = "取消下载", onClick = onCancelDownload)
+                        }
+
+                        is UpdateState.Patching -> {
+                            TextButton(text = "取消", onClick = onCancelDownload)
                         }
 
                         is UpdateState.Ready -> {
@@ -320,7 +346,41 @@ private fun DownloadProgress(state: UpdateState.Downloading) {
             )
         }
         Text(
-            text = "正在下载 ${sizeText(state.downloaded)} / ${sizeText(state.total)}",
+            text = if (state.incremental) {
+                "正在下载增量包 ${sizeText(state.downloaded)} / ${sizeText(state.total)}"
+            } else {
+                "正在下载 ${sizeText(state.downloaded)} / ${sizeText(state.total)}"
+            },
+            fontSize = 11.sp,
+            color = MiuixTheme.colorScheme.onBackgroundVariant,
+        )
+    }
+}
+
+/** 增量合成进度：从本机安装包与补丁还原目标 APK。 */
+@Composable
+private fun PatchingProgress(state: UpdateState.Patching) {
+    val fraction = if (state.total > 0) {
+        (state.written.toFloat() / state.total).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(4.dp)
+                .background(MiuixTheme.colorScheme.onSurface.copy(alpha = 0.12f), RoundedCornerShape(2.dp)),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(fraction)
+                    .height(4.dp)
+                    .background(MiuixTheme.colorScheme.primary, RoundedCornerShape(2.dp)),
+            )
+        }
+        Text(
+            text = "正在合成安装包 ${sizeText(state.written)} / ${sizeText(state.total)}",
             fontSize = 11.sp,
             color = MiuixTheme.colorScheme.onBackgroundVariant,
         )

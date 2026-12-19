@@ -515,6 +515,7 @@ private fun SettingsContent(
             UpdateState.Checking -> Unit
             is UpdateState.Available -> updateDialog = true
             is UpdateState.Downloading -> AppUpdater.cancelDownload()
+            is UpdateState.Patching -> updateDialog = true
             is UpdateState.Ready -> installUpdate(state.file)
             is UpdateState.Failed -> state.release?.let { AppUpdater.download(context, it) } ?: AppUpdater.check(context)
             else -> AppUpdater.check(context)

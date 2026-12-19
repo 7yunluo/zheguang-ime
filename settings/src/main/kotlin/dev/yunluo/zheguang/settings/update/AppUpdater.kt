@@ -13,6 +13,7 @@ import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import androidx.core.content.pm.PackageInfoCompat
+import dev.yunluo.zheguang.core.ApkDeltaPatch
 import dev.yunluo.zheguang.core.GitHubHostPolicy
 import dev.yunluo.zheguang.core.SemVer
 import dev.yunluo.zheguang.settings.ZgSettings
@@ -20,6 +21,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.InterruptedIOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
@@ -40,7 +42,17 @@ internal sealed interface UpdateState {
     data object Checking : UpdateState
     data class UpToDate(val latest: String?) : UpdateState
     data class Available(val release: UpdateRelease) : UpdateState
-    data class Downloading(val release: UpdateRelease, val downloaded: Long, val total: Long) : UpdateState
+    data class Downloading(
+        val release: UpdateRelease,
+        val downloaded: Long,
+        val total: Long,
+        val incremental: Boolean = false,
+    ) : UpdateState
+    data class Patching(
+        val release: UpdateRelease,
+        val written: Long,
+        val total: Long,
+    ) : UpdateState
     data class Ready(val release: UpdateRelease, val file: File) : UpdateState
     data class Failed(
         val message: String,
@@ -72,6 +84,16 @@ internal object AppUpdater {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var job: Job? = null
+
+    private data class CachedBaseDigest(
+        val path: String,
+        val length: Long,
+        val lastModified: Long,
+        val sha256: String,
+    )
+
+    @Volatile
+    private var cachedBaseDigest: CachedBaseDigest? = null
 
     /** 当前选中的通道。 */
     fun channel(context: Context): UpdateChannel = UpdateChannel.of(ZgSettings.updateChannel(context))
@@ -110,7 +132,7 @@ internal object AppUpdater {
             try {
                 val release = fetchRelease(app, channel(app))
                 ZgSettings.setUpdateLastCheckMs(app, System.currentTimeMillis())
-                val newer = release?.takeIf { isNewer(app, it) }
+                val newer = release?.takeIf { isNewer(app, it) }?.let { resolveMatchedPatch(app, it) }
                 ZgSettings.setUpdateNoticeCode(app, newer?.noticeKey() ?: 0)
                 _state.value = if (newer != null) UpdateState.Available(newer) else UpdateState.UpToDate(release?.versionName)
             } catch (e: CancellationException) {
@@ -245,42 +267,55 @@ internal object AppUpdater {
     // 缓存目录：不进备份，空间紧张时系统可以清掉，大不了重新下载
     private fun updatesDir(context: Context) = File(context.cacheDir, "updates")
 
-    /** 下载安装包；断了下一次接着已下载的部分续传。 */
+    /** 下载安装包（命中增量补丁时优先下补丁并在本地合成，失败自动回退全量下载）；断了下一次接着续传。 */
     fun download(context: Context, release: UpdateRelease) {
         if (job?.isActive == true) return
         val app = context.applicationContext
         job = scope.launch {
             val dir = updatesDir(app).apply { mkdirs() }
             val name = "zheguang-${release.noticeKey()}.apk"
-            dir.listFiles()?.forEach { if (it.name != name && it.name != "$name.part") it.delete() }
+            val patchName = release.matchedPatch?.let { patchCacheName(release, it) }
+            val keepNames = buildSet {
+                add(name)
+                add("$name.part")
+                add("$name.patching")
+                if (patchName != null) {
+                    add(patchName)
+                    add("$patchName.part")
+                }
+            }
+            dir.listFiles()?.forEach { if (it.name !in keepNames) it.delete() }
             val target = File(dir, name)
             val partial = File(dir, "$name.part")
+            var activeRelease = release
             try {
                 if (!(target.isFile && target.length() == release.sizeBytes && digestMatches(target, release.sha256))) {
                     target.delete()
-                    val needed = release.sizeBytes - partial.length().coerceAtMost(release.sizeBytes) + SPACE_MARGIN
-                    if (needed > 0 && dir.usableSpace in 0 until needed) throw IOException("空间不够")
-                    if (release.sizeBytes > 0 && partial.length() > release.sizeBytes) partial.delete()
-                    fetchApk(release, partial)
-                    if (release.sizeBytes > 0 && partial.length() != release.sizeBytes) throw IOException("下载不完整")
-                    if (!digestMatches(partial, release.sha256)) {
-                        partial.delete()
-                        throw IOException("校验失败")
+                    val matchedPatch = release.matchedPatch
+                    val patchedOk = if (matchedPatch != null) {
+                        tryIncrementalDownloadAndPatch(app, dir, release, matchedPatch, target)
+                    } else {
+                        false
                     }
-                    if (!partial.renameTo(target)) throw IOException("无法保存安装包")
+                    if (!patchedOk) {
+                        if (matchedPatch != null) {
+                            activeRelease = release.copy(matchedPatch = null)
+                        }
+                        downloadFullApk(dir, activeRelease, partial, target)
+                    }
                 }
-                when (val result = verifyApk(app, target, release)) {
-                    ApkVerifyResult.Ok -> _state.value = UpdateState.Ready(release, target)
+                when (val result = verifyApk(app, target, activeRelease)) {
+                    ApkVerifyResult.Ok -> _state.value = UpdateState.Ready(activeRelease, target)
                     is ApkVerifyResult.Rejected -> {
                         target.delete()
-                        _state.value = UpdateState.Failed(result.message, release, result.openUrl)
+                        _state.value = UpdateState.Failed(result.message, activeRelease, result.openUrl)
                     }
                 }
             } catch (e: CancellationException) {
-                _state.value = UpdateState.Available(release)
+                _state.value = UpdateState.Available(activeRelease)
                 throw e
             } catch (e: Exception) {
-                _state.value = UpdateState.Failed(failureText(e), release)
+                _state.value = UpdateState.Failed(failureText(e), activeRelease)
             }
         }
     }
@@ -288,15 +323,162 @@ internal object AppUpdater {
     fun cancelDownload() {
         val current = _state.value
         job?.cancel()
-        if (current is UpdateState.Downloading) _state.value = UpdateState.Available(current.release)
+        when (current) {
+            is UpdateState.Downloading -> _state.value = UpdateState.Available(current.release)
+            is UpdateState.Patching -> _state.value = UpdateState.Available(current.release)
+            else -> Unit
+        }
     }
 
-    private suspend fun fetchApk(release: UpdateRelease, partial: File) {
-        if (release.fromGitHub && !GitHubHostPolicy.isTrustedUrl(release.apkUrl)) {
+    private suspend fun downloadFullApk(
+        dir: File,
+        release: UpdateRelease,
+        partial: File,
+        target: File,
+    ) {
+        val needed = release.sizeBytes - partial.length().coerceAtMost(release.sizeBytes) + SPACE_MARGIN
+        if (needed > 0 && dir.usableSpace in 0 until needed) throw IOException("空间不够")
+        if (release.sizeBytes > 0 && partial.length() > release.sizeBytes) partial.delete()
+        fetchFile(
+            url = release.apkUrl,
+            expectedSize = release.sizeBytes,
+            fromGitHub = release.fromGitHub,
+            partial = partial,
+            release = release,
+            incremental = false,
+            missingMessage = "服务器上找不到这个安装包",
+        )
+        if (release.sizeBytes > 0 && partial.length() != release.sizeBytes) throw IOException("下载不完整")
+        if (!digestMatches(partial, release.sha256)) {
+            partial.delete()
+            throw IOException("校验失败")
+        }
+        if (!partial.renameTo(target)) throw IOException("无法保存安装包")
+    }
+
+    /**
+     * 尝试增量下载并合成完整 APK。
+     *
+     * 返回 true 表示目标 APK 已逐字节还原并通过校验；
+     * 返回 false 表示补丁不可用或合成失败，调用方应自动回退全量下载；
+     * 遇到取消、空间不足或断网类错误时直接抛出，避免断网时无谓回退去下 100MB 全量包。
+     */
+    private fun patchCacheName(release: UpdateRelease, patch: UpdatePatch): String =
+        "zheguang-${release.noticeKey()}-${patch.sha256.take(8)}.zgpatch"
+
+    private suspend fun tryIncrementalDownloadAndPatch(
+        context: Context,
+        dir: File,
+        release: UpdateRelease,
+        patch: UpdatePatch,
+        target: File,
+    ): Boolean {
+        val patchBaseName = patchCacheName(release, patch)
+        val patchFile = File(dir, patchBaseName)
+        val patchPart = File(dir, "$patchBaseName.part")
+        val patchedTmp = File(dir, "${target.name}.patching")
+        patchedTmp.delete()
+
+        val hasReadyPatch = patchFile.isFile &&
+            patchFile.length() == patch.sizeBytes &&
+            digestMatches(patchFile, patch.sha256)
+        val needPatchBytes = if (hasReadyPatch) {
+            0L
+        } else {
+            (patch.sizeBytes - patchPart.length().coerceAtMost(patch.sizeBytes)).coerceAtLeast(0L)
+        }
+        val needed = needPatchBytes + release.sizeBytes + SPACE_MARGIN
+        if (needed > 0 && dir.usableSpace in 0 until needed) throw IOException("空间不够")
+
+        return try {
+            val ctx = currentCoroutineContext()
+            if (!hasReadyPatch) {
+                patchFile.delete()
+                if (patchPart.length() > patch.sizeBytes) patchPart.delete()
+                fetchFile(
+                    url = patch.url,
+                    expectedSize = patch.sizeBytes,
+                    fromGitHub = release.fromGitHub,
+                    partial = patchPart,
+                    release = release,
+                    incremental = true,
+                    missingMessage = "服务器上找不到这个增量补丁",
+                )
+                if (patchPart.length() != patch.sizeBytes) throw IOException("补丁下载不完整")
+                if (!digestMatches(patchPart, patch.sha256)) {
+                    patchPart.delete()
+                    throw IOException("补丁校验失败")
+                }
+                if (!patchPart.renameTo(patchFile)) throw IOException("无法保存增量补丁")
+            }
+
+            val base = installedApkSha256(context) { ctx.ensureActive() }
+                ?: throw IOException("读不到本地基准安装包")
+            if (base.second != patch.fromSha256) {
+                throw IOException("本地基准安装包与补丁不匹配")
+            }
+
+            _state.value = UpdateState.Patching(release, 0L, release.sizeBytes)
+            var lastReport = 0L
+            ApkDeltaPatch.apply(
+                baseFile = base.first,
+                patchFile = patchFile,
+                outputFile = patchedTmp,
+                expectedBaseSha256Hex = patch.fromSha256,
+                expectedTargetSha256Hex = release.sha256,
+                checkCancelled = { ctx.ensureActive() },
+                onProgress = { written, total ->
+                    val now = System.currentTimeMillis()
+                    if (written == total || now - lastReport >= 150) {
+                        lastReport = now
+                        _state.value = UpdateState.Patching(release, written, total)
+                    }
+                },
+            )
+            patchFile.delete()
+            if (!patchedTmp.renameTo(target)) throw IOException("无法保存合成后的安装包")
+            true
+        } catch (e: CancellationException) {
+            patchedTmp.delete()
+            throw e
+        } catch (e: Exception) {
+            patchedTmp.delete()
+            if (isNonFallbackError(e)) throw e
+            patchFile.delete()
+            patchPart.delete()
+            false
+        }
+    }
+
+    private fun isNonFallbackError(error: Throwable): Boolean {
+        val chain = generateSequence(error) { it.cause }.take(8).toList()
+        if (chain.any {
+                it is java.net.UnknownHostException ||
+                    it is java.net.ConnectException ||
+                    it is java.net.SocketTimeoutException ||
+                    it is InterruptedIOException
+            }
+        ) {
+            return true
+        }
+        val text = chain.joinToString(" ") { it.message.orEmpty() }
+        return "空间不够" in text || "No space left" in text
+    }
+
+    private suspend fun fetchFile(
+        url: String,
+        expectedSize: Long,
+        fromGitHub: Boolean,
+        partial: File,
+        release: UpdateRelease,
+        incremental: Boolean,
+        missingMessage: String,
+    ) {
+        if (fromGitHub && !GitHubHostPolicy.isTrustedUrl(url)) {
             throw IOException("安装包地址不是受信任的 GitHub 域名")
         }
         val offset = if (partial.isFile) partial.length() else 0L
-        val connection = (URL(release.apkUrl).openConnection() as HttpURLConnection).apply {
+        val connection = (URL(url).openConnection() as HttpURLConnection).apply {
             connectTimeout = TIMEOUT_MS
             readTimeout = 60_000
             requestMethod = "GET"
@@ -307,19 +489,19 @@ internal object AppUpdater {
         try {
             val code = connection.responseCode
             val finalUrl = connection.url.toString()
-            if (release.fromGitHub) {
+            if (fromGitHub) {
                 if (!GitHubHostPolicy.isTrustedUrl(finalUrl)) throw IOException("安装包被指向了非 GitHub 域名")
             } else {
                 if (!finalUrl.startsWith(UpdateEndpoints.manifestBase)) throw IOException("安装包被指向了别处")
             }
-            if (code == HttpURLConnection.HTTP_NOT_FOUND) throw IOException("服务器上找不到这个安装包")
+            if (code == HttpURLConnection.HTTP_NOT_FOUND) throw IOException(missingMessage)
             if (code !in 200..299) throw IOException("HTTP $code")
             // 服务器不认续传时从头写
             val append = offset > 0 && code == HttpURLConnection.HTTP_PARTIAL
             var downloaded = if (append) offset else 0L
-            val total = release.sizeBytes.takeIf { it > 0 }
+            val total = expectedSize.takeIf { it > 0 }
                 ?: connection.contentLengthLong.takeIf { it > 0 }?.plus(downloaded) ?: -1L
-            _state.value = UpdateState.Downloading(release, downloaded, total)
+            _state.value = UpdateState.Downloading(release, downloaded, total, incremental)
             var lastReport = 0L
             // 取协程上下文要在这里取：下面两层 use 的 lambda 不是挂起函数
             val context = currentCoroutineContext()
@@ -336,15 +518,51 @@ internal object AppUpdater {
                         val now = System.currentTimeMillis()
                         if (now - lastReport >= 200) {
                             lastReport = now
-                            _state.value = UpdateState.Downloading(release, downloaded, total)
+                            _state.value = UpdateState.Downloading(release, downloaded, total, incremental)
                         }
                     }
                 }
             }
-            _state.value = UpdateState.Downloading(release, downloaded, total)
+            _state.value = UpdateState.Downloading(release, downloaded, total, incremental)
         } finally {
             connection.disconnect()
         }
+    }
+
+    private suspend fun resolveMatchedPatch(context: Context, release: UpdateRelease): UpdateRelease {
+        if (release.patches.isEmpty()) return release
+        val installedCode = installedVersionCode(context)
+        if (installedCode <= 0L) return release
+        val candidates = release.patches.filter { it.fromVersionCode.toLong() == installedCode }
+        if (candidates.isEmpty()) return release
+        val ctx = currentCoroutineContext()
+        val (_, baseSha) = runCatching { installedApkSha256(context) { ctx.ensureActive() } }.getOrNull()
+            ?: return release
+        val matched = candidates.filter { it.fromSha256 == baseSha }.minByOrNull { it.sizeBytes }
+        return if (matched != null) release.copy(matchedPatch = matched) else release
+    }
+
+    private fun installedApkFile(context: Context): File? =
+        context.applicationInfo?.sourceDir
+            ?.takeIf { it.isNotBlank() }
+            ?.let(::File)
+            ?.takeIf { it.isFile && it.canRead() }
+
+    private fun installedApkSha256(
+        context: Context,
+        checkCancelled: (() -> Unit)? = null,
+    ): Pair<File, String>? {
+        val file = installedApkFile(context) ?: return null
+        val len = file.length()
+        val mtime = file.lastModified()
+        val path = file.path
+        val cached = cachedBaseDigest
+        if (cached != null && cached.path == path && cached.length == len && cached.lastModified == mtime) {
+            return file to cached.sha256
+        }
+        val sha = ApkDeltaPatch.sha256Hex(file, checkCancelled)
+        cachedBaseDigest = CachedBaseDigest(path, len, mtime, sha)
+        return file to sha
     }
 
     private fun digestMatches(file: File, sha256: String): Boolean {
@@ -439,19 +657,20 @@ internal object AppUpdater {
         }.getOrDefault(false)
     }
 
-    /** 装上新版后，下载目录里旧的或已失效的安装包都删掉。 */
+    /** 装上新版后，下载目录里旧的或已失效的安装包与补丁都删掉。 */
     private fun cleanupInstalled(context: Context) {
+        val pattern = Regex("""^zheguang-(\d+)(?:-[0-9a-f]+)?\.(?:apk|zgpatch)""")
         if (!UpdateEndpoints.usesManifestServer) {
             val activeNotice = ZgSettings.updateNoticeCode(context)
             updatesDir(context).listFiles()?.forEach { file ->
-                val key = Regex("""^zheguang-(\d+)\.apk""").find(file.name)?.groupValues?.get(1)?.toIntOrNull()
+                val key = pattern.find(file.name)?.groupValues?.get(1)?.toIntOrNull()
                 if (activeNotice <= 0 || key != activeNotice) file.delete()
             }
             return
         }
         val installed = installedVersionCode(context)
         updatesDir(context).listFiles()?.forEach { file ->
-            val code = Regex("""^zheguang-(\d+)\.apk""").find(file.name)?.groupValues?.get(1)?.toLongOrNull()
+            val code = pattern.find(file.name)?.groupValues?.get(1)?.toLongOrNull()
             if (code == null || code <= installed) file.delete()
         }
     }
