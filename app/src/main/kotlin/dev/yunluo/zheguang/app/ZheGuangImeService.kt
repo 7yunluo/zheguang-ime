@@ -8853,6 +8853,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
                 selected,
                 // 联想行没有可展开的全部候选，右端按钮改成收起用的叉
                 dismissButton = !composingActive,
+                hasMore = composingActive && canLoadMoreCandidates(),
             )
         }
         if (japanese && japaneseConverted) candidateBar.select(japaneseCandidateIndex)
@@ -11485,7 +11486,19 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             }
         }
         if (matched.isEmpty()) return emptyList()
-        return UserPriorityOrder.orderSingleChars(matched, recentlyLearnedAt, exactWords)
+        val deduped = if (matched.size <= 1) {
+            matched
+        } else {
+            val bestByWord = LinkedHashMap<String, UserWordEntry>(matched.size)
+            for (entry in matched) {
+                val previous = bestByWord[entry.word]
+                if (previous == null || entry.count > previous.count) {
+                    bestByWord[entry.word] = entry
+                }
+            }
+            bestByWord.values.toList()
+        }
+        return UserPriorityOrder.orderSingleChars(deduped, recentlyLearnedAt, exactWords)
     }
 
     /** 粤拼第一个音节的查询码（不带声调）与它在输入里占的键数。 */

@@ -6,6 +6,8 @@ package dev.yunluo.zheguang.core
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
@@ -70,7 +72,7 @@ enum class RimeLanguagePack(val code: String, val files: List<Dictionary>) {
                     }
                 }
                 if (count != size || digest.digest().toHexString() != sha256) throw IOException("词库校验失败")
-                Files.move(temp.toPath(), File(dir, name).toPath(), StandardCopyOption.ATOMIC_MOVE)
+                moveReplace(temp, File(dir, name))
             } finally {
                 temp.delete()
             }
@@ -102,7 +104,7 @@ enum class RimeLanguagePack(val code: String, val files: List<Dictionary>) {
                 } catch (_: IOException) {
                     source.copyTo(temp, overwrite = true)
                 }
-                Files.move(temp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE)
+                moveReplace(temp, target)
             } finally {
                 temp.delete()
             }
@@ -113,5 +115,20 @@ enum class RimeLanguagePack(val code: String, val files: List<Dictionary>) {
         const val REVISION = "897d3f9af6570557a77d70789abeb79dc71d78a9"
 
         fun forCode(code: String) = entries.firstOrNull { it.code == code }
+
+        private fun moveReplace(source: File, target: File) {
+            try {
+                Files.move(
+                    source.toPath(),
+                    target.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                    StandardCopyOption.ATOMIC_MOVE,
+                )
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(source.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            } catch (_: FileAlreadyExistsException) {
+                Files.move(source.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
+        }
     }
 }

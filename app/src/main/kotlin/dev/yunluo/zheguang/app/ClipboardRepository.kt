@@ -294,52 +294,58 @@ class ClipboardRepository(context: Context, private val scope: CoroutineScope) {
                 }
             }
         }
-        synchronized(entries) {
-            val latestEntryTime = entries.maxOfOrNull { it.time } ?: 0L
-            clearedBefore = maxOf(clearedBefore, maxOf(now, latestEntryTime))
-            entries.clear()
-            publishHistoryLocked()
-            deletedAt.clear()
-            // 记住当前系统剪贴板里的条目，后续开关键盘的兜底 capture() 不把同一次复制读回来；用户再次复制时照常入库
-            for (key in currentKeys) {
-                if (deletedAt.size >= DELETED_KEEP) break
-                deletedAt[key] = maxOf(now, currentClipStamp)
+        scope.launch {
+            initialLoad.join()
+            synchronized(entries) {
+                val latestEntryTime = entries.maxOfOrNull { it.time } ?: 0L
+                clearedBefore = maxOf(clearedBefore, maxOf(now, latestEntryTime))
+                entries.clear()
+                publishHistoryLocked()
+                deletedAt.clear()
+                // 记住当前系统剪贴板里的条目，后续开关键盘的兜底 capture() 不把同一次复制读回来；用户再次复制时照常入库
+                for (key in currentKeys) {
+                    if (deletedAt.size >= DELETED_KEEP) break
+                    deletedAt[key] = maxOf(now, currentClipStamp)
+                }
+                lastObservedStamp = currentClipStamp
+                lastObservedKeys = currentKeys
             }
-            lastObservedStamp = currentClipStamp
-            lastObservedKeys = currentKeys
+            persist()
+            persistSyncState()
+            notifyChanged()
         }
-        persist()
-        persistSyncState()
-        notifyChanged()
     }
 
     /** 删掉一条记录；删的就是当前剪贴板内容时，同一次复制不再读回来，云端记录也会带上删除墓碑。 */
     fun deleteEntry(entry: ClipEntry) {
         val now = System.currentTimeMillis()
-        var pushedChange = false
-        synchronized(entries) {
-            entries.removeAll { it.key == entry.key }
-            publishHistoryLocked()
-            // 按删除时刻判断，之后用户再复制同一段文字照常入库
-            if (deletedAt.size >= DELETED_KEEP) deletedAt.clear()
-            deletedAt[entry.key] = now
-            entry.text?.let { text ->
-                if (text.isNotEmpty() && text.length <= MAX_PERSIST_CHARS) {
-                    val hash = ClipboardSync.keyHash(text)
-                    val markAt = maxOf(now, entry.time)
-                    val prev = syncDeleted[hash]
-                    if (prev == null || markAt > prev) syncDeleted[hash] = markAt
-                    pruneSyncDeletedLocked(now)
-                    pendingPush = true
-                    syncMutationVersion++
-                    pushedChange = true
+        scope.launch {
+            initialLoad.join()
+            var pushedChange = false
+            synchronized(entries) {
+                entries.removeAll { it.key == entry.key }
+                publishHistoryLocked()
+                // 按删除时刻判断，之后用户再复制同一段文字照常入库
+                if (deletedAt.size >= DELETED_KEEP) deletedAt.clear()
+                deletedAt[entry.key] = now
+                entry.text?.let { text ->
+                    if (text.isNotEmpty() && text.length <= MAX_PERSIST_CHARS) {
+                        val hash = ClipboardSync.keyHash(text)
+                        val markAt = maxOf(now, entry.time)
+                        val prev = syncDeleted[hash]
+                        if (prev == null || markAt > prev) syncDeleted[hash] = markAt
+                        pruneSyncDeletedLocked(now)
+                        pendingPush = true
+                        syncMutationVersion++
+                        pushedChange = true
+                    }
                 }
             }
+            persist()
+            if (pushedChange) persistSyncState()
+            notifyChanged()
+            if (pushedChange) schedulePush(immediate = false)
         }
-        persist()
-        if (pushedChange) persistSyncState()
-        notifyChanged()
-        if (pushedChange) schedulePush(immediate = false)
     }
 
     /** 读剪贴板，只在后台线程执行。 */
@@ -750,6 +756,7 @@ class ClipboardRepository(context: Context, private val scope: CoroutineScope) {
         synchronized(pushLock) {
             pushJob?.cancel()
             pushJob = scope.launch {
+                initialLoad.join()
                 if (!SyncLaunch.isClipboardSyncEnabled(appContext)) return@launch
                 if (!immediate) delay(PUSH_DEBOUNCE_MS)
                 try {

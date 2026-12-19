@@ -32,7 +32,7 @@ class CandidateBarView @JvmOverloads constructor(
             // 滚动时重画候选条，让「只画可视区间」的裁剪跟着滚动位置更新
             strip.invalidate()
             // 快滑到已绑定的末尾时向服务要下一档候选
-            maybeLoadMore()
+            if (!isBinding) maybeLoadMore(userScrolled = true)
         }
     }
 
@@ -72,6 +72,12 @@ class CandidateBarView @JvmOverloads constructor(
 
     /** 已经向服务要过下一档，等 bind 到新候选再放开。 */
     private var awaitingMore = false
+
+    /** 当前这一行候选背后是否还能继续向服务加载更多。 */
+    private var hasMore = false
+
+    /** bind 内同步调整 scrollTo 时忽略滚动回调，避免用旧宽度误触发加载。 */
+    private var isBinding = false
 
     var onCandidateSelected: ((String) -> Unit)? = null
 
@@ -141,9 +147,12 @@ class CandidateBarView @JvmOverloads constructor(
         selected: Int = 0,
         dismissButton: Boolean = false,
         comments: List<String> = emptyList(),
+        hasMore: Boolean = false,
     ) {
         val scrollX = scroller.scrollX
+        val previousCount = candidates.size
         this.candidates = candidates
+        this.hasMore = hasMore
         awaitingMore = false
         strip.setColors(textColor, highlight, textColor)
         strip.setCandidates(candidates, selected, marks, comments)
@@ -153,7 +162,12 @@ class CandidateBarView @JvmOverloads constructor(
         scroller.visibility = View.VISIBLE
         suggestionView.visibility = View.GONE
         hideInline()
-        scroller.scrollTo(if (keepScroll) scrollX else 0, 0)
+        isBinding = true
+        try {
+            scroller.scrollTo(if (keepScroll) scrollX else 0, 0)
+        } finally {
+            isBinding = false
+        }
         strip.animate().cancel()
         if (fade && candidates.isNotEmpty()) {
             strip.alpha = FADE_FROM_ALPHA
@@ -161,15 +175,20 @@ class CandidateBarView @JvmOverloads constructor(
         } else {
             strip.alpha = 1f
         }
-        if (candidates.isNotEmpty()) {
-            post { maybeLoadMore() }
+        if (hasMore && candidates.isNotEmpty() && (!keepScroll || candidates.size > previousCount)) {
+            post { maybeLoadMore(userScrolled = false) }
         }
     }
 
-    private fun maybeLoadMore() {
-        if (awaitingMore || candidates.isEmpty() || scroller.width <= 0) return
-        val remaining = strip.width - (scroller.scrollX + scroller.width)
-        if (remaining <= dp(LOAD_MORE_MARGIN_DP)) {
+    private fun maybeLoadMore(userScrolled: Boolean) {
+        if (!hasMore || awaitingMore || candidates.isEmpty() || scroller.width <= 0) return
+        val shouldLoad = if (userScrolled) {
+            strip.width - (scroller.scrollX + scroller.width) <= dp(LOAD_MORE_MARGIN_DP)
+        } else {
+            // 未滚动时仅在候选不足一屏、用户无法触发滚动时才补一档
+            strip.width <= scroller.width
+        }
+        if (shouldLoad) {
             awaitingMore = true
             onLoadMore?.invoke()
         }
@@ -177,6 +196,7 @@ class CandidateBarView @JvmOverloads constructor(
 
     /** 把剪贴板建议居中显示，右端留一个叉用来收起；[fromCloud] 为真时显示云朵图标。 */
     fun bindSuggestion(text: String, textColor: Int, fromCloud: Boolean = false) {
+        hasMore = false
         awaitingMore = false
         candidates = emptyList()
         strip.setCandidates(emptyList())
@@ -198,6 +218,7 @@ class CandidateBarView @JvmOverloads constructor(
             hideInline()
             return
         }
+        hasMore = false
         awaitingMore = false
         candidates = emptyList()
         strip.setCandidates(emptyList())
