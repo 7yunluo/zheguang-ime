@@ -90,6 +90,7 @@ import dev.yunluo.zheguang.core.HardwareKey
 import dev.yunluo.zheguang.core.HardwareKeyState
 import dev.yunluo.zheguang.core.HanVariant
 import dev.yunluo.zheguang.core.HanziReadings
+import dev.yunluo.zheguang.core.ModelContext
 import dev.yunluo.zheguang.core.HardwareKeys
 import dev.yunluo.zheguang.core.HardwareLanguage
 import dev.yunluo.zheguang.core.InkStroke
@@ -149,6 +150,7 @@ import dev.yunluo.zheguang.core.PinyinLexicon
 import dev.yunluo.zheguang.core.PredictionPolicy
 import dev.yunluo.zheguang.core.PredictionFeedback
 import dev.yunluo.zheguang.core.PredictionFusion
+import dev.yunluo.zheguang.core.PredictionSource
 import dev.yunluo.zheguang.core.PredictionRanker
 import dev.yunluo.zheguang.core.SentenceGuessModels
 import dev.yunluo.zheguang.core.SessionContext
@@ -189,8 +191,11 @@ import dev.yunluo.zheguang.engine.NineKeyGlideDecoder
 import dev.yunluo.zheguang.engine.NineKeySyllables
 import dev.yunluo.zheguang.engine.PinyinGlideDecoder
 import dev.yunluo.zheguang.engine.BarCandidates
+import dev.yunluo.zheguang.engine.CandidateEvidence
+import dev.yunluo.zheguang.engine.CandidateGate
 import dev.yunluo.zheguang.engine.CandidateLength
 import dev.yunluo.zheguang.engine.CandidateOrder
+import dev.yunluo.zheguang.engine.RerankMode
 import dev.yunluo.zheguang.engine.GuessInputKind
 import dev.yunluo.zheguang.engine.PreeditText
 import dev.yunluo.zheguang.engine.QuickPhraseTyping
@@ -789,11 +794,21 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
     /** 最近一次上屏的中文词/短语；标点、英文与空组字会清掉。 */
     private var lastChineseText: String? = null
 
-    /** 最近连续上屏的中文文本（最多留 [RECENT_CHINESE_CHARS] 字），给跨词上下文用。 */
+    /** 候选栏与展开面板共用的候选证据列表，与 [candidates] 一一对应。 */
+    private var candidateEvidences: List<CandidateEvidence> = emptyList()
+
+    /** 协同重排运行模式：默认启用经全量评测验证的 coordinated_v2，保留其余模式用于回退与对比。 */
+    @Volatile
+    internal var rerankMode: RerankMode = RerankMode.COORDINATED_V2
+
+    /** 最近连续上屏的中文文本（最多留 [RERANKER_RECENT_CHINESE_CHARS] 字，表查仍只取末 6/16 字）。 */
     private var recentChinese = ""
 
-    /** 输入框里光标前那段汉字，作为本会话之外的补充上文。 */
+    /** 输入框里光标前那段汉字（最多 16 字），作为表查询的补充上文。 */
     private var editorContext: String? = null
+
+    /** 输入框里光标前同句原始文本（最多 128 字），专供 MSIME 64 字上下文提取。 */
+    private var rerankerEditorContext: String? = null
 
     /** 上次读输入框上文的时刻。 */
     private var editorContextReadAt = 0L
@@ -7922,7 +7937,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             updatePreeditRowWidths()
         }
 
-        val preceding = ((editorContext ?: recentChinese) + composition.pickedText).takeLast(RECENT_CHINESE_CHARS)
+        val preceding = rerankerContext(includePicked = true)
         val traditionalOn = ZgSettings.traditionalEnabled(this)
         val scheme = pinyinEngineScheme()
         val neighbors = correctionNeighbors
@@ -8743,7 +8758,10 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
                 // 按上文补齐并重排覆盖完整编码的同音候选
                 // 再把刚退格掉的上次首位候选临时往后挪 1 位
                 val refined = refineSentenceCandidates(assembled, input, priority)
-                val ordered = applyBackspaceDemote(rankCandidates(refined, input), pinnedSecond = symbol)
+                val builtEvidences = buildCandidateEvidences(refined, input, priority)
+                val (reranked, rerankedEvs) = rankCandidatesWithEvidence(refined, input, builtEvidences)
+                val ordered = applyBackspaceDemote(reranked, pinnedSecond = symbol)
+                candidateEvidences = if (ordered === reranked) rerankedEvs else buildCandidateEvidences(ordered, input, priority)
                 latinPreedit = mixed != null && !mixed.pinyinValid && !nineDigitMode() &&
                     ordered.firstOrNull()?.let { MixedCandidates.isLatin(it) } == true
                 // 气泡与部分选字都靠第一条候选的拼音拼写；置顶词不在 rime 候选里也能拿到
@@ -9501,7 +9519,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         clearPredictionRow()
         val feedback = loadPredictionFeedback()
         val hasClicks = primary.isNotEmpty() && feedback.hasAnyClick(primary)
-        val candidates = PredictionFusion.mergeScored(
+        val fusion = PredictionFusion.mergeDetailed(
             contexts = contexts,
             rime = rime,
             personal = personalPredictions,
@@ -9514,21 +9532,52 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             },
             config = PREDICTION_CONFIG,
         )
+        val candidates = fusion.candidates
+        val sourceCounts = fusion.sourceCounts
         val merged = candidates.map { it.word }
         recordPredictionShown(primary, merged)
-        if (context.isEmpty() || merged.size < 3 || !SentenceGuessEngine.supportedAbi()) {
+        if (rerankMode == RerankMode.MSIME_OFF || context.isEmpty() || merged.size < 3 || !SentenceGuessEngine.supportedAbi()) {
+            ZgTrace.on("rerank") {
+                "rerank_kind=prediction context_chars=${context.length} candidate_count=${merged.size} " +
+                    "eligible_count=0 model_called=false model_result=skipped " +
+                    "rime=${sourceCounts[PredictionSource.RIME] ?: 0} " +
+                    "cont=${sourceCounts[PredictionSource.CONTINUATION] ?: 0} " +
+                    "personal=${sourceCounts[PredictionSource.PERSONAL] ?: 0} " +
+                    "static=${sourceCounts[PredictionSource.STATIC] ?: 0}"
+            }
             return merged
         }
         val row = PredictionRow(context, contexts, rime, traditionalActive, merged)
         predictionRow = row
         val started = SystemClock.elapsedRealtime()
+        val allowNextWordTopSwap = rerankMode == RerankMode.COORDINATED_V2
         row.job = scope.launch {
-            val ranked = withContext(Dispatchers.IO) {
-                PredictionRanker.rerankNextWords(context, candidates, SentenceGuessEngine::scoreBatch)
+            val result = withContext(Dispatchers.IO) {
+                PredictionRanker.rerankNextWordsDetailed(
+                    context = context,
+                    candidates = candidates,
+                    allowTopSwap = allowNextWordTopSwap,
+                    topSwapMinModelDelta = 2.2f,
+                    topSwapCombinedDelta = 0.5,
+                    score = SentenceGuessEngine::scoreBatch,
+                )
             }
+            val elapsedMs = SystemClock.elapsedRealtime() - started
+            val timedOut = elapsedMs > PREDICTION_UPDATE_MS
+            ZgTrace.on("rerank") {
+                "rerank_kind=prediction context_chars=${context.length} candidate_count=${candidates.size} " +
+                    "eligible_count=${result.eligibleCount} model_called=${result.modelCalled} " +
+                    "model_result=${if (timedOut) "timeout" else result.modelResult} " +
+                    "top_swapped=${result.topSwapped} latency_ms=$elapsedMs " +
+                    "rime=${sourceCounts[PredictionSource.RIME] ?: 0} " +
+                    "cont=${sourceCounts[PredictionSource.CONTINUATION] ?: 0} " +
+                    "personal=${sourceCounts[PredictionSource.PERSONAL] ?: 0} " +
+                    "static=${sourceCounts[PredictionSource.STATIC] ?: 0}"
+            }
+            val ranked = result.candidates
             if (ranked === candidates || predictionRow !== row || predictions !== merged ||
                 !composition.isEmpty || predictionsSuppressed || !inputViewShown ||
-                SystemClock.elapsedRealtime() - started > PREDICTION_UPDATE_MS ||
+                timedOut ||
                 predictionRankContext() != context || predictionContexts() != contexts
             ) return@launch
             row.displayed = ranked.map { it.word }
@@ -9542,7 +9591,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         if (privateInput || !chinese || japanese || cantonese ||
             options and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING != 0
         ) return ""
-        return (editorContext ?: recentChinese).takeLast(RECENT_CHINESE_CHARS)
+        return rerankerContext(includePicked = false)
     }
 
     private fun predictionFeedbackFile(): File = File(File(filesDir, "prediction_feedback"), "zh.tsv")
@@ -9627,51 +9676,132 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         return contexts.toList()
     }
 
-    private fun rankCandidates(words: List<String>, input: String): List<String> {
+    /**
+     * 候选证据构建：复用已有的置顶、快捷短语、用户词、纠错元数据与词典快照。
+     */
+    private fun buildCandidateEvidences(
+        words: List<String>,
+        input: String,
+        priority: List<PriorityCandidate>,
+    ): List<CandidateEvidence> {
+        if (words.isEmpty() || !chinese || shapeInput || japanese || cantonese || !usesRime()) {
+            return emptyList()
+        }
+        val engine = rimeEngine
+        val inputKind = when {
+            nineDigitMode() -> GuessInputKind.NINE_KEY
+            fullPinyinInput() -> GuessInputKind.FULL_PINYIN
+            else -> GuessInputKind.DOUBLE_PINYIN
+        }
+        val pinnedSet = priority.filter { it.manual }.mapTo(HashSet()) { it.word }
+        val learnedSet = priority.filterNot { it.manual }.mapTo(HashSet()) { it.word }
+        val correctedSet = correctionMarksFor(input)
+        val sourceMap = if (correctionSourcesInput == input) correctionSources else emptyMap()
+        return CandidateGate.buildEvidences(
+            words = words,
+            rawInput = priorityInputCode(input).orEmpty(),
+            inputKind = inputKind,
+            doublePinyinScheme = pinyinEngineScheme(),
+            rawRecordOf = { word -> engine?.lastCandidateRecordOf(word) },
+            spellingOf = ::nineSpellingOf,
+            pinnedWords = pinnedSet,
+            learnedWords = learnedSet,
+            quickPhrases = quickPhraseText.keys,
+            correctedWords = correctedSet,
+            correctionSourceOf = { word -> sourceMap[word].orEmpty() },
+            dictionary = engine?.sentenceLexicon,
+        )
+    }
+
+    /** 统一为 MSIME 重排器提取最多 64 个简体汉字上下文（隐私或禁个性化时返回空串）。 */
+    private fun rerankerContext(includePicked: Boolean): String {
+        val options = currentInputEditorInfo?.imeOptions ?: 0
+        val noPersonalized = (options and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0
+        return ModelContext.extractForReranker(
+            editorContext = rerankerEditorContext ?: editorContext,
+            recentChinese = recentChinese,
+            pickedText = if (includePicked) composition.pickedText else null,
+            privateInput = privateInput,
+            noPersonalizedLearning = noPersonalized,
+            maxChars = ModelContext.RERANKER_MAX_CHARS,
+        )
+    }
+
+    private fun rankCandidates(words: List<String>, input: String): List<String> =
+        rankCandidatesWithEvidence(words, input, emptyList()).first
+
+    private fun rankCandidatesWithEvidence(
+        words: List<String>,
+        input: String,
+        evidences: List<CandidateEvidence>,
+    ): Pair<List<String>, List<CandidateEvidence>> {
         if (words.isEmpty() || !chinese || privateInput || shapeInput || japanese || cantonese ||
             glideSessionActive || !usesRime() || composition.literals.isNotEmpty() ||
             input == noCorrectionCode || input.contains(PreeditText.SEPARATOR)
-        ) return words
-        val code = priorityInputCode(input) ?: return words
+        ) return words to evidences
+        val code = priorityInputCode(input) ?: return words to evidences
         val first = words.first()
         val corrected = correctionMarksFor(input)
         if (code.length < 2 || first in corrected || first in prioritySpellings ||
             first in quickPhraseText || first.length !in 1..SentenceGuessModels.MAX_CANDIDATE_CHARS
-        ) return words
+        ) return words to evidences
         val reading = nineSpellingOf(first)
-        if (reading.isEmpty()) return words
+        if (reading.isEmpty()) return words to evidences
         val syllables = reading.split(PreeditText.SEPARATOR)
-        if (syllables.size != first.length || syllables.any { it.isEmpty() }) return words
+        if (syllables.size != first.length || syllables.any { it.isEmpty() }) return words to evidences
         val encoded = when {
             nineDigitMode() -> UserWordCode.nineDigits(syllables)
             fullPinyinInput() -> UserWordCode.full(syllables)
             else -> DoublePinyin.encode(syllables, pinyinEngineScheme())
         }
-        if (encoded != code) return words
-        val options = currentInputEditorInfo?.imeOptions ?: 0
-        val preceding = if (options and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING != 0) {
-            ""
-        } else {
-            ((editorContext ?: recentChinese) + composition.pickedText).takeLast(RECENT_CHINESE_CHARS)
+        if (encoded != code) return words to evidences
+        val preceding = rerankerContext(includePicked = true)
+        val effectiveEvidences = if (evidences.size == words.size) evidences else {
+            val engine = rimeEngine
+            val sourceMap = if (correctionSourcesInput == input) correctionSources else emptyMap()
+            val inputKind = when {
+                nineDigitMode() -> GuessInputKind.NINE_KEY
+                fullPinyinInput() -> GuessInputKind.FULL_PINYIN
+                else -> GuessInputKind.DOUBLE_PINYIN
+            }
+            CandidateGate.buildEvidences(
+                words = words,
+                rawInput = code,
+                inputKind = inputKind,
+                doublePinyinScheme = pinyinEngineScheme(),
+                rawRecordOf = { word -> engine?.lastCandidateRecordOf(word) },
+                spellingOf = { word ->
+                    if (word in corrected || word in quickPhraseText) "" else nineSpellingOf(word)
+                },
+                pinnedWords = prioritySpellings.keys,
+                quickPhrases = quickPhraseText.keys,
+                correctedWords = corrected,
+                correctionSourceOf = { word -> sourceMap[word].orEmpty() },
+                dictionary = engine?.sentenceLexicon,
+            )
         }
-        val ranked = CandidateReranker.rank(
-            words, preceding, prioritySpellings.keys, reading,
-            spellingOf = { word ->
-                if (word in corrected || word in quickPhraseText) "" else nineSpellingOf(word)
-            },
-            dictionary = rimeEngine?.sentenceLexicon?.takeUnless {
-                first == sentenceReadingWord || libraryWord(first) in userWordSet
-            },
+        val dictionary = rimeEngine?.sentenceLexicon?.takeUnless {
+            first == sentenceReadingWord || libraryWord(first) in userWordSet
+        }
+        val result = CandidateReranker.rankWithEvidence(
+            evidences = effectiveEvidences,
+            context = preceding,
+            reading = reading,
+            mode = rerankMode,
+            dictionary = dictionary,
+            protectedWords = protectedSentenceWords(first),
             allowed = { it !in blockedWords && it !in deletedUserWords && displayWord(it) !in blockedWords },
             display = ::displayWord,
             score = SentenceGuessEngine::rank,
         )
+        ZgTrace.on("rerank") { result.trace.toTraceString() }
+        val ranked = result.words
         if (ranked.size > words.size) {
             sentenceReadingInput = input
             sentenceReadingWord = ranked.first()
             sentenceReading = reading
         }
-        return ranked
+        return ranked to result.evidences
     }
 
     /** 清掉联想的上文：换输入框、收键盘与切语言时用。 */
@@ -9681,6 +9811,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         lastChineseText = null
         recentChinese = ""
         editorContext = null
+        rerankerEditorContext = null
         editorContextReadAt = 0L
         lastShownKey = null
         lastPredictionContext = ""
@@ -9700,11 +9831,13 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
     private fun refreshEditorContext(force: Boolean = false) {
         if (privateInput || !chinese || japanese) {
             editorContext = null
+            rerankerEditorContext = null
             return
         }
         val options = currentInputEditorInfo?.imeOptions ?: 0
         if (options and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING != 0) {
             editorContext = null
+            rerankerEditorContext = null
             return
         }
         val now = SystemClock.elapsedRealtime()
@@ -9714,6 +9847,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             currentInputConnection?.getTextBeforeCursor(EDITOR_CONTEXT_LOOKBEHIND, 0)
         }.getOrNull()
         editorContext = SessionContext.tailOf(before).ifEmpty { null }
+        rerankerEditorContext = ModelContext.extractRawTail(before, EDITOR_CONTEXT_LOOKBEHIND).ifEmpty { null }
     }
 
     /** 记一遍中文词对；含非汉字的内容（标点、英文、表情）算断句。 */
@@ -9729,6 +9863,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             lastChineseText = null
             recentChinese = ""
             editorContext = null
+            rerankerEditorContext = null
             clearRimeContextHistoryIfReady()
             return
         }
@@ -9737,9 +9872,10 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         val shownCtx = lastPredictionContext
         val matchedShownPrediction = shownCtx.isNotEmpty() && word in lastShownPredictions
         lastShownPredictions = emptySet()
-        recentChinese = (recentChinese + word).takeLast(RECENT_CHINESE_CHARS)
+        recentChinese = (recentChinese + word).takeLast(RERANKER_RECENT_CHINESE_CHARS)
         // 在下一次光标回读前避免旧的编辑框快照遮住刚上屏的整句。
         editorContext = null
+        rerankerEditorContext = null
         if (word.length > TypingStats.MAX_WORD_LENGTH) {
             lastChineseText = null
             return
@@ -10660,7 +10796,11 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         )
         fullPanelLoadedInput = code
         val refined = refineSentenceCandidates(assembled, input, priority)
-        return applyBackspaceDemote(rankCandidates(refined, input), pinnedSecond = symbolCandidate, mutate = false)
+        val builtEvidences = buildCandidateEvidences(refined, input, priority)
+        val (reranked, rerankedEvs) = rankCandidatesWithEvidence(refined, input, builtEvidences)
+        val ordered = applyBackspaceDemote(reranked, pinnedSecond = symbolCandidate, mutate = false)
+        candidateEvidences = if (ordered === reranked) rerankedEvs else buildCandidateEvidences(ordered, input, priority)
+        return ordered
     }
 
     /**
@@ -13928,11 +14068,14 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         /** 自学习与连续表查表时用的上文字数。 */
         const val CHINESE_CONTEXT_CHARS = 6
 
-        /** 本会话连着打的汉字留几个。 */
+        /** 本会话连着打的汉字留几个（供融合表查表与旧窗口使用）。 */
         const val RECENT_CHINESE_CHARS = 16
 
+        /** 本会话连着打的汉字最多保留多少字（供 MSIME 64 字重排器上下文）。 */
+        const val RERANKER_RECENT_CHINESE_CHARS = 64
+
         /** 读输入框上文时往光标前看几个字符。 */
-        const val EDITOR_CONTEXT_LOOKBEHIND = 64
+        const val EDITOR_CONTEXT_LOOKBEHIND = 128
 
         /** 两次读输入框上文的最小间隔，光标每动一下就跨进程读一次太贵。 */
         const val EDITOR_CONTEXT_INTERVAL_MS = 600L

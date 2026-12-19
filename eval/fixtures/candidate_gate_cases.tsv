@@ -1,0 +1,27 @@
+# SPDX-FileCopyrightText: 2026 7yunluo
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Shared cross-platform candidate gate fixtures for Android (CandidateGateTest) and Desktop C++ (test_pipeline).
+# Columns: id	context	expected_reading	candidates_spec	scores	expect_model_called	expect_lock_top	expect_allow_completions	expect_order	expect_result
+# candidates_spec entries are separated by `|`; each entry has 9 comma-separated fields:
+#   text,spelling,source,coversWholeInput,corrected,trustedDict,dictWeight,userPinned,userLearned
+# scores: empty (no call), "null" (timeout), "mismatch" (wrong size), "nan" (contains NaN), or comma-separated floats matching eligible+completion order.
+id	context	expected_reading	candidates_spec	scores	expect_model_called	expect_lock_top	expect_allow_completions	expect_order	expect_result
+trusted_top_model_prefers_second	我们要尊重	shi'shi	实施,shi'shi,rime_dictionary,1,0,1,24082,0,0|事实,shi'shi,rime_dictionary,1,0,1,24913,0,0|试试,shi'shi,rime_dictionary,1,0,1,9424,0,0	-5.0,-3.5,-1.0	true	true	false	实施|试试|事实	reordered
+trusted_top_only_two_candidates	我来	shi'shi	实施,shi'shi,rime_dictionary,1,0,1,24082,0,0|试试,shi'shi,rime_dictionary,1,0,1,9424,0,0		false	true	false	实施|试试	skipped
+untrusted_lattice_model_prefers_second	我来	shi'shi	实施,shi'shi,rime_lattice,1,0,0,0,0,0|事实,shi'shi,rime_dictionary,1,0,0,0,0,0|试试,shi'shi,rime_dictionary,1,0,0,0,0,0	-5.8,-7.4,-2.6	true	false	true	试试|实施|事实	promoted
+corrected_with_trusted_exact_hit	我来	ni'hao	你好,ni'hao,rime_dictionary,1,0,1,7014,0,0|你豪,ni'hao,rime_corrected,1,1,0,0,0,0|泥好,ni'hao,rime_dictionary,1,0,1,100,0,0	-4.0,-1.0,-3.0	true	true	false	你好|你豪|泥好	kept
+corrected_without_trusted_exact_hit	我来	ni'hao	你豪,ni'hao,rime_corrected,1,1,0,0,0,0|泥好,ni'hao,rime_lattice,1,0,0,0,0,0	-5.0,-2.0	true	false	false	泥好|你豪	promoted
+corrected_blocked_when_untrusted_top_has_trusted_second	我来	ni'hao	泥好,ni'hao,rime_lattice,1,0,0,0,0,0|你豪,ni'hao,rime_corrected,1,1,0,0,0,0|你好,ni'hao,rime_dictionary,1,0,1,7014,0,0	-5.0,-1.0,-3.0	true	false	false	你好|泥好|你豪	promoted
+user_pinned_top	我们要尊重	shi'shi	实施,shi'shi,user_pinned,1,0,1,24082,1,0|事实,shi'shi,rime_dictionary,1,0,1,24913,0,0|试试,shi'shi,rime_dictionary,1,0,1,9424,0,0	-5.0,-3.5,-1.0	false	true	false	实施|事实|试试	skipped
+user_pinned_middle	我来	shi'shi	实施,shi'shi,rime_lattice,1,0,0,0,0,0|事实,shi'shi,user_pinned,1,0,1,24913,1,0|试试,shi'shi,rime_lattice,1,0,0,0,0,0	-5.0,-1.0	false	false	false	实施|事实|试试	skipped
+incomplete_prefix_candidate	我来	shi'shi	实施,shi'shi,rime_lattice,1,0,0,0,0,0|是,shi,rime_dictionary,0,0,1,100000,0,0|试试,shi'shi,rime_lattice,1,0,0,0,0,0	-5.8,-2.6	true	false	true	试试|是|实施	promoted
+completion_blocked_with_trusted_hit	咖啡会不会	he'cuo	和错,he'cuo,rime_dictionary,1,0,1,500,0,0|喝错,he'cuo,rime_dictionary,1,0,1,200,0,0|合错,he'cuo,rime_dictionary,1,0,1,100,0,0	-4.0,-4.0,-4.0	true	true	false	和错|喝错|合错	kept
+completion_allowed_without_trusted_hit	咖啡会不会	he'cuo	和错,he'cuo,rime_lattice,1,0,0,0,0,0|合错,he'cuo,rime_lattice,1,0,0,0,0,0	-5.0,-5.0	true	false	true	和错|合错	kept
+oov_char_top	这是	yu	𠀀,yu,rime_dictionary,1,0,0,0,0,0|与,yu,rime_dictionary,1,0,1,114066,0,0|于,yu,rime_dictionary,1,0,1,100000,0,0		false	false	false	𠀀|与|于	skipped
+oov_char_secondary	这是	yu	与,yu,rime_lattice,1,0,0,0,0,0|𠀀,yu,rime_dictionary,1,0,0,0,0,0|于,yu,rime_dictionary,1,0,1,100000,0,0	-5.0,-1.0	true	false	false	于|𠀀|与	promoted
+latin_emoji_quickphrase_protected	我来	shi'shi	hello,,rime_dictionary,1,0,0,0,0,0|😀,,rime_dictionary,1,0,0,0,0,0|我的地址,shi'shi,quick_phrase,1,0,0,0,0,0		false	false	false	hello|😀|我的地址	skipped
+short_no_context		shi'shi	实施,shi'shi,rime_lattice,1,0,0,0,0,0|试试,shi'shi,rime_lattice,1,0,0,0,0,0		false	false	false	实施|试试	skipped
+model_timeout_null	我来	shi'shi	实施,shi'shi,rime_lattice,1,0,0,0,0,0|试试,shi'shi,rime_lattice,1,0,0,0,0,0	null	true	false	true	实施|试试	timeout
+model_invalid_mismatch	我来	shi'shi	实施,shi'shi,rime_lattice,1,0,0,0,0,0|试试,shi'shi,rime_lattice,1,0,0,0,0,0	mismatch	true	false	true	实施|试试	invalid
+model_invalid_nan	我来	shi'shi	实施,shi'shi,rime_lattice,1,0,0,0,0,0|试试,shi'shi,rime_lattice,1,0,0,0,0,0	nan	true	false	true	实施|试试	invalid
+tie_break_stability	我来	shi'shi	实施,shi'shi,rime_lattice,1,0,0,100,0,0|事实,shi'shi,user_learned,1,0,0,200,0,1|试试,shi'shi,rime_lattice,1,0,0,500,0,0	-3.0,-3.0,-3.0	true	false	true	实施|事实|试试	kept

@@ -1075,6 +1075,7 @@ void ServerEngine::updateSessionAndPopup(SessionState& s, bool& outShowPopup,
           candidate.comment = item.comment;
           candidate.index = item.index;
           candidate.corrected = item.correctedConsumed > 0;
+          candidate.correctedConsumed = item.correctedConsumed;
           raw.push_back(std::move(candidate));
         }
         const std::string activeCode = zg::appendedCode(snapshot.preedit, input);

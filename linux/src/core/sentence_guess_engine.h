@@ -43,6 +43,14 @@ class OnnxSentenceGuessRunner {
 
   // 由 preparePipeline 预热，普通候选和智能预测共用只读重排会话。
   static bool loadBundledReranker(const std::string &sharedDir);
+  static bool isTextInRerankerVocab(const std::string &text);
+  static void clearRerankerKvCache();
+  static void setRerankerKvCacheEnabled(bool enabled);
+  static std::vector<float> rankOrdinaryCandidates(
+      const std::string &context,
+      const std::vector<std::string> &words,
+      int64_t *latencyUsOut = nullptr,
+      bool *cacheHitOut = nullptr);
   static std::vector<float> rankCandidates(const std::string &context,
                                            const std::vector<std::string> &words);
 

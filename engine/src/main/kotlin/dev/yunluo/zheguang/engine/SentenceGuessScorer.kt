@@ -75,7 +75,50 @@ data class GuessProposal(
     val edits: Int,
     val lexAdj: Double,
     val cscConfidence: Double = 0.0,
+    val source: CandidateSource = CandidateSource.MACBERT,
+    val trustedDictionaryHit: Boolean = false,
 )
+
+/** 阶段二 msime 终审的详细结果（保留最优增量与拒绝原因，便于 trace 与评测统计）。 */
+data class GuessRerankSelection(
+    val result: SentenceGuessResult?,
+    val bestDelta: Double,
+    val winningProposal: GuessProposal?,
+    val rejectedReason: String,
+)
+
+/** 智能纠错单次请求的结构化 trace。 */
+data class GuessTrace(
+    val guessInput: String,
+    val baseCandidate: String,
+    val proposalCount: Int,
+    val proposalSources: Map<CandidateSource, Int>,
+    val rerankerUsed: Boolean,
+    val rerankerBestDelta: Double,
+    val keyCost: Double,
+    val edits: Int,
+    val accepted: Boolean,
+    val rejectedReason: String,
+    val latencyMs: Double,
+) {
+    fun toTraceString(): String {
+        val sourcesText = proposalSources.entries.joinToString(",") { "${it.key.name.lowercase()}:${it.value}" }
+        return buildString {
+            append("rerank_kind=guess")
+            append(" guess_input=").append(guessInput)
+            append(" base_candidate=").append(baseCandidate)
+            append(" proposal_count=").append(proposalCount)
+            append(" proposal_sources=").append(sourcesText)
+            append(" reranker_used=").append(rerankerUsed)
+            append(" reranker_best_delta=").append(String.format(java.util.Locale.US, "%.3f", rerankerBestDelta))
+            append(" key_cost=").append(String.format(java.util.Locale.US, "%.3f", keyCost))
+            append(" edits=").append(edits)
+            append(" accepted=").append(accepted)
+            append(" rejected_reason=").append(rejectedReason)
+            append(" latency_ms=").append(String.format(java.util.Locale.US, "%.3f", latencyMs))
+        }
+    }
+}
 
 /** BERT 输入编码结果（固定为单字 1-to-1 对齐）。 */
 data class EncodedGuessInput(
@@ -711,7 +754,18 @@ object SentenceGuessScorer {
                 val cscScore = gain - KEY_COST_WEIGHT * cost + lex
                 val chars = simplified.toCharArray()
                 chars[i] = choice.char
-                out.add(GuessProposal(String(chars), cost, 1, lex, cscScore))
+                val propText = String(chars)
+                out.add(
+                    GuessProposal(
+                        text = propText,
+                        totalKeyCost = cost,
+                        edits = 1,
+                        lexAdj = lex,
+                        cscConfidence = cscScore,
+                        source = CandidateSource.MACBERT,
+                        trustedDictionaryHit = wordExists?.invoke(propText) == true,
+                    ),
+                )
                 singles.add(SingleEdit(i, choice.char, cost, cscScore, lex))
                 if (++addedAtI >= 2) break
             }
@@ -724,13 +778,16 @@ object SentenceGuessScorer {
                     val chars = simplified.toCharArray()
                     chars[singles[0].idx] = singles[0].ch
                     chars[singles[b].idx] = singles[b].ch
+                    val propText = String(chars)
                     out.add(
                         GuessProposal(
-                            text = String(chars),
+                            text = propText,
                             totalKeyCost = singles[0].cost + singles[b].cost,
                             edits = 2,
                             lexAdj = singles[0].lex + singles[b].lex,
                             cscConfidence = (singles[0].cscScore + singles[b].cscScore) * 0.5,
+                            source = CandidateSource.MACBERT,
+                            trustedDictionaryHit = wordExists?.invoke(propText) == true,
                         ),
                     )
                     break
@@ -796,7 +853,18 @@ object SentenceGuessScorer {
                     }
                     val chars = simplified.toCharArray()
                     chars[i] = choice.char
-                    out.add(GuessProposal(String(chars), cost, 1, lex, gain - MASK_KEY_COST_WEIGHT * cost + lex))
+                    val propText = String(chars)
+                    out.add(
+                        GuessProposal(
+                            text = propText,
+                            totalKeyCost = cost,
+                            edits = 1,
+                            lexAdj = lex,
+                            cscConfidence = gain - MASK_KEY_COST_WEIGHT * cost + lex,
+                            source = CandidateSource.MACBERT,
+                            trustedDictionaryHit = wordExists?.invoke(propText) == true,
+                        ),
+                    )
                     if (++added >= 3) break
                 }
             }
@@ -845,13 +913,16 @@ object SentenceGuessScorer {
                         val chars = simplified.toCharArray()
                         chars[sp] = a.ch
                         chars[sp + 1] = b.ch
+                        val propText = String(chars)
                         out.add(
                             GuessProposal(
-                                text = String(chars),
+                                text = propText,
                                 totalKeyCost = pairCost,
                                 edits = changed,
                                 lexAdj = if (origWasWord) -0.6 else LEX_FORM_WORD_BONUS,
                                 cscConfidence = (a.gain + b.gain) - SPAN_COST_WEIGHT * pairCost,
+                                source = CandidateSource.MACBERT,
+                                trustedDictionaryHit = wordExists(propText),
                             ),
                         )
                     }
@@ -894,12 +965,15 @@ object SentenceGuessScorer {
                     if (alt == orig || !formsKnownWordAt(simplified, i, alt, wordExists)) continue
                     val chars = simplified.toCharArray()
                     chars[i] = alt
+                    val propText = String(chars)
                     out.add(
                         GuessProposal(
-                            text = String(chars),
+                            text = propText,
                             totalKeyCost = 0.0,
                             edits = 1,
                             lexAdj = if (origInWord) 0.0 else LEX_FORM_WORD_BONUS,
+                            source = CandidateSource.HOMOPHONE_LEXICON,
+                            trustedDictionaryHit = wordExists(propText),
                         ),
                     )
                     if (++addedAtI >= 3) break
@@ -1079,8 +1153,16 @@ object SentenceGuessScorer {
                             else -> 0.0
                         }
                         val rank = (w.weight + 1L).toDouble() / (1.0 + 2.0 * totalCost)
+                        val propText = String(chars)
                         val rp = RankedProp(
-                            GuessProposal(String(chars), totalCost, edits, lexAdj),
+                            GuessProposal(
+                                text = propText,
+                                totalKeyCost = totalCost,
+                                edits = edits,
+                                lexAdj = lexAdj,
+                                source = CandidateSource.KEYBOARD_LATTICE,
+                                trustedDictionaryHit = isWord(propText),
+                            ),
                             rank,
                             w0,
                             w1,
@@ -1118,9 +1200,17 @@ object SentenceGuessScorer {
                             chars[i - 1] = altPrev
                             chars[i] = seed.w0
                             chars[i + 1] = seed.w1
+                            val propText = String(chars)
                             extras.add(
                                 RankedProp(
-                                    GuessProposal(String(chars), seed.prop.totalKeyCost, seed.prop.edits + 1, seed.prop.lexAdj),
+                                    GuessProposal(
+                                        text = propText,
+                                        totalKeyCost = seed.prop.totalKeyCost,
+                                        edits = seed.prop.edits + 1,
+                                        lexAdj = seed.prop.lexAdj,
+                                        source = CandidateSource.KEYBOARD_LATTICE,
+                                        trustedDictionaryHit = isWord(propText),
+                                    ),
                                     seed.rankScore * 0.9,
                                     seed.w0,
                                     seed.w1,
@@ -1135,9 +1225,17 @@ object SentenceGuessScorer {
                             chars[i] = seed.w0
                             chars[i + 1] = seed.w1
                             chars[i + 2] = altNext
+                            val propText = String(chars)
                             extras.add(
                                 RankedProp(
-                                    GuessProposal(String(chars), seed.prop.totalKeyCost, seed.prop.edits + 1, seed.prop.lexAdj),
+                                    GuessProposal(
+                                        text = propText,
+                                        totalKeyCost = seed.prop.totalKeyCost,
+                                        edits = seed.prop.edits + 1,
+                                        lexAdj = seed.prop.lexAdj,
+                                        source = CandidateSource.KEYBOARD_LATTICE,
+                                        trustedDictionaryHit = isWord(propText),
+                                    ),
                                     seed.rankScore * 0.9,
                                     seed.w0,
                                     seed.w1,
@@ -1162,7 +1260,19 @@ object SentenceGuessScorer {
                         (if (second != simplified[i + 1]) 1 else 0)
                     if (edits == 0) return
                     val text = simplified.replaceRange(i, i + 2, "$first$second")
-                    alternatives.add(RankedProp(GuessProposal(text, 0.0, edits, -0.6), 0.0))
+                    alternatives.add(
+                        RankedProp(
+                            GuessProposal(
+                                text = text,
+                                totalKeyCost = 0.0,
+                                edits = edits,
+                                lexAdj = -0.6,
+                                source = CandidateSource.KEYBOARD_LATTICE,
+                                trustedDictionaryHit = isWord(text),
+                            ),
+                            0.0,
+                        ),
+                    )
                 }
                 if (origWeight in 1L until 300L) {
                     val first = topCharsForSyllable(syls[i]).firstOrNull()
@@ -1207,9 +1317,17 @@ object SentenceGuessScorer {
                     remember(i, w, originalWeight, cost, edits)
                     val chars = simplified.toCharArray()
                     for (k in 0 until len) chars[i + k] = w.word[k]
+                    val propText = String(chars)
                     winLong.add(
                         RankedProp(
-                            GuessProposal(String(chars), cost, edits, LEX_FORM_WORD_BONUS),
+                            GuessProposal(
+                                text = propText,
+                                totalKeyCost = cost,
+                                edits = edits,
+                                lexAdj = LEX_FORM_WORD_BONUS,
+                                source = CandidateSource.KEYBOARD_LATTICE,
+                                trustedDictionaryHit = isWord(propText),
+                            ),
                             (w.weight + 1L).toDouble(),
                         ),
                     )
@@ -1247,7 +1365,16 @@ object SentenceGuessScorer {
                 val text = String(chars)
                 if (text in seen) continue
                 seen[text] = out.size
-                out.add(GuessProposal(text, a.cost + b.cost, a.edits + b.edits, 0.0))
+                out.add(
+                    GuessProposal(
+                        text = text,
+                        totalKeyCost = a.cost + b.cost,
+                        edits = a.edits + b.edits,
+                        lexAdj = 0.0,
+                        source = CandidateSource.KEYBOARD_LATTICE,
+                        trustedDictionaryHit = isWord(text),
+                    ),
+                )
                 if (out.size >= 4) break@combine
             }
         }
@@ -1284,20 +1411,41 @@ object SentenceGuessScorer {
         request: SentenceGuessRequest,
         proposals: List<GuessProposal>,
         meanLogProbs: FloatArray,
-    ): SentenceGuessResult? {
-        if (proposals.isEmpty() || meanLogProbs.size < proposals.size + 1) return null
+    ): SentenceGuessResult? = selectBestRerankedDetailed(request, proposals, meanLogProbs).result
+
+    /** 保留所有既有数值阈值，返回最优增量、胜出提案与拒绝原因。 */
+    fun selectBestRerankedDetailed(
+        request: SentenceGuessRequest,
+        proposals: List<GuessProposal>,
+        meanLogProbs: FloatArray,
+    ): GuessRerankSelection {
+        if (proposals.isEmpty()) {
+            return GuessRerankSelection(null, 0.0, null, "empty_proposals")
+        }
+        if (meanLogProbs.size < proposals.size + 1) {
+            return GuessRerankSelection(null, 0.0, null, "invalid_scores")
+        }
         val simplified = HanVariant.toSimplified(request.candidate)
         val candLen = simplified.length
-        if (candLen < SentenceGuessModels.MIN_SYLLABLES) return null
+        if (candLen < SentenceGuessModels.MIN_SYLLABLES) {
+            return GuessRerankSelection(null, 0.0, null, "too_short")
+        }
         val isShort = candLen == 2
         val baseMean = meanLogProbs[0].toDouble()
 
+        var bestDelta = Double.NEGATIVE_INFINITY
+        var bestDeltaProp: GuessProposal? = null
+        var anyPassedMinDelta = false
         var bestFinal = Double.NEGATIVE_INFINITY
         var bestProp: GuessProposal? = null
         for (i in proposals.indices) {
             val p = proposals[i]
             if (p.text.isEmpty() || p.text == simplified) continue
             val dTotal = (meanLogProbs[i + 1].toDouble() - baseMean) * candLen.toDouble()
+            if (dTotal > bestDelta) {
+                bestDelta = dTotal
+                bestDeltaProp = p
+            }
             val homophone = candLen >= 4 && p.edits == 1 && p.totalKeyCost == 0.0 && p.lexAdj >= 0.0
             val minDelta = when {
                 isShort -> 3.5
@@ -1307,6 +1455,7 @@ object SentenceGuessScorer {
                 else -> 2.5
             }
             if (dTotal < minDelta) continue
+            anyPassedMinDelta = true
             val finalScore = dTotal - 2.1 * p.totalKeyCost + p.lexAdj
             val thresh = when {
                 isShort -> 3.8
@@ -1320,17 +1469,31 @@ object SentenceGuessScorer {
                 bestProp = p
             }
         }
-        val chosen = bestProp ?: return null
+        val reportedDelta = if (bestDelta.isFinite()) bestDelta else 0.0
+        val chosen = bestProp
+            ?: return GuessRerankSelection(
+                result = null,
+                bestDelta = reportedDelta,
+                winningProposal = bestDeltaProp,
+                rejectedReason = if (anyPassedMinDelta) "below_threshold" else "below_min_delta",
+            )
         val finalText = if (request.traditional) {
             HanVariant.toTraditional(chosen.text)
         } else {
             chosen.text
         }
-        if (finalText == request.candidate) return null
-        return SentenceGuessResult(
-            text = finalText,
-            score = bestFinal,
-            edits = chosen.edits,
+        if (finalText == request.candidate) {
+            return GuessRerankSelection(null, reportedDelta, chosen, "unchanged")
+        }
+        return GuessRerankSelection(
+            result = SentenceGuessResult(
+                text = finalText,
+                score = bestFinal,
+                edits = chosen.edits,
+            ),
+            bestDelta = reportedDelta,
+            winningProposal = chosen,
+            rejectedReason = "accepted",
         )
     }
 

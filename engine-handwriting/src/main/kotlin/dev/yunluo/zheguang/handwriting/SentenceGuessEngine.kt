@@ -116,6 +116,19 @@ object SentenceGuessEngine {
     @Volatile
     private var lastRanking: Ranking? = null
 
+    /** 最近一次重排批次调用的遥测摘要。 */
+    data class RankCallMetrics(
+        val candidateCount: Int,
+        val contextChars: Int,
+        val cacheHit: Boolean,
+        val status: String,
+        val latencyMs: Long,
+    )
+
+    @Volatile
+    var lastRankMetrics: RankCallMetrics? = null
+        private set
+
     fun warmupRanking(context: Context) {
         if (!supportedAbi()) return
         appContext = context.applicationContext
@@ -135,7 +148,10 @@ object SentenceGuessEngine {
     /** 候选栏与展开面板共用同一批结果。超时直接沿用原序，迟到的结果不能改变上屏目标。 */
     fun rank(context: String, words: List<String>): FloatArray? {
         lastRanking?.let {
-            if (it.context == context && it.words == words) return it.scores
+            if (it.context == context && it.words == words) {
+                lastRankMetrics = RankCallMetrics(words.size, context.length, cacheHit = true, status = "cache_hit", latencyMs = 0L)
+                return it.scores
+            }
         }
         val scores = scoreBatch(context, words)
         if (scores != null) lastRanking = Ranking(context, words, scores)
@@ -144,12 +160,17 @@ object SentenceGuessEngine {
 
     /** 联想在后台调用，复用同一推理会话，避免覆盖组字候选栏的缓存。 */
     fun scoreBatch(context: String, words: List<String>): FloatArray? {
+        val started = SystemClock.elapsedRealtime()
         val target = remote
         if (target == null || !rankingReady) {
             appContext?.let(::warmupRanking)
+            lastRankMetrics = RankCallMetrics(words.size, context.length, cacheHit = false, status = "unavailable", latencyMs = SystemClock.elapsedRealtime() - started)
             return null
         }
-        if (!rankingBusy.compareAndSet(false, true)) return null
+        if (!rankingBusy.compareAndSet(false, true)) {
+            lastRankMetrics = RankCallMetrics(words.size, context.length, cacheHit = false, status = "busy", latencyMs = SystemClock.elapsedRealtime() - started)
+            return null
+        }
         val pending = CompletableFuture<FloatArray?>()
         scope.launch {
             try {
@@ -159,7 +180,18 @@ object SentenceGuessEngine {
                 rankingBusy.set(false)
             }
         }
-        return runCatching { pending.get(RANK_BUDGET_MS, TimeUnit.MILLISECONDS) }.getOrNull()
+        val result = try {
+            pending.get(RANK_BUDGET_MS, TimeUnit.MILLISECONDS)
+        } catch (_: java.util.concurrent.TimeoutException) {
+            lastRankMetrics = RankCallMetrics(words.size, context.length, cacheHit = false, status = "timeout", latencyMs = SystemClock.elapsedRealtime() - started)
+            return null
+        } catch (_: Throwable) {
+            lastRankMetrics = RankCallMetrics(words.size, context.length, cacheHit = false, status = "invalid", latencyMs = SystemClock.elapsedRealtime() - started)
+            return null
+        }
+        val status = if (result != null && result.size == words.size && result.all { it.isFinite() }) "ok" else "invalid"
+        lastRankMetrics = RankCallMetrics(words.size, context.length, cacheHit = false, status = status, latencyMs = SystemClock.elapsedRealtime() - started)
+        return if (status == "ok") result else null
     }
 
     fun clearRanking() {

@@ -98,6 +98,24 @@ struct OnnxSentenceGuessRunner::Impl {
   RerankerVocab rerankerVocab;
   std::string rerankerLoadedStamp;
 
+  struct PrefixKvCache {
+    std::vector<int64_t> tokens;
+    std::vector<float> k;  // [layers, heads, M, head_dim]
+    std::vector<float> v;  // [layers, heads, M, head_dim]
+    std::vector<float> h;  // [M, width]
+    std::vector<float> z;  // [M]
+    void clear() {
+      tokens.clear();
+      k.clear();
+      v.clear();
+      h.clear();
+      z.clear();
+    }
+  };
+  mutable std::mutex kvMutex;
+  mutable PrefixKvCache kvCache;
+  mutable bool kvCacheEnabled = true;
+
 #if ZG_HAS_ORT_C_API
 #ifdef _WIN32
   HMODULE dll = nullptr;
@@ -188,6 +206,8 @@ struct OnnxSentenceGuessRunner::Impl {
     }
     rerankerVocab.clear();
     rerankerLoadedStamp.clear();
+    std::lock_guard<std::mutex> lock(kvMutex);
+    kvCache.clear();
   }
 
   void releaseSession() {
@@ -295,7 +315,7 @@ struct OnnxSentenceGuessRunner::Impl {
       }
       ctx.insert(ctx.end(), ci.begin(), ci.end());
     }
-    const int64_t nCtx = static_cast<int64_t>(ctx.size());
+    const size_t M = ctx.size();
 
     std::vector<std::vector<int64_t>> bodies;
     bodies.reserve(cands.size());
@@ -307,48 +327,104 @@ struct OnnxSentenceGuessRunner::Impl {
       bodies.push_back(std::move(b));
     }
 
-    std::map<std::vector<int64_t>, int64_t> prefIndex;
+    std::map<std::vector<int64_t>, size_t> prefIndex;
     std::vector<std::vector<int64_t>> prefixes;
     for (const auto &b : bodies) {
       for (size_t t = 1; t < b.size(); ++t) {
         std::vector<int64_t> p(b.begin(), b.begin() + static_cast<ptrdiff_t>(t));
         if (prefIndex.find(p) == prefIndex.end()) {
-          prefIndex[p] = nCtx + static_cast<int64_t>(prefixes.size());
+          prefIndex[p] = prefixes.size();
           prefixes.push_back(std::move(p));
         }
       }
     }
+    const size_t P = prefixes.size();
 
-    const int64_t N = nCtx + static_cast<int64_t>(prefixes.size());
+    std::lock_guard<std::mutex> kvLock(kvMutex);
+    const size_t oldM = kvCache.tokens.size();
+    size_t common = 0;
+    const bool cacheValid = kvCacheEnabled && oldM > 0 &&
+        kvCache.k.size() == static_cast<size_t>(cfg.layers) * cfg.heads * oldM * cfg.headDim &&
+        kvCache.v.size() == static_cast<size_t>(cfg.layers) * cfg.heads * oldM * cfg.headDim &&
+        kvCache.h.size() == oldM * cfg.width &&
+        kvCache.z.size() == oldM;
+    if (cacheValid) {
+      const size_t maxCommon = std::min(oldM, M);
+      while (common < maxCommon && kvCache.tokens[common] == ctx[common]) {
+        ++common;
+      }
+    }
+    const bool exactCtxHit = cacheValid && (common == M);
+    const bool needCacheUpdate = kvCacheEnabled && !exactCtxHit;
+    if (M - common + P == 0) {
+      // ORT requires N >= 1; rewind one cached context token for scoring without mutating cache.
+      common = M - 1;
+    }
+    const size_t newCtx = M - common;
+    const size_t N = newCtx + P;
+    const size_t totalCols = common + N;  // == M + P
+
+    // Prepare cache_k/v/h/z tensors of length `common`.
+    std::vector<float> slicedK;
+    std::vector<float> slicedV;
+    float dummyF = 0.0f;
+    void *ptrK = &dummyF;
+    void *ptrV = &dummyF;
+    void *ptrH = &dummyF;
+    void *ptrZ = &dummyF;
+    const size_t lh = static_cast<size_t>(cfg.layers) * static_cast<size_t>(cfg.heads);
+    const size_t hd = static_cast<size_t>(cfg.headDim);
+    const size_t w = static_cast<size_t>(cfg.width);
+    if (common > 0) {
+      if (common == oldM) {
+        ptrK = kvCache.k.data();
+        ptrV = kvCache.v.data();
+      } else {
+        slicedK.resize(lh * common * hd);
+        slicedV.resize(lh * common * hd);
+        for (size_t i = 0; i < lh; ++i) {
+          const size_t srcOff = i * oldM * hd;
+          const size_t dstOff = i * common * hd;
+          std::copy_n(kvCache.k.data() + srcOff, common * hd, slicedK.data() + dstOff);
+          std::copy_n(kvCache.v.data() + srcOff, common * hd, slicedV.data() + dstOff);
+        }
+        ptrK = slicedK.data();
+        ptrV = slicedV.data();
+      }
+      ptrH = kvCache.h.data();
+      ptrZ = kvCache.z.data();
+    }
+
     std::vector<int64_t> nodes;
     std::vector<int64_t> positions;
-    nodes.reserve(static_cast<size_t>(N));
-    positions.reserve(static_cast<size_t>(N));
-    for (int64_t i = 0; i < nCtx; ++i) {
-      nodes.push_back(ctx[static_cast<size_t>(i)]);
-      positions.push_back(i);
+    nodes.reserve(N);
+    positions.reserve(N);
+    for (size_t i = 0; i < newCtx; ++i) {
+      nodes.push_back(ctx[common + i]);
+      positions.push_back(static_cast<int64_t>(common + i));
     }
     for (const auto &p : prefixes) {
       nodes.push_back(p.back());
-      positions.push_back(nCtx + static_cast<int64_t>(p.size()) - 1);
+      positions.push_back(static_cast<int64_t>(M + p.size() - 1));
     }
 
-    std::vector<uint8_t> visible(static_cast<size_t>(N * N), 0);
-    for (int64_t i = 0; i < nCtx; ++i) {
-      for (int64_t j = 0; j <= i; ++j) {
-        visible[static_cast<size_t>(i * N + j)] = 1;
+    std::vector<uint8_t> visible(N * totalCols, 0);
+    for (size_t i = 0; i < newCtx; ++i) {
+      const size_t rowOff = i * totalCols;
+      for (size_t j = 0; j <= common + i; ++j) {
+        visible[rowOff + j] = 1;
       }
     }
-    for (size_t pi = 0; pi < prefixes.size(); ++pi) {
-      const int64_t row = nCtx + static_cast<int64_t>(pi);
-      for (int64_t j = 0; j < nCtx; ++j) {
-        visible[static_cast<size_t>(row * N + j)] = 1;
+    for (size_t pi = 0; pi < P; ++pi) {
+      const size_t rowOff = (newCtx + pi) * totalCols;
+      for (size_t j = 0; j < M; ++j) {
+        visible[rowOff + j] = 1;
       }
       const auto &p = prefixes[pi];
-      for (size_t qi = 0; qi < prefixes.size(); ++qi) {
+      for (size_t qi = 0; qi < P; ++qi) {
         const auto &q = prefixes[qi];
         if (q.size() <= p.size() && std::equal(q.begin(), q.end(), p.begin())) {
-          visible[static_cast<size_t>(row * N + (nCtx + static_cast<int64_t>(qi)))] = 1;
+          visible[rowOff + M + qi] = 1;
         }
       }
     }
@@ -365,17 +441,18 @@ struct OnnxSentenceGuessRunner::Impl {
         candMat[static_cast<size_t>(i * Lb + static_cast<int64_t>(t))] = b[t];
         stepsMat[static_cast<size_t>(i * Lb + static_cast<int64_t>(t))] =
             (t == 0)
-                ? (nCtx - 1)
-                : prefIndex[std::vector<int64_t>(b.begin(), b.begin() + static_cast<ptrdiff_t>(t))];
+                ? static_cast<int64_t>(M - 1)
+                : static_cast<int64_t>(
+                      M + prefIndex[std::vector<int64_t>(
+                              b.begin(), b.begin() + static_cast<ptrdiff_t>(t))]);
       }
     }
 
-    float dummyF = 0.0f;
-    const int64_t sCK[4] = {cfg.layers, cfg.heads, 0, cfg.headDim};
-    const int64_t sCH[2] = {0, cfg.width};
-    const int64_t sCZ[1] = {0};
-    const int64_t sN[1] = {N};
-    const int64_t sVis[2] = {N, N};
+    const int64_t sCK[4] = {cfg.layers, cfg.heads, static_cast<int64_t>(common), cfg.headDim};
+    const int64_t sCH[2] = {static_cast<int64_t>(common), cfg.width};
+    const int64_t sCZ[1] = {static_cast<int64_t>(common)};
+    const int64_t sN[1] = {static_cast<int64_t>(N)};
+    const int64_t sVis[2] = {static_cast<int64_t>(N), static_cast<int64_t>(totalCols)};
     const int64_t sBL[2] = {B, Lb};
     const int64_t sB[1] = {B};
 
@@ -391,10 +468,10 @@ struct OnnxSentenceGuessRunner::Impl {
         ok = false;
       }
     };
-    mk(0, &dummyF, 0, sCK, 4, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT);
-    mk(1, &dummyF, 0, sCK, 4, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT);
-    mk(2, &dummyF, 0, sCH, 2, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT);
-    mk(3, &dummyF, 0, sCZ, 1, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT);
+    mk(0, ptrK, lh * common * hd * sizeof(float), sCK, 4, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT);
+    mk(1, ptrV, lh * common * hd * sizeof(float), sCK, 4, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT);
+    mk(2, ptrH, common * w * sizeof(float), sCH, 2, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT);
+    mk(3, ptrZ, common * sizeof(float), sCZ, 1, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT);
     mk(4, nodes.data(), nodes.size() * sizeof(int64_t), sN, 1, ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64);
     mk(5, positions.data(), positions.size() * sizeof(int64_t), sN, 1, ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64);
     mk(6, visible.data(), visible.size(), sVis, 2, ONNX_TENSOR_ELEMENT_DATA_TYPE_BOOL);
@@ -403,28 +480,129 @@ struct OnnxSentenceGuessRunner::Impl {
     mk(9, lengths.data(), lengths.size() * sizeof(int64_t), sB, 1, ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64);
 
     std::vector<float> scores;
-    OrtValue *outVal = nullptr;
+    OrtValue *outs[5] = {};
+    const size_t numOuts = needCacheUpdate ? 5 : 1;
     if (ok) {
       const char *inNames[10] = {"cache_k", "cache_v", "cache_h", "cache_z",
                                  "nodes", "positions", "visible",
                                  "candidates", "steps", "lengths"};
-      const char *outName = "scores";
+      const char *outNames[5] = {"scores", "next_k", "next_v", "next_h", "next_z"};
       OrtStatus *rst = api->Run(rerankerSession, nullptr, inNames, ins, 10,
-                                &outName, 1, &outVal);
-      if (rst == nullptr && outVal != nullptr) {
-        float *raw = nullptr;
+                                outNames, numOuts, outs);
+      if (rst == nullptr && outs[0] != nullptr) {
+        float *rawScores = nullptr;
         OrtStatus *mst =
-            api->GetTensorMutableData(outVal, reinterpret_cast<void **>(&raw));
-        if (mst == nullptr && raw != nullptr) {
-          scores.assign(raw, raw + B);
+            api->GetTensorMutableData(outs[0], reinterpret_cast<void **>(&rawScores));
+        if (mst == nullptr && rawScores != nullptr) {
+          scores.assign(rawScores, rawScores + B);
         } else if (mst != nullptr) {
           api->ReleaseStatus(mst);
+        }
+
+        if (needCacheUpdate && !scores.empty() &&
+            outs[1] && outs[2] && outs[3] && outs[4]) {
+          auto getDims = [&](OrtValue *val) -> std::vector<int64_t> {
+            std::vector<int64_t> dims;
+            OrtTensorTypeAndShapeInfo *info = nullptr;
+            if (OrtStatus *ist = api->GetTensorTypeAndShape(val, &info);
+                ist == nullptr && info != nullptr) {
+              size_t rank = 0;
+              if (OrtStatus *rst2 = api->GetDimensionsCount(info, &rank);
+                  rst2 == nullptr && rank > 0) {
+                dims.resize(rank);
+                if (OrtStatus *gst = api->GetDimensions(info, dims.data(), rank);
+                    gst != nullptr) {
+                  api->ReleaseStatus(gst);
+                  dims.clear();
+                }
+              } else if (rst2 != nullptr) {
+                api->ReleaseStatus(rst2);
+              }
+              api->ReleaseTensorTypeAndShapeInfo(info);
+            } else if (ist != nullptr) {
+              api->ReleaseStatus(ist);
+            }
+            return dims;
+          };
+          const auto dk = getDims(outs[1]);
+          const auto dv = getDims(outs[2]);
+          const auto dh = getDims(outs[3]);
+          const auto dz = getDims(outs[4]);
+          float *pk = nullptr, *pv = nullptr, *ph = nullptr, *pz = nullptr;
+          auto getData = [&](OrtValue *val, float **dst) -> bool {
+            OrtStatus *st = api->GetTensorMutableData(val, reinterpret_cast<void **>(dst));
+            if (st != nullptr) {
+              api->ReleaseStatus(st);
+              return false;
+            }
+            return *dst != nullptr;
+          };
+          const bool gotPtrs = getData(outs[1], &pk) && getData(outs[2], &pv) &&
+                               getData(outs[3], &ph) && getData(outs[4], &pz);
+          const bool shapesOk = gotPtrs &&
+              dk.size() == 4 && dv == dk &&
+              dk[0] == cfg.layers && dk[1] == cfg.heads && dk[3] == cfg.headDim &&
+              dh.size() == 2 && dh[0] == dk[2] && dh[1] == cfg.width &&
+              dz.size() == 1 && dz[0] == dk[2];
+          if (shapesOk) {
+            const size_t outLen = static_cast<size_t>(dk[2]);
+            if (outLen == totalCols) {
+              // Cumulative output: [0..M-1] holds updated full context cache.
+              std::vector<float> nextK(lh * M * hd);
+              std::vector<float> nextV(lh * M * hd);
+              for (size_t i = 0; i < lh; ++i) {
+                const size_t srcOff = i * outLen * hd;
+                const size_t dstOff = i * M * hd;
+                std::copy_n(pk + srcOff, M * hd, nextK.data() + dstOff);
+                std::copy_n(pv + srcOff, M * hd, nextV.data() + dstOff);
+              }
+              std::vector<float> nextH(ph, ph + M * w);
+              std::vector<float> nextZ(pz, pz + M);
+              kvCache.tokens = ctx;
+              kvCache.k = std::move(nextK);
+              kvCache.v = std::move(nextV);
+              kvCache.h = std::move(nextH);
+              kvCache.z = std::move(nextZ);
+            } else if (outLen == N) {
+              // Delta-only output: concat sliced_cache[0..common-1] + next[0..newCtx-1].
+              const float *baseK = (common > 0) ? static_cast<const float *>(ptrK) : nullptr;
+              const float *baseV = (common > 0) ? static_cast<const float *>(ptrV) : nullptr;
+              const float *baseH = (common > 0) ? static_cast<const float *>(ptrH) : nullptr;
+              const float *baseZ = (common > 0) ? static_cast<const float *>(ptrZ) : nullptr;
+              std::vector<float> nextK(lh * M * hd);
+              std::vector<float> nextV(lh * M * hd);
+              for (size_t i = 0; i < lh; ++i) {
+                const size_t dstOff = i * M * hd;
+                if (common > 0) {
+                  std::copy_n(baseK + i * common * hd, common * hd, nextK.data() + dstOff);
+                  std::copy_n(baseV + i * common * hd, common * hd, nextV.data() + dstOff);
+                }
+                std::copy_n(pk + i * outLen * hd, newCtx * hd, nextK.data() + dstOff + common * hd);
+                std::copy_n(pv + i * outLen * hd, newCtx * hd, nextV.data() + dstOff + common * hd);
+              }
+              std::vector<float> nextH(M * w);
+              std::vector<float> nextZ(M);
+              if (common > 0) {
+                std::copy_n(baseH, common * w, nextH.data());
+                std::copy_n(baseZ, common, nextZ.data());
+              }
+              std::copy_n(ph, newCtx * w, nextH.data() + common * w);
+              std::copy_n(pz, newCtx, nextZ.data() + common);
+              kvCache.tokens = ctx;
+              kvCache.k = std::move(nextK);
+              kvCache.v = std::move(nextV);
+              kvCache.h = std::move(nextH);
+              kvCache.z = std::move(nextZ);
+            }
+          }
         }
       } else if (rst != nullptr) {
         api->ReleaseStatus(rst);
       }
     }
-    if (outVal) api->ReleaseValue(outVal);
+    for (OrtValue *ov : outs) {
+      if (ov) api->ReleaseValue(ov);
+    }
     for (OrtValue *v : ins) {
       if (v) api->ReleaseValue(v);
     }
@@ -449,6 +627,12 @@ struct OnnxSentenceGuessRunner::Impl {
 #endif
 };
 
+#if ZG_HAS_ORT_C_API
+namespace {
+std::mutex g_bundledRerankerMutex;
+}  // namespace
+#endif
+
 OnnxSentenceGuessRunner::Impl &OnnxSentenceGuessRunner::bundledReranker() {
   static Impl runner;
   return runner;
@@ -457,27 +641,74 @@ OnnxSentenceGuessRunner::Impl &OnnxSentenceGuessRunner::bundledReranker() {
 bool OnnxSentenceGuessRunner::loadBundledReranker(const std::string &sharedDir) {
 #if ZG_HAS_ORT_C_API
   auto &runner = bundledReranker();
-  static std::once_flag once;
-  std::call_once(once, [&] {
-    auto dir = sharedDir + "/rerank";
-    if (!resolveGuessRerankerPaths(dir).valid()) dir = systemSharedDir() + "/rerank";
-    if (runner.ensureRuntime()) runner.ensureRerankerLoaded(dir);
-  });
+  std::lock_guard<std::mutex> lock(g_bundledRerankerMutex);
+  if (runner.rerankerSession != nullptr) return true;
+  auto dir = sharedDir + "/rerank";
+  if (!resolveGuessRerankerPaths(dir).valid()) dir = systemSharedDir() + "/rerank";
+  if (runner.ensureRuntime()) runner.ensureRerankerLoaded(dir);
   return runner.rerankerSession != nullptr;
 #else
+  (void)sharedDir;
   return false;
 #endif
 }
 
-std::vector<float> OnnxSentenceGuessRunner::rankCandidates(
-    const std::string &context, const std::vector<std::string> &words) {
+bool OnnxSentenceGuessRunner::isTextInRerankerVocab(const std::string &text) {
 #if ZG_HAS_ORT_C_API
   auto &runner = bundledReranker();
-  if (!runner.rerankerSession) return {};
-  // 编码里出现词表外的字时保留原序，避免把专名当作通用占位符。
-  for (const auto &word : words) {
-    for (const auto &ch : utf8Split(word)) {
-      if (runner.rerankerVocab.idOfChar(ch) == runner.rerankerVocab.config().unkId) return {};
+  std::lock_guard<std::mutex> lock(g_bundledRerankerMutex);
+  if (!runner.rerankerVocab.loaded()) return true;
+  const std::string simp = HanVariant::instance().loaded()
+                               ? HanVariant::instance().toSimplified(text)
+                               : text;
+  const int64_t unkId = runner.rerankerVocab.config().unkId;
+  for (const auto &ch : utf8Split(simp)) {
+    if (runner.rerankerVocab.idOfChar(ch) == unkId) return false;
+  }
+  return true;
+#else
+  (void)text;
+  return true;
+#endif
+}
+
+void OnnxSentenceGuessRunner::clearRerankerKvCache() {
+#if ZG_HAS_ORT_C_API
+  auto &runner = bundledReranker();
+  std::lock_guard<std::mutex> lock(runner.kvMutex);
+  runner.kvCache.clear();
+#endif
+}
+
+void OnnxSentenceGuessRunner::setRerankerKvCacheEnabled(bool enabled) {
+#if ZG_HAS_ORT_C_API
+  auto &runner = bundledReranker();
+  std::lock_guard<std::mutex> lock(runner.kvMutex);
+  runner.kvCacheEnabled = enabled;
+  if (!enabled) runner.kvCache.clear();
+#else
+  (void)enabled;
+#endif
+}
+
+std::vector<float> OnnxSentenceGuessRunner::rankOrdinaryCandidates(
+    const std::string &context,
+    const std::vector<std::string> &words,
+    int64_t *latencyUsOut,
+    bool *cacheHitOut) {
+  if (latencyUsOut) *latencyUsOut = 0;
+  if (cacheHitOut) *cacheHitOut = false;
+#if ZG_HAS_ORT_C_API
+  auto &runner = bundledReranker();
+  {
+    std::lock_guard<std::mutex> lock(g_bundledRerankerMutex);
+    if (!runner.rerankerSession || !runner.rerankerVocab.loaded()) return {};
+    const int64_t unkId = runner.rerankerVocab.config().unkId;
+    // 编码里出现词表外的字时保留原序，避免把专名当作通用占位符。
+    for (const auto &word : words) {
+      for (const auto &ch : utf8Split(word)) {
+        if (runner.rerankerVocab.idOfChar(ch) == unkId) return {};
+      }
     }
   }
   // 同一输入可能在预编辑、翻页和空格确认时重复装配。只缓存当前线程的最后一次结果。
@@ -487,13 +718,28 @@ std::vector<float> OnnxSentenceGuessRunner::rankCandidates(
     std::vector<float> scores;
   };
   static thread_local Batch last;
-  if (last.context == context && last.words == words) return last.scores;
+  if (last.context == context && last.words == words) {
+    if (cacheHitOut) *cacheHitOut = true;
+    return last.scores;
+  }
+  const auto start = std::chrono::steady_clock::now();
   auto scores = runner.scoreRerankerBatch(context, words);
+  const int64_t elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
+                              std::chrono::steady_clock::now() - start)
+                              .count();
+  if (latencyUsOut) *latencyUsOut = elapsed;
   if (scores.size() == words.size()) last = {context, words, scores};
   return scores;
 #else
+  (void)context;
+  (void)words;
   return {};
 #endif
+}
+
+std::vector<float> OnnxSentenceGuessRunner::rankCandidates(
+    const std::string &context, const std::vector<std::string> &words) {
+  return rankOrdinaryCandidates(context, words, nullptr, nullptr);
 }
 
 OnnxSentenceGuessRunner::OnnxSentenceGuessRunner()

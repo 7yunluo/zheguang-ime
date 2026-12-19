@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "core/candidate_gate.h"
 #include "core/shape.h"
 #include "core/types.h"
 
@@ -36,9 +37,13 @@ struct AssembleOptions {
   bool omission = true;       // 纠错：漏键
   std::string correctionStrength = "careful";  // 纠错强度：never / careful / standard / eager
   bool hasNativeCorrection = false;  // librime 内核本轮已带 \x02 纠错结果
-  std::string precedingContext;      // 本会话刚上屏的连续中文上文（最多末 16 字）
+  std::string precedingContext;      // 本会话刚上屏的连续中文上文（最多末 64 字）
   std::string guessCandidate;        // 「猜你想打」产出的整句候选（摆在候选二号位）
   bool traditional = false;         // 补出的同音整句按当前字形显示
+  RerankMode rerankMode = RerankMode::CoordinatedV2;  // 重排运行模式（默认启用 coordinated_v2，保留其余模式用于回退与对比）
+  CandidateEvidenceList *evidencesOut = nullptr;     // 可选输出：与返回候选一一对应的证据列表
+  RerankTrace *rerankTraceOut = nullptr;             // 可选输出：本次普通候选重排的结构化 trace
+  CandidateScoreFn customRerankerFn;                 // 可选注入：测试用自定义打分函数
 };
 
 /** 纠错时用来向引擎要某个编码的候选（返回空表示这编码没有词）。 */

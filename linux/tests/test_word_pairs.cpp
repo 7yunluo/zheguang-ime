@@ -9,6 +9,7 @@
 
 #include "paths.h"
 #include "pipeline.h"
+#include "text.h"
 #include "word_pairs.h"
 
 namespace {
@@ -52,7 +53,10 @@ void testCommitContextAndBreak() {
   CHECK(pairs.onCommittedText("可以吗"));
   CHECK(pairs.observations("出去玩") == 1);
   CHECK(!pairs.onCommittedText("如果明天不下雨我们就一起出去玩吧"));
-  CHECK(pairs.activeRecentContext() == "如果明天不下雨我们就一起出去玩吧");
+  CHECK(pairs.activeRecentContext() ==
+        "部门其实我想明天出去玩可以吗如果明天不下雨我们就一起出去玩吧");
+  CHECK(!pairs.onCommittedText("今天天气非常好我们去了海边的咖啡店一边看着远处的海浪一边讨论新版本的设计方案"));
+  CHECK(zg::utf8Length(pairs.activeRecentContext()) == zg::WordPairs::kMaxRecentChars);
   CHECK(!pairs.onCommittedText("。") && pairs.activeRecentContext().empty());
 }
 

@@ -487,5 +487,93 @@ class SentenceGuessScorerTest {
             wordExists = { it in dict },
         )
         assertTrue(propsC.any { it.text == "你明天出去玩吗" && it.edits == 3 && it.totalKeyCost <= 0.60 })
+        assertTrue(propsC.all { it.source == CandidateSource.KEYBOARD_LATTICE })
+    }
+
+    @Test
+    fun `提案来源标记、终审拒绝原因与 GuessTrace 格式正确`() {
+        val dict = setOf("外卖", "今天", "心情", "很好", "今天心情很好")
+        val req = SentenceGuessRequest(
+            candidate = "今天新情很好",
+            rawInput = "jintianxinqinghenhao",
+            reading = "jin tian xin qing hen hao",
+            inputKind = GuessInputKind.FULL_PINYIN,
+        )
+        val p1 = SentenceGuessScorer.proposePass1(
+            request = req,
+            positions = listOf(
+                keepPosition('今'),
+                keepPosition('天'),
+                suggestPosition(0.02, '心', 0.90),
+                keepPosition('情'),
+                keepPosition('很'),
+                keepPosition('好'),
+            ),
+            readingsProvider = ::readings,
+            wordExists = { it in dict },
+        )
+        assertTrue(p1.isNotEmpty() && p1.all { it.source == CandidateSource.MACBERT })
+        assertTrue(p1.any { it.text == "今天心情很好" && it.trustedDictionaryHit })
+
+        val homReq = SentenceGuessRequest(
+            candidate = "点个外买",
+            rawInput = "diangewaimai",
+            reading = "dian ge wai mai",
+            inputKind = GuessInputKind.FULL_PINYIN,
+        )
+        val hProps = SentenceGuessScorer.proposeHomophoneLexicon(
+            request = homReq,
+            topCharsForSyllable = { if (it == "mai") listOf('卖', '买') else emptyList() },
+            readingsProvider = {
+                mapOf('点' to listOf("dian"), '个' to listOf("ge"), '外' to listOf("wai"), '买' to listOf("mai"), '卖' to listOf("mai"))[it].orEmpty()
+            },
+            wordExists = { it in dict },
+        )
+        assertTrue(hProps.isNotEmpty() && hProps.all { it.source == CandidateSource.HOMOPHONE_LEXICON })
+
+        val emptySel = SentenceGuessScorer.selectBestRerankedDetailed(homReq, emptyList(), floatArrayOf(-3.0f))
+        assertEquals("empty_proposals", emptySel.rejectedReason)
+
+        val lowDelta = SentenceGuessScorer.selectBestRerankedDetailed(
+            homReq,
+            listOf(GuessProposal("点个外卖", 0.0, 1, 0.85, source = CandidateSource.HOMOPHONE_LEXICON)),
+            floatArrayOf(-3.0f, -2.8f),
+        )
+        assertNull(lowDelta.result)
+        assertEquals("below_min_delta", lowDelta.rejectedReason)
+
+        val lowThresh = SentenceGuessScorer.selectBestRerankedDetailed(
+            homReq,
+            listOf(GuessProposal("点个外卖", 0.5, 1, 0.0, source = CandidateSource.MACBERT)),
+            floatArrayOf(-3.0f, -2.2f), // delta = 0.8 * 4 = 3.2 >= 2.5, final = 3.2 - 1.05 = 2.15 < 2.8
+        )
+        assertNull(lowThresh.result)
+        assertEquals("below_threshold", lowThresh.rejectedReason)
+
+        val accepted = SentenceGuessScorer.selectBestRerankedDetailed(
+            homReq,
+            listOf(GuessProposal("点个外卖", 0.0, 1, 0.85, source = CandidateSource.HOMOPHONE_LEXICON)),
+            floatArrayOf(-4.2f, -2.5f),
+        )
+        assertNotNull(accepted.result)
+        assertEquals("accepted", accepted.rejectedReason)
+
+        val trace = GuessTrace(
+            guessInput = "diangewaimai",
+            baseCandidate = "点个外买",
+            proposalCount = 1,
+            proposalSources = mapOf(CandidateSource.HOMOPHONE_LEXICON to 1),
+            rerankerUsed = true,
+            rerankerBestDelta = accepted.bestDelta,
+            keyCost = 0.0,
+            edits = 1,
+            accepted = true,
+            rejectedReason = "accepted",
+            latencyMs = 1.25,
+        ).toTraceString()
+        assertTrue(trace.contains("guess_input=diangewaimai"))
+        assertTrue(trace.contains("proposal_sources=homophone_lexicon:1"))
+        assertTrue(trace.contains("reranker_used=true"))
+        assertTrue(trace.contains("accepted=true"))
     }
 }

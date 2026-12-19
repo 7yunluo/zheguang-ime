@@ -270,6 +270,7 @@ class ZheGuangState : public InputContextProperty {
 
   int64_t session = 0;
   zg::Candidates assembled;
+  zg::CandidateEvidenceList assembledEvidences;
   int page = 0;
   int highlighted = 0;
   int fetchLimit = 0;
@@ -2806,6 +2807,7 @@ void ZheGuangEngine::update(InputContext *ic, ZheGuangState *state) {
         candidate.comment = item.comment;
         candidate.index = item.index;
         candidate.corrected = item.correctedConsumed > 0;
+        candidate.correctedConsumed = item.correctedConsumed;
         raw.push_back(candidate);
       }
       zg::AssembleOptions options = assembleOptions(input);
@@ -2841,15 +2843,23 @@ void ZheGuangEngine::update(InputContext *ic, ZheGuangState *state) {
       }
       demotedApplied = false;
       options.demotedApplied = &demotedApplied;
+      zg::CandidateEvidenceList nextEvidences;
+      zg::RerankTrace rerankTrace;
+      options.evidencesOut = &nextEvidences;
+      options.rerankTraceOut = &rerankTrace;
       zg::Candidates nextAssembled = zg::assemble(
           raw, input, options,
           [this](const std::string &code) { return probeCandidates(code); });
+      if (debugKeys() && rerankTrace.modelCalled) {
+        std::fprintf(stderr, "zheguang: %s\n", rerankTrace.formatTrace().c_str());
+      }
       const bool hitLimit =
           static_cast<int>(snapshot.candidates.size()) >= state->fetchLimit;
       const bool grew = firstLoop || nextAssembled.size() > prevCount;
       prevCount = nextAssembled.size();
       firstLoop = false;
       state->assembled = std::move(nextAssembled);
+      state->assembledEvidences = std::move(nextEvidences);
       if (!hitLimit ||
           static_cast<int>(state->assembled.size()) >= needed) {
         break;

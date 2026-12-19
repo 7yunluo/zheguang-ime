@@ -7,8 +7,13 @@ import android.os.SystemClock
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.yunluo.zheguang.engine.BarCandidates
+import dev.yunluo.zheguang.engine.CandidateGate
+import dev.yunluo.zheguang.engine.CandidateReranker
+import dev.yunluo.zheguang.engine.GuessInputKind
 import dev.yunluo.zheguang.engine.MixedContext
 import dev.yunluo.zheguang.engine.NineKeySyllables
+import dev.yunluo.zheguang.engine.RerankMode
+import dev.yunluo.zheguang.handwriting.SentenceGuessEngine
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -29,34 +34,49 @@ class EvalReplayTest {
     @Test
     fun replay() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val modeArg = InstrumentationRegistry.getArguments().getString("rerankMode")
+        val mode = modeArg?.let { RerankMode.of(it) }
+        if (mode != null && mode != RerankMode.BASELINE_RIME && mode != RerankMode.MSIME_OFF) {
+            SentenceGuessEngine.warmupRanking(context)
+        }
         val engine = RimeEngine.createOrNull(context) ?: error("engine null: ${RimeEngine.lastFailure}")
         check(engine.switchSchema("zheguang_t9"))
         val cases = readCases()
-        println("EVALINFO cases=${cases.size}")
+        println("EVALINFO cases=${cases.size} rerankMode=${mode?.id ?: "default"}")
         val events = ArrayList<String>(cases.size * 4)
+        val stats = EvalStats()
         try {
-            for (case in cases) emit(engine, case, events)
+            for (case in cases) emit(engine, case, mode, stats, events)
         } finally {
             engine.close()
+        }
+        if (mode != null) {
+            println("EVALTRACE mode=${mode.id} model_calls=${stats.modelCalls} reorders=${stats.reorders} trusted_top_changed=${stats.trustedTopChanged} pinned_changed=${stats.pinnedChanged} corrected_promoted=${stats.correctedPromoted} total_ms=${stats.totalMs}")
         }
         writeEvents(events)
     }
 
-    private fun emit(engine: RimeEngine, case: Case, events: MutableList<String>) {
+    private fun emit(
+        engine: RimeEngine,
+        case: Case,
+        mode: RerankMode?,
+        stats: EvalStats,
+        events: MutableList<String>,
+    ) {
         val firstKeys = case.keys.take(case.firstSyllableDigits)
         val firstChar = case.text.take(1)
 
-        val immediateChars = rankOf(engine, firstKeys, firstChar, CANDIDATE_LIMIT)
-        val immediateClauses = rankOf(engine, case.keys, case.text, CANDIDATE_LIMIT)
+        val immediateChars = rankOf(engine, firstKeys, firstChar, CANDIDATE_LIMIT, mode, stats)
+        val immediateClauses = rankOf(engine, case.keys, case.text, CANDIDATE_LIMIT, mode, stats)
         // 放宽到候选面板的条数：命中却没有进第一档，是排序问题；仍然没有，是召回问题
-        val wideChars = rankOf(engine, firstKeys, firstChar, WIDE_LIMIT)
-        val wideClauses = rankOf(engine, case.keys, case.text, WIDE_LIMIT)
+        val wideChars = rankOf(engine, firstKeys, firstChar, WIDE_LIMIT, mode, stats)
+        val wideClauses = rankOf(engine, case.keys, case.text, WIDE_LIMIT, mode, stats)
         // 按夹具给的音节边界加分词符：命中就说明缺的是切分，而不是引擎给不出
-        val segmentedClauses = rankOf(engine, case.segmentedKeys, case.text, CANDIDATE_LIMIT)
+        val segmentedClauses = rankOf(engine, case.segmentedKeys, case.text, CANDIDATE_LIMIT, mode, stats)
         // 停顿后重排：同一串输入再取一次
         SystemClock.sleep(PAUSE_MS)
-        val settledChars = rankOf(engine, firstKeys, firstChar, CANDIDATE_LIMIT)
-        val settledClauses = rankOf(engine, case.keys, case.text, CANDIDATE_LIMIT)
+        val settledChars = rankOf(engine, firstKeys, firstChar, CANDIDATE_LIMIT, mode, stats)
+        val settledClauses = rankOf(engine, case.keys, case.text, CANDIDATE_LIMIT, mode, stats)
 
         for (stage in listOf(
             "immediate_chars" to immediateChars,
@@ -83,10 +103,17 @@ class EvalReplayTest {
     }
 
     /** 目标文本在候选里的名次（从 1 起），不在候选里返回 -1。 */
-    private fun rankOf(engine: RimeEngine, keys: String, target: String, limit: Int): Int {
+    private fun rankOf(
+        engine: RimeEngine,
+        keys: String,
+        target: String,
+        limit: Int,
+        mode: RerankMode?,
+        stats: EvalStats,
+    ): Int {
         engine.reset()
         val raw = engine.candidates(keys, limit)
-        val ordered = BarCandidates.assemble(
+        val assembled = BarCandidates.assemble(
             raw = raw,
             input = keys,
             fullPinyin = false,
@@ -95,9 +122,46 @@ class EvalReplayTest {
             // 九键按读得通拼音摆拉丁候选，也不出补全，与服务层一致
             mixed = MixedContext(pinyinValid = true),
         )
+        val ordered = if (mode != null) {
+            val evidences = CandidateGate.buildEvidences(
+                words = assembled,
+                rawInput = keys,
+                inputKind = GuessInputKind.NINE_KEY,
+                rawRecordOf = engine::lastCandidateRecordOf,
+                spellingOf = { CandidateGate.normalizeSpelling(engine.spellingOf(it)) },
+                dictionary = engine.sentenceLexicon,
+            )
+            val reading = evidences.firstOrNull { it.spelling.isNotEmpty() }?.spelling.orEmpty()
+            val res = CandidateReranker.rankWithEvidence(
+                evidences = evidences,
+                context = "",
+                reading = reading,
+                mode = mode,
+                dictionary = engine.sentenceLexicon,
+                score = SentenceGuessEngine::rank,
+            )
+            if (res.trace.modelCalled) stats.modelCalls++
+            if (res.trace.modelResult == "promoted" || res.trace.modelResult == "reordered") stats.reorders++
+            if (res.trace.trustedTopChanged) stats.trustedTopChanged++
+            if (res.trace.pinnedChanged) stats.pinnedChanged++
+            if (res.trace.correctedPromoted) stats.correctedPromoted++
+            stats.totalMs += res.trace.modelMs
+            res.words
+        } else {
+            assembled
+        }
         val index = ordered.indexOf(target)
         return if (index < 0) -1 else index + 1
     }
+
+    private class EvalStats(
+        var modelCalls: Int = 0,
+        var reorders: Int = 0,
+        var trustedTopChanged: Int = 0,
+        var pinnedChanged: Int = 0,
+        var correctedPromoted: Int = 0,
+        var totalMs: Double = 0.0,
+    )
 
     private fun event(id: String, stage: String, rank: Int): String =
         "EVAL\t$id\t$stage\t$rank\t$SHOWN"

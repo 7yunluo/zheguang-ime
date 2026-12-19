@@ -606,6 +606,48 @@ int main() {
     std::filesystem::remove_all(tmpRoot, ec);
   }
 
+  // 8. Proposal source tagging & detailed rerank selection diagnostics
+  {
+    zg::SentenceGuessRequest req;
+    req.candidate = "点个外买";
+    req.rawInput = "diangewaimai";
+    req.reading = "dian ge wai mai";
+    req.doublePinyin = false;
+
+    const auto emptySel = zg::selectBestRerankedGuessDetailed(req, {}, {-3.0f});
+    check("空提案拒绝原因 empty_proposals", emptySel.rejectedReason == "empty_proposals");
+
+    zg::GuessProposal p1;
+    p1.text = "点个外卖";
+    p1.totalKeyCost = 0.0;
+    p1.edits = 1;
+    p1.lexAdj = 0.85;
+    p1.source = zg::CandidateSource::HomophoneLexicon;
+    const auto lowDelta =
+        zg::selectBestRerankedGuessDetailed(req, {p1}, {-3.0f, -2.8f});
+    check("低于 minDelta 拒绝原因 below_min_delta",
+          !lowDelta.result.has_value() && lowDelta.rejectedReason == "below_min_delta");
+
+    zg::GuessProposal p2;
+    p2.text = "点个外卖";
+    p2.totalKeyCost = 0.5;
+    p2.edits = 1;
+    p2.lexAdj = 0.0;
+    p2.source = zg::CandidateSource::MacBert;
+    const auto lowThresh =
+        zg::selectBestRerankedGuessDetailed(req, {p2}, {-3.0f, -2.2f});
+    check("低于 threshold 拒绝原因 below_threshold",
+          !lowThresh.result.has_value() && lowThresh.rejectedReason == "below_threshold");
+
+    const auto accepted =
+        zg::selectBestRerankedGuessDetailed(req, {p1}, {-4.2f, -2.5f});
+    check("高分提案 accepted 并保留来源",
+          accepted.result.has_value() && accepted.result->text == "点个外卖" &&
+              accepted.rejectedReason == "accepted" &&
+              accepted.winningProposal.has_value() &&
+              accepted.winningProposal->source == zg::CandidateSource::HomophoneLexicon);
+  }
+
   if (failures == 0) {
     std::puts("OK: 智能预测核心用例全部通过");
   }

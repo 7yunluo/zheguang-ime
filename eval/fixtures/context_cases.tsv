@@ -1,0 +1,22 @@
+# SPDX-FileCopyrightText: 2026 7yunluo
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Shared cross-platform context extraction and rerank evaluation fixtures.
+# Columns: id	editor_context	recent_chinese	picked_text	private_input	no_personalized	max_chars	expected_context	probe_code	expect_preferred
+id	editor_context	recent_chinese	picked_text	private_input	no_personalized	max_chars	expected_context	probe_code	expect_preferred
+ctx_0_empty				0	0	64		shishi	
+ctx_2_wolai	我来			0	0	64	我来	shishi	试试
+ctx_8_chars	我们要认真地尊重			0	0	64	我们要认真地尊重	shishi	事实
+ctx_16_chars	刚才讨论了实验结果我们现在应该尊重			0	0	16	才讨论了实验结果我们现在应该尊重	shishi	事实
+ctx_32_chars	昨天我们开会研究了项目进展大家一致认为在汇报之前一定要认真核对数据确保每一个结论都符合			0	0	32	进展大家一致认为在汇报之前一定要认真核对数据确保每一个结论都符合	shishi	事实
+ctx_64_chars	今天天气非常好我们去了海边的咖啡店一边看着远处的海浪一边讨论新版本的设计方案大家最后一致同意在正式发布前先把测试做好认真核对并且始终尊重			0	0	64	非常好我们去了海边的咖啡店一边看着远处的海浪一边讨论新版本的设计方案大家最后一致同意在正式发布前先把测试做好认真核对并且始终尊重	shishi	事实
+ctx_punct_cn_period	前一句已经结束了。我想来看看			0	0	64	我想来看看	shishi	试试
+ctx_punct_cn_exclaim	太棒了！我们一起			0	0	64	我们一起	shishi	试试
+ctx_punct_cn_question	你觉得呢？我们应该尊重			0	0	64	我们应该尊重	shishi	事实
+ctx_punct_cn_semi	第一条规则；第二条要尊重			0	0	64	第二条要尊重	shishi	事实
+ctx_punct_ascii_period	Done.我来			0	0	64	我来	shishi	试试
+ctx_punct_newline	第一行\n我要去			0	0	64	我要去	shishi	
+ctx_traditional_input	我們要尊重			0	0	64	我们要尊重	shishi	事实
+ctx_mixed_overlap	今天我去了一家	去了一家咖啡店	想喝	0	0	64	今天我去了一家咖啡店想喝	naicha	
+ctx_private_blocked	我们要尊重	今天很好	测试	1	0	64		shishi	
+ctx_no_personalized	我们要尊重	今天很好	测试	0	1	64		shishi	
+ctx_oov_symbol_strip	我们去😀吃火锅	吃火锅		0	0	64	我们去吃火锅	huoguo	

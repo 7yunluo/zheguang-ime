@@ -1,0 +1,867 @@
+// SPDX-FileCopyrightText: 2026 7yunluo
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include "core/candidate_gate.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <limits>
+#include <map>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "core/guess_model.h"
+#include "core/han_variant.h"
+#include "core/mixed.h"
+#include "core/shape.h"
+#include "core/syllable.h"
+#include "core/text.h"
+#include "core/wordset.h"
+
+namespace zg {
+namespace {
+
+constexpr float kTieEpsilon = 1e-4f;
+
+bool isCommonHanCp(uint32_t cp) {
+  return cp >= 0x4E00 && cp <= 0x9FFF;
+}
+
+bool isSentenceStopChar(const std::string &ch) {
+  return ch == "。" || ch == "！" || ch == "？" || ch == "；" ||
+         ch == "\n" || ch == "\r" || ch == "." || ch == "!" ||
+         ch == "?" || ch == ";";
+}
+
+bool endsWithChars(const std::vector<std::string> &haystack,
+                   const std::vector<std::string> &needle) {
+  if (needle.size() > haystack.size()) return false;
+  const size_t offset = haystack.size() - needle.size();
+  for (size_t i = 0; i < needle.size(); ++i) {
+    if (haystack[offset + i] != needle[i]) return false;
+  }
+  return true;
+}
+
+bool startsWithChars(const std::vector<std::string> &haystack,
+                     const std::vector<std::string> &needle) {
+  if (needle.size() > haystack.size()) return false;
+  for (size_t i = 0; i < needle.size(); ++i) {
+    if (haystack[i] != needle[i]) return false;
+  }
+  return true;
+}
+
+std::string joinChars(const std::vector<std::string> &chars, size_t start = 0) {
+  std::string out;
+  for (size_t i = start; i < chars.size(); ++i) {
+    out += chars[i];
+  }
+  return out;
+}
+
+std::string toSimplifiedIfLoaded(const std::string &text) {
+  if (text.empty()) return {};
+  return HanVariant::instance().loaded()
+             ? HanVariant::instance().toSimplified(text)
+             : text;
+}
+
+std::map<std::string, int> countEvidenceSources(
+    const CandidateEvidenceList &evidences) {
+  std::map<std::string, int> counts;
+  for (const auto &ev : evidences) {
+    ++counts[candidateSourceName(ev.source)];
+  }
+  return counts;
+}
+
+bool isTiePreferred(const CandidateEvidence &cand,
+                    const CandidateEvidence &incumbent) {
+  if (cand.userLearned != incumbent.userLearned) {
+    return cand.userLearned;
+  }
+  if (cand.dictionaryWeight != incumbent.dictionaryWeight) {
+    return cand.dictionaryWeight > incumbent.dictionaryWeight;
+  }
+  return cand.originalIndex >= 0 && incumbent.originalIndex >= 0 &&
+         cand.originalIndex < incumbent.originalIndex;
+}
+
+int64_t elapsedUs(std::chrono::steady_clock::time_point start) {
+  return std::chrono::duration_cast<std::chrono::microseconds>(
+             std::chrono::steady_clock::now() - start)
+      .count();
+}
+
+}  // namespace
+
+std::string mergeOverlappingContext(const std::string &left,
+                                    const std::string &right) {
+  if (left.empty()) return right;
+  if (right.empty()) return left;
+  const auto lc = utf8Split(left);
+  const auto rc = utf8Split(right);
+  if (endsWithChars(lc, rc)) return left;
+  if (endsWithChars(rc, lc) || startsWithChars(rc, lc)) return right;
+  const size_t maxOverlap = std::min(lc.size(), rc.size());
+  for (size_t len = maxOverlap; len >= 1; --len) {
+    bool match = true;
+    const size_t lStart = lc.size() - len;
+    for (size_t i = 0; i < len; ++i) {
+      if (lc[lStart + i] != rc[i]) {
+        match = false;
+        break;
+      }
+    }
+    if (match) {
+      return left + joinChars(rc, len);
+    }
+  }
+  return left + right;
+}
+
+std::string extractContextForReranker(
+    const std::string &editorContext,
+    const std::string &recentChinese,
+    const std::string &pickedText,
+    bool privateInput,
+    bool noPersonalized,
+    size_t maxChars,
+    const std::function<bool(const std::string &)> &isKnownChar) {
+  if (privateInput || noPersonalized || maxChars == 0) {
+    return {};
+  }
+  std::string merged = mergeOverlappingContext(editorContext, recentChinese);
+  if (!pickedText.empty()) {
+    merged = mergeOverlappingContext(merged, pickedText);
+  }
+  if (merged.empty()) {
+    return {};
+  }
+  const auto chars = utf8Split(merged);
+  size_t start = chars.size();
+  while (start > 0) {
+    if (isSentenceStopChar(chars[start - 1])) break;
+    --start;
+  }
+  const std::string slice = trim(joinChars(chars, start));
+  if (slice.empty()) {
+    return {};
+  }
+  const auto simpChars = utf8Split(toSimplifiedIfLoaded(slice));
+  std::vector<std::string> kept;
+  kept.reserve(std::min(simpChars.size(), maxChars));
+  for (size_t i = simpChars.size(); i > 0; --i) {
+    const std::string &ch = simpChars[i - 1];
+    if (!isCommonHanCp(utf8Codepoint(ch))) continue;
+    if (isKnownChar && !isKnownChar(ch)) continue;
+    kept.push_back(ch);
+    if (kept.size() >= maxChars) break;
+  }
+  std::string out;
+  for (size_t i = kept.size(); i > 0; --i) {
+    out += kept[i - 1];
+  }
+  return out;
+}
+
+std::string normalizeCandidateSpelling(const std::string &spelling) {
+  if (spelling.empty()) return {};
+  std::string out;
+  out.reserve(spelling.size());
+  for (char raw : spelling) {
+    char c = raw;
+    if (c >= 'A' && c <= 'Z') {
+      c = static_cast<char>(c - 'A' + 'a');
+    }
+    if (c == ' ' || c == '\'') {
+      c = '\'';
+    }
+    if (!((c >= 'a' && c <= 'z') || c == '\'')) continue;
+    if (c == '\'' && (out.empty() || out.back() == '\'')) continue;
+    out.push_back(c);
+  }
+  while (!out.empty() && out.back() == '\'') {
+    out.pop_back();
+  }
+  return out;
+}
+
+std::string cleanRawCodeForGate(const std::string &rawInput,
+                                bool doublePinyin,
+                                const std::string &schemaId) {
+  if (rawInput.empty()) return {};
+  const bool keepSemi = doublePinyin && (schemaId == "zheguang_microsoft");
+  std::string out;
+  out.reserve(rawInput.size());
+  for (char raw : rawInput) {
+    char c = raw;
+    if (c >= 'A' && c <= 'Z') {
+      c = static_cast<char>(c - 'A' + 'a');
+    }
+    if ((c >= 'a' && c <= 'z') || (keepSemi && c == ';')) {
+      out.push_back(c);
+    }
+  }
+  return out;
+}
+
+bool candidateCoversWholeInput(const std::string &candidateText,
+                               const std::string &spelling,
+                               const std::string &rawInput,
+                               bool doublePinyin,
+                               const std::string &schemaId,
+                               bool corrected,
+                               int correctedConsumed,
+                               const std::string &correctedSourceCode) {
+  if (candidateText.empty()) return false;
+  const std::string cleanRaw =
+      cleanRawCodeForGate(rawInput, doublePinyin, schemaId);
+  if (cleanRaw.empty()) return false;
+  const std::string normalized = normalizeCandidateSpelling(spelling);
+  if (normalized.empty()) return false;
+  const auto syllables = splitKeepEmpty(normalized, '\'');
+  if (syllables.empty()) return false;
+  for (const auto &syl : syllables) {
+    if (syl.empty()) return false;
+  }
+  if (utf8Length(candidateText) != syllables.size()) return false;
+
+  std::string encoded;
+  for (const auto &syl : syllables) {
+    if (doublePinyin) {
+      const std::string pair = encodeDoublePinyin(syl, schemaId);
+      if (pair.empty()) return false;
+      encoded += pair;
+    } else {
+      encoded += canonicalFullPinyin(syl);
+    }
+  }
+  if (encoded.empty()) return false;
+  if (!corrected) {
+    return encoded == cleanRaw;
+  }
+  if (correctedConsumed > 0) {
+    return static_cast<size_t>(correctedConsumed) == cleanRaw.size();
+  }
+  if (!correctedSourceCode.empty()) {
+    return encoded ==
+           cleanRawCodeForGate(correctedSourceCode, doublePinyin, schemaId);
+  }
+  return encoded == cleanRaw;
+}
+
+bool isTrustedDictionaryHit(const std::string &text,
+                            bool coversWholeInput,
+                            bool corrected,
+                            bool completion,
+                            bool dictExists,
+                            uint64_t dictWeight) {
+  if (text.empty() || !coversWholeInput || corrected || completion) {
+    return false;
+  }
+  return dictExists || dictWeight > 0;
+}
+
+bool isEligibleCandidateText(
+    const std::string &text,
+    const std::unordered_set<std::string> &protectedWords,
+    const std::function<bool(const std::string &)> &inVocab) {
+  const size_t len = utf8Length(text);
+  if (len == 0 || len > static_cast<size_t>(kGuessMaxCandidateChars)) {
+    return false;
+  }
+  if (isEmoji(text) || isLatinText(text)) return false;
+  if (protectedWords.count(text) > 0) return false;
+  const std::string simplified = toSimplifiedIfLoaded(text);
+  if (protectedWords.count(simplified) > 0) return false;
+  for (const auto &ch : utf8Split(simplified)) {
+    if (!isCommonHanCp(utf8Codepoint(ch))) return false;
+    if (inVocab && !inVocab(ch)) return false;
+  }
+  return true;
+}
+
+CandidateGateDecision evaluateCandidateGate(
+    const CandidateEvidenceList &evidences,
+    const std::string &context,
+    const std::string &expectedReading,
+    const std::unordered_set<std::string> &protectedWords,
+    const std::function<bool(const std::string &)> &inVocab,
+    size_t maxPool,
+    bool tieredMode) {
+  CandidateGateDecision out;
+  if (evidences.empty()) {
+    out.reason = "empty";
+    return out;
+  }
+  const auto &first = evidences.front();
+  out.pinnedTop = first.userPinned;
+  out.trustedTop = first.trustedDictionaryHit && first.coversWholeInput &&
+                   !first.corrected && !first.completion;
+  for (const auto &ev : evidences) {
+    if (ev.trustedDictionaryHit && ev.coversWholeInput &&
+        !ev.corrected && !ev.completion) {
+      out.hasTrustedExactHit = true;
+      break;
+    }
+  }
+  const std::string normalizedExpected =
+      normalizeCandidateSpelling(expectedReading);
+  const size_t length = utf8Length(first.text);
+  if (length == 0 || length > static_cast<size_t>(kGuessMaxCandidateChars)) {
+    out.lockTopSlot = out.pinnedTop || out.trustedTop;
+    out.reason = "length";
+    return out;
+  }
+  if (length < 3 && context.empty()) {
+    out.lockTopSlot = out.pinnedTop || out.trustedTop;
+    out.reason = "short_no_context";
+    return out;
+  }
+  if (out.pinnedTop) {
+    out.lockTopSlot = true;
+    out.reason = "pinned_top";
+    return out;
+  }
+  if (first.source == CandidateSource::QuickPhrase) {
+    out.lockTopSlot = true;
+    out.reason = "quick_phrase_top";
+    return out;
+  }
+  if (!first.coversWholeInput) {
+    out.reason = "top_not_whole_input";
+    return out;
+  }
+  if (!isEligibleCandidateText(first.text, protectedWords, inVocab)) {
+    out.reason = "top_ineligible";
+    return out;
+  }
+  if (normalizedExpected.empty()) {
+    out.lockTopSlot = out.trustedTop;
+    out.reason = "missing_reading";
+    return out;
+  }
+
+  const size_t capBase = std::clamp<size_t>(64 / length, 2, kRerankerMaxPool);
+  const size_t effectiveLimit = std::min(std::max<size_t>(maxPool, 2), capBase);
+  const size_t scanLimit = std::min<size_t>(24, evidences.size());
+  out.eligibleIndices.reserve(effectiveLimit);
+  for (size_t i = 0; i < scanLimit; ++i) {
+    const auto &ev = evidences[i];
+    if (ev.userPinned) break;
+    if (!ev.coversWholeInput || ev.source == CandidateSource::QuickPhrase) {
+      continue;
+    }
+    if (utf8Length(ev.text) != length) continue;
+    if (normalizeCandidateSpelling(ev.spelling) != normalizedExpected) continue;
+    if (!isEligibleCandidateText(ev.text, protectedWords, inVocab)) continue;
+    out.eligibleIndices.push_back(i);
+    if (out.eligibleIndices.size() >= effectiveLimit) break;
+  }
+
+  const bool isProtectedTop =
+      protectedWords.count(first.text) > 0 ||
+      protectedWords.count(toSimplifiedIfLoaded(first.text)) > 0;
+  bool hasOtherTrusted = false;
+  bool hasOtherStrongTrusted = false;
+  for (size_t k = 1; k < out.eligibleIndices.size(); ++k) {
+    const auto &ev = evidences[out.eligibleIndices[k]];
+    if (ev.trustedDictionaryHit && ev.coversWholeInput &&
+        !ev.corrected && !ev.completion) {
+      hasOtherTrusted = true;
+      if (ev.dictionaryWeight >= 300) {
+        hasOtherStrongTrusted = true;
+      }
+    }
+  }
+  const bool strongUniqueLong =
+      length >= 3 && out.trustedTop && first.dictionaryWeight >= 300 &&
+      !hasOtherStrongTrusted;
+
+  if (!tieredMode) {
+    out.lockTopSlot = out.trustedTop;
+    out.allowCompletions = !out.hasTrustedExactHit && !out.trustedTop &&
+                           !out.pinnedTop && !first.corrected &&
+                           !context.empty() && length >= 2 && length <= 6;
+    out.collocationOnlyCompletions = false;
+  } else {
+    const bool uniqueTrusted = out.trustedTop && !hasOtherTrusted;
+    out.lockTopSlot = out.pinnedTop ||
+                      first.source == CandidateSource::QuickPhrase ||
+                      isProtectedTop || uniqueTrusted || strongUniqueLong;
+    const bool canTryComp = !out.pinnedTop &&
+                            first.source != CandidateSource::QuickPhrase &&
+                            !first.corrected && !isProtectedTop &&
+                            !context.empty() && length >= 2 && length <= 6;
+    if (!canTryComp) {
+      out.allowCompletions = false;
+      out.collocationOnlyCompletions = false;
+    } else if (!out.hasTrustedExactHit) {
+      out.allowCompletions = true;
+      out.collocationOnlyCompletions = false;
+    } else if (!(length >= 3 && out.trustedTop && first.dictionaryWeight >= 300)) {
+      out.allowCompletions = true;
+      out.collocationOnlyCompletions = true;
+    } else {
+      out.allowCompletions = false;
+      out.collocationOnlyCompletions = false;
+    }
+  }
+  out.hardLockTop = out.lockTopSlot;
+
+  const size_t movableCount =
+      out.lockTopSlot && !out.eligibleIndices.empty()
+          ? out.eligibleIndices.size() - 1
+          : out.eligibleIndices.size();
+  const bool enoughNative = movableCount >= 2;
+  out.shouldCallModel =
+      enoughNative || (out.allowCompletions && !out.eligibleIndices.empty());
+  if (out.shouldCallModel && out.lockTopSlot && out.allowCompletions &&
+      out.collocationOnlyCompletions) {
+    out.reason = "rerank_with_collocation";
+  } else if (out.shouldCallModel && out.lockTopSlot) {
+    out.reason = "rerank_tail";
+  } else if (out.shouldCallModel && out.allowCompletions &&
+             out.eligibleIndices.size() < 2) {
+    out.reason = "rerank_with_completion";
+  } else if (out.shouldCallModel && tieredMode && out.trustedTop &&
+             !out.lockTopSlot) {
+    out.reason = "rerank_homophone_tiered";
+  } else if (out.shouldCallModel) {
+    out.reason = "rerank_full";
+  } else if (evidences.size() < 2) {
+    out.reason = "too_few_candidates";
+  } else if (out.lockTopSlot) {
+    out.reason = "trusted_top_only_one_tail";
+  } else {
+    out.reason = "too_few_eligible";
+  }
+  return out;
+}
+
+RerankTrace rerankCandidatesWithGate(
+    Candidates &candidates,
+    CandidateEvidenceList &evidences,
+    const std::string &context,
+    const std::string &expectedReading,
+    RerankMode mode,
+    const CandidateScoreFn &scoreFn,
+    const std::unordered_set<std::string> &protectedWords,
+    const std::function<bool(const std::string &)> &inVocab,
+    const CandidateCompletionFn &completionFn,
+    bool traditional) {
+  const auto totalStart = std::chrono::steady_clock::now();
+  RerankTrace trace;
+  trace.rerankKind = "composition";
+  trace.contextChars = utf8Length(context);
+  trace.candidateCount = evidences.size();
+  trace.beforeSources = countEvidenceSources(evidences);
+  trace.afterSources = trace.beforeSources;
+
+  const auto finishUnchanged = [&](size_t eligibleCount, bool modelCalled,
+                                   const std::string &result,
+                                   int64_t modelUs = 0) {
+    trace.eligibleCount = eligibleCount;
+    trace.modelCalled = modelCalled;
+    trace.modelResult = result;
+    trace.modelUs = modelUs;
+    if (!evidences.empty()) {
+      trace.winnerSource = evidences.front().source;
+      trace.hasWinnerSource = true;
+      trace.winnerOriginalRank = 1;
+    }
+    trace.totalUs = elapsedUs(totalStart);
+    return trace;
+  };
+
+  if (candidates.empty() || candidates.size() != evidences.size()) {
+    return finishUnchanged(0, false, "skipped");
+  }
+  const auto &first = evidences.front();
+  trace.trustedTop = first.trustedDictionaryHit && first.coversWholeInput &&
+                     !first.corrected && !first.completion;
+  trace.pinnedTop = first.userPinned;
+
+  if (mode == RerankMode::BaselineRime || mode == RerankMode::MsimeOff ||
+      !scoreFn) {
+    return finishUnchanged(0, false, "skipped");
+  }
+
+  const std::string normalizedReading =
+      normalizeCandidateSpelling(expectedReading);
+  const size_t length = utf8Length(first.text);
+
+  auto applySwaps = [&](const std::vector<size_t> &slots,
+                        const std::vector<size_t> &order,
+                        const Candidates &origCands,
+                        const CandidateEvidenceList &origEvs,
+                        int64_t modelUs) {
+    Candidates nextCands = origCands;
+    CandidateEvidenceList nextEvs = origEvs;
+    for (size_t i = 0; i < slots.size(); ++i) {
+      nextCands[slots[i]] = origCands[slots[order[i]]];
+      nextEvs[slots[i]] = origEvs[slots[order[i]]];
+    }
+    // 表情候选随原锚词一起移动，并同步证据顺序。
+    size_t emojiIdx = origCands.size();
+    for (size_t i = 0; i < origCands.size(); ++i) {
+      if (isEmoji(origCands[i].text)) {
+        emojiIdx = i;
+        break;
+      }
+    }
+    if (emojiIdx > 0 && emojiIdx < origCands.size() &&
+        std::find(slots.begin(), slots.end(), emojiIdx - 1) != slots.end()) {
+      const std::string anchorText = origCands[emojiIdx - 1].text;
+      Candidate emojiCand = std::move(nextCands[emojiIdx]);
+      CandidateEvidence emojiEv = std::move(nextEvs[emojiIdx]);
+      nextCands.erase(nextCands.begin() + static_cast<ptrdiff_t>(emojiIdx));
+      nextEvs.erase(nextEvs.begin() + static_cast<ptrdiff_t>(emojiIdx));
+      size_t anchorPos = emojiIdx;
+      for (size_t i = 0; i < nextCands.size(); ++i) {
+        if (nextCands[i].text == anchorText) {
+          anchorPos = i + 1;
+          break;
+        }
+      }
+      anchorPos = std::min(anchorPos, nextCands.size());
+      nextCands.insert(nextCands.begin() + static_cast<ptrdiff_t>(anchorPos),
+                       std::move(emojiCand));
+      nextEvs.insert(nextEvs.begin() + static_cast<ptrdiff_t>(anchorPos),
+                     std::move(emojiEv));
+    }
+
+    const bool promoted = nextEvs.front().text != origEvs.front().text;
+    int winnerOrigRank = 0;
+    for (size_t i = 0; i < origEvs.size(); ++i) {
+      if (origEvs[i].text == nextEvs.front().text) {
+        winnerOrigRank = static_cast<int>(i + 1);
+        break;
+      }
+    }
+    bool pinnedChanged = false;
+    for (size_t i = 0; i < origEvs.size(); ++i) {
+      if (origEvs[i].userPinned && nextEvs[i].text != origEvs[i].text) {
+        pinnedChanged = true;
+        break;
+      }
+    }
+    candidates = std::move(nextCands);
+    evidences = std::move(nextEvs);
+
+    trace.eligibleCount = slots.size();
+    trace.modelCalled = true;
+    trace.modelResult = promoted ? "promoted" : "reordered";
+    trace.winnerSource = evidences.front().source;
+    trace.hasWinnerSource = true;
+    trace.winnerOriginalRank = winnerOrigRank;
+    trace.afterSources = countEvidenceSources(evidences);
+    trace.modelUs = modelUs;
+    trace.totalUs = elapsedUs(totalStart);
+    trace.trustedTopChanged = trace.trustedTop && promoted;
+    trace.untrustedOverTrusted =
+        trace.trustedTop && promoted &&
+        !evidences.front().trustedDictionaryHit &&
+        !evidences.front().completion;
+    trace.pinnedChanged = pinnedChanged;
+    trace.correctedPromoted = promoted && evidences.front().corrected;
+    return trace;
+  };
+
+  auto insertPromotedCompletion = [&](const std::string &simpText,
+                                      int64_t modelUs,
+                                      size_t eligibleCount) {
+    const std::string display =
+        (traditional && HanVariant::instance().loaded())
+            ? HanVariant::instance().toTraditional(simpText)
+            : simpText;
+    Candidate inserted;
+    inserted.text = display;
+    inserted.comment = candidates.front().comment;
+    inserted.index = -1;
+    inserted.source = CandidateSource::AssociationCompletion;
+    inserted.coversWholeInput = true;
+    inserted.completion = true;
+    inserted.dictionaryWeight =
+        static_cast<uint64_t>(std::max(0, WordSet::instance().weightOf(simpText)));
+
+    CandidateEvidence insertedEv;
+    insertedEv.text = display;
+    insertedEv.spelling = normalizedReading;
+    insertedEv.originalIndex = -1;
+    insertedEv.source = CandidateSource::AssociationCompletion;
+    insertedEv.coversWholeInput = true;
+    insertedEv.completion = true;
+    insertedEv.dictionaryWeight = inserted.dictionaryWeight;
+
+    candidates.insert(candidates.begin(), std::move(inserted));
+    evidences.insert(evidences.begin(), std::move(insertedEv));
+
+    trace.eligibleCount = eligibleCount;
+    trace.modelCalled = true;
+    trace.modelResult = "promoted";
+    trace.winnerSource = CandidateSource::AssociationCompletion;
+    trace.hasWinnerSource = true;
+    trace.winnerOriginalRank = 0;
+    trace.afterSources = countEvidenceSources(evidences);
+    trace.modelUs = modelUs;
+    trace.totalUs = elapsedUs(totalStart);
+    trace.trustedTopChanged = trace.trustedTop;
+    trace.pinnedChanged = trace.pinnedTop;
+    return trace;
+  };
+
+  if (mode == RerankMode::CurrentMsime) {
+    if (normalizedReading.empty() || length == 0 ||
+        length > static_cast<size_t>(kGuessMaxCandidateChars) ||
+        (length < 3 && context.empty()) || first.corrected || trace.pinnedTop) {
+      return finishUnchanged(0, false, "skipped");
+    }
+    const size_t limit = std::clamp<size_t>(64 / length, 2, kRerankerMaxPool);
+    std::vector<size_t> slots;
+    std::vector<std::string> texts;
+    bool anyPinned = false;
+    for (const auto &ev : evidences) {
+      if (ev.userPinned) anyPinned = true;
+    }
+    const size_t scanLimit = std::min<size_t>(24, evidences.size());
+    for (size_t i = 0; i < scanLimit && slots.size() < limit; ++i) {
+      const auto &ev = evidences[i];
+      if (ev.userPinned) break;
+      if (ev.corrected || candidates[i].rare ||
+          ev.source == CandidateSource::QuickPhrase ||
+          normalizeCandidateSpelling(ev.spelling) != normalizedReading ||
+          hanCount(ev.text) != static_cast<int>(length) ||
+          utf8Length(ev.text) != length) {
+        if (i == 0) return finishUnchanged(0, false, "skipped");
+        continue;
+      }
+      slots.push_back(i);
+      texts.push_back(toSimplifiedIfLoaded(ev.text));
+    }
+    const size_t nativeCount = slots.size();
+    if (nativeCount == 0) return finishUnchanged(0, false, "skipped");
+    if (!anyPinned && completionFn && !context.empty() && length >= 2 &&
+        length <= 6 && nativeCount < limit) {
+      const auto extras = completionFn(limit - nativeCount, false);
+      for (const auto &w : extras) {
+        if (texts.size() >= limit) break;
+        if (std::find(texts.begin(), texts.end(), w) == texts.end()) {
+          texts.push_back(w);
+        }
+      }
+    }
+    if (texts.size() < 2) {
+      return finishUnchanged(nativeCount, false, "skipped");
+    }
+    const auto modelStart = std::chrono::steady_clock::now();
+    const auto scores = scoreFn(context, texts);
+    const int64_t modelUs = elapsedUs(modelStart);
+    if (scores.empty()) {
+      return finishUnchanged(nativeCount, true, "timeout", modelUs);
+    }
+    if (scores.size() != texts.size()) {
+      return finishUnchanged(nativeCount, true, "invalid", modelUs);
+    }
+    for (float s : scores) {
+      if (!std::isfinite(s)) {
+        return finishUnchanged(nativeCount, true, "invalid", modelUs);
+      }
+    }
+    if (texts.size() > nativeCount) {
+      const auto boundary =
+          scores.begin() + static_cast<ptrdiff_t>(nativeCount);
+      const auto best = std::max_element(boundary, scores.end());
+      const float original = *std::max_element(scores.begin(), boundary);
+      if (*best >= -6.5f && (*best - original) * static_cast<float>(length) > 2.0f) {
+        return insertPromotedCompletion(
+            texts[static_cast<size_t>(best - scores.begin())], modelUs,
+            nativeCount);
+      }
+    }
+    std::vector<size_t> order(nativeCount);
+    for (size_t i = 0; i < nativeCount; ++i) order[i] = i;
+    const bool hasContext = !context.empty();
+    const size_t positions =
+        hasContext ? std::min<size_t>(3, nativeCount - 1) : 1;
+    bool changed = false;
+    for (size_t pos = 0; pos < positions; ++pos) {
+      size_t best = pos;
+      float lead = hasContext ? 0.65f : 1.6f;
+      const float penalty = (pos == 0 && hasContext) ? 0.25f : 0.35f;
+      for (size_t i = pos + 1; i < nativeCount; ++i) {
+        const size_t distance =
+            (pos == 0 && length == 1) ? std::min<size_t>(i, 4) : (i - pos);
+        const float gain = (scores[order[i]] - scores[order[pos]]) *
+                               static_cast<float>(length) -
+                           penalty * static_cast<float>(distance);
+        if (gain > lead) {
+          lead = gain;
+          best = i;
+        }
+      }
+      if (best == pos) continue;
+      const size_t winner = order[best];
+      for (size_t i = best; i > pos; --i) order[i] = order[i - 1];
+      order[pos] = winner;
+      changed = true;
+      if (pos == 0) break;
+    }
+    if (!changed) {
+      return finishUnchanged(nativeCount, true, "kept", modelUs);
+    }
+    return applySwaps(slots, order, candidates, evidences, modelUs);
+  }
+
+  // COORDINATED_V1 / COORDINATED_V2
+  const bool tiered = (mode == RerankMode::CoordinatedV2);
+  const auto decision = evaluateCandidateGate(
+      evidences, context, expectedReading, protectedWords, inVocab,
+      kRerankerMaxPool, tiered);
+  trace.evidenceUs = elapsedUs(totalStart);
+  const auto &slots = decision.eligibleIndices;
+  if (!decision.shouldCallModel || slots.empty()) {
+    return finishUnchanged(slots.size(), false, "skipped");
+  }
+  std::vector<std::string> texts;
+  texts.reserve(slots.size() + kRerankerMaxCompletions);
+  for (size_t idx : slots) {
+    texts.push_back(toSimplifiedIfLoaded(evidences[idx].text));
+  }
+  size_t addedCompletions = 0;
+  if (decision.allowCompletions && completionFn && length >= 2 &&
+      length <= 6 && slots.size() < kRerankerMaxPool) {
+    const size_t cap =
+        std::min(kRerankerMaxCompletions, kRerankerMaxPool - slots.size());
+    const auto extras = completionFn(cap, decision.collocationOnlyCompletions);
+    for (const auto &w : extras) {
+      if (addedCompletions >= cap) break;
+      if (std::find(texts.begin(), texts.end(), w) != texts.end()) continue;
+      if (!isEligibleCandidateText(w, protectedWords, inVocab)) continue;
+      texts.push_back(w);
+      ++addedCompletions;
+    }
+  }
+  const size_t movableCount =
+      (decision.lockTopSlot && !slots.empty()) ? (slots.size() - 1)
+                                               : slots.size();
+  if (texts.size() < 2 ||
+      (decision.lockTopSlot && movableCount < 2 && addedCompletions == 0)) {
+    return finishUnchanged(slots.size(), false, "skipped");
+  }
+
+  const auto modelStart = std::chrono::steady_clock::now();
+  const auto scores = scoreFn(context, texts);
+  const int64_t modelUs = elapsedUs(modelStart);
+  if (scores.empty()) {
+    return finishUnchanged(slots.size(), true, "timeout", modelUs);
+  }
+  if (scores.size() != texts.size()) {
+    return finishUnchanged(slots.size(), true, "invalid", modelUs);
+  }
+  for (float s : scores) {
+    if (!std::isfinite(s)) {
+      return finishUnchanged(slots.size(), true, "invalid", modelUs);
+    }
+  }
+
+  bool allowCompPromotion = false;
+  if (addedCompletions > 0) {
+    if (!decision.hasTrustedExactHit && !decision.lockTopSlot) {
+      allowCompPromotion = true;
+    } else if (tiered && decision.collocationOnlyCompletions &&
+               !trace.pinnedTop &&
+               first.source != CandidateSource::QuickPhrase) {
+      allowCompPromotion = true;
+    }
+  }
+  if (allowCompPromotion) {
+    const auto boundary = scores.begin() + static_cast<ptrdiff_t>(slots.size());
+    const auto best = std::max_element(boundary, scores.end());
+    const float original = *std::max_element(scores.begin(), boundary);
+    const float minBestScore =
+        decision.collocationOnlyCompletions ? -5.5f : -6.5f;
+    const float minDeltaGain =
+        decision.collocationOnlyCompletions ? 2.8f : 2.0f;
+    if (*best >= minBestScore &&
+        (*best - original) * static_cast<float>(length) > minDeltaGain) {
+      return insertPromotedCompletion(
+          texts[static_cast<size_t>(best - scores.begin())], modelUs,
+          slots.size());
+    }
+  }
+
+  std::vector<size_t> order(slots.size());
+  for (size_t i = 0; i < slots.size(); ++i) order[i] = i;
+  const size_t startPos = decision.lockTopSlot ? 1 : 0;
+  const bool hasContext = !context.empty();
+  const size_t contextLen = utf8Length(context);
+  const size_t maxPos =
+      hasContext ? std::min<size_t>(3, slots.size() - 1) : 1;
+  bool changed = false;
+  for (size_t pos = startPos; pos < maxPos; ++pos) {
+    const auto &topEv = evidences[slots[order[pos]]];
+    size_t best = pos;
+    float lead = 0.65f;
+    if (!hasContext) {
+      lead = tiered ? 1.8f : 1.6f;
+    } else if (tiered && pos == 0 && trace.trustedTop && contextLen == 1) {
+      lead = 1.05f;
+    }
+    const float penalty = (pos == 0 && hasContext) ? 0.25f : 0.35f;
+    for (size_t i = pos + 1; i < slots.size(); ++i) {
+      const auto &candEv = evidences[slots[order[i]]];
+      // 规则 5：纠错候选只有在原始输入没有可信精确命中时，才允许争夺首位
+      if (pos == 0 && candEv.corrected && decision.hasTrustedExactHit) {
+        continue;
+      }
+      // v2 分级保护：可信词典首位严禁被非可信词典词（如组句碎片）抢占
+      if (tiered && pos == 0 && trace.trustedTop &&
+          !candEv.trustedDictionaryHit) {
+        continue;
+      }
+      const size_t distance =
+          (pos == 0 && length == 1) ? std::min<size_t>(i, 4) : (i - pos);
+      float gain = (scores[order[i]] - scores[order[pos]]) *
+                       static_cast<float>(length) -
+                   penalty * static_cast<float>(distance);
+      if (tiered && pos == 0 && trace.trustedTop &&
+          candEv.trustedDictionaryHit) {
+        if (topEv.dictionaryWeight > 0 && candEv.dictionaryWeight > 0) {
+          const double logRatio = std::clamp(
+              std::log((static_cast<double>(topEv.dictionaryWeight) + 10.0) /
+                       (static_cast<double>(candEv.dictionaryWeight) + 10.0)),
+              -1.5, 4.0);
+          gain -= static_cast<float>(logRatio * 0.12);
+        }
+        const float learnedAdj = (topEv.userLearned ? 0.35f : 0.0f) -
+                                 (candEv.userLearned ? 0.25f : 0.0f);
+        gain -= learnedAdj;
+      }
+      if (gain > lead) {
+        lead = gain;
+        best = i;
+      } else if (std::fabs(gain - lead) <= kTieEpsilon && best != pos) {
+        if (isTiePreferred(candEv, evidences[slots[order[best]]])) {
+          best = i;
+        }
+      }
+    }
+    if (best == pos) continue;
+    const size_t winner = order[best];
+    for (size_t i = best; i > pos; --i) order[i] = order[i - 1];
+    order[pos] = winner;
+    changed = true;
+    if (pos == 0) break;
+  }
+  if (!changed) {
+    return finishUnchanged(slots.size(), true, "kept", modelUs);
+  }
+  return applySwaps(slots, order, candidates, evidences, modelUs);
+}
+
+}  // namespace zg

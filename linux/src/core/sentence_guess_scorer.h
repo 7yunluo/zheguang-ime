@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "core/guess_model.h"
+#include "core/types.h"
 
 namespace zg {
 
@@ -100,6 +101,16 @@ struct GuessProposal {
   int edits = 0;
   double lexAdj = 0.0;
   double cscConfidence = 0.0;
+  CandidateSource source = CandidateSource::MacBert;
+  bool trustedDictionaryHit = false;
+};
+
+/** 阶段二 msime 终审的详细结果（保留最优增量与拒绝原因，便于 trace 与评测统计）。 */
+struct GuessRerankSelection {
+  std::optional<SentenceGuessResult> result;
+  double bestDelta = 0.0;
+  std::optional<GuessProposal> winningProposal;
+  std::string rejectedReason;
 };
 
 /** 快速前置门禁：满足 ≥2 个音节与 ≥2 个汉字且长度在窗口内才异步触发。 */
@@ -218,6 +229,12 @@ std::vector<GuessProposal> proposeKeyboardLatticeCandidates(
  * 与按键代价、词典边界加分，选出最优预测整句。
  */
 std::optional<SentenceGuessResult> selectBestRerankedGuess(
+    const SentenceGuessRequest &request,
+    const std::vector<GuessProposal> &proposals,
+    const std::vector<float> &meanLogProbs);
+
+/** 保留既有全部数值阈值，返回最优增量、胜出提案与拒绝原因。 */
+GuessRerankSelection selectBestRerankedGuessDetailed(
     const SentenceGuessRequest &request,
     const std::vector<GuessProposal> &proposals,
     const std::vector<float> &meanLogProbs);

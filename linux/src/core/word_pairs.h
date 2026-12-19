@@ -23,7 +23,7 @@ class WordPairs {
   static constexpr size_t kMaxNext = 16;
   static constexpr size_t kMaxSuffix = 4;
   static constexpr size_t kMaxWordChars = 8;
-  static constexpr size_t kMaxRecentChars = 16;
+  static constexpr size_t kMaxRecentChars = 64;
 
   static WordPairs &instance();
 

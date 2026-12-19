@@ -1,0 +1,567 @@
+// SPDX-FileCopyrightText: 2026 7yunluo
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include <cmath>
+#include <cstdio>
+#include <fstream>
+#include <functional>
+#include <iostream>
+#include <sstream>
+#include <string>
+#include <unordered_set>
+#include <vector>
+
+#include "core/candidate_gate.h"
+#include "core/han_variant.h"
+#include "core/pipeline.h"
+#include "core/sentence_guess_engine.h"
+#include "core/text.h"
+#include "core/wordset.h"
+
+namespace {
+
+int g_failures = 0;
+
+void check(const std::string &name, bool ok, const std::string &detail = {}) {
+  if (!ok) {
+    ++g_failures;
+    std::fprintf(stderr, "FAIL: %s%s%s\n", name.c_str(),
+                 detail.empty() ? "" : " — ", detail.c_str());
+  }
+}
+
+std::string replaceLiteralNewline(const std::string &s) {
+  std::string out;
+  out.reserve(s.size());
+  for (size_t i = 0; i < s.size(); ++i) {
+    if (s[i] == '\\' && i + 1 < s.size() && s[i + 1] == 'n') {
+      out.push_back('\n');
+      ++i;
+    } else {
+      out.push_back(s[i]);
+    }
+  }
+  return out;
+}
+
+zg::CandidateSource parseSource(const std::string &name) {
+  if (name == "rime_dictionary") return zg::CandidateSource::RimeDictionary;
+  if (name == "rime_lattice") return zg::CandidateSource::RimeLattice;
+  if (name == "rime_corrected") return zg::CandidateSource::RimeCorrected;
+  if (name == "user_pinned") return zg::CandidateSource::UserPinned;
+  if (name == "user_learned") return zg::CandidateSource::UserLearned;
+  if (name == "quick_phrase") return zg::CandidateSource::QuickPhrase;
+  if (name == "association_completion") return zg::CandidateSource::AssociationCompletion;
+  return zg::CandidateSource::RimeLattice;
+}
+
+void parseGateSpec(const std::string &spec, zg::Candidates &cands,
+                   zg::CandidateEvidenceList &evs) {
+  cands.clear();
+  evs.clear();
+  const auto items = zg::splitKeepEmpty(spec, '|');
+  for (size_t idx = 0; idx < items.size(); ++idx) {
+    const auto p = zg::splitKeepEmpty(items[idx], ',');
+    if (p.size() < 9) continue;
+    zg::CandidateEvidence ev;
+    ev.text = p[0];
+    ev.spelling = p[1];
+    ev.originalIndex = static_cast<int>(idx);
+    ev.source = parseSource(p[2]);
+    ev.coversWholeInput = (p[3] == "1");
+    ev.corrected = (p[4] == "1");
+    ev.trustedDictionaryHit = (p[5] == "1");
+    ev.dictionaryWeight = static_cast<uint64_t>(std::stoull(p[6]));
+    ev.userPinned = (p[7] == "1");
+    ev.userLearned = (p[8] == "1");
+    ev.completion = (ev.source == zg::CandidateSource::AssociationCompletion);
+
+    zg::Candidate c;
+    c.text = ev.text;
+    c.comment = ev.spelling;
+    c.index = static_cast<int>(idx + 100);  // non-trivial original Rime index
+    c.corrected = ev.corrected;
+    c.source = ev.source;
+    c.coversWholeInput = ev.coversWholeInput;
+    c.trustedDictionaryHit = ev.trustedDictionaryHit;
+    c.dictionaryWeight = ev.dictionaryWeight;
+    c.userPinned = ev.userPinned;
+    c.userLearned = ev.userLearned;
+    c.completion = ev.completion;
+
+    cands.push_back(std::move(c));
+    evs.push_back(std::move(ev));
+  }
+}
+
+std::string joinTexts(const zg::Candidates &cands) {
+  std::string out;
+  for (size_t i = 0; i < cands.size(); ++i) {
+    if (i) out.push_back('|');
+    out += cands[i].text;
+  }
+  return out;
+}
+
+bool isCommonHanChar(const std::string &ch) {
+  const uint32_t cp = zg::utf8Codepoint(ch);
+  return cp >= 0x4E00 && cp <= 0x9FFF;
+}
+
+void testSharedGateFixtures() {
+  const std::string path =
+      std::string(ZG_TEST_DIR) + "/../../eval/fixtures/candidate_gate_cases.tsv";
+  std::ifstream in(path);
+  check("打开 candidate_gate_cases.tsv", in.is_open(), path);
+  if (!in.is_open()) return;
+
+  const std::unordered_set<std::string> protectedWords = {"我的地址"};
+  std::string line;
+  int checked = 0;
+  while (std::getline(in, line)) {
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    if (line.empty() || line[0] == '#' || zg::startsWith(line, "id\t")) continue;
+    const auto f = zg::splitKeepEmpty(line, '\t');
+    if (f.size() < 10) continue;
+    const std::string &id = f[0];
+    const std::string &context = f[1];
+    const std::string &reading = f[2];
+    const std::string &spec = f[3];
+    const std::string &scoresSpec = f[4];
+    const bool expectCalled = (f[5] == "true");
+    const bool expectLockTop = (f[6] == "true");
+    const bool expectAllowComp = (f[7] == "true");
+    const std::string &expectOrder = f[8];
+    const std::string &expectResult = f[9];
+
+    zg::Candidates cands;
+    zg::CandidateEvidenceList evs;
+    parseGateSpec(spec, cands, evs);
+
+    const auto decision = zg::evaluateCandidateGate(
+        evs, context, reading, protectedWords, isCommonHanChar);
+    check(id + " lockTopSlot", decision.lockTopSlot == expectLockTop);
+    check(id + " allowCompletions", decision.allowCompletions == expectAllowComp);
+
+    bool called = false;
+    auto scoreFn = [&](const std::string &,
+                       const std::vector<std::string> &batch) -> std::vector<float> {
+      called = true;
+      if (scoresSpec == "null") return {};
+      if (scoresSpec == "mismatch") {
+        return std::vector<float>(batch.size() + 1, -1.0f);
+      }
+      if (scoresSpec == "nan") {
+        return std::vector<float>(batch.size(), std::numeric_limits<float>::quiet_NaN());
+      }
+      std::vector<float> vals;
+      for (const auto &tok : zg::splitKeepEmpty(scoresSpec, ',')) {
+        if (!tok.empty()) vals.push_back(std::stof(tok));
+      }
+      return vals;
+    };
+
+    const zg::RerankTrace trace = zg::rerankCandidatesWithGate(
+        cands, evs, context, reading, zg::RerankMode::CoordinatedV1, scoreFn,
+        protectedWords, isCommonHanChar);
+    check(id + " modelCalled", called == expectCalled && trace.modelCalled == expectCalled);
+    const std::string gotOrder = joinTexts(cands);
+    check(id + " order", gotOrder == expectOrder,
+          "expected=" + expectOrder + " got=" + gotOrder);
+    check(id + " result", trace.modelResult == expectResult,
+          "expected=" + expectResult + " got=" + trace.modelResult);
+    ++checked;
+  }
+  check("candidate_gate_cases.tsv 条数 >= 15", checked >= 15,
+        "checked=" + std::to_string(checked));
+}
+
+void testSharedContextFixtures() {
+  const std::string path =
+      std::string(ZG_TEST_DIR) + "/../../eval/fixtures/context_cases.tsv";
+  std::ifstream in(path);
+  check("打开 context_cases.tsv", in.is_open(), path);
+  if (!in.is_open()) return;
+
+  std::string line;
+  int checked = 0;
+  while (std::getline(in, line)) {
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    if (line.empty() || line[0] == '#' || zg::startsWith(line, "id\t")) continue;
+    const auto f = zg::splitKeepEmpty(line, '\t');
+    if (f.size() < 8) continue;
+    const std::string &id = f[0];
+    const std::string editor = replaceLiteralNewline(f[1]);
+    const std::string recent = replaceLiteralNewline(f[2]);
+    const std::string picked = replaceLiteralNewline(f[3]);
+    const bool isPrivate = (f[4] == "1");
+    const bool noPersonal = (f[5] == "1");
+    const size_t maxChars = static_cast<size_t>(std::stoul(f[6]));
+    const std::string &expected = f[7];
+
+    const std::string actual = zg::extractContextForReranker(
+        editor, recent, picked, isPrivate, noPersonal, maxChars);
+    check("context " + id, actual == expected,
+          "expected=" + expected + " got=" + actual);
+    ++checked;
+  }
+  check("context_cases.tsv 条数 >= 15", checked >= 15,
+        "checked=" + std::to_string(checked));
+}
+
+void testCoreInvariantsAndBmpOov() {
+  // BMP 词表外字符（囧）
+  auto vocabFilter = [](const std::string &ch) { return ch != "囧"; };
+  check("BMP OOV 囧 被拒绝", !zg::isEligibleCandidateText("囧", {}, vocabFilter));
+  check("BMP 正常字 与 通过", zg::isEligibleCandidateText("与", {}, vocabFilter));
+
+  // 全拼 / 双拼 / 微软双拼(;) 完整覆盖
+  check("全拼完整覆盖", zg::candidateCoversWholeInput("你好", "ni hao", "nihao", false, "zheguang_pinyin"));
+  check("全拼前缀不覆盖", !zg::candidateCoversWholeInput("你", "ni", "nihao", false, "zheguang_pinyin"));
+  check("小鹤双拼完整覆盖", zg::candidateCoversWholeInput("你好", "ni hao", "nihc", true, "zheguang_flypy"));
+  check("微软双拼分号完整覆盖", zg::candidateCoversWholeInput("明天", "ming tian", "m;tm", true, "zheguang_microsoft"));
+  check("纠错候选 consumedKeys 精确覆盖",
+        zg::candidateCoversWholeInput("你好", "ni hao", "nihaoo", false, "zheguang_pinyin", true, 6));
+  check("纠错候选 consumedKeys 不完整",
+        !zg::candidateCoversWholeInput("你", "ni", "nihaoo", false, "zheguang_pinyin", true, 2));
+
+  // BaselineRime & MsimeOff 不调用模型
+  {
+    zg::Candidates cands;
+    zg::CandidateEvidenceList evs;
+    parseGateSpec("实施,shi'shi,rime_lattice,1,0,0,0,0,0|试试,shi'shi,rime_lattice,1,0,0,0,0,0", cands, evs);
+    for (auto mode : {zg::RerankMode::BaselineRime, zg::RerankMode::MsimeOff}) {
+      bool called = false;
+      const auto tr = zg::rerankCandidatesWithGate(
+          cands, evs, "我来", "shi'shi", mode,
+          [&](const std::string &, const std::vector<std::string> &) {
+            called = true;
+            return std::vector<float>{-5.0f, -1.0f};
+          });
+      check(std::string(zg::rerankModeName(mode)) + " 跳过模型",
+            !called && !tr.modelCalled && tr.modelResult == "skipped" &&
+                joinTexts(cands) == "实施|试试");
+    }
+  }
+
+  // Candidate.index 随换位保持指向原 Rime 候选
+  {
+    zg::Candidates raw;
+    zg::Candidate c0;
+    c0.text = "实施";
+    c0.comment = "shi shi";
+    c0.index = 7;
+    zg::Candidate c1;
+    c1.text = "事实";
+    c1.comment = "shi shi";
+    c1.index = 19;
+    zg::Candidate c2;
+    c2.text = "试试";
+    c2.comment = "shi shi";
+    c2.index = 42;
+    raw = {c0, c1, c2};
+
+    zg::AssembleOptions opts;
+    opts.precedingContext = "我来";
+    opts.correction = false;
+    opts.rerankMode = zg::RerankMode::CoordinatedV1;
+    opts.customRerankerFn = [](const std::string &, const std::vector<std::string> &texts) {
+      std::vector<float> s;
+      for (const auto &t : texts) {
+        s.push_back(t == "试试" ? -1.0f : (t == "实施" ? -5.0f : -6.0f));
+      }
+      return s;
+    };
+    zg::RerankTrace tr;
+    zg::CandidateEvidenceList evOut;
+    opts.rerankTraceOut = &tr;
+    opts.evidencesOut = &evOut;
+    // 确保 WordSet 未误把测试词标成可信命中时允许首位重排；
+    // 若已加载真实词库且 "实施" 命中，则首位锁定而 "试试" 仍须提至第 2 位且保留原 index=42
+    const auto out = zg::assemble(raw, "shishi", opts, [](const std::string &) {
+      return zg::Candidates{};
+    });
+    check("assemble 返回长度不变", out.size() == 3 && evOut.size() == 3);
+    bool indexOk = true;
+    for (const auto &item : out) {
+      if (item.text == "实施" && item.index != 7) indexOk = false;
+      if (item.text == "事实" && item.index != 19) indexOk = false;
+      if (item.text == "试试" && item.index != 42) indexOk = false;
+    }
+    check("重排后 Candidate.index 仍绑定原 Rime 候选", indexOk);
+  }
+
+  // insertGuessCandidate 二号位逻辑不变
+  {
+    zg::Candidates base = {
+        {"我的电脑花了", "wo de dian nao hua le", 0},
+        {"我的电脑", "wo de dian nao", 1},
+        {"我的电脑坏了", "wo de dian nao huai le", 2},
+    };
+    const auto updated = zg::insertGuessCandidate(base, "我的电脑坏了");
+    check("insertGuessCandidate 置入二号位并去重",
+          updated.size() == 3 && updated[0].text == "我的电脑花了" &&
+              updated[1].text == "我的电脑坏了" && updated[1].guessed &&
+              updated[2].text == "我的电脑");
+  }
+}
+
+void testRealRerankerModel() {
+  const std::string assetsRoot =
+      std::string(ZG_TEST_DIR) + "/../../engine-handwriting/src/main/assets";
+  if (!zg::OnnxSentenceGuessRunner::compiledWithOrt()) {
+    std::puts("SKIP: 未编译 ORT C API，跳过真实模型测试");
+    return;
+  }
+  const bool loaded = zg::OnnxSentenceGuessRunner::loadBundledReranker(assetsRoot);
+  check("加载随包 lm_step.ort 重排模型", loaded, assetsRoot);
+  if (!loaded) return;
+
+  const std::vector<std::string> words = {"实施", "事实", "试试"};
+  const std::vector<std::string> ctxList = {
+      "",
+      "我们要认真地尊重",
+      "刚才讨论了实验结果我们现在应该尊重",
+      "进展大家一致认为在汇报之前一定要认真核对数据确保每一个结论都符合",
+      "非常好我们去了海边的咖啡店一边看着远处的海浪一边讨论新版本的设计方案大家最后一致同意在正式发布前先把测试做好认真核对并且始终尊重",
+  };
+  for (const auto &ctx : ctxList) {
+    int64_t latUs = 0;
+    bool hit = false;
+    const auto scores =
+        zg::OnnxSentenceGuessRunner::rankOrdinaryCandidates(ctx, words, &latUs, &hit);
+    bool finite = scores.size() == words.size();
+    for (float v : scores) {
+      if (!std::isfinite(v)) finite = false;
+    }
+    check("真实模型打分 ctxLen=" + std::to_string(zg::utf8Length(ctx)),
+          finite && !hit);
+  }
+  // 再次同批调用应命中线程局部缓存
+  int64_t hitLatUs = 0;
+  bool hit = false;
+  const auto cached = zg::OnnxSentenceGuessRunner::rankOrdinaryCandidates(
+      ctxList.back(), words, &hitLatUs, &hit);
+  check("真实模型同批重复调用命中缓存", cached.size() == words.size() && hit);
+
+  // 词表外字符（𠀀）应安全返回空分且 isTextInRerankerVocab 为 false
+  check("isTextInRerankerVocab 识别 𠀀 为 OOV",
+        !zg::OnnxSentenceGuessRunner::isTextInRerankerVocab("𠀀"));
+  const auto oovScores =
+      zg::OnnxSentenceGuessRunner::rankOrdinaryCandidates("这是", {"𠀀", "与", "于"});
+  check("真实模型遇 OOV 字符返回空结果", oovScores.empty());
+
+  // KV Cache 数值一致性校验（exact multi / exact 1-char / incremental / shrink / switch）
+  const std::string ctx16 = "才讨论了实验结果我们现在应该尊重";
+  const std::string ctx20 = "才讨论了实验结果我们现在应该尊重并且认真";
+  const std::string ctx32 = "进展大家一致认为在汇报之前一定要认真核对数据确保每一个结论都符合";
+  const std::string ctx64 = "非常好我们去了海边的咖啡店一边看着远处的海浪一边讨论新版本的设计方案大家最后一致同意在正式发布前先把测试做好认真核对并且始终尊重";
+  const std::string ctxSwitch = "今天晚上打算和朋友去吃火锅顺便看电影";
+  const std::vector<std::string> multiWords = {"实施", "事实", "试试"};
+  const std::vector<std::string> singleWords = {"是", "时", "事", "十"};
+
+  auto runUncached = [&](const std::string &ctx, const std::vector<std::string> &w) {
+    zg::OnnxSentenceGuessRunner::setRerankerKvCacheEnabled(false);
+    auto s = zg::OnnxSentenceGuessRunner::rankOrdinaryCandidates(ctx, w);
+    zg::OnnxSentenceGuessRunner::setRerankerKvCacheEnabled(true);
+    return s;
+  };
+  auto checkClose = [&](const std::string &label,
+                        const std::vector<float> &a,
+                        const std::vector<float> &b) {
+    if (a.size() != b.size() || a.empty()) {
+      check(label + " size match", false,
+            "a=" + std::to_string(a.size()) + " b=" + std::to_string(b.size()));
+      return;
+    }
+    float maxDiff = 0.0f;
+    size_t bestA = 0, bestB = 0;
+    for (size_t i = 0; i < a.size(); ++i) {
+      maxDiff = std::max(maxDiff, std::fabs(a[i] - b[i]));
+      if (a[i] > a[bestA]) bestA = i;
+      if (b[i] > b[bestB]) bestB = i;
+    }
+    // lm_step.ort uses DynamicQuantizeLinear (UINT8): excluding cached BOS/context tokens shifts
+    // per-tensor activation scale slightly (~0.05-0.25), while preserving exact argmax & ordering.
+    check(label + " argmax match & maxDiff<0.35", bestA == bestB && maxDiff < 0.35f,
+          "bestA=" + std::to_string(bestA) + " bestB=" + std::to_string(bestB) +
+              " maxDiff=" + std::to_string(maxDiff));
+  };
+
+  // Precompute ground truth (uncached)
+  const auto gt64Multi = runUncached(ctx64, multiWords);
+  const auto gt64Single = runUncached(ctx64, singleWords);
+  const auto gt16Multi = runUncached(ctx16, multiWords);
+  const auto gt20Multi = runUncached(ctx20, multiWords);
+  const auto gt32Multi = runUncached(ctx32, multiWords);
+  const auto gtSwitchMulti = runUncached(ctxSwitch, multiWords);
+
+  zg::OnnxSentenceGuessRunner::clearRerankerKvCache();
+  // 1) Prefill ctx64 multi, then hit exact ctx64 with different candidate order (bypass thread_local batch cache!)
+  zg::OnnxSentenceGuessRunner::rankOrdinaryCandidates(ctx64, {"试试", "事实", "实施"});
+  const auto c64Multi = zg::OnnxSentenceGuessRunner::rankOrdinaryCandidates(ctx64, multiWords);
+  checkClose("KV exact hit 64ch multi", gt64Multi, c64Multi);
+
+  // 2) Exact ctx64 hit with 1-char candidates (newCtx=1, P=0)
+  const auto c64Single = zg::OnnxSentenceGuessRunner::rankOrdinaryCandidates(ctx64, singleWords);
+  checkClose("KV exact hit 64ch 1-char", gt64Single, c64Single);
+
+  // 3) Incremental growth: 16 -> 20 -> 32 -> 64
+  zg::OnnxSentenceGuessRunner::clearRerankerKvCache();
+  checkClose("KV inc 16ch", gt16Multi, zg::OnnxSentenceGuessRunner::rankOrdinaryCandidates(ctx16, multiWords));
+  checkClose("KV inc 20ch", gt20Multi, zg::OnnxSentenceGuessRunner::rankOrdinaryCandidates(ctx20, multiWords));
+  checkClose("KV inc 32ch", gt32Multi, zg::OnnxSentenceGuessRunner::rankOrdinaryCandidates(ctx32, multiWords));
+  checkClose("KV inc 64ch", gt64Multi, zg::OnnxSentenceGuessRunner::rankOrdinaryCandidates(ctx64, multiWords));
+
+  // 4) Backspace shrink: 64 -> 32 (common prefix differs or shrinks)
+  checkClose("KV shrink 64->32", gt32Multi, zg::OnnxSentenceGuessRunner::rankOrdinaryCandidates(ctx32, multiWords));
+
+  // 5) Sentence switch
+  checkClose("KV switch", gtSwitchMulti, zg::OnnxSentenceGuessRunner::rankOrdinaryCandidates(ctxSwitch, multiWords));
+
+  // 6) Quick 64-char timing printout (uncached vs cached hit vs +2 char append)
+  const std::string ctx64Plus2 = ctx64 + "事实";  // sliding window still 64 chars
+  int64_t tUncached = 0, tCached = 0, tInc = 0;
+  zg::OnnxSentenceGuessRunner::setRerankerKvCacheEnabled(false);
+  zg::OnnxSentenceGuessRunner::rankOrdinaryCandidates(ctx64, {"试试", "事实"}, &tUncached);
+  zg::OnnxSentenceGuessRunner::setRerankerKvCacheEnabled(true);
+  zg::OnnxSentenceGuessRunner::clearRerankerKvCache();
+  zg::OnnxSentenceGuessRunner::rankOrdinaryCandidates(ctx64, multiWords);
+  zg::OnnxSentenceGuessRunner::rankOrdinaryCandidates(ctx64, {"试试", "事实"}, &tCached);
+  zg::OnnxSentenceGuessRunner::rankOrdinaryCandidates(ctx64Plus2, {"试试", "事实"}, &tInc);
+  std::printf("KV_TIMING_64CH uncached_us=%lld cached_hit_us=%lld slide2_us=%lld\n",
+              static_cast<long long>(tUncached), static_cast<long long>(tCached),
+              static_cast<long long>(tInc));
+}
+
+void testCoordinatedV2Rules() {
+  auto makeEv = [](const std::string &text, const std::string &spelling, int idx,
+                   zg::CandidateSource src, bool trusted, uint64_t weight,
+                   bool corrected = false, bool learned = false) {
+    zg::CandidateEvidence ev;
+    ev.text = text;
+    ev.spelling = spelling;
+    ev.originalIndex = idx;
+    ev.source = src;
+    ev.coversWholeInput = true;
+    ev.corrected = corrected;
+    ev.trustedDictionaryHit = trusted;
+    ev.dictionaryWeight = weight;
+    ev.userLearned = learned;
+    zg::Candidate c;
+    c.text = text;
+    c.comment = spelling;
+    c.index = idx + 10;
+    c.corrected = corrected;
+    c.source = src;
+    c.coversWholeInput = true;
+    c.trustedDictionaryHit = trusted;
+    c.dictionaryWeight = weight;
+    c.userLearned = learned;
+    return std::make_pair(c, ev);
+  };
+  auto build = [](std::vector<std::pair<zg::Candidate, zg::CandidateEvidence>> items,
+                  zg::Candidates &cs, zg::CandidateEvidenceList &es) {
+    cs.clear();
+    es.clear();
+    for (auto &p : items) {
+      cs.push_back(std::move(p.first));
+      es.push_back(std::move(p.second));
+    }
+  };
+
+  // 1) Unique trusted long proper noun stays hard-locked against untrusted lattice
+  {
+    zg::Candidates cs;
+    zg::CandidateEvidenceList es;
+    build({makeEv("明日方舟", "ming'ri'fang'zhou", 0, zg::CandidateSource::RimeDictionary, true, 50000),
+           makeEv("明日方周", "ming'ri'fang'zhou", 1, zg::CandidateSource::RimeLattice, false, 0)}, cs, es);
+    const auto tr = zg::rerankCandidatesWithGate(
+        cs, es, "我很喜欢", "ming'ri'fang'zhou", zg::RerankMode::CoordinatedV2,
+        [](const std::string &, const std::vector<std::string> &) {
+          return std::vector<float>{-5.0f, -0.5f};
+        });
+    check("v2 硬锁唯一可信专名", cs.front().text == "明日方舟" && !tr.untrustedOverTrusted);
+  }
+  // 2) Competing trusted homophones swap with 2-char context, block untrusted/corrected
+  {
+    zg::Candidates cs;
+    zg::CandidateEvidenceList es;
+    build({makeEv("事实", "shi'shi", 0, zg::CandidateSource::RimeDictionary, true, 24913),
+           makeEv("实施", "shi'shi", 1, zg::CandidateSource::RimeDictionary, true, 24082),
+           makeEv("试试", "shi'shi", 2, zg::CandidateSource::RimeDictionary, true, 9424)}, cs, es);
+    const auto tr = zg::rerankCandidatesWithGate(
+        cs, es, "我来", "shi'shi", zg::RerankMode::CoordinatedV2,
+        [](const std::string &, const std::vector<std::string> &) {
+          return std::vector<float>{-5.0f, -5.5f, -2.0f};
+        });
+    check("v2 2字上文放行同音词典消歧",
+          cs.front().text == "试试" && tr.trustedTopChanged && !tr.untrustedOverTrusted);
+  }
+  {
+    zg::Candidates cs;
+    zg::CandidateEvidenceList es;
+    build({makeEv("事实", "shi'shi", 0, zg::CandidateSource::RimeDictionary, true, 24913),
+           makeEv("实施", "shi'shi", 1, zg::CandidateSource::RimeDictionary, true, 24082),
+           makeEv("试试", "shi'shi", 2, zg::CandidateSource::RimeDictionary, true, 9424)}, cs, es);
+    const auto tr = zg::rerankCandidatesWithGate(
+        cs, es, "我", "shi'shi", zg::RerankMode::CoordinatedV2,
+        [](const std::string &, const std::vector<std::string> &) {
+          return std::vector<float>{-3.0f, -3.5f, -2.3f};
+        });
+    check("v2 1字上文提高门槛避免噪声误换", cs.front().text == "事实" && !tr.trustedTopChanged);
+  }
+  {
+    zg::Candidates cs;
+    zg::CandidateEvidenceList es;
+    build({makeEv("你好", "ni'hao", 0, zg::CandidateSource::RimeDictionary, true, 7014),
+           makeEv("你豪", "ni'hao", 1, zg::CandidateSource::RimeCorrected, false, 0, true),
+           makeEv("泥好", "ni'hao", 2, zg::CandidateSource::RimeLattice, false, 0),
+           makeEv("拟好", "ni'hao", 3, zg::CandidateSource::RimeDictionary, true, 1000)}, cs, es);
+    const auto tr = zg::rerankCandidatesWithGate(
+        cs, es, "今天", "ni'hao", zg::RerankMode::CoordinatedV2,
+        [](const std::string &, const std::vector<std::string> &) {
+          return std::vector<float>{-4.0f, -0.5f, -0.5f, -4.5f};
+        });
+    check("v2 严禁纠错与非可信词典词抢占可信首位",
+          cs.front().text == "你好" && !tr.untrustedOverTrusted && !tr.correctedPromoted);
+  }
+  // 3) High-confidence collocation completion under strict threshold (-5.5 / 2.8)
+  {
+    zg::Candidates cs;
+    zg::CandidateEvidenceList es;
+    build({makeEv("前夕", "qian'xi", 0, zg::CandidateSource::RimeDictionary, true, 3533)}, cs, es);
+    const auto tr = zg::rerankCandidatesWithGate(
+        cs, es, "易烊", "qian'xi", zg::RerankMode::CoordinatedV2,
+        [](const std::string &, const std::vector<std::string> &texts) {
+          std::vector<float> s;
+          for (const auto &t : texts) s.push_back(t == "千玺" ? -2.0f : -5.0f);
+          return s;
+        },
+        {}, nullptr,
+        [](size_t cap, bool collocationOnly) -> std::vector<std::string> {
+          return (collocationOnly && cap > 0) ? std::vector<std::string>{"千玺"} : std::vector<std::string>{};
+        });
+    check("v2 高置信搭配补词晋升",
+          cs.front().text == "千玺" && cs.front().completion && !tr.untrustedOverTrusted);
+  }
+}
+
+}  // namespace
+
+int main() {
+  const std::string resDir =
+      std::string(ZG_TEST_DIR) + "/../../core/src/main/resources";
+  zg::HanVariant::instance().load(resDir + "/han_t2s.tsv.gz",
+                                  resDir + "/han_s2t.tsv.gz");
+  testSharedGateFixtures();
+  testSharedContextFixtures();
+  testCoreInvariantsAndBmpOov();
+  testCoordinatedV2Rules();
+  testRealRerankerModel();
+
+  if (g_failures == 0) {
+    std::puts("OK: test_pipeline 全部通过");
+  }
+  return g_failures == 0 ? 0 : 1;
+}

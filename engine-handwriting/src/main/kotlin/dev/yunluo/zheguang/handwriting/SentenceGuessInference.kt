@@ -14,10 +14,13 @@ import dev.yunluo.zheguang.core.OrtHeaderValidator
 import dev.yunluo.zheguang.core.PredictionRanker
 import dev.yunluo.zheguang.core.RerankerVocab
 import dev.yunluo.zheguang.core.SentenceGuessModels
+import dev.yunluo.zheguang.engine.CandidateSource
 import dev.yunluo.zheguang.engine.Correction
 import dev.yunluo.zheguang.engine.DoublePinyinScheme
 import dev.yunluo.zheguang.engine.GuessInputKind
 import dev.yunluo.zheguang.engine.GuessProposal
+import dev.yunluo.zheguang.engine.GuessRerankSelection
+import dev.yunluo.zheguang.engine.GuessTrace
 import dev.yunluo.zheguang.engine.PositionLogits
 import dev.yunluo.zheguang.engine.SentenceGuessRequest
 import dev.yunluo.zheguang.engine.SentenceGuessResult
@@ -41,8 +44,18 @@ internal class SentenceGuessInference(private val context: Context) {
     private var environment: OrtEnvironment? = null
     private var session: OrtSession? = null
     private var vocab: BertVocab? = null
+    private class PrefixKvCache(
+        val tokens: LongArray,
+        val k: FloatArray,
+        val v: FloatArray,
+        val h: FloatArray,
+        val z: FloatArray,
+    )
+
     private var rerankerSession: OrtSession? = null
     private var rerankerVocab: RerankerVocab? = null
+    private var prefixCache: PrefixKvCache? = null
+    private var kvCacheEnabled: Boolean = true
     private var lexicon: SentenceLexicon? = null
     private var loadedStamp: String = ""
 
@@ -50,6 +63,10 @@ internal class SentenceGuessInference(private val context: Context) {
     private var attentionMaskName: String? = "attention_mask"
     private var tokenTypeIdsName: String? = "token_type_ids"
     private var outputName: String = "logits"
+
+    @Volatile
+    var lastGuessTrace: GuessTrace? = null
+        private set
 
     @Synchronized
     fun isModelLoaded(): Boolean = session != null && vocab != null
@@ -163,6 +180,7 @@ internal class SentenceGuessInference(private val context: Context) {
         runCatching { rerankerSession?.close() }
         rerankerSession = null
         rerankerVocab = null
+        prefixCache = null
     }
 
     @Synchronized
@@ -182,8 +200,15 @@ internal class SentenceGuessInference(private val context: Context) {
         encodedNeighbors: String,
         protectedWords: Set<String>,
     ): String {
-        if (!SentenceGuessScorer.shouldTrigger(rawInput, candidate, inputKind)) return ""
-        if (!loadModel()) return ""
+        val startNs = System.nanoTime()
+        if (!SentenceGuessScorer.shouldTrigger(rawInput, candidate, inputKind)) {
+            lastGuessTrace = GuessTrace(rawInput, candidate, 0, emptyMap(), false, 0.0, 0.0, 0, false, "not_triggered", 0.0)
+            return ""
+        }
+        if (!loadModel()) {
+            lastGuessTrace = GuessTrace(rawInput, candidate, 0, emptyMap(), false, 0.0, 0.0, 0, false, "model_unavailable", 0.0)
+            return ""
+        }
         val env = environment ?: return ""
         val activeSession = session ?: return ""
         val activeVocab = vocab ?: return ""
@@ -198,7 +223,13 @@ internal class SentenceGuessInference(private val context: Context) {
         val candLen = encoded.simplifiedCandidate.length
         if (seqLen < 4 || candLen == 0) return ""
 
-        val positions1 = runForwardPass1(env, activeSession, activeVocab, encoded) ?: return ""
+        val positions1 = runForwardPass1(env, activeSession, activeVocab, encoded) ?: run {
+            lastGuessTrace = GuessTrace(
+                rawInput, candidate, 0, emptyMap(), false, 0.0, 0.0, 0, false,
+                "csc_failed", (System.nanoTime() - startNs) / 1_000_000.0,
+            )
+            return ""
+        }
         val neighbors = decodeNeighbors(encodedNeighbors).ifEmpty { Correction.defaultNeighbors }
         val dictionary = lexicon
         val wordExists = dictionary?.words?.let { it::contains }
@@ -227,7 +258,13 @@ internal class SentenceGuessInference(private val context: Context) {
                 maskPass = false,
                 wordExists = wordExists,
                 wordWeight = wordWeight,
-            )?.let { return it.text }
+            )?.let {
+                lastGuessTrace = GuessTrace(
+                    rawInput, candidate, 1, mapOf(CandidateSource.MACBERT to 1), false, 0.0, 0.0, it.edits, true,
+                    "accepted", (System.nanoTime() - startNs) / 1_000_000.0,
+                )
+                return it.text
+            }
         }
 
         // V5 双模型模式：
@@ -258,19 +295,51 @@ internal class SentenceGuessInference(private val context: Context) {
             }
         }
 
-        fun rerankCandidates(props: List<GuessProposal>): SentenceGuessResult? {
-            if (props.isEmpty() || !hasReranker) return null
+        val sourceCounts = LinkedHashMap<CandidateSource, Int>()
+        var totalProposals = 0
+        var rerankerUsed = false
+        var bestSelection: GuessRerankSelection? = null
+
+        fun recordSources(props: List<GuessProposal>) {
+            totalProposals += props.size
+            for (p in props) {
+                sourceCounts[p.source] = (sourceCounts[p.source] ?: 0) + 1
+            }
+        }
+
+        fun finishTrace(accepted: Boolean, res: SentenceGuessResult?, reason: String) {
+            val win = bestSelection?.winningProposal
+            lastGuessTrace = GuessTrace(
+                guessInput = rawInput,
+                baseCandidate = candidate,
+                proposalCount = totalProposals,
+                proposalSources = sourceCounts,
+                rerankerUsed = rerankerUsed,
+                rerankerBestDelta = bestSelection?.bestDelta ?: 0.0,
+                keyCost = win?.totalKeyCost ?: 0.0,
+                edits = res?.edits ?: (win?.edits ?: 0),
+                accepted = accepted,
+                rejectedReason = if (accepted) "accepted" else reason,
+                latencyMs = (System.nanoTime() - startNs) / 1_000_000.0,
+            )
+        }
+
+        fun rerankCandidates(props: List<GuessProposal>): GuessRerankSelection {
+            if (props.isEmpty() || !hasReranker) {
+                return GuessRerankSelection(null, 0.0, null, "empty_proposals")
+            }
             val batchCands = ArrayList<String>(1 + props.size)
             batchCands.add(encoded.simplifiedCandidate)
             for (p in props) batchCands.add(p.text)
+            rerankerUsed = true
             val scores = scoreRerankerBatch(
                 env = env,
                 rrSession = activeReranker,
                 rrVocab = activeRerankVocab,
                 precedingContext = precedingContext,
                 cands = batchCands,
-            ) ?: return null
-            return SentenceGuessScorer.selectBestReranked(request, props, scores)
+            ) ?: return GuessRerankSelection(null, 0.0, null, "reranker_failed")
+            return SentenceGuessScorer.selectBestRerankedDetailed(request, props, scores)
         }
 
         val scoredIndex = HashMap<String, Int>(48)
@@ -317,8 +386,12 @@ internal class SentenceGuessInference(private val context: Context) {
                     maxTotal = 32,
                 )
             }
-            bestSoFar = rerankCandidates(stage1Props)
+            recordSources(stage1Props)
+            val sel1 = rerankCandidates(stage1Props)
+            bestSelection = sel1
+            bestSoFar = sel1.result
             if (bestSoFar != null && bestSoFar.score >= 4.0) {
+                finishTrace(true, bestSoFar, "accepted")
                 return bestSoFar.text
             }
         }
@@ -365,9 +438,16 @@ internal class SentenceGuessInference(private val context: Context) {
                             if (p.text in scoredIndex) continue
                             appendUnique(stage2Props, s2Index, listOf(p), maxTotal = 16)
                         }
-                        val best2 = rerankCandidates(stage2Props)
-                        if (best2 != null && (bestSoFar == null || best2.score > bestSoFar.score)) {
-                            bestSoFar = best2
+                        if (stage2Props.isNotEmpty()) {
+                            recordSources(stage2Props)
+                            val sel2 = rerankCandidates(stage2Props)
+                            val best2 = sel2.result
+                            if (best2 != null && (bestSoFar == null || best2.score > bestSoFar.score)) {
+                                bestSoFar = best2
+                                bestSelection = sel2
+                            } else if (bestSoFar == null && sel2.bestDelta > (bestSelection?.bestDelta ?: Double.NEGATIVE_INFINITY)) {
+                                bestSelection = sel2
+                            }
                         }
                     } else {
                         val pass2Single = SentenceGuessScorer.score(
@@ -385,15 +465,19 @@ internal class SentenceGuessInference(private val context: Context) {
                             wordExists = wordExists,
                             wordWeight = wordWeight,
                         )
-                        if (pass2Span != null && (pass2Single == null || pass2Span.score >= pass2Single.score)) {
-                            return pass2Span.text
+                        val chosen = if (pass2Span != null && (pass2Single == null || pass2Span.score >= pass2Single.score)) {
+                            pass2Span
+                        } else {
+                            pass2Single
                         }
-                        return pass2Single?.text.orEmpty()
+                        finishTrace(chosen != null, chosen, if (chosen != null) "accepted" else "csc_rejected")
+                        return chosen?.text.orEmpty()
                     }
                 }
             }
         }
 
+        finishTrace(bestSoFar != null, bestSoFar, bestSelection?.rejectedReason ?: "no_proposal")
         return bestSoFar?.text.orEmpty()
     }
 
@@ -414,7 +498,7 @@ internal class SentenceGuessInference(private val context: Context) {
         for (i in trimmedCtx.indices) {
             ctxIds[i + 1] = rrVocab.idOfChar(trimmedCtx[i])
         }
-        val nCtx = ctxIds.size
+        val mLen = ctxIds.size
 
         var maxLen = 1
         val bodies = ArrayList<LongArray>(cands.size)
@@ -430,32 +514,91 @@ internal class SentenceGuessInference(private val context: Context) {
             for (t in 1 until b.size) {
                 val p = List(t) { b[it] }
                 if (p !in prefIndex) {
-                    prefIndex[p] = nCtx + prefixes.size
+                    prefIndex[p] = prefixes.size
                     prefixes.add(p)
                 }
             }
         }
+        val pCount = prefixes.size
 
-        val totalNodes = nCtx + prefixes.size
+        val lh = cfg.layers * cfg.heads
+        val hd = cfg.headDim
+        val width = cfg.width
+        val cached = prefixCache
+        val oldM = cached?.tokens?.size ?: 0
+        val activeCache = if (kvCacheEnabled && cached != null && oldM > 0 &&
+            cached.k.size == lh * oldM * hd &&
+            cached.v.size == lh * oldM * hd &&
+            cached.h.size == oldM * width &&
+            cached.z.size == oldM
+        ) {
+            cached
+        } else {
+            null
+        }
+        val cacheValid = activeCache != null
+        var common = 0
+        if (activeCache != null) {
+            val maxCommon = minOf(oldM, mLen)
+            while (common < maxCommon && activeCache.tokens[common] == ctxIds[common]) {
+                common++
+            }
+        }
+        val exactCtxHit = cacheValid && common == mLen
+        val needCacheUpdate = kvCacheEnabled && !exactCtxHit
+        if (mLen - common + pCount == 0) {
+            common = mLen - 1
+        }
+        val newCtx = mLen - common
+        val totalNodes = newCtx + pCount
+        val totalCols = common + totalNodes
+
+        val kInArr: FloatArray?
+        val vInArr: FloatArray?
+        val hInArr: FloatArray?
+        val zInArr: FloatArray?
+        if (common > 0 && activeCache != null) {
+            if (common == oldM) {
+                kInArr = activeCache.k
+                vInArr = activeCache.v
+                hInArr = activeCache.h
+                zInArr = activeCache.z
+            } else {
+                kInArr = FloatArray(lh * common * hd)
+                vInArr = FloatArray(lh * common * hd)
+                for (i in 0 until lh) {
+                    System.arraycopy(activeCache.k, i * oldM * hd, kInArr, i * common * hd, common * hd)
+                    System.arraycopy(activeCache.v, i * oldM * hd, vInArr, i * common * hd, common * hd)
+                }
+                hInArr = activeCache.h.copyOf(common * width)
+                zInArr = activeCache.z.copyOf(common)
+            }
+        } else {
+            kInArr = null
+            vInArr = null
+            hInArr = null
+            zInArr = null
+        }
+
         val nodes = LongArray(totalNodes)
         val positions = LongArray(totalNodes)
-        for (i in 0 until nCtx) {
-            nodes[i] = ctxIds[i]
-            positions[i] = i.toLong()
+        for (i in 0 until newCtx) {
+            nodes[i] = ctxIds[common + i]
+            positions[i] = (common + i).toLong()
         }
         for (pi in prefixes.indices) {
             val p = prefixes[pi]
-            nodes[nCtx + pi] = p.last()
-            positions[nCtx + pi] = (nCtx + p.size - 1).toLong()
+            nodes[newCtx + pi] = p.last()
+            positions[newCtx + pi] = (mLen + p.size - 1).toLong()
         }
 
-        val visible = Array(totalNodes) { BooleanArray(totalNodes) }
-        for (i in 0 until nCtx) {
-            for (j in 0..i) visible[i][j] = true
+        val visible = Array(totalNodes) { BooleanArray(totalCols) }
+        for (i in 0 until newCtx) {
+            for (j in 0..(common + i)) visible[i][j] = true
         }
         for (pi in prefixes.indices) {
-            val row = nCtx + pi
-            for (j in 0 until nCtx) visible[row][j] = true
+            val row = newCtx + pi
+            for (j in 0 until mLen) visible[row][j] = true
             val p = prefixes[pi]
             for (qi in prefixes.indices) {
                 val q = prefixes[qi]
@@ -467,7 +610,7 @@ internal class SentenceGuessInference(private val context: Context) {
                             break
                         }
                     }
-                    if (eq) visible[row][nCtx + qi] = true
+                    if (eq) visible[row][mLen + qi] = true
                 }
             }
         }
@@ -482,22 +625,22 @@ internal class SentenceGuessInference(private val context: Context) {
             for (t in b.indices) {
                 candMat[i * maxLen + t] = b[t]
                 stepsMat[i * maxLen + t] = if (t == 0) {
-                    (nCtx - 1).toLong()
+                    (mLen - 1).toLong()
                 } else {
-                    (prefIndex[List(t) { b[it] }] ?: 0).toLong()
+                    (mLen + (prefIndex[List(t) { b[it] }] ?: 0)).toLong()
                 }
             }
         }
 
         val tensors = LinkedHashMap<String, OnnxTensor>(10)
         return try {
-            val emptyKvShape = longArrayOf(cfg.layers.toLong(), cfg.heads.toLong(), 0L, cfg.headDim.toLong())
-            val emptyHShape = longArrayOf(0L, cfg.width.toLong())
-            val emptyZShape = longArrayOf(0L)
-            tensors["cache_k"] = createEmptyFloatTensor(env, emptyKvShape)
-            tensors["cache_v"] = createEmptyFloatTensor(env, emptyKvShape)
-            tensors["cache_h"] = createEmptyFloatTensor(env, emptyHShape)
-            tensors["cache_z"] = createEmptyFloatTensor(env, emptyZShape)
+            val kvShape = longArrayOf(cfg.layers.toLong(), cfg.heads.toLong(), common.toLong(), hd.toLong())
+            val hShape = longArrayOf(common.toLong(), width.toLong())
+            val zShape = longArrayOf(common.toLong())
+            tensors["cache_k"] = if (kInArr != null) createFloatTensor(env, kInArr, kvShape) else createEmptyFloatTensor(env, kvShape)
+            tensors["cache_v"] = if (vInArr != null) createFloatTensor(env, vInArr, kvShape) else createEmptyFloatTensor(env, kvShape)
+            tensors["cache_h"] = if (hInArr != null) createFloatTensor(env, hInArr, hShape) else createEmptyFloatTensor(env, hShape)
+            tensors["cache_z"] = if (zInArr != null) createFloatTensor(env, zInArr, zShape) else createEmptyFloatTensor(env, zShape)
             tensors["nodes"] = createLongTensor(env, nodes, longArrayOf(totalNodes.toLong()))
             tensors["positions"] = createLongTensor(env, positions, longArrayOf(totalNodes.toLong()))
             tensors["visible"] = OnnxTensor.createTensor(env, visible)
@@ -505,11 +648,82 @@ internal class SentenceGuessInference(private val context: Context) {
             tensors["steps"] = createLongTensor(env, stepsMat, longArrayOf(bCount.toLong(), maxLen.toLong()))
             tensors["lengths"] = createLongTensor(env, lengths, longArrayOf(bCount.toLong()))
 
-            rrSession.run(tensors, setOf("scores")).use { result ->
-                val outTensor = result.get(0) as? OnnxTensor ?: return null
+            val requested = if (needCacheUpdate) {
+                setOf("scores", "next_k", "next_v", "next_h", "next_z")
+            } else {
+                setOf("scores")
+            }
+            rrSession.run(tensors, requested).use { result ->
+                val outTensor = result.get("scores").orElse(null) as? OnnxTensor ?: return null
                 val outBuf = outTensor.floatBuffer
                 val scores = FloatArray(bCount)
                 outBuf.get(scores, 0, bCount)
+
+                if (needCacheUpdate) {
+                    val tk = result.get("next_k").orElse(null) as? OnnxTensor
+                    val tv = result.get("next_v").orElse(null) as? OnnxTensor
+                    val th = result.get("next_h").orElse(null) as? OnnxTensor
+                    val tz = result.get("next_z").orElse(null) as? OnnxTensor
+                    if (tk != null && tv != null && th != null && tz != null) {
+                        val dk = tk.info.shape
+                        val dv = tv.info.shape
+                        val dh = th.info.shape
+                        val dz = tz.info.shape
+                        val shapesOk = dk.size == 4 && dv.contentEquals(dk) &&
+                            dk[0].toInt() == cfg.layers && dk[1].toInt() == cfg.heads && dk[3].toInt() == hd &&
+                            dh.size == 2 && dh[0] == dk[2] && dh[1].toInt() == width &&
+                            dz.size == 1 && dz[0] == dk[2]
+                        if (shapesOk) {
+                            val outLen = dk[2].toInt()
+                            val bk = tk.floatBuffer
+                            val bv = tv.floatBuffer
+                            val bh = th.floatBuffer
+                            val bz = tz.floatBuffer
+                            if (outLen == totalCols) {
+                                val nextK = FloatArray(lh * mLen * hd)
+                                val nextV = FloatArray(lh * mLen * hd)
+                                for (i in 0 until lh) {
+                                    bk.position(i * outLen * hd)
+                                    bk.get(nextK, i * mLen * hd, mLen * hd)
+                                    bv.position(i * outLen * hd)
+                                    bv.get(nextV, i * mLen * hd, mLen * hd)
+                                }
+                                val nextH = FloatArray(mLen * width)
+                                bh.position(0)
+                                bh.get(nextH, 0, mLen * width)
+                                val nextZ = FloatArray(mLen)
+                                bz.position(0)
+                                bz.get(nextZ, 0, mLen)
+                                prefixCache = PrefixKvCache(ctxIds, nextK, nextV, nextH, nextZ)
+                            } else if (outLen == totalNodes) {
+                                val nextK = FloatArray(lh * mLen * hd)
+                                val nextV = FloatArray(lh * mLen * hd)
+                                for (i in 0 until lh) {
+                                    val dstOff = i * mLen * hd
+                                    if (common > 0 && kInArr != null && vInArr != null) {
+                                        System.arraycopy(kInArr, i * common * hd, nextK, dstOff, common * hd)
+                                        System.arraycopy(vInArr, i * common * hd, nextV, dstOff, common * hd)
+                                    }
+                                    bk.position(i * outLen * hd)
+                                    bk.get(nextK, dstOff + common * hd, newCtx * hd)
+                                    bv.position(i * outLen * hd)
+                                    bv.get(nextV, dstOff + common * hd, newCtx * hd)
+                                }
+                                val nextH = FloatArray(mLen * width)
+                                val nextZ = FloatArray(mLen)
+                                if (common > 0 && hInArr != null && zInArr != null) {
+                                    System.arraycopy(hInArr, 0, nextH, 0, common * width)
+                                    System.arraycopy(zInArr, 0, nextZ, 0, common)
+                                }
+                                bh.position(0)
+                                bh.get(nextH, common * width, newCtx * width)
+                                bz.position(0)
+                                bz.get(nextZ, common, newCtx)
+                                prefixCache = PrefixKvCache(ctxIds, nextK, nextV, nextH, nextZ)
+                            }
+                        }
+                    }
+                }
                 scores
             }
         } catch (_: Throwable) {
@@ -694,6 +908,16 @@ internal class SentenceGuessInference(private val context: Context) {
             .allocateDirect(0)
             .order(ByteOrder.nativeOrder())
             .asFloatBuffer()
+        return OnnxTensor.createTensor(env, buf, shape)
+    }
+
+    private fun createFloatTensor(env: OrtEnvironment, data: FloatArray, shape: LongArray): OnnxTensor {
+        val buf = ByteBuffer
+            .allocateDirect(data.size * Float.SIZE_BYTES)
+            .order(ByteOrder.nativeOrder())
+            .asFloatBuffer()
+        buf.put(data)
+        buf.rewind()
         return OnnxTensor.createTensor(env, buf, shape)
     }
 

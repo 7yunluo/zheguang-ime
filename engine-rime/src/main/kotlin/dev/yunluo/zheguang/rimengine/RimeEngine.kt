@@ -16,6 +16,7 @@ import dev.yunluo.zheguang.engine.Correction
 import dev.yunluo.zheguang.engine.DoublePinyinScheme
 import dev.yunluo.zheguang.engine.InputEngine
 import dev.yunluo.zheguang.engine.PreeditText
+import dev.yunluo.zheguang.engine.RawCandidateRecord
 import dev.yunluo.zheguang.engine.UserWordCode
 import dev.yunluo.zheguang.engine.SentenceLexicon
 import java.io.File
@@ -459,6 +460,38 @@ class RimeEngine private constructor(
                 if (read.correctedConsumed[index] > 0) add(read.texts[index])
             }
         }
+    }
+
+    /** 取回候选及其原始证据记录（文本、拼写、原始下标与纠错消费键数），不改变现有 `candidates()` 行为。 */
+    fun candidateRecords(input: String, limit: Int = BAR_CANDIDATE_LIMIT): List<RawCandidateRecord> {
+        candidatesWithin(input, limit)
+        return lastCandidateRecords()
+    }
+
+    /** 最近一次候选读取的原始证据记录列表。 */
+    fun lastCandidateRecords(): List<RawCandidateRecord> {
+        val read = lastRead
+        if (read.texts.isEmpty()) return emptyList()
+        return List(read.texts.size) { index ->
+            RawCandidateRecord(
+                text = read.texts[index],
+                spelling = read.spellings.getOrElse(index) { "" },
+                originalIndex = index,
+                correctedConsumedKeys = read.correctedConsumed.getOrElse(index) { -1 },
+            )
+        }
+    }
+
+    /** 按候选文本 O(1) 查询最近一次读取的原始证据记录。 */
+    fun lastCandidateRecordOf(word: String): RawCandidateRecord? {
+        val read = lastRead
+        val index = read.byText[word] ?: return null
+        return RawCandidateRecord(
+            text = word,
+            spelling = read.spellings.getOrElse(index) { "" },
+            originalIndex = index,
+            correctedConsumedKeys = read.correctedConsumed.getOrElse(index) { -1 },
+        )
     }
 
     /**

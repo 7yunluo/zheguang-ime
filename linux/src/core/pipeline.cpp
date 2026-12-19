@@ -40,7 +40,7 @@ bool g_prepared = false;
 // 先查上文搭配，再为词库外的短句补一个同音字。三字以上要求完整组合能在词库中查到。
 void appendCompletions(std::vector<std::string> &texts, const Candidates &words,
                        const std::vector<std::string> &syllables, const AssembleOptions &options,
-                       size_t limit) {
+                       size_t limit, bool collocationOnly = false) {
   const size_t n = syllables.size();
   const auto &dict = WordSet::instance();
   const auto &readings = CharReadings::instance();
@@ -59,7 +59,10 @@ void appendCompletions(std::vector<std::string> &texts, const Candidates &words,
     }
     texts.push_back(text);
   };
-  const auto matches = WordPairs::instance().evidenceFor(options.precedingContext, {});
+  const std::string simpCtx =
+      variants.loaded() ? variants.toSimplified(options.precedingContext)
+                        : options.precedingContext;
+  const auto matches = WordPairs::instance().evidenceFor(simpCtx, {});
   for (const auto &[word, score] : matches) {
     const auto parts = utf8Split(word);
     if (parts.size() != n) continue;
@@ -67,7 +70,7 @@ void appendCompletions(std::vector<std::string> &texts, const Candidates &words,
     while (i < n && dict.hasReading(parts[i], syllables[i])) ++i;
     if (i == n) add(word);
   }
-  if (dict.contains(original) || texts.size() >= limit) return;
+  if (collocationOnly || dict.contains(original) || texts.size() >= limit) return;
   const auto chars = utf8Split(original);
   if (chars.size() != n) return;
   const auto locked = computeGuessProtectedMask(chars);
@@ -88,81 +91,147 @@ void appendCompletions(std::vector<std::string> &texts, const Candidates &words,
   }
 }
 
-// 原候选保留 Rime 下标。新补出的整句沿用完整读音，走直接上屏路径。
-void rankHomophones(Candidates &words, const std::string &code, const std::string &schema,
-                    const AssembleOptions &options, const std::set<std::string> &pinned) {
-  if (code.size() < 2 || words.empty()) return;
+// 原候选保留 Rime 下标。统一装配证据并走跨平台一致的门控与重排路径。
+void rankHomophones(Candidates &words, const std::string &code,
+                    const std::string &schema, const AssembleOptions &options,
+                    const std::set<std::string> &currentPinnedSet,
+                    const std::set<std::string> &strictPinnedSet,
+                    const std::set<std::string> &learnedSet,
+                    const std::set<std::string> &quickPhraseSet,
+                    RerankTrace *traceOut) {
+  if (words.empty()) return;
+  const auto &dict = WordSet::instance();
+  const auto &variants = HanVariant::instance();
+  const bool dictLoaded = dict.loaded();
+
+  CandidateEvidenceList evidences;
+  evidences.reserve(words.size());
+  std::string expectedReading;
+  for (size_t i = 0; i < words.size(); ++i) {
+    auto &item = words[i];
+    const bool isQuick = quickPhraseSet.count(item.text) > 0;
+    const bool isLearned = learnedSet.count(item.text) > 0;
+    const bool isPinned =
+        (options.rerankMode == RerankMode::CurrentMsime)
+            ? (currentPinnedSet.count(item.text) > 0)
+            : (strictPinnedSet.count(item.text) > 0);
+    const bool corrComment = startsWith(item.comment, "纠:");
+    const std::string rawSpelling = (isQuick || corrComment) ? std::string() : item.comment;
+    const std::string normalizedSpelling = normalizeCandidateSpelling(rawSpelling);
+    if (expectedReading.empty() && !isQuick && !normalizedSpelling.empty()) {
+      expectedReading = normalizedSpelling;
+    }
+    const bool covers =
+        !isQuick && code.size() >= 2 &&
+        candidateCoversWholeInput(item.text, normalizedSpelling, code,
+                                  options.doublePinyin, schema,
+                                  item.corrected, item.correctedConsumed);
+    const std::string simp =
+        variants.loaded() ? variants.toSimplified(item.text) : item.text;
+    const uint64_t weight =
+        dictLoaded ? static_cast<uint64_t>(std::max(0, dict.weightOf(simp))) : 0;
+    const bool exists = dictLoaded && (dict.contains(simp) || weight > 0);
+    const bool trusted =
+        isTrustedDictionaryHit(item.text, covers, item.corrected, item.completion,
+                               exists, weight);
+    CandidateSource src = CandidateSource::RimeLattice;
+    if (isQuick) {
+      src = CandidateSource::QuickPhrase;
+    } else if (isPinned && strictPinnedSet.count(item.text) > 0) {
+      src = CandidateSource::UserPinned;
+    } else if (item.corrected) {
+      src = CandidateSource::RimeCorrected;
+    } else if (isLearned) {
+      src = CandidateSource::UserLearned;
+    } else if (exists) {
+      src = CandidateSource::RimeDictionary;
+    }
+    item.source = src;
+    item.coversWholeInput = covers;
+    item.trustedDictionaryHit = trusted;
+    item.dictionaryWeight = weight;
+    item.userPinned = isPinned;
+    item.userLearned = isLearned;
+
+    CandidateEvidence ev;
+    ev.text = item.text;
+    ev.spelling = normalizedSpelling;
+    ev.originalIndex = item.index >= 0 ? item.index : static_cast<int>(i);
+    ev.source = src;
+    ev.coversWholeInput = covers;
+    ev.corrected = item.corrected;
+    ev.trustedDictionaryHit = trusted;
+    ev.dictionaryWeight = weight;
+    ev.userPinned = isPinned;
+    ev.userLearned = isLearned;
+    ev.completion = item.completion;
+    evidences.push_back(std::move(ev));
+  }
+
+  if (code.size() < 2) {
+    if (traceOut != nullptr) {
+      RerankTrace tr;
+      tr.rerankKind = "composition";
+      tr.candidateCount = evidences.size();
+      tr.modelResult = "skipped";
+      *traceOut = tr;
+    }
+    return;
+  }
+
+  const std::string rerankerContext =
+      extractContextForReranker(options.precedingContext);
   const auto &first = words.front();
-  if (first.comment.empty() || first.corrected || pinned.count(first.text)) return;
   const auto syllables = split(first.comment, ' ');
   const size_t length = syllables.size();
-  if (length == 0 || length > kGuessMaxCandidateChars ||
-      (length < 3 && options.precedingContext.empty())) return;
-  std::string encoded;
-  for (const auto &syl : syllables) {
-    if (syl.empty()) return;
-    encoded += options.doublePinyin ? encodeDoublePinyin(syl, schema) : syl;
-  }
-  if (encoded != code) return;
-
-  std::vector<size_t> slots;
-  std::vector<std::string> texts;
-  const auto &variants = HanVariant::instance();
-  const size_t limit = std::clamp<size_t>(64 / length, 2, 8);
-  for (size_t i = 0; i < std::min<size_t>(words.size(), 24) && slots.size() < limit; ++i) {
-    const auto &item = words[i];
-    if (pinned.count(item.text)) break;
-    if (item.corrected || item.rare || item.comment != first.comment ||
-        hanCount(item.text) != static_cast<int>(length) || utf8Length(item.text) != length) {
-      if (i == 0) return;
-      continue;
-    }
-    slots.push_back(i);
-    texts.push_back(variants.toSimplified(item.text));
-  }
-  const size_t nativeCount = slots.size();
-  if (nativeCount == 0) return;
-  if (pinned.empty()) appendCompletions(texts, words, syllables, options, limit);
-  if (texts.size() < 2) return;
-  auto scores = OnnxSentenceGuessRunner::rankCandidates(options.precedingContext, texts);
-  if (scores.size() != texts.size()) return;
-  for (float score : scores) {
-    if (!std::isfinite(score)) return;
-  }
-  if (texts.size() > nativeCount) {
-    const auto boundary = scores.begin() + nativeCount;
-    const auto best = std::max_element(boundary, scores.end());
-    const float original = *std::max_element(scores.begin(), boundary);
-    // 补词缺少引擎词频支持，必须明显胜过所有原候选，且自身得分足够高。
-    if (*best >= -6.5f && (*best - original) * length > 2.0f) {
-      const auto &text = texts[static_cast<size_t>(best - scores.begin())];
-      const auto display = options.traditional ? variants.toTraditional(text) : text;
-      words.insert(words.begin(), Candidate{display, first.comment});
-      return;
-    }
-  }
-
-  // 与 Android CandidateReranker 一致。首选稳定时再排二、三位，换首选时保留原首选作备选。
-  const bool hasContext = !options.precedingContext.empty();
-  const size_t positions = hasContext ? std::min<size_t>(3, slots.size() - 1) : 1;
-  for (size_t pos = 0; pos < positions; ++pos) {
-    size_t best = pos;
-    float lead = hasContext ? 0.65f : 1.6f;
-    const float penalty = pos == 0 && hasContext ? 0.25f : 0.35f;
-    for (size_t i = pos + 1; i < slots.size(); ++i) {
-      const size_t distance = pos == 0 && length == 1 ? std::min<size_t>(i, 4) : i - pos;
-      const float gain = (scores[i] - scores[pos]) * length - penalty * distance;
-      if (gain > lead) {
-        best = i;
-        lead = gain;
+  const size_t maxLimit =
+      length > 0 ? std::clamp<size_t>(64 / length, 2, kRerankerMaxPool) : 0;
+  CandidateCompletionFn completionFn;
+  if (!rerankerContext.empty() && length >= 2 && length <= 6 &&
+      !first.corrected && !first.comment.empty()) {
+    completionFn = [&](size_t cap, bool collocationOnly) -> std::vector<std::string> {
+      if (cap == 0 || maxLimit == 0) return {};
+      std::vector<std::string> seed;
+      seed.push_back(variants.loaded() ? variants.toSimplified(first.text)
+                                       : first.text);
+      for (size_t i = 1; i < words.size() && seed.size() < maxLimit; ++i) {
+        if (words[i].comment == first.comment && !words[i].corrected &&
+            !words[i].rare) {
+          seed.push_back(variants.loaded() ? variants.toSimplified(words[i].text)
+                                           : words[i].text);
+        }
       }
-    }
-    if (best == pos) continue;
-    for (size_t i = best; i > pos; --i) {
-      std::swap(words[slots[i]], words[slots[i - 1]]);
-      std::swap(scores[i], scores[i - 1]);
-    }
-    if (pos == 0) break;
+      const size_t baseSize = seed.size();
+      const size_t targetSize = std::min(maxLimit, baseSize + cap);
+      appendCompletions(seed, words, syllables, options, targetSize, collocationOnly);
+      if (seed.size() <= baseSize) return {};
+      return std::vector<std::string>(
+          seed.begin() + static_cast<ptrdiff_t>(baseSize), seed.end());
+    };
+  }
+
+  const bool useCustom = static_cast<bool>(options.customRerankerFn);
+  const CandidateScoreFn scoreFn =
+      useCustom
+          ? options.customRerankerFn
+          : CandidateScoreFn([](const std::string &ctx,
+                                const std::vector<std::string> &texts) {
+              return OnnxSentenceGuessRunner::rankOrdinaryCandidates(ctx, texts);
+            });
+  const std::function<bool(const std::string &)> inVocab =
+      useCustom
+          ? std::function<bool(const std::string &)>{}
+          : std::function<bool(const std::string &)>(
+                [](const std::string &ch) {
+                  return OnnxSentenceGuessRunner::isTextInRerankerVocab(ch);
+                });
+
+  const RerankTrace trace = rerankCandidatesWithGate(
+      words, evidences, rerankerContext, expectedReading, options.rerankMode,
+      scoreFn, /*protectedWords=*/{}, inVocab, completionFn,
+      options.traditional);
+  if (traceOut != nullptr) {
+    *traceOut = trace;
   }
 }
 
@@ -746,10 +815,14 @@ Candidates assemble(const Candidates &raw, const std::string &input,
       break;
     }
   }
+  std::set<std::string> quickPhraseSet;
   if (anyComment) {
     for (const auto &item : words) {
       if (item.comment.empty()) {
         userWordSet.insert(item.text);
+        if (!item.corrected && !item.rare) {
+          quickPhraseSet.insert(item.text);
+        }
       }
     }
   }
@@ -892,7 +965,16 @@ Candidates assemble(const Candidates &raw, const std::string &input,
                           });
   }
   userWordSet.insert(sentenceWords.begin(), sentenceWords.end());
-  rankHomophones(words, activeCode, effectiveSchema, options, userWordSet);
+  std::set<std::string> strictPinnedSet(options.priorityWords.begin(),
+                                        options.priorityWords.end());
+  strictPinnedSet.insert(sentenceWords.begin(), sentenceWords.end());
+  std::set<std::string> learnedSet;
+  for (const auto &entry : options.learnedCandidates) {
+    learnedSet.insert(entry.word);
+  }
+  rankHomophones(words, activeCode, effectiveSchema, options, userWordSet,
+                 strictPinnedSet, learnedSet, quickPhraseSet,
+                 options.rerankTraceOut);
   words = attachEmoji(std::move(words), split.emojiByWord);
   if (!options.demoted.empty()) {
     words = demoteCandidates(std::move(words), options.demoted,
@@ -900,8 +982,31 @@ Candidates assemble(const Candidates &raw, const std::string &input,
   } else if (options.demotedApplied != nullptr) {
     *options.demotedApplied = false;
   }
-  return insertGuessCandidate(insertSymbol(std::move(words), symbol),
-                              options.guessCandidate);
+  Candidates finalWords =
+      insertGuessCandidate(insertSymbol(std::move(words), symbol),
+                           options.guessCandidate);
+  if (options.evidencesOut != nullptr) {
+    options.evidencesOut->clear();
+    options.evidencesOut->reserve(finalWords.size());
+    for (size_t i = 0; i < finalWords.size(); ++i) {
+      const auto &item = finalWords[i];
+      CandidateEvidence ev;
+      ev.text = item.text;
+      ev.spelling =
+          startsWith(item.comment, "纠:") ? std::string() : normalizeCandidateSpelling(item.comment);
+      ev.originalIndex = item.index >= 0 ? item.index : static_cast<int>(i);
+      ev.source = item.source;
+      ev.coversWholeInput = item.coversWholeInput;
+      ev.corrected = item.corrected;
+      ev.trustedDictionaryHit = item.trustedDictionaryHit;
+      ev.dictionaryWeight = item.dictionaryWeight;
+      ev.userPinned = item.userPinned;
+      ev.userLearned = item.userLearned;
+      ev.completion = item.completion;
+      options.evidencesOut->push_back(std::move(ev));
+    }
+  }
+  return finalWords;
 }
 
 Candidates insertGuessCandidate(Candidates items, const std::string &guess) {
@@ -919,6 +1024,7 @@ Candidates insertGuessCandidate(Candidates items, const std::string &guess) {
   candidate.comment = "预测";
   candidate.index = -1;
   candidate.guessed = true;
+  candidate.source = CandidateSource::MacBert;
   out.push_back(std::move(candidate));
   for (size_t i = 1; i < items.size(); ++i) {
     if (items[i].text == guess) {

@@ -60,6 +60,7 @@ fun main(args: Array<String>) {
     val probesPath = options["probes"] ?: "eval/fixtures/prediction_cases.tsv"
     val rimePath = options["rime"]
     val outPath = options["out"]
+    val dumpFusedPath = options["dump-fused"]
     val split = options["split"] ?: "all"
     val personal = options["personal"]?.let { readPersonal(File(it)) }
     val probes = readProbes(File(probesPath))
@@ -75,6 +76,7 @@ fun main(args: Array<String>) {
     val heap = Runtime.getRuntime().let { (it.totalMemory() - it.freeMemory()) / (1024 * 1024) }
     println("EVALINFO table_load_ms=$loadMs heap_mb=$heap")
     val events = ArrayList<String>(probes.size * CONFIGS.size)
+    val fusedDump = if (dumpFusedPath != null) ArrayList<String>(probes.size) else null
     var evaluated = 0
     for (probe in probes) {
         if (split != "all" && probe.split != split) continue
@@ -83,17 +85,30 @@ fun main(args: Array<String>) {
         val predictions = rime[probe.id].orEmpty()
         val naturalWholeWord = PredictionPolicy.endsWithWholeWord(probe.lastWord)
         for (named in CONFIGS) {
-            val merged = PredictionFusion.merge(
+            val detailed = PredictionFusion.mergeDetailed(
                 contexts = contexts,
                 rime = predictions,
                 personal = personal,
                 wholeWord = named.wholeWordOverride ?: naturalWholeWord,
                 config = named.config,
             )
+            val merged = detailed.candidates.map { it.word }
             val rank = merged.indexOf(probe.target) + 1
             val place = if (merged.isEmpty()) "-" else merged.joinToString("|")
             events.add("EVAL\t${probe.id}\t${named.name}\t${if (rank == 0) -1 else rank}\t$place")
+            if (fusedDump != null && named.name == "full") {
+                val candSpec = detailed.candidates.joinToString("|") { c ->
+                    "${c.word}:${c.weight}:${if (c.personalBoosted) 1 else 0}"
+                }
+                val fullCtx = contexts.firstOrNull().orEmpty()
+                fusedDump.add("${probe.id}\t$fullCtx\t${probe.target}\t${probe.split}\t$candSpec")
+            }
         }
+    }
+    if (fusedDump != null && dumpFusedPath != null) {
+        val f = File(dumpFusedPath)
+        f.parentFile?.mkdirs()
+        f.writeText(fusedDump.joinToString("\n", postfix = "\n"))
     }
     val text = events.joinToString("\n", postfix = "\n")
     if (outPath != null) {

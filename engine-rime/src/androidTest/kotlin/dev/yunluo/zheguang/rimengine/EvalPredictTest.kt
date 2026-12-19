@@ -5,9 +5,12 @@ package dev.yunluo.zheguang.rimengine
 
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import dev.yunluo.zheguang.engine.CandidateReranker
-import dev.yunluo.zheguang.handwriting.SentenceGuessEngine
 import dev.yunluo.zheguang.engine.BarCandidates
+import dev.yunluo.zheguang.engine.CandidateGate
+import dev.yunluo.zheguang.engine.CandidateReranker
+import dev.yunluo.zheguang.engine.GuessInputKind
+import dev.yunluo.zheguang.engine.RerankMode
+import dev.yunluo.zheguang.handwriting.SentenceGuessEngine
 import java.io.File
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -25,22 +28,27 @@ class EvalPredictTest {
     @Test
     fun replay() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val modeArg = InstrumentationRegistry.getArguments().getString("rerankMode")
+        val mode = modeArg?.let { RerankMode.of(it) } ?: RerankMode.CURRENT_MSIME
         val cases = readCases(instrumentation)
         check(cases.isNotEmpty()) { "夹具没读到：$FIXTURE" }
-        SentenceGuessEngine.warmupRanking(instrumentation.targetContext)
-        println("EVALINFO cases=" + cases.size)
+        if (mode != RerankMode.BASELINE_RIME && mode != RerankMode.MSIME_OFF) {
+            SentenceGuessEngine.warmupRanking(instrumentation.targetContext)
+        }
+        println("EVALINFO cases=${cases.size} rerankMode=${mode.id}")
         val engine = RimeEngine.createOrNull(instrumentation.targetContext)
             ?: error("engine null: ${RimeEngine.lastFailure}")
         check(engine.switchSchema("zheguang_pinyin"))
         engine.setPredictionEnabled(true)
         val predicts = ArrayList<String>(cases.size)
         val reorders = ArrayList<String>(cases.size * 2)
+        val stats = EvalStats()
         try {
             for (case in cases) {
                 val predict = recordPrediction(engine, case)
                 println(predict)
                 predicts.add(predict)
-                for (event in recordReorder(engine, case)) {
+                for (event in recordReorder(engine, case, mode, modeArg != null, stats)) {
                     println(event)
                     reorders.add(event)
                 }
@@ -48,6 +56,7 @@ class EvalPredictTest {
         } finally {
             engine.close()
         }
+        println("EVALTRACE mode=${mode.id} model_calls=${stats.modelCalls} reorders=${stats.reorders} trusted_top_changed=${stats.trustedTopChanged} pinned_changed=${stats.pinnedChanged} corrected_promoted=${stats.correctedPromoted} total_ms=${stats.totalMs}")
         writeEvents(PRED_EVENTS_FILE, predicts)
         writeEvents(REORDER_EVENTS_FILE, reorders)
     }
@@ -64,7 +73,13 @@ class EvalPredictTest {
     }
 
     /** 打目标词的码取候选，比较调序前后目标词的名次。 */
-    private fun recordReorder(engine: RimeEngine, case: Case): List<String> {
+    private fun recordReorder(
+        engine: RimeEngine,
+        case: Case,
+        mode: RerankMode,
+        useEvidencePath: Boolean,
+        stats: EvalStats,
+    ): List<String> {
         engine.reset()
         val code = case.targetSyllables.joinToString("")
         val raw = engine.candidates(code, CANDIDATE_LIMIT)
@@ -77,16 +92,53 @@ class EvalPredictTest {
         )
         val before = assembled.indexOf(case.target) + 1
         val reading = assembled.firstOrNull()?.let { spellingOf(engine, it) }.orEmpty()
-        val reordered = CandidateReranker.rank(
-            assembled, case.lastWord, emptySet(), reading, { spellingOf(engine, it) },
-            dictionary = engine.sentenceLexicon, score = SentenceGuessEngine::rank,
-        )
+        val reordered = if (useEvidencePath) {
+            val evidences = CandidateGate.buildEvidences(
+                words = assembled,
+                rawInput = code,
+                inputKind = GuessInputKind.FULL_PINYIN,
+                rawRecordOf = engine::lastCandidateRecordOf,
+                spellingOf = { spellingOf(engine, it) },
+                dictionary = engine.sentenceLexicon,
+            )
+            val result = CandidateReranker.rankWithEvidence(
+                evidences = evidences,
+                context = case.lastWord,
+                reading = reading,
+                mode = mode,
+                dictionary = engine.sentenceLexicon,
+                score = SentenceGuessEngine::rank,
+            )
+            if (result.trace.modelCalled) stats.modelCalls++
+            if (result.trace.modelResult == "promoted" || result.trace.modelResult == "reordered") {
+                stats.reorders++
+            }
+            if (result.trace.trustedTopChanged) stats.trustedTopChanged++
+            if (result.trace.pinnedChanged) stats.pinnedChanged++
+            if (result.trace.correctedPromoted) stats.correctedPromoted++
+            stats.totalMs += result.trace.modelMs
+            result.words
+        } else {
+            CandidateReranker.rank(
+                assembled, case.lastWord, emptySet(), reading, { spellingOf(engine, it) },
+                dictionary = engine.sentenceLexicon, score = SentenceGuessEngine::rank,
+            )
+        }
         val after = reordered.indexOf(case.target) + 1
         return listOf(
             "EVAL\t${case.id}\treorder_before\t${if (before == 0) -1 else before}\t-",
             "EVAL\t${case.id}\treorder_after\t${if (after == 0) -1 else after}\t-",
         )
     }
+
+    private class EvalStats(
+        var modelCalls: Int = 0,
+        var reorders: Int = 0,
+        var trustedTopChanged: Int = 0,
+        var pinnedChanged: Int = 0,
+        var correctedPromoted: Int = 0,
+        var totalMs: Double = 0.0,
+    )
 
     /** 引擎给这条候选的读音，规整成小写、音节用单引号隔开；取不到返回空串。 */
     private fun spellingOf(engine: RimeEngine, word: String): String {

@@ -77,7 +77,12 @@ object PredictionFusion {
         config: Config = Config(),
     ): List<String> = mergeScored(contexts, rime, personal, wholeWord, display, adjust, config).map { it.word }
 
-    /** 保留各路融合后的分差，供异步联想重排使用。 */
+    /** 保留各路融合后的分差、来源分层计数与个人词软保护标记。 */
+    data class PredictionFusionResult(
+        val candidates: List<Candidate>,
+        val sourceCounts: Map<PredictionSource, Int>,
+    )
+
     fun mergeScored(
         contexts: List<String>,
         rime: List<String>,
@@ -86,13 +91,28 @@ object PredictionFusion {
         display: (String) -> String = { it },
         adjust: ((String) -> Double)? = null,
         config: Config = Config(),
-    ): List<Candidate> {
+    ): List<Candidate> = mergeDetailed(contexts, rime, personal, wholeWord, display, adjust, config).candidates
+
+    /** 融合候选并输出每一路的贡献计数，供评测与诊断 trace 使用。 */
+    fun mergeDetailed(
+        contexts: List<String>,
+        rime: List<String>,
+        personal: Personal?,
+        wholeWord: Boolean,
+        display: (String) -> String = { it },
+        adjust: ((String) -> Double)? = null,
+        config: Config = Config(),
+    ): PredictionFusionResult {
         val usable = contexts.filter { it.isNotEmpty() }
-        if (config.maxFusion) return mergeMax(usable, rime, personal, wholeWord, display, config)
-        if (config.perContextSignals) {
-            return mergePerContext(usable, rime, personal, wholeWord, display, config, adjust)
+        if (config.maxFusion) {
+            val list = mergeMax(usable, rime, personal, wholeWord, display, config)
+            return PredictionFusionResult(list, emptyMap())
         }
-        if (!config.allContexts) {
+        if (config.perContextSignals) {
+            val list = mergePerContext(usable, rime, personal, wholeWord, display, config, adjust)
+            return PredictionFusionResult(list, countCandidateSources(list))
+        }
+        val signals = if (!config.allContexts) {
             // 几路上文互相包含，并进同一路只会重复计数：级联模式下仅在首路上文稀疏或弱置信时按衰减补入次路上文
             val personalSig = if (config.cascading) {
                 personalSignal(usable, personal, display, config, 1.0)
@@ -106,35 +126,46 @@ object PredictionFusion {
                     continuationSignal(listOf(it), wholeWord, display, config, 1.0)
                 }
             }
-            return limitSingleCharContext(
-                rank(
-                    listOfNotNull(
-                        personalSig,
-                        rimeSignal(rime, config),
-                        continuationSig,
-                        staticSignal(usable, display, config, 1.0),
-                    ),
-                    config,
-                    adjust,
-                ),
-                usable,
-                config,
+            listOfNotNull(
+                personalSig,
+                rimeSignal(rime, config),
+                continuationSig,
+                staticSignal(usable, display, config, 1.0),
+            )
+        } else {
+            listOfNotNull(
+                personalSignal(usable, personal, display, config, 1.0),
+                rimeSignal(rime, config),
+                continuationSignal(usable, wholeWord, display, config, 1.0),
+                staticSignal(usable, display, config, 1.0),
             )
         }
-        return limitSingleCharContext(
-            rank(
-                listOfNotNull(
-                    personalSignal(usable, personal, display, config, 1.0),
-                    rimeSignal(rime, config),
-                    continuationSignal(usable, wholeWord, display, config, 1.0),
-                    staticSignal(usable, display, config, 1.0),
-                ),
-                config,
-                adjust,
-            ),
-            usable,
-            config,
-        )
+        val sourceCounts = countSignalSources(signals)
+        val ranked = limitSingleCharContext(rank(signals, config, adjust), usable, config)
+        return PredictionFusionResult(ranked, sourceCounts)
+    }
+
+    private fun countSignalSources(signals: List<PredictionRanker.Signal>): Map<PredictionSource, Int> {
+        val map = LinkedHashMap<PredictionSource, Int>()
+        for (src in PredictionSource.entries) map[src] = 0
+        for (sig in signals) {
+            val src = sig.source ?: continue
+            if (sig.weight > 0.0 && sig.entries.isNotEmpty()) {
+                map[src] = (map[src] ?: 0) + sig.entries.size
+            }
+        }
+        return map
+    }
+
+    private fun countCandidateSources(candidates: List<Candidate>): Map<PredictionSource, Int> {
+        val map = LinkedHashMap<PredictionSource, Int>()
+        for (src in PredictionSource.entries) map[src] = 0
+        for (cand in candidates) {
+            for (src in cand.sources) {
+                map[src] = (map[src] ?: 0) + 1
+            }
+        }
+        return map
     }
 
     /** 每路上文单独一路信号、按出现次序逐路降权：靠得越近的上文越可信。 */
@@ -179,6 +210,7 @@ object PredictionFusion {
                 PredictionRanker.Signal(
                     signal.weight,
                     signal.entries.filterNot { it.first.length == 1 && it.first[0] in FUNCTION_WORDS },
+                    signal.source,
                 )
             }
         } else if (config.functionWordFactor in 0.001..0.999) {
@@ -195,6 +227,7 @@ object PredictionFusion {
                             word to score
                         }
                     },
+                    signal.source,
                 )
             }
         } else {
@@ -208,10 +241,12 @@ object PredictionFusion {
                         val factor = adjust(word)
                         if (factor <= 0.0) null else word to score * factor
                     },
+                    signal.source,
                 )
             }
         }
-        return PredictionRanker.rankScored(kept, config.limit)
+        val boostedCheck: ((String) -> Boolean)? = if (adjust == null) null else { word -> adjust(word) > 1.02 }
+        return PredictionRanker.rankScored(kept, config.limit, boostedCheck)
     }
 
     /** 自学习那一路：几个上文各查一遍，同一个词取最高的那次。 */
@@ -253,13 +288,18 @@ object PredictionFusion {
         return PredictionRanker.Signal(
             config.personalWeight * confidence * concentration * weight,
             entries.map { it.key to it.value },
+            PredictionSource.PERSONAL,
         )
     }
 
     /** rime 预测段那一路：按引擎名次折算。 */
     private fun rimeSignal(rime: List<String>, config: Config): PredictionRanker.Signal? {
         if (!config.useRime || rime.isEmpty()) return null
-        return PredictionRanker.Signal(config.rimeWeight, rime.mapIndexed { index, word -> word to 0.5.pow(index) })
+        return PredictionRanker.Signal(
+            config.rimeWeight,
+            rime.mapIndexed { index, word -> word to 0.5.pow(index) },
+            PredictionSource.RIME,
+        )
     }
 
     /** 连续表那一路：按末尾几个字的条件概率。 */
@@ -303,6 +343,7 @@ object PredictionFusion {
                     return PredictionRanker.Signal(
                         config.continuationWeight * confidence * weight,
                         entries.map { it.key to it.value },
+                        PredictionSource.CONTINUATION,
                     )
                 }
             } else {
@@ -322,6 +363,7 @@ object PredictionFusion {
                     return PredictionRanker.Signal(
                         config.continuationWeight * weight,
                         entries.map { it.key to it.value },
+                        PredictionSource.CONTINUATION,
                     )
                 }
             }
@@ -361,7 +403,11 @@ object PredictionFusion {
             }
         }
         if (entries.isEmpty()) return null
-        return PredictionRanker.Signal(config.staticWeight * weight, entries.map { it.key to it.value })
+        return PredictionRanker.Signal(
+            config.staticWeight * weight,
+            entries.map { it.key to it.value },
+            PredictionSource.STATIC,
+        )
     }
 
     /** 单字虚词：当「下一个词」猜出来没有点击价值，只是占位置。 */

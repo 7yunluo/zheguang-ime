@@ -1043,7 +1043,9 @@ std::vector<GuessProposal> proposeSentenceGuessPass1(
       next[i] = choice.ch;
       std::string txt;
       for (const auto &x : next) txt += x;
-      out.push_back({std::move(txt), cost, 1, lex, cscScore});
+      const bool trusted = queryWordExists(txt, wordExistsFn);
+      out.push_back({std::move(txt), cost, 1, lex, cscScore,
+                     CandidateSource::MacBert, trusted});
       singles.push_back({i, choice.ch, cost, cscScore, lex});
       if (++addedAtI >= 2) break;
     }
@@ -1061,9 +1063,11 @@ std::vector<GuessProposal> proposeSentenceGuessPass1(
         next[singles[b].idx] = singles[b].ch;
         std::string txt;
         for (const auto &x : next) txt += x;
+        const bool trusted = queryWordExists(txt, wordExistsFn);
         out.push_back({std::move(txt), singles[0].cost + singles[b].cost, 2,
                        singles[0].lex + singles[b].lex,
-                       (singles[0].cscScore + singles[b].cscScore) * 0.5});
+                       (singles[0].cscScore + singles[b].cscScore) * 0.5,
+                       CandidateSource::MacBert, trusted});
         break;
       }
     }
@@ -1138,7 +1142,9 @@ std::vector<GuessProposal> proposeSentenceGuessPass2(
         next[i] = choice.ch;
         std::string txt;
         for (const auto &x : next) txt += x;
-        out.push_back({std::move(txt), cost, 1, lex, gain - kMaskKeyCostWeight * cost + lex});
+        const bool trusted = queryWordExists(txt, wordExistsFn);
+        out.push_back({std::move(txt), cost, 1, lex, gain - kMaskKeyCostWeight * cost + lex,
+                       CandidateSource::MacBert, trusted});
         if (++added >= 3) break;
       }
     }
@@ -1196,9 +1202,11 @@ std::vector<GuessProposal> proposeSentenceGuessPass2(
           next[sp + 1] = b.ch;
           std::string txt;
           for (const auto &x : next) txt += x;
+          const bool trusted = queryWordExists(txt, wordExistsFn);
           out.push_back({std::move(txt), pairCost, changed,
                          origWasWord ? -0.6 : kLexFormWordBonus,
-                         (a.gain + b.gain) - kSpanCostWeight * pairCost});
+                         (a.gain + b.gain) - kSpanCostWeight * pairCost,
+                         CandidateSource::MacBert, trusted});
         }
       }
     }
@@ -1259,8 +1267,10 @@ std::vector<GuessProposal> proposeHomophoneLexiconCandidates(
         next[i] = alt;
         std::string txt;
         for (const auto &x : next) txt += x;
+        const bool trusted = queryWordExists(txt, wordExistsFn);
         out.push_back({std::move(txt), 0.0, 1,
-                       origInWord ? 0.0 : kLexFormWordBonus, 0.0});
+                       origInWord ? 0.0 : kLexFormWordBonus, 0.0,
+                       CandidateSource::HomophoneLexicon, trusted});
         if (++addedAtI >= 3) break;
       }
       if (addedAtI >= 3) break;
@@ -1476,8 +1486,10 @@ std::vector<GuessProposal> proposeKeyboardLatticeCandidates(
                          : 0.0);
           const double rank =
               static_cast<double>(w.weight + 1) / (1.0 + 2.0 * totalCost);
+          const bool trusted = queryWordExists(cand, wordExistsFn);
           RankedProp rp{
-              {std::move(cand), totalCost, edits, lexAdj, 0.0},
+              {std::move(cand), totalCost, edits, lexAdj, 0.0,
+               CandidateSource::KeyboardLattice, trusted},
               rank,
               wChars[0],
               wChars[1],
@@ -1536,8 +1548,10 @@ std::vector<GuessProposal> proposeKeyboardLatticeCandidates(
               else if (p == i + 1) cand2 += seed.w1;
               else cand2 += chars[p];
             }
+            const bool trusted = queryWordExists(cand2, wordExistsFn);
             extras.push_back({{std::move(cand2), seed.prop.totalKeyCost,
-                               seed.prop.edits + 1, seed.prop.lexAdj, 0.0},
+                               seed.prop.edits + 1, seed.prop.lexAdj, 0.0,
+                               CandidateSource::KeyboardLattice, trusted},
                               seed.rankScore * 0.9, seed.w0, seed.w1});
           }
         }
@@ -1555,8 +1569,10 @@ std::vector<GuessProposal> proposeKeyboardLatticeCandidates(
               else if (p == i + 2) cand2 += altNext;
               else cand2 += chars[p];
             }
+            const bool trusted = queryWordExists(cand2, wordExistsFn);
             extras.push_back({{std::move(cand2), seed.prop.totalKeyCost,
-                               seed.prop.edits + 1, seed.prop.lexAdj, 0.0},
+                               seed.prop.edits + 1, seed.prop.lexAdj, 0.0,
+                               CandidateSource::KeyboardLattice, trusted},
                               seed.rankScore * 0.9, seed.w0, seed.w1});
           }
         }
@@ -1583,7 +1599,10 @@ std::vector<GuessProposal> proposeKeyboardLatticeCandidates(
         next[i + 1] = second;
         std::string text;
         for (const auto &ch : next) text += ch;
-        alternatives.push_back({{std::move(text), 0.0, edits, -0.6, 0.0}, 0, {}, {}});
+        const bool trusted = queryWordExists(text, wordExistsFn);
+        alternatives.push_back({{std::move(text), 0.0, edits, -0.6, 0.0,
+                                 CandidateSource::KeyboardLattice, trusted},
+                                0, {}, {}});
       };
       const auto &readings = CharReadings::instance();
       if (origWeight > 0 && origWeight < 300) {
@@ -1639,7 +1658,9 @@ std::vector<GuessProposal> proposeKeyboardLatticeCandidates(
           if (p >= i && p < i + len) cand += wChars[p - i];
           else cand += chars[p];
         }
-        winLong.push_back({{std::move(cand), cost, edits, kLexFormWordBonus, 0.0},
+        const bool trusted = queryWordExists(cand, wordExistsFn);
+        winLong.push_back({{std::move(cand), cost, edits, kLexFormWordBonus, 0.0,
+                            CandidateSource::KeyboardLattice, trusted},
                            static_cast<double>(w.weight + 1), {}, {}});
       };
 
@@ -1697,7 +1718,9 @@ std::vector<GuessProposal> proposeKeyboardLatticeCandidates(
       std::string text;
       for (const auto &ch : merged) text += ch;
       if (seen.emplace(text, out.size()).second) {
-        out.push_back({std::move(text), a.cost + b.cost, a.edits + b.edits, 0.0, 0.0});
+        const bool trusted = queryWordExists(text, wordExistsFn);
+        out.push_back({std::move(text), a.cost + b.cost, a.edits + b.edits, 0.0, 0.0,
+                       CandidateSource::KeyboardLattice, trusted});
       }
     }
   }
@@ -1734,18 +1757,37 @@ std::optional<SentenceGuessResult> selectBestRerankedGuess(
     const SentenceGuessRequest &request,
     const std::vector<GuessProposal> &proposals,
     const std::vector<float> &meanLogProbs) {
-  if (proposals.empty() || meanLogProbs.size() < proposals.size() + 1) {
-    return std::nullopt;
+  return selectBestRerankedGuessDetailed(request, proposals, meanLogProbs).result;
+}
+
+GuessRerankSelection selectBestRerankedGuessDetailed(
+    const SentenceGuessRequest &request,
+    const std::vector<GuessProposal> &proposals,
+    const std::vector<float> &meanLogProbs) {
+  GuessRerankSelection sel;
+  if (proposals.empty()) {
+    sel.rejectedReason = "empty_proposals";
+    return sel;
+  }
+  if (meanLogProbs.size() < proposals.size() + 1) {
+    sel.rejectedReason = "invalid_scores";
+    return sel;
   }
   const std::string simplified =
       HanVariant::instance().loaded()
           ? HanVariant::instance().toSimplified(request.candidate)
           : request.candidate;
   const size_t candLen = utf8Length(simplified);
-  if (candLen < static_cast<size_t>(kGuessMinSyllables)) return std::nullopt;
+  if (candLen < static_cast<size_t>(kGuessMinSyllables)) {
+    sel.rejectedReason = "too_short";
+    return sel;
+  }
   const bool isShort = (candLen == 2);
   const double baseMean = static_cast<double>(meanLogProbs[0]);
 
+  double bestDelta = -std::numeric_limits<double>::infinity();
+  const GuessProposal *bestDeltaProp = nullptr;
+  bool anyPassedMinDelta = false;
   double bestFinal = -std::numeric_limits<double>::infinity();
   const GuessProposal *bestProp = nullptr;
   for (size_t i = 0; i < proposals.size(); ++i) {
@@ -1754,6 +1796,10 @@ std::optional<SentenceGuessResult> selectBestRerankedGuess(
     const double dTotal =
         (static_cast<double>(meanLogProbs[i + 1]) - baseMean) *
         static_cast<double>(candLen);
+    if (dTotal > bestDelta) {
+      bestDelta = dTotal;
+      bestDeltaProp = &p;
+    }
     // 同音单字不需要假设误触，长句中可以接受较小的语义优势。
     const bool homophone = candLen >= 4 && p.edits == 1 && p.totalKeyCost == 0 &&
                            p.lexAdj >= 0;
@@ -1772,25 +1818,37 @@ std::optional<SentenceGuessResult> selectBestRerankedGuess(
       required = {4.8, 5.0};
     }
     if (dTotal < required.minDelta) continue;
+    anyPassedMinDelta = true;
     const double finalScore = dTotal - 2.1 * p.totalKeyCost + p.lexAdj;
     if (finalScore >= required.minScore && finalScore > bestFinal) {
       bestFinal = finalScore;
       bestProp = &p;
     }
   }
-  if (bestProp == nullptr) return std::nullopt;
+  sel.bestDelta = std::isfinite(bestDelta) ? bestDelta : 0.0;
+  if (bestProp == nullptr) {
+    if (bestDeltaProp != nullptr) sel.winningProposal = *bestDeltaProp;
+    sel.rejectedReason = anyPassedMinDelta ? "below_threshold" : "below_min_delta";
+    return sel;
+  }
+  sel.winningProposal = *bestProp;
 
   const std::string finalText =
       (request.traditional && HanVariant::instance().loaded())
           ? HanVariant::instance().toTraditional(bestProp->text)
           : bestProp->text;
-  if (finalText == request.candidate) return std::nullopt;
+  if (finalText == request.candidate) {
+    sel.rejectedReason = "unchanged";
+    return sel;
+  }
 
   SentenceGuessResult res;
   res.text = finalText;
   res.score = bestFinal;
   res.edits = bestProp->edits;
-  return res;
+  sel.result = std::move(res);
+  sel.rejectedReason = "accepted";
+  return sel;
 }
 
 }  // namespace zg
