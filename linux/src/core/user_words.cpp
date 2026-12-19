@@ -5,7 +5,6 @@
 
 #include <algorithm>
 #include <chrono>
-#include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -26,12 +25,8 @@
 namespace zg {
 namespace {
 
-/** 渐进调频与指数半衰期衰减参数（与 Android UserPriorityOrder 对齐）。 */
+/** 整句参组门槛（与 Android UserPriorityOrder.SYSTEM_WORD_PROMOTE_COUNT 对齐）。 */
 constexpr int kSystemWordPromoteCount = 3;
-constexpr int64_t kShortRepeatWindowMs = 5LL * 60 * 1000;
-constexpr int64_t kRecentWindowMs = 30LL * 60 * 1000;
-constexpr double kRecentMaxBonus = 2.5;
-constexpr double kRecentHalfLifeMs = 5.0 * 60 * 1000.0;
 /** 目录时间戳检查的最小间隔，避免每次按键高频 stat 磁盘。 */
 constexpr int64_t kStampCheckIntervalMs = 1500;
 
@@ -468,7 +463,6 @@ void UserWords::reset() {
   wordRefCount_.clear();
   index_.clear();
   recentlyLearned_.clear();
-  recentBurst_.clear();
   dir_.clear();
   stamp_.clear();
   lastStampCheckMs_ = 0;
@@ -484,7 +478,6 @@ void UserWords::load(const std::string &dir) {
   }
   if (dir_ != dir) {
     recentlyLearned_.clear();
-    recentBurst_.clear();
   }
   dir_ = dir;
   loadFromDir(dir);
@@ -790,32 +783,8 @@ bool UserWords::hasCompetingEntry(const std::string &word,
   return false;
 }
 
-bool UserWords::shouldPromote(const Entry &entry, int64_t now) const {
-  if (entry.count <= 0) {
-    return false;
-  }
-  if (entry.manual) {
-    return true;
-  }
-  // “调词不调字”：自动学习的单字绝不抢占单字首选槽位，仅参与整句组合
-  if (utf8Length(entry.word) <= 1) {
-    return false;
-  }
-  const bool inSystemDict =
-      WordSet::instance().loaded() && WordSet::instance().contains(entry.word);
-  if (!inSystemDict) {
-    // 词典外自造新词（人名、新词、专有名词）：一次组词即置顶
-    return true;
-  }
-  if (entry.count >= kSystemWordPromoteCount) {
-    return true;
-  }
-  const auto burst = recentBurst_.find(entry.word);
-  if (burst != recentBurst_.end() && now >= burst->second &&
-      (now - burst->second) <= kShortRepeatWindowMs) {
-    return true;
-  }
-  return false;
+bool UserWords::shouldApplyPersonalBoost(const Entry &entry) const {
+  return entry.count > 0 && (entry.manual || utf8Length(entry.word) >= 2);
 }
 
 bool UserWords::recordLearning(const std::string &word,
@@ -836,13 +805,6 @@ bool UserWords::recordLearning(const std::string &word,
     currentCount = entries_[found->second].count;
   }
   const int64_t now = nowMs();
-  if (!wasFirstSlot && charLen >= 2) {
-    const auto prev = recentlyLearned_.find(word);
-    if (prev != recentlyLearned_.end() && now >= prev->second &&
-        (now - prev->second) <= kShortRepeatWindowMs) {
-      recentBurst_[word] = now;
-    }
-  }
   // 主动选非首选单字时至少记到 2 次，立即可参与整句组词（不会置顶单字首选）
   const int nextCount =
       (charLen == 1 && currentCount == 0) ? 2 : (currentCount + 1);
@@ -851,26 +813,11 @@ bool UserWords::recordLearning(const std::string &word,
   return true;
 }
 
-double UserWords::scoreOf(const Entry &entry, int64_t now) const {
-  const auto found = recentlyLearned_.find(entry.word);
-  if (found == recentlyLearned_.end()) {
-    return static_cast<double>(entry.count);
-  }
-  const int64_t age = now - found->second;
-  if (age < 0 || age > kRecentWindowMs) {
-    return static_cast<double>(entry.count);
-  }
-  const double decay =
-      std::pow(0.5, static_cast<double>(age) / kRecentHalfLifeMs);
-  return static_cast<double>(entry.count) + kRecentMaxBonus * decay;
-}
-
 void UserWords::remove(const std::string &word, bool persist) {
   if (word.empty()) {
     return;
   }
   recentlyLearned_.erase(word);
-  recentBurst_.erase(word);
   entries_.erase(
       std::remove_if(entries_.begin(), entries_.end(),
                      [&word](const Entry &e) { return e.word == word; }),
@@ -963,6 +910,13 @@ void UserWords::buildIndex(const std::string &schemaId) {
   }
 }
 
+std::vector<UserWords::PriorityCandidate> UserWords::priorityEntriesFor(
+    const std::string &input, const std::string &schemaId,
+    const std::set<std::string> &fuzzyIds) {
+  reloadIfChanged();
+  return priorityEntriesForNoReload(input, schemaId, fuzzyIds);
+}
+
 std::vector<std::string> UserWords::priorityFor(
     const std::string &input, const std::string &schemaId,
     const std::set<std::string> &fuzzyIds) {
@@ -970,7 +924,7 @@ std::vector<std::string> UserWords::priorityFor(
   return priorityForNoReload(input, schemaId, fuzzyIds);
 }
 
-std::vector<std::string> UserWords::priorityForNoReload(
+std::vector<UserWords::PriorityCandidate> UserWords::priorityEntriesForNoReload(
     const std::string &input, const std::string &schemaId,
     const std::set<std::string> &fuzzyIds, bool forComposition) {
   if (!loaded_ || schemaId.empty()) {
@@ -987,8 +941,6 @@ std::vector<std::string> UserWords::priorityForNoReload(
   }
   const std::vector<std::string> codes =
       fuzzyPriorityCodes(code, schemaId, fuzzyIds);
-  const bool doubleSchema = isDoubleSchema(schemaId);
-  const int64_t now = nowMs();
   std::vector<uint32_t> bucket;
   std::set<std::string> exactWords;
   for (size_t i = 0; i < codes.size(); ++i) {
@@ -999,32 +951,8 @@ std::vector<std::string> UserWords::priorityForNoReload(
       if (forComposition && !entry.composable) {
         continue;
       }
-      if (!shouldPromote(entry, now)) {
+      if (!shouldApplyPersonalBoost(entry)) {
         continue;
-      }
-      // 未达稳定阈值（仅靠短时连选触发）的词内自动学习词，不允许末音节单声母提前抢位
-      if (!entry.manual && entry.count < kSystemWordPromoteCount &&
-          WordSet::instance().loaded() &&
-          WordSet::instance().contains(entry.word)) {
-        const std::vector<std::string> syls = splitPinyin(entry.pinyin);
-        std::string fullEntryCode;
-        if (doubleSchema) {
-          fullEntryCode = doubleCode(syls, schemaId);
-        } else {
-          for (const std::string &s : syls) {
-            fullEntryCode += s;
-          }
-        }
-        bool matchedFull = false;
-        for (const std::string &candCode : codes) {
-          if (candCode == fullEntryCode) {
-            matchedFull = true;
-            break;
-          }
-        }
-        if (!matchedFull) {
-          continue;
-        }
       }
       bucket.push_back(slot);
       if (i == 0) exactWords.insert(entry.word);
@@ -1034,14 +962,9 @@ std::vector<std::string> UserWords::priorityForNoReload(
     return {};
   }
   std::sort(bucket.begin(), bucket.end(),
-            [this, &exactWords, now](uint32_t left, uint32_t right) {
+            [this, &exactWords](uint32_t left, uint32_t right) {
               const Entry &a = entries_[left];
               const Entry &b = entries_[right];
-              const double scoreA = scoreOf(a, now);
-              const double scoreB = scoreOf(b, now);
-              if (std::abs(scoreA - scoreB) > 1e-6) {
-                return scoreA > scoreB;
-              }
               if (a.count != b.count) {
                 return a.count > b.count;
               }
@@ -1052,13 +975,27 @@ std::vector<std::string> UserWords::priorityForNoReload(
               }
               return a.order < b.order;
             });
-  std::vector<std::string> result;
+  std::vector<PriorityCandidate> result;
   result.reserve(bucket.size());
   std::set<std::string> shown;
   for (const uint32_t index : bucket) {
-    if (shown.insert(entries_[index].word).second) {
-      result.push_back(entries_[index].word);
+    const Entry &entry = entries_[index];
+    if (shown.insert(entry.word).second) {
+      result.push_back(PriorityCandidate{entry.word, entry.count, entry.manual});
     }
+  }
+  return result;
+}
+
+std::vector<std::string> UserWords::priorityForNoReload(
+    const std::string &input, const std::string &schemaId,
+    const std::set<std::string> &fuzzyIds, bool forComposition) {
+  const auto entries =
+      priorityEntriesForNoReload(input, schemaId, fuzzyIds, forComposition);
+  std::vector<std::string> result;
+  result.reserve(entries.size());
+  for (const auto &entry : entries) {
+    result.push_back(entry.word);
   }
   return result;
 }

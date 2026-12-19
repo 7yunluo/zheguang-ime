@@ -3,7 +3,9 @@
 
 #include "shape.h"
 
+#include <algorithm>
 #include <cstdint>
+#include <unordered_map>
 #include <utility>
 
 #include "core/text.h"
@@ -236,6 +238,73 @@ Candidates partitionRare(Candidates items, const std::set<std::string> &commonCh
   result.reserve(items.size());
   for (const size_t index : commonIndex) {
     result.push_back(std::move(items[index]));
+  }
+  return result;
+}
+
+double permanentLearnedBoost(int count) {
+  const double times = static_cast<double>(std::max(1, count));
+  return kLearnedBoostMax * times / (times + kLearnedBoostPivot);
+}
+
+Candidates rankWithLearnedBoost(Candidates items,
+                                const std::vector<LearnedCandidate> &learned) {
+  if (learned.empty()) {
+    return items;
+  }
+  std::unordered_map<std::string, int> learnedByWord;
+  learnedByWord.reserve(learned.size());
+  for (const auto &entry : learned) {
+    if (entry.word.empty()) continue;
+    auto [it, inserted] = learnedByWord.emplace(entry.word, entry.count);
+    if (!inserted && entry.count > it->second) {
+      it->second = entry.count;
+    }
+  }
+  if (learnedByWord.empty()) {
+    return items;
+  }
+  Candidates ordered;
+  ordered.reserve(items.size() + learnedByWord.size());
+  std::set<std::string> seen;
+  for (auto &item : items) {
+    if (seen.insert(item.text).second) {
+      ordered.push_back(std::move(item));
+    }
+  }
+  for (const auto &entry : learned) {
+    if (!entry.word.empty() && seen.insert(entry.word).second) {
+      ordered.push_back(Candidate{entry.word, std::string(), -1, false});
+    }
+  }
+  if (ordered.size() < 2) {
+    return ordered;
+  }
+  std::vector<size_t> tail(ordered.size() - 1);
+  for (size_t i = 0; i < tail.size(); ++i) {
+    tail[i] = i + 1;
+  }
+  const auto scoreOf = [&](size_t idx) -> double {
+    const double base = -static_cast<double>(idx);
+    const auto found = learnedByWord.find(ordered[idx].text);
+    if (found == learnedByWord.end()) {
+      return base;
+    }
+    return base + permanentLearnedBoost(found->second);
+  };
+  std::stable_sort(tail.begin(), tail.end(), [&](size_t a, size_t b) {
+    const double sa = scoreOf(a);
+    const double sb = scoreOf(b);
+    if (sa != sb) {
+      return sa > sb;
+    }
+    return a < b;
+  });
+  Candidates result;
+  result.reserve(ordered.size());
+  result.push_back(std::move(ordered[0]));
+  for (size_t idx : tail) {
+    result.push_back(std::move(ordered[idx]));
   }
   return result;
 }

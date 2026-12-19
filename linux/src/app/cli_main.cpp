@@ -155,8 +155,17 @@ zg::Candidates assembleSnapshot(const zg::Settings &settings,
   options.schema = schema;
   options.uncommittedInput = activeCode;
   options.fuzzyRules = fuzzyIds;
-  options.priorityWords =
-      zg::UserWords::instance().priorityFor(activeCode, schema, fuzzyIds);
+  const auto priorityEntries =
+      zg::UserWords::instance().priorityEntriesFor(activeCode, schema, fuzzyIds);
+  options.priorityWords.clear();
+  options.learnedCandidates.clear();
+  for (const auto &entry : priorityEntries) {
+    if (entry.manual) {
+      options.priorityWords.push_back(entry.word);
+    } else {
+      options.learnedCandidates.push_back({entry.word, entry.count});
+    }
+  }
   if (settings.mixedInput) {
     options.learnedEnglish = zg::EnglishLearned::instance().candidates(
         zg::asciiLetters(activeCode));

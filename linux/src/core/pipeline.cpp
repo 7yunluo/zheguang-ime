@@ -735,6 +735,9 @@ Candidates assemble(const Candidates &raw, const std::string &input,
   }
   std::set<std::string> userWordSet(options.priorityWords.begin(),
                                     options.priorityWords.end());
+  for (const auto &entry : options.learnedCandidates) {
+    userWordSet.insert(entry.word);
+  }
   // script_translator 恒带拼写注释；当本轮候选里有拼写注释时，无注释的中文候选来自 custom_phrase / zheguang_synced
   bool anyComment = false;
   for (const auto &item : words) {
@@ -846,7 +849,18 @@ Candidates assemble(const Candidates &raw, const std::string &input,
       UserWords::instance().sentenceWordsFor(
           activeCode, effectiveSchema, options.fuzzyRules, words, probe);
 
-  // 用户词置顶与常用字词参组整句：命中当前编码的用户词或拼出的整句提到最前，原候选里的同名让位
+  // 自动学习词按永久累计次数软前移（保留原始第 1 位，最高前移至第 2 位）；
+  // 手动用户词与常用字词参组整句继续强置顶，原候选里的同名让位
+  if (!options.learnedCandidates.empty()) {
+    std::vector<LearnedCandidate> learned;
+    learned.reserve(options.learnedCandidates.size());
+    for (const auto &entry : options.learnedCandidates) {
+      if (candidateFitsLength(entry.word, expected)) {
+        learned.push_back(entry);
+      }
+    }
+    words = rankWithLearnedBoost(std::move(words), learned);
+  }
   if (!options.priorityWords.empty() || !sentenceWords.empty()) {
     // 字数比输入音节数还多的词不置顶，否则会顶掉长度裁剪的结果
     std::vector<std::string> pinned;

@@ -55,7 +55,19 @@ class UserWords {
   /** 从内存索引中移除指定词面；persist 为真时一并清理磁盘用户词库文件里的同名条目。 */
   void remove(const std::string &word, bool persist = true);
 
-  /** 当前编码命中的用户词，按使用次数从多到少；开启模糊音时一并展开近音编码查桶。 */
+  /** 候选栏个人排序使用的一条用户词，次数永久保留，手动词继续走强置顶。 */
+  struct PriorityCandidate {
+    std::string word;
+    int count = 0;
+    bool manual = false;
+  };
+
+  /** 当前编码命中的用户词，按永久累计次数从多到少；手动词与自动学习词一并返回。 */
+  std::vector<PriorityCandidate> priorityEntriesFor(
+      const std::string &input, const std::string &schemaId,
+      const std::set<std::string> &fuzzyIds = {});
+
+  /** 当前编码命中的用户词词面，按永久累计次数从多到少；开启模糊音时一并展开近音编码查桶。 */
   std::vector<std::string> priorityFor(const std::string &input,
                                        const std::string &schemaId,
                                        const std::set<std::string> &fuzzyIds = {});
@@ -96,7 +108,12 @@ class UserWords {
   /** 向当前方案的码索引增量写入单条词（O(1)，避免每次学习重建整张索引）。 */
   void indexEntry(uint32_t slot, const std::string &schemaId);
 
-  /** 不触发磁盘时间戳检查的内部查询，供 priorityFor 与整句组合内层复用。 */
+  /** 不触发磁盘时间戳检查的内部查询，供 priorityEntriesFor 与整句组合内层复用。 */
+  std::vector<PriorityCandidate> priorityEntriesForNoReload(
+      const std::string &input, const std::string &schemaId,
+      const std::set<std::string> &fuzzyIds, bool forComposition = false);
+
+  /** 不触发磁盘时间戳检查的词面查询，供 priorityFor 与整句组合内层复用。 */
   std::vector<std::string> priorityForNoReload(
       const std::string &input, const std::string &schemaId,
       const std::set<std::string> &fuzzyIds, bool forComposition = false);
@@ -110,24 +127,19 @@ class UserWords {
   bool recordLearning(const std::string &word, const std::string &pinyin,
                       bool wasFirstSlot, bool persist);
 
-  /** 判断该词条是否满足置顶门槛（单字锁首、词外新词即升、词内多字词渐进调频）。 */
-  bool shouldPromote(const Entry &entry, int64_t now) const;
+  /** 判断该词条是否参与候选栏的永久个人排序（自动学习单字保护系统首选，手动单字允许强置顶）。 */
+  bool shouldApplyPersonalBoost(const Entry &entry) const;
 
   /** 是否存在同音或同当前方案编码的竞争用户词（用于首词防御计数）。 */
   bool hasCompetingEntry(const std::string &word,
                          const std::string &pinyin) const;
 
-  /** 置顶排序分：次数叠加 5 分钟指数半衰期时间奖励。 */
-  double scoreOf(const Entry &entry, int64_t now) const;
-
   std::vector<Entry> entries_;
   std::unordered_map<std::string, uint32_t> entryByKey_;
   std::unordered_map<std::string, uint32_t> wordRefCount_;
   std::unordered_map<std::string, std::vector<uint32_t>> index_;
-  /** 本进程最近学习过的词与时间（毫秒），用于指数半衰期排序加分。 */
+  /** 本进程最近学习过的词与时间（毫秒），仅用于避免误伤刚主动选过的单次整句。 */
   std::unordered_map<std::string, int64_t> recentlyLearned_;
-  /** 短时间（5 分钟内）连续主动选中的词与时间（毫秒），用于触发词内多字词快速升权。 */
-  std::unordered_map<std::string, int64_t> recentBurst_;
   std::string dir_;
   std::string stamp_;
   int64_t lastStampCheckMs_ = 0;

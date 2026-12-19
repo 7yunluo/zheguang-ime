@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "core/shape.h"
 #include "core/types.h"
 
 namespace zg {
@@ -25,7 +26,8 @@ struct AssembleOptions {
   bool mixedPinyinValid = true;  // 整串输入读得成合法拼音
   std::vector<std::string> learnedEnglish;  // 当前编码命中的自学习英文词（保留大小写）
   std::set<std::string> blocked;  // 屏蔽掉的词，装配后过滤
-  std::vector<std::string> priorityWords;  // 当前编码命中的用户词，按优先级排好，提到最前
+  std::vector<std::string> priorityWords;  // 需要强置顶的手动用户词，按优先级排好，提到最前
+  std::vector<LearnedCandidate> learnedCandidates;  // 自动学习词，按永久选中次数软前移（最高到第 2 位）
   std::vector<std::string> demoted;  // 退格后临时往后挪 1 位的首位候选
   bool *demotedApplied = nullptr;  // 可选输出：本轮装配是否真的把首位候选往后挪了
   bool neighbor = true;       // 纠错：邻键

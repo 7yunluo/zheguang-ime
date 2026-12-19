@@ -215,15 +215,23 @@ void testRecentLearning() {
         (std::vector<std::string>{"乙", "甲"}));
   CHECK(words.learn("甲", "jia", "zheguang_pinyin", /*wasFirstSlot=*/false,
                     /*persist=*/false));
-  // 甲变成 5 次，最近学习再加 3 分，压过 6 次的乙
+  // 永久累计排序不加近期临时奖励：甲变成 5 次，仍排在 6 次的乙后面
+  CHECK(words.priorityFor("jia", "zheguang_pinyin") ==
+        (std::vector<std::string>{"乙", "甲"}));
+  // 累计次数超过乙后稳定排在前面
+  CHECK(words.learn("甲", "jia", "zheguang_pinyin", /*wasFirstSlot=*/false,
+                    /*persist=*/false));
+  CHECK(words.learn("甲", "jia", "zheguang_pinyin", /*wasFirstSlot=*/false,
+                    /*persist=*/false));
   CHECK(words.priorityFor("jia", "zheguang_pinyin") ==
         (std::vector<std::string>{"甲", "乙"}));
 
   // 部分选字用候选拼音学习：两字词按「ni hao」写入
   CHECK(words.learnPinyin("拟好", "ni hao", /*wasFirstSlot=*/false,
                           /*persist=*/false));
-  CHECK(words.priorityFor("nihao", "zheguang_pinyin") ==
-        (std::vector<std::string>{"拟好"}));
+  const auto nihaoEntries = words.priorityEntriesFor("nihao", "zheguang_pinyin");
+  CHECK(nihaoEntries.size() == 1 && nihaoEntries[0].word == "拟好" &&
+        !nihaoEntries[0].manual && nihaoEntries[0].count == 1);
 }
 
 void testSentenceComposition() {
@@ -333,37 +341,54 @@ void testHybridPromotionRules() {
   zg::UserWords &words = zg::UserWords::instance();
   CHECK(zg::WordSet::instance().loaded());
 
-  // 1. 单字锁首：自动学习非首选单字「喵」可参与整句，但单敲 miao 绝不抢占单字首选置顶
+  // 1. 单字锁首：自动学习非首选单字「喵」可参与整句，但单敲 miao 绝不参与候选栏个人排序
   CHECK(words.learn("喵", "miao", "zheguang_pinyin", /*wasFirstSlot=*/false,
                     /*persist=*/false));
   CHECK(words.priorityFor("miao", "zheguang_pinyin").empty());
   words.remove("喵", false);
 
-  // 2. 词典外自造新词（如「晢珖」）：首次学习立即置顶
+  // 2. 词典外自造新词（如「晢珖」）：首次学习即进入个人排序（非手动，走软前移）
   CHECK(!zg::WordSet::instance().contains("晢珖"));
   CHECK(words.learnPinyin("晢珖", "zhe guang", /*wasFirstSlot=*/false,
                           /*persist=*/false));
-  CHECK(words.priorityFor("zheguang", "zheguang_pinyin") ==
-        (std::vector<std::string>{"晢珖"}));
+  const auto zheguangEntries =
+      words.priorityEntriesFor("zheguang", "zheguang_pinyin");
+  CHECK(zheguangEntries.size() == 1 && zheguangEntries[0].word == "晢珖" &&
+        !zheguangEntries[0].manual && zheguangEntries[0].count == 1);
   words.remove("晢珖", false);
 
-  // 3. 系统已有词（如「时常」）：默认首槽上屏无竞争时不污染词库；单次选第 2 槽不立即篡改首选；短时连续第 2 次选中才触发置顶
+  // 3. 系统已有词（如「时常」）：默认首槽上屏无竞争时不污染词库；
+  // 主动选 1 次即以永久次数进入个人软排序（不再有 30 分钟衰减或 3 次门槛），但 manual 为 false
   CHECK(zg::WordSet::instance().contains("时常"));
   CHECK(!words.learnPinyin("天气", "tian qi", /*wasFirstSlot=*/true,
                            /*persist=*/false));
   CHECK(words.learnPinyin("时常", "shi chang", /*wasFirstSlot=*/false,
                           /*persist=*/false));
-  // 仅选 1 次：不置顶（fixture 里已有手动词「市场」count=3，时常不应排上去）
-  CHECK(words.priorityFor("shichang", "zheguang_pinyin") ==
-        (std::vector<std::string>{"市场"}));
-  // 短时间内第 2 次主动选「时常」：触发 burst 准入，且 2 + 2.5 = 4.5 > 3（「市场」）
+  // 按永久累计次数排序：市场(3, manual=true) > 时常(1, manual=false)
+  const auto firstPick = words.priorityEntriesFor("shichang", "zheguang_pinyin");
+  CHECK(firstPick.size() == 2);
+  CHECK(firstPick[0].word == "市场" && firstPick[0].manual);
+  CHECK(firstPick[1].word == "时常" && !firstPick[1].manual &&
+        firstPick[1].count == 1);
+  // 再次主动选「时常」：count=2，无近期临时加分，仍排在 count=3 的「市场」后面
   CHECK(words.learnPinyin("时常", "shi chang", /*wasFirstSlot=*/false,
                           /*persist=*/false));
   CHECK(words.priorityFor("shichang", "zheguang_pinyin") ==
-        (std::vector<std::string>{"时常", "市场"}));
-  // 未满 3 次时不允许末音节单声母（shich）提前抢位
+        (std::vector<std::string>{"市场", "时常"}));
+  // 末音节前缀编码同样保留自动学习多字词的永久软排序（只影响第 2 位及之后）
   CHECK(words.priorityFor("shich", "zheguang_pinyin") ==
-        (std::vector<std::string>{"市场"}));
+        (std::vector<std::string>{"市场", "时常"}));
+
+  // 在 assemble 中：学习词只软前移并保留原始第 1 位，同词多条时取最高次数
+  zg::AssembleOptions opts;
+  opts.schema = "zheguang_pinyin";
+  opts.correction = false;
+  opts.learnedCandidates = {{"时常", 1}, {"时常", 10}};
+  const zg::Candidates raw = {{"首选", "shi chang", 0}, {"甲", "shi chang", 1},
+                              {"乙", "shi chang", 2}, {"时常", "shi chang", 3}};
+  const auto softOut = zg::assemble(raw, "shichang", opts, {});
+  CHECK(softOut.size() == 4 && softOut[0].text == "首选" &&
+        softOut[1].text == "时常");
   words.remove("时常", false);
 }
 

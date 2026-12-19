@@ -226,6 +226,37 @@ void testPromote() {
   expectIndices(injected, {-1, -1, 1}, __LINE__);
 }
 
+void testRankWithLearnedBoost() {
+  // 饱和加分随次数增加但不超过上限
+  CHECK(zg::permanentLearnedBoost(1) > 0.0);
+  CHECK(zg::permanentLearnedBoost(2) > zg::permanentLearnedBoost(1));
+  CHECK(zg::permanentLearnedBoost(20) < zg::kLearnedBoostMax);
+
+  // 原始第 1 位保留，自动学习词在其后按「原始名次 + 饱和加分」前移，最多到第 2 位
+  const zg::Candidates items = {make("首选", 0), make("甲", 1), make("乙", 2),
+                                make("丙", 3), make("丁", 4)};
+  const zg::Candidates boosted =
+      zg::rankWithLearnedBoost(items, {{"丁", 10}});
+  expectTexts(boosted, {"首选", "丁", "甲", "乙", "丙"}, __LINE__);
+  expectIndices(boosted, {0, 4, 1, 2, 3}, __LINE__);
+
+  // 选中次数较少时只软前移：count=1 加 4/3 分（-4 + 1.33 = -2.67），落在「乙」(-2) 与「丙」(-3) 之间
+  const zg::Candidates soft = zg::rankWithLearnedBoost(items, {{"丁", 1}});
+  expectTexts(soft, {"首选", "甲", "乙", "丁", "丙"}, __LINE__);
+
+  // 引擎原本已在第 1 位的学习词保持第 1 位
+  const zg::Candidates keepFirst =
+      zg::rankWithLearnedBoost(items, {{"首选", 5}});
+  expectTexts(keepFirst, {"首选", "甲", "乙", "丙", "丁"}, __LINE__);
+
+  // 重复学习词取最高次数，不在候选里的学习词也会参与竞争
+  const zg::Candidates missing =
+      zg::rankWithLearnedBoost({make("首选", 0), make("次选", 1), make("第三", 2)},
+                               {{"新词", 1}, {"新词", 10}});
+  expectTexts(missing, {"首选", "新词", "次选", "第三"}, __LINE__);
+  expectIndices(missing, {0, -1, 1, 2}, __LINE__);
+}
+
 // 屏蔽过滤：词面或简体形式命中就摘掉。
 void testFilterBlocked() {
   const auto toSimplified = [](const std::string &word) {
@@ -301,6 +332,7 @@ int main() {
   testEmoji();
   testPartitionRare();
   testPromote();
+  testRankWithLearnedBoost();
   testFilterBlocked();
   testPipelineKeepsIndex();
   testTrimNative();

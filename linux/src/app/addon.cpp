@@ -2818,8 +2818,18 @@ void ZheGuangEngine::update(InputContext *ic, ZheGuangState *state) {
       options.schema = currentSchema;
       options.uncommittedInput = activeCode;
       options.fuzzyRules = fuzzyIds;
-      options.priorityWords = zg::UserWords::instance().priorityFor(
-          activeCode, currentSchema, fuzzyIds);
+      const auto priorityEntries =
+          zg::UserWords::instance().priorityEntriesFor(activeCode, currentSchema,
+                                                       fuzzyIds);
+      options.priorityWords.clear();
+      options.learnedCandidates.clear();
+      for (const auto &entry : priorityEntries) {
+        if (entry.manual) {
+          options.priorityWords.push_back(entry.word);
+        } else {
+          options.learnedCandidates.push_back({entry.word, entry.count});
+        }
+      }
       if (settings_.mixedInput) {
         options.learnedEnglish = zg::EnglishLearned::instance().candidates(
             zg::asciiLetters(activeCode));

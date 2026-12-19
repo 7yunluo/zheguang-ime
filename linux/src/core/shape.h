@@ -24,6 +24,19 @@ constexpr int kMaxNativeWords = 12;
 /** 超长前缀补全候选最多保留几条。 */
 constexpr int kMaxOverWords = 4;
 
+/** 自动学习词永久加分上限与饱和拐点（与 Android UserPriorityOrder 对齐）。 */
+constexpr double kLearnedBoostMax = 4.0;
+constexpr double kLearnedBoostPivot = 2.0;
+
+/** 一条参与候选栏永久个人加分的自动学习词。 */
+struct LearnedCandidate {
+  std::string word;
+  int count = 0;
+};
+
+/** 按永久选中次数计算饱和加分，不随时间衰减。 */
+double permanentLearnedBoost(int count);
+
 /** 候选字数不超过 expectedSyllables；含非汉字字符的候选一律算「不超长」。 */
 bool candidateFitsLength(const std::string &text, int expectedSyllables);
 
@@ -51,6 +64,14 @@ Candidates attachEmoji(Candidates items, const std::map<std::string, std::string
 /** 生僻字候选整体后置：命中常用字表或用户词的留在前段，其余挪后面，顺序稳定。 */
 Candidates partitionRare(Candidates items, const std::set<std::string> &commonChars,
                          const std::set<std::string> &userWords);
+
+/**
+ * 按永久学习次数调整候选顺序（与 Android CandidateOrder.rankWithLearnedBoost 对齐）。
+ * 原始候选第 1 位保留，自动学习词在其后按「原始名次 + 饱和加分」竞争，最多前移到第 2 位；
+ * 引擎原本已在第 1 位的学习词保持第 1 位。
+ */
+Candidates rankWithLearnedBoost(Candidates items,
+                                const std::vector<LearnedCandidate> &learned);
 
 /** 用户词置顶：priorityWords 按给定顺序提到最前，其余保持原序并去重。 */
 Candidates promote(Candidates items, const std::vector<std::string> &priorityWords);

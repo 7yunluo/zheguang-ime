@@ -1080,11 +1080,18 @@ void ServerEngine::updateSessionAndPopup(SessionState& s, bool& outShowPopup,
         const std::string activeCode = zg::appendedCode(snapshot.preedit, input);
         options.hasNativeCorrection = snapshot.hasNativeCorrection;
         options.uncommittedInput = activeCode;
-        options.priorityWords =
-            zg::UserWords::instance().priorityFor(activeCode, currentSchema, fuzzyIds);
-        for (auto& pw : options.priorityWords) {
-          pw = traditional ? zg::HanVariant::instance().toTraditional(pw)
-                           : zg::HanVariant::instance().toSimplified(pw);
+        const auto priorityEntries =
+            zg::UserWords::instance().priorityEntriesFor(activeCode, currentSchema, fuzzyIds);
+        options.priorityWords.clear();
+        options.learnedCandidates.clear();
+        for (const auto& entry : priorityEntries) {
+          std::string word = traditional ? zg::HanVariant::instance().toTraditional(entry.word)
+                                         : zg::HanVariant::instance().toSimplified(entry.word);
+          if (entry.manual) {
+            options.priorityWords.push_back(std::move(word));
+          } else {
+            options.learnedCandidates.push_back({std::move(word), entry.count});
+          }
         }
         if (settings_.mixedInput) {
           options.learnedEnglish = zg::EnglishLearned::instance().candidates(
