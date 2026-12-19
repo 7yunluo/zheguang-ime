@@ -102,6 +102,32 @@ class BarCandidatesTest {
     }
 
     @Test
+    fun `候选拼装使用永久学习加分并保留原始首选`() {
+        val raw = listOf("首选", "次选", "第三", "学习词")
+        val once = BarCandidates.assemble(
+            raw,
+            "x",
+            fullPinyin = false,
+            nineDigits = true,
+            chinese = true,
+            learnedCandidates = listOf(CandidateOrder.LearnedCandidate("学习词", 1)),
+        )
+        val repeated = BarCandidates.assemble(
+            raw,
+            "x",
+            fullPinyin = false,
+            nineDigits = true,
+            chinese = true,
+            learnedCandidates = listOf(CandidateOrder.LearnedCandidate("学习词", 10)),
+        )
+
+        assertEquals("首选", once.first())
+        assertEquals("学习词", once[2])
+        assertEquals("首选", repeated.first())
+        assertEquals("学习词", repeated[1])
+    }
+
+    @Test
     fun `混词不受生僻字后置影响`() {
         // 「哆」不在常用字表里，混词不能被挪到候选末尾
         val raw = listOf("哆啦A梦", "我们", "我")

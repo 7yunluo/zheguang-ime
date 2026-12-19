@@ -44,7 +44,8 @@ object BarCandidates {
      * @param nineDigits 九键数字方案：没有确定切分，长度交给 rime
      * @param chinese 中文模式；非中文直接原样返回
      * @param userWords 用户词集合，命中时不当生僻词后置
-     * @param priorityWords 当前编码命中的用户词，按优先级排好，会被提到最前
+     * @param priorityWords 需要强置顶的用户词与应用候选，按优先级排好
+     * @param learnedCandidates 自动学习词，按永久选中次数参与软排序
      * @param mixed 中英混输的摆放参数；为 null 时拉丁候选整批不要
      * @param rareChars 生僻字候选，整段接在最后，已有的候选不重复
      * @param blocked 长按删掉的词，只摘掉这几条，其他候选顺序不变
@@ -71,6 +72,7 @@ object BarCandidates {
         symbol: String? = null,
         learnedEnglish: List<String> = emptyList(),
         guess: String? = null,
+        learnedCandidates: List<CandidateOrder.LearnedCandidate> = emptyList(),
     ): List<String> {
         if (!chinese) return raw
         // 表情挂在它那个词后面，裁剪与生僻字后置只针对词，排完再挂回去
@@ -115,7 +117,8 @@ object BarCandidates {
             effectiveMixed ?: MixedContext(),
             SORT_WINDOW,
         )
-        val promoted = CandidateOrder.promote(ordered, priorityWords)
+        val learnedRanked = CandidateOrder.rankWithLearnedBoost(ordered, learnedCandidates)
+        val promoted = CandidateOrder.promote(learnedRanked, priorityWords)
         val kept = withoutBlocked(promoted, blocked)
         val result = CandidateOrder.attachEmoji(appendRare(kept, rareChars), emojiByWord)
         return withGuess(withSymbol(withPhrases(result, phrases), symbol), guess)

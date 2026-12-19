@@ -3,30 +3,21 @@
 
 package dev.yunluo.zheguang.core
 
-import kotlin.math.pow
-
 /**
- * 候选栏里用户词的置顶准入与排序：
- * - 单字锁定系统首槽（仅手动词允许置顶，自动学习单字不抢首选，保护肌肉记忆）；
- * - 词库外自造新词首次拼成即可置顶；
- * - 系统已有词采用渐进门槛（累计主动选满 3 次，或 5 分钟内连续主动选 2 次）；
- * - 近期加成采用 5 分钟半衰期的平滑指数衰减，替代 30 分钟硬阶跃。
+ * 候选栏里用户词的准入与排序：
+ * - 单字锁定系统首槽（仅手动词允许强置顶，自动学习单字保护系统首选）；
+ * - 多字词把累计选中次数转换成永久的饱和加分；
+ * - Rime 用户词典仍使用渐进门槛，避免一次选词就改变引擎的原始首选。
  */
 object UserPriorityOrder {
 
-    /** 刚学过的词在零时刻的最高近期加成，平滑指数衰减。 */
-    const val RECENT_MAX_BONUS = 2.5
+    /** 自动学习词的永久加分上限，按原始候选名次分计算。 */
+    const val LEARNED_BOOST_MAX = 4.0
 
-    /** 兼容旧常量语义的整数参考档位。 */
-    const val RECENT_BONUS = 3
+    /** 永久加分的饱和拐点，次数到这里时加分达到上限的一半。 */
+    const val LEARNED_BOOST_PIVOT = 2.0
 
-    /** 近期加成的指数半衰期（5 分钟）。 */
-    const val RECENT_HALF_LIFE_MS = 5 * 60_000.0
-
-    /** 超过该窗口后近期加成归零（30 分钟）。 */
-    const val RECENT_WINDOW_MS = 30 * 60_000L
-
-    /** 系统词库已有多字词进入置顶队列所需的累计主动选择次数门槛。 */
+    /** 系统词库已有多字词写入 Rime 强权重与组句层所需的累计主动选择次数门槛。 */
     const val SYSTEM_WORD_PROMOTE_COUNT = 3
 
     /** 手动词直接参组，自动学习的多字片段需稳定选中后再影响其他整句。 */
@@ -34,16 +25,20 @@ object UserPriorityOrder {
         manual || entry.word.codePointCount(0, entry.word.length) == 1 ||
             entry.count >= SYSTEM_WORD_PROMOTE_COUNT
 
-    /** 短时间内连续主动选中同一系统已有词 2 次即可临时置顶的时间窗口（5 分钟）。 */
+    /** 短时间内连续主动选中同一系统已有词 2 次即可提前写入强权重的时间窗口（5 分钟）。 */
     const val SHORT_REPEAT_WINDOW_MS = 5 * 60_000L
 
-    /**
-     * 判断词条是否具备应用层候选首槽置顶资格：
-     * 1. 手动词与导入的用户词库词（[isManual] = true）：始终可置顶；
-     * 2. 自动学习的单字：不参与置顶抢位，保持系统单字首选绝对稳定；
-     * 3. 词库外自造新词（[inSystemDict] = false）：首次拼成即可置顶；
-     * 4. 系统词库已有多字词：需累计选满 [SYSTEM_WORD_PROMOTE_COUNT] 次，或处于短期连续改选窗口（[recentBurst]）。
-     */
+    /** 判断一条用户词是否参与候选栏的永久个人加分。 */
+    fun shouldApplyPersonalBoost(entry: UserWordEntry, isManual: Boolean): Boolean =
+        isManual || entry.word.codePointCount(0, entry.word.length) >= 2
+
+    /** 按永久选中次数计算饱和加分，不随时间衰减。 */
+    fun permanentBoost(count: Int): Double {
+        val times = count.coerceAtLeast(1).toDouble()
+        return LEARNED_BOOST_MAX * times / (times + LEARNED_BOOST_PIVOT)
+    }
+
+    /** 判断词条是否可以写入 Rime 的强权重层。 */
     fun shouldPromote(
         entry: UserWordEntry,
         isManual: Boolean,
@@ -57,27 +52,12 @@ object UserPriorityOrder {
         return entry.count >= SYSTEM_WORD_PROMOTE_COUNT || recentBurst
     }
 
-    /** 一条词在 [now] 时刻的平滑近期加成（超出窗口或未记录时为 0）。 */
-    fun recencyBonus(word: String, learnedAt: Map<String, Long>, now: Long): Double {
-        val recent = learnedAt[word] ?: return 0.0
-        val age = now - recent
-        if (age < 0L || age > RECENT_WINDOW_MS) return 0.0
-        return RECENT_MAX_BONUS * 0.5.pow(age.toDouble() / RECENT_HALF_LIFE_MS)
-    }
-
-    /** 一条词的连续排序分：累计次数 + 指数衰减近期加成。 */
-    fun scoreValue(entry: UserWordEntry, learnedAt: Map<String, Long>, now: Long): Double =
-        entry.count.toDouble() + recencyBonus(entry.word, learnedAt, now)
-
-    /** 按分数从高到低排；分数一样时次数多的在前，再一样精确读音优先，其余保持输入顺序。 */
+    /** 按永久累计次数从高到低排；次数一样时精确读音优先，其余保持输入顺序。 */
     fun order(
         entries: List<UserWordEntry>,
-        learnedAt: Map<String, Long>,
-        now: Long,
         exactWords: Set<String> = emptySet(),
     ): List<UserWordEntry> = entries.sortedWith(
-        compareByDescending<UserWordEntry> { scoreValue(it, learnedAt, now) }
-            .thenByDescending { it.count }
+        compareByDescending<UserWordEntry> { it.count }
             .thenByDescending { it.word in exactWords },
     )
 }

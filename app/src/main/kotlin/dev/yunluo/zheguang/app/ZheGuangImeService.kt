@@ -8702,13 +8702,14 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
                         hit + miss
                     }
                 }
-                // 置顶的用户词也要接着已确认的读音走，否则学过的「不知道」永远压在第一条
+                // 学过的用户词也要接着已确认的读音走，否则会把别的读音一起带进个人排序
                 val chain = nineFixedChain()
-                val priority = priorityWordsFor(input).filter { (_, pinyin) ->
-                    chain.isEmpty() || pinyin.replace(" ", "").startsWith(chain.replace(PreeditText.SEPARATOR, ""))
+                val priority = priorityWordsFor(input).filter { candidate ->
+                    chain.isEmpty() || candidate.pinyin.replace(" ", "")
+                        .startsWith(chain.replace(PreeditText.SEPARATOR, ""))
                 }
                 prioritySpellings = priority.associate {
-                    it.first to it.second.replace(" ", PreeditText.SEPARATOR)
+                    it.word to it.pinyin.replace(" ", PreeditText.SEPARATOR)
                 }
                 // 中英混输：拉丁候选按输入能不能读成拼音摆位置
                 val mixed = mixedContext(input)
@@ -8726,7 +8727,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
                     nineDigits = nineDigitMode() || shapeInput,
                     chinese = chineseLike,
                     userWords = userWordSet,
-                    priorityWords = priority.map { it.first } + appBoostWordsFor(input, raw).filter { word ->
+                    priorityWords = priority.filter { it.manual }.map { it.word } + appBoostWordsFor(input, raw).filter { word ->
                         chain.isEmpty() || nineSpellingOf(word).startsWith(chain)
                     },
                     mixed = mixed,
@@ -8738,6 +8739,9 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
                     syllables = yueSyllables,
                     symbol = symbol,
                     learnedEnglish = learnedEnglish,
+                    learnedCandidates = priority.filterNot { it.manual }.map {
+                        CandidateOrder.LearnedCandidate(it.word, it.count)
+                    },
                 )
                 // 按上文补齐并重排覆盖完整编码的同音候选
                 // 再把刚退格掉的上次首位候选临时往后挪 1 位
@@ -10157,11 +10161,16 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         return MixedContext(valid)
     }
 
-    /**
-     * 当前输入命中的置顶词：用户词库（手动词、学习词与导入的用户词库）里命中编码的那些，
-     * 按次数排，本会话刚学过的加一档（见 [UserPriorityOrder]）。
-     */
-    private fun priorityWordsFor(input: String): List<Pair<String, String>> {
+    /** 候选栏个人排序使用的一条用户词，次数永久保留，手动词继续走强置顶。 */
+    private data class PriorityCandidate(
+        val word: String,
+        val pinyin: String,
+        val count: Int,
+        val manual: Boolean,
+    )
+
+    /** 当前输入命中的用户词，按永久累计次数排出个人排序顺序。 */
+    private fun priorityWordsFor(input: String): List<PriorityCandidate> {
         // 用户词的码是拼音，字形输入与粤拼的编码空间不同，命中不了
         if (!chinese || japanese || cantonese || shapeInput || input.isEmpty() || !usesRime()) return emptyList()
         val code = priorityInputCode(input) ?: return emptyList()
@@ -10182,7 +10191,6 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             fullPinyinInput() -> CandidateLength.fullPinyin(basis)
             else -> CandidateLength.doublePinyin(basis)
         }
-        val now = SystemClock.elapsedRealtime()
         val matched = ArrayList<UserWordEntry>()
         val exactWords = HashSet<String>()
         for (index in codes.indices) {
@@ -10190,25 +10198,29 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             if (bucket.isEmpty()) continue
             for (entry in bucket) {
                 if (!CandidateLength.matches(entry.word, expected)) continue
-                if (!shouldPromoteEntry(entry, now)) continue
+                val manual = isManualUserEntry(entry, autoLearnedOnlyKeys)
+                if (!UserPriorityOrder.shouldApplyPersonalBoost(entry, manual)) continue
                 matched.add(entry)
                 if (index == 0) exactWords.add(entry.word)
             }
         }
         if (matched.isEmpty()) return emptyList()
         val seen = HashSet<String>()
-        val result = ArrayList<Pair<String, String>>()
+        val result = ArrayList<PriorityCandidate>()
         val ordered = UserPriorityOrder.order(
             matched,
-            recentlyLearnedAt,
-            now,
             exactWords = exactWords,
         )
         for (entry in ordered) {
             // 拼音统一成音节分隔的写法，气泡与部分选字按音节取
             if (seen.add(entry.word)) {
                 result.add(
-                    displayWord(entry.word) to UserWordCode.syllables(entry.pinyin).joinToString(" "),
+                    PriorityCandidate(
+                        word = displayWord(entry.word),
+                        pinyin = UserWordCode.syllables(entry.pinyin).joinToString(" "),
+                        count = entry.count,
+                        manual = isManualUserEntry(entry, autoLearnedOnlyKeys),
+                    ),
                 )
             }
         }
@@ -10314,9 +10326,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         shouldPromoteWithAutoKeys(entry, autoLearnedOnlyKeys, now)
 
     private fun allowTrailingInitialFor(entry: UserWordEntry, autoKeys: Set<String>): Boolean =
-        isManualUserEntry(entry, autoKeys) ||
-            entry.count >= UserPriorityOrder.SYSTEM_WORD_PROMOTE_COUNT ||
-            !isSystemDictionaryMultiWord(entry.word)
+        UserPriorityOrder.shouldApplyPersonalBoost(entry, isManualUserEntry(entry, autoKeys))
 
     /** 按当前模式与方案构建紧凑编码索引。 */
     private fun buildPriorityIndex(
@@ -10408,7 +10418,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
     private fun refineSentenceCandidates(
         items: List<String>,
         input: String,
-        priority: List<Pair<String, String>>,
+        priority: List<PriorityCandidate>,
     ): List<String> {
         sentenceReadingWord = ""
         val first = items.firstOrNull() ?: return items
@@ -10429,7 +10439,9 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             else -> GuessInputKind.DOUBLE_PINYIN
         }
         if (priority.isNotEmpty()) {
-            val (word, pinyin) = priority.first()
+            val candidate = priority.first()
+            val word = candidate.word
+            val pinyin = candidate.pinyin
             val simple = libraryWord(word)
             if (word != first || recentlyLearnedAt.containsKey(simple) || traditionalActive) return items
             val key = simple + "\t" + pinyin
@@ -10616,8 +10628,9 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             hit + miss
         }
         val yueSyllables = if (cantonese) YueSyllables.syllableCountOf(input) else 0
-        val priority = priorityWordsFor(input).filter { (_, pinyin) ->
-            chain.isEmpty() || pinyin.replace(" ", "").startsWith(chain.replace(PreeditText.SEPARATOR, ""))
+        val priority = priorityWordsFor(input).filter { candidate ->
+            chain.isEmpty() || candidate.pinyin.replace(" ", "")
+                .startsWith(chain.replace(PreeditText.SEPARATOR, ""))
         }
         val assembled = BarCandidates.assemble(
             ranked,
@@ -10627,7 +10640,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             nineDigitMode() || shapeInput,
             chineseLike,
             userWordSet,
-            priority.map { it.first } + appBoostWordsFor(input, ranked).filter { word ->
+            priority.filter { it.manual }.map { it.word } + appBoostWordsFor(input, ranked).filter { word ->
                 chain.isEmpty() || nineSpellingOf(word).startsWith(chain)
             },
             mixedContext(input),
@@ -10636,6 +10649,9 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             quickPhraseCandidates(input),
             syllables = yueSyllables,
             symbol = symbolCandidate,
+            learnedCandidates = priority.filterNot { it.manual }.map {
+                CandidateOrder.LearnedCandidate(it.word, it.count)
+            },
         )
         fullPanelLoadedInput = code
         val refined = refineSentenceCandidates(assembled, input, priority)

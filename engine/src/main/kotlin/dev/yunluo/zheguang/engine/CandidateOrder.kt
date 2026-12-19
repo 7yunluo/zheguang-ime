@@ -4,6 +4,7 @@
 package dev.yunluo.zheguang.engine
 
 import dev.yunluo.zheguang.core.HanVariant
+import dev.yunluo.zheguang.core.UserPriorityOrder
 import java.io.InputStream
 
 /**
@@ -12,6 +13,12 @@ import java.io.InputStream
  * 集合外的字（标点、字母、emoji）不算生僻，按原样处理。
  */
 object CandidateOrder {
+
+    /** 一条参与候选栏永久个人加分的用户词。 */
+    data class LearnedCandidate(
+        val word: String,
+        val count: Int,
+    )
 
     private const val RESOURCE = "/common_chars.txt"
 
@@ -110,6 +117,52 @@ object CandidateOrder {
         return buildList(candidates.size + priority.size) {
             for (word in priority) if (seen.add(word)) add(word)
             for (word in candidates) if (seen.add(word)) add(word)
+        }
+    }
+
+    /**
+     * 按永久学习次数调整候选顺序。
+     *
+     * 原始候选的第一位保留，自动学习词在其后的候选里按「原始名次 + 饱和加分」竞争，
+     * 因此一次选中会留下永久影响，累计次数会继续增强，学习词最多前移到第二位。
+     * 引擎原本已经排在第一位的学习词保持第一位。
+     */
+    fun rankWithLearnedBoost(
+        candidates: List<String>,
+        learned: List<LearnedCandidate>,
+    ): List<String> {
+        if (learned.isEmpty()) return candidates
+
+        val learnedByWord = HashMap<String, LearnedCandidate>(learned.size)
+        for (item in learned) {
+            val previous = learnedByWord[item.word]
+            if (previous == null || item.count > previous.count) learnedByWord[item.word] = item
+        }
+        if (learnedByWord.isEmpty()) return candidates
+
+        val ordered = ArrayList<String>(candidates.size + learnedByWord.size)
+        val seen = HashSet<String>(candidates.size + learnedByWord.size)
+        for (word in candidates) {
+            if (seen.add(word)) ordered.add(word)
+        }
+        for (item in learned) {
+            if (seen.add(item.word)) ordered.add(item.word)
+        }
+        if (ordered.size < 2) return ordered
+
+        val originalIndex = HashMap<String, Int>(ordered.size)
+        for (index in ordered.indices) originalIndex[ordered[index]] = index
+        val first = ordered.first()
+        val tail = ordered.drop(1).sortedWith(
+            compareByDescending<String> { word ->
+                val base = -(originalIndex[word] ?: Int.MAX_VALUE).toDouble()
+                val entry = learnedByWord[word]
+                if (entry == null) base else base + UserPriorityOrder.permanentBoost(entry.count)
+            }.thenBy { originalIndex[it] ?: Int.MAX_VALUE },
+        )
+        return ArrayList<String>(ordered.size).apply {
+            add(first)
+            addAll(tail)
         }
     }
 

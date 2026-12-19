@@ -174,4 +174,42 @@ class CandidateOrderTest {
         val input = listOf("你", "拟")
         assertTrue(CandidateOrder.promote(input, emptyList()) === input)
     }
+
+    @Test
+    fun `自动学习词按永久次数软前移并保留原始首选`() {
+        val input = listOf("首选", "次选", "第三", "第四", "第五", "学习词")
+        val once = CandidateOrder.rankWithLearnedBoost(
+            input,
+            listOf(CandidateOrder.LearnedCandidate("学习词", 1)),
+        )
+        val repeated = CandidateOrder.rankWithLearnedBoost(
+            input,
+            listOf(CandidateOrder.LearnedCandidate("学习词", 10)),
+        )
+
+        assertEquals("首选", once.first())
+        assertTrue(once.indexOf("学习词") < input.lastIndex)
+        assertEquals("首选", repeated.first())
+        assertEquals("学习词", repeated[2])
+    }
+
+    @Test
+    fun `原始首选已经是学习词时保持首位`() {
+        val result = CandidateOrder.rankWithLearnedBoost(
+            listOf("学习词", "次选", "第三"),
+            listOf(CandidateOrder.LearnedCandidate("学习词", 1)),
+        )
+
+        assertEquals(listOf("学习词", "次选", "第三"), result)
+    }
+
+    @Test
+    fun `候选里没有的学习词永久补到个人排序中`() {
+        val result = CandidateOrder.rankWithLearnedBoost(
+            listOf("首选", "次选"),
+            listOf(CandidateOrder.LearnedCandidate("学习词", 1)),
+        )
+
+        assertEquals(listOf("首选", "学习词", "次选"), result)
+    }
 }
