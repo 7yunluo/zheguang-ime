@@ -30,7 +30,10 @@ val versionProps = Properties().apply {
 val requestedTasks = gradle.startParameter.taskNames.map { it.substringAfterLast(':') }
 // --dry-run 只看任务图，不做 +1 也不上传
 val dryRun = gradle.startParameter.isDryRun
-val noPublish = project.hasProperty("noPublish")
+// ARM64 单独输出，避免覆盖通用包或被通用版发布脚本误发。
+val arm64Only = providers.gradleProperty("arm64Only").orNull.toBoolean()
+if (arm64Only) layout.buildDirectory.set(rootProject.layout.buildDirectory.dir("app-arm64"))
+val noPublish = project.hasProperty("noPublish") || arm64Only
 val wantsStable = requestedTasks.any { it == "publishStable" }
 val wantsBuild = requestedTasks.any { it == "assembleRelease" }
 if (wantsStable && wantsBuild && canPublishPrivate) {
@@ -109,6 +112,7 @@ android {
 
     defaultConfig {
         applicationId = editionProps.getProperty("applicationId", "").trim().ifEmpty { "ime.yunluo7.zheguang" }
+        if (arm64Only) ndk.abiFilters.add("arm64-v8a")
         minSdk = 26
         targetSdk = 37
         versionCode = publishVersionCode

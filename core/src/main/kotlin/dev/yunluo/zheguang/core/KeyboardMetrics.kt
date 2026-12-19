@@ -59,11 +59,28 @@ data class KeyboardMetrics(
     private fun buildHitBoxes(): List<HitBox> {
         val expansion = hitExpansionPx.coerceAtLeast(0f)
         return keys.map { key ->
-            val rowKeys = keys.filter { it !== key && it.top < key.bottom && it.bottom > key.top }
-            val leftEdge = rowKeys.filter { it.right <= key.left }.maxOfOrNull { it.right }
-            val rightEdge = rowKeys.filter { it.left >= key.right }.minOfOrNull { it.left }
-            val upperEdge = keys.filter { it !== key && it.bottom <= key.top }.maxOfOrNull { it.bottom }
-            val lowerEdge = keys.filter { it !== key && it.top >= key.bottom }.minOfOrNull { it.top }
+            // 首次落指才建命中区。一次扫描四个方向，避免给每颗键分配多份邻键列表。
+            var leftEdge: Float? = null
+            var rightEdge: Float? = null
+            var upperEdge: Float? = null
+            var lowerEdge: Float? = null
+            for (other in keys) {
+                if (other === key) continue
+                if (other.top < key.bottom && other.bottom > key.top) {
+                    if (other.right <= key.left && (leftEdge == null || other.right > leftEdge)) {
+                        leftEdge = other.right
+                    }
+                    if (other.left >= key.right && (rightEdge == null || other.left < rightEdge)) {
+                        rightEdge = other.left
+                    }
+                }
+                if (other.bottom <= key.top && (upperEdge == null || other.bottom > upperEdge)) {
+                    upperEdge = other.bottom
+                }
+                if (other.top >= key.bottom && (lowerEdge == null || other.top < lowerEdge)) {
+                    lowerEdge = other.top
+                }
+            }
             val left = key.left - horizontalExpansion(expansion, key.left, leftEdge, forward = false)
             val right = key.right + horizontalExpansion(expansion, key.right, rightEdge, forward = true)
             val topSpace = if (upperEdge != null) (key.top - upperEdge) / 2f else key.top - candidateBarHeight

@@ -42,7 +42,7 @@ class SentenceLexicon private constructor(
                 val reading = line.substring(tab + 1, if (end < 0) line.length else end)
                 if (!prediction && weight >= CodeWeights.MIN_WEIGHT) {
                     val code = reading.replace(" ", "")
-                    if (weight > (codes[code] ?: 0)) codes[code] = weight
+                    if (code.isNotEmpty() && weight > (codes[code] ?: 0)) codes[code] = weight
                 }
                 if (word.length > 4 || !word.all(BertVocab::isCommonHan)) continue
                 if (word.length == 1) {
@@ -60,8 +60,12 @@ class SentenceLexicon private constructor(
                 val bucket = phrases.getOrPut(key) { ArrayList(2) }
                 bucket.add(GuessSyllableWord(word, weight.toLong()))
             }
-            val vocabulary = WordList.fromMutableList(weights.keys.toMutableList())
-            val byIndex = IntArray(vocabulary.size) { weights.getValue(vocabulary.wordAt(it)) }
+            // WordList 原地排好序，复用已有字符串查权重，避免逐词从字符池重新构造。
+            val sortedWords = weights.keys.toMutableList()
+            val vocabulary = WordList.fromMutableList(sortedWords)
+            val byIndex = IntArray(vocabulary.size) { weights.getValue(sortedWords[it]) }
+            weights.clear()
+            sortedWords.clear()
             val topChars = chars.mapValues { (_, values) ->
                 val ordered = values.sortedByDescending { it.second }.map { it.first }.distinct()
                 if (prediction) ordered.take(24) else ordered
@@ -72,7 +76,7 @@ class SentenceLexicon private constructor(
                 val seen = HashSet<String>()
                 values.removeAll { !seen.add(it.word) || seen.size > cap }
             }
-            return SentenceLexicon(vocabulary, CodeWeights.of(codes.asSequence().map { it.toPair() }), byIndex, topChars, phrases)
+            return SentenceLexicon(vocabulary, CodeWeights.fromBest(codes), byIndex, topChars, phrases)
         }
     }
 }

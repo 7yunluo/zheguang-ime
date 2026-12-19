@@ -77,6 +77,7 @@ import dev.yunluo.zheguang.core.CandidateBarBounds
 import dev.yunluo.zheguang.core.CorrectionStrength
 import dev.yunluo.zheguang.core.DeleteVerifyResult
 import dev.yunluo.zheguang.core.DevicePosture
+import dev.yunluo.zheguang.core.FoldGeometry
 import dev.yunluo.zheguang.core.DeviceSnapshot
 import dev.yunluo.zheguang.core.EditRow
 import dev.yunluo.zheguang.core.EditRowPreset
@@ -103,6 +104,7 @@ import dev.yunluo.zheguang.core.KeyboardLayoutKind
 import dev.yunluo.zheguang.core.KeyboardLayouts
 import dev.yunluo.zheguang.core.KeyboardMetrics
 import dev.yunluo.zheguang.core.KeyboardMetricsCalculator
+import dev.yunluo.zheguang.core.KeyboardSpec
 import dev.yunluo.zheguang.core.NineSplit
 import dev.yunluo.zheguang.core.OneHandedLayout
 import dev.yunluo.zheguang.core.Punctuation
@@ -220,6 +222,7 @@ import dev.yunluo.zheguang.settings.KeyboardLookSkins
 import dev.yunluo.zheguang.settings.KeyboardPalettes
 import dev.yunluo.zheguang.settings.SettingsActivity as ZgSettingsActivity
 import dev.yunluo.zheguang.settings.SettingsIntents
+import dev.yunluo.zheguang.settings.LanguagePackDownloads
 import dev.yunluo.zheguang.settings.ZgSettings
 import dev.yunluo.zheguang.settings.ZgSettingsKeys
 import dev.yunluo.zheguang.settings.sync.SyncLaunch
@@ -443,7 +446,6 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
     /** librime 引擎。建不起来时保持 null，下次弹键盘继续重试。 */
     @Volatile
     private var rimeEngine: RimeEngine? = null
-    private val rimeEngineLock = Any()
     private var rimeEngineJob: Job? = null
     private var rimeFailureNotified = false
 
@@ -479,10 +481,10 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
     private var grammarCommitCounter = 0
 
     /** 方案切换任务；切换期间 rimeModeReady 为假，按键先走空候选，完成后再刷新。 */
+    @Volatile
     private var rimeSchemaJob: Job? = null
-    private val rimeSchemaGeneration = AtomicInteger()
+    private var pendingSchemaId: String? = null
     private val rimeSchemaMutex = Mutex()
-    private val rimeLifecycleMutex = Mutex()
 
     /** 当前引擎已经切到的方案；同一方案重复弹键盘不再走 switchSchema。 */
     @Volatile
@@ -683,6 +685,27 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
     /** 组字状态：输入串、九键确认音节、已选片段与气泡光标。 */
     private val composition = Composition()
 
+    /** 方案切换中按了空格，等首选就绪。输入目标或编码改变就作废。 */
+    private class PendingSpace(val target: InputConnection, val input: String, val mode: InputMode, val language: Language)
+    private var pendingSpace: PendingSpace? = null
+
+    private fun waitForFirstCandidate(): Boolean {
+        if (!chineseLike || rimeModeReady || composing.isEmpty() || candidates.isNotEmpty()) return false
+        if (rimeEngineJob?.isActive != true && rimeSchemaJob?.isActive != true) return false
+        val target = targetInputConnection() ?: return false
+        pendingSpace = PendingSpace(target, composing.toString(), inputMode, language)
+        return true
+    }
+
+    private fun finishPendingSpace() {
+        val pending = pendingSpace ?: return
+        pendingSpace = null
+        if (pending.mode != inputMode || pending.language != language ||
+            pending.target !== targetInputConnection() || !composing.contentEquals(pending.input)
+        ) return
+        commitWord(candidates.firstOrNull() ?: rawCompositionText())
+    }
+
     /** 输入串的别名，读与逐键改都走它。 */
     private val composing: StringBuilder get() = composition.text
     private var updateCandidatesRunning = false
@@ -823,6 +846,41 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
     /** 纠错用的相邻键表，按当前这版实测键位算，分体、改键宽后跟着变。 */
     private var correctionNeighbors: Map<Char, List<Char>> = emptyMap()
 
+    /** 只保留最近两套键位，覆盖工具栏与组字栏交替、来回切键盘。键面与动作也参与比较。 */
+    private data class LayoutInputs(
+        val layout: KeyboardSpec,
+        val widthPx: Int,
+        val heightPx: Int,
+        val density: Float,
+        val posture: DevicePosture,
+        val fold: FoldGeometry?,
+        val bottomInsetPx: Int,
+        val topBarPx: Int,
+        val keyGapDp: Float,
+        val splitTuning: SplitTuning?,
+        val left: Int,
+    )
+
+    private class MeasuredLayout(val inputs: LayoutInputs) {
+        val metrics = with(inputs) {
+            KeyboardMetricsCalculator.compute(
+                layout, widthPx, heightPx, density, posture, fold, bottomInsetPx, topBarPx, splitTuning, keyGapDp,
+            ).shifted(left.toFloat())
+        }
+        val neighbors = Correction.neighborsOf(metrics.keys)
+    }
+
+    private val recentLayouts = ArrayDeque<MeasuredLayout>(2)
+
+    private fun measureLayout(inputs: LayoutInputs): MeasuredLayout {
+        val index = recentLayouts.indexOfFirst { it.inputs == inputs }
+        if (index == 0) return recentLayouts.first()
+        val result = if (index >= 0) recentLayouts.removeAt(index) else MeasuredLayout(inputs)
+        if (recentLayouts.size == 2) recentLayouts.removeLast()
+        recentLayouts.addFirst(result)
+        return result
+    }
+
     /** 纠错与模糊音候选 → 它来自的变体编码，只对 [correctionSourcesInput] 这串组字有效。 */
     private var correctionSources: Map<String, String> = emptyMap()
     private var correctionSourcesInput: String = ""
@@ -896,6 +954,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
     private var lastTouchKey: KeyRect? = null
 
     private var language = Language.CHINESE
+    private var languageDownloadJob: Job? = null
     private val chinese: Boolean get() = language == Language.CHINESE
     private val english: Boolean get() = language == Language.ENGLISH
     private val japanese: Boolean get() = language == Language.JAPANESE
@@ -1962,10 +2021,8 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
     private var layoutJob: Job? = null
     private var windowInfo: WindowLayoutInfo? = null
     private var snapshot: DeviceSnapshot? = null
-    private var appliedSettingsSignature: String? = null
-
-    /** onWindowShown 里算好的设置签名，重排时直接盖章复用。 */
-    private var pendingSettingsSignature: String? = null
+    /** 只在窗口显示时消费设置变化。普通按键重排无须重新序列化整套外观与输入设置。 */
+    private var settingsChanged = true
 
     /** 工具条「工具」键上有没有更新提示红点。 */
     private var updateNoticeDot = false
@@ -2118,86 +2175,51 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
     }
 
     /** 后台建立引擎；建好后切到当前方案并重排键盘。重复调用只会有一次在跑。 */
-    private fun startRimeEngine() {
-        if (rimeEngine != null) return
-        if (rimeEngineJob?.isActive == true) return
-        rimeEngineJob = statsScope.launch {
-            // 部署要拷几十 MB 配置再建索引，不持锁；锁只在换引用那一下
+    /** 创建和替换共用一个任务，收起再弹出时也要等旧会话退出。所有引用在主线程交接。 */
+    private fun startRimeEngine(replacing: RimeEngine? = null, resetRuntime: Boolean = false) {
+        if (serviceDestroyed || rimeEngine != null || rimeEngineJob?.isActive == true) return
+        rimeEngineJob = scope.launch {
             val wantsJapanese = japaneseEnabled()
             val wantsCantonese = cantoneseEnabled()
             val wantsFuzzy = RimeBoot.fuzzyIds(this@ZheGuangImeService)
             val wantsGrammar = RimeBoot.grammarSignature(this@ZheGuangImeService)
-            val created = RimeBoot.create(
-                this@ZheGuangImeService,
-                wantsJapanese,
-                wantsCantonese,
-                wantsFuzzy,
-            )
-            val engine = synchronized(rimeEngineLock) {
-                when {
-                    // 别人先建好了，这份丢掉
-                    rimeEngine != null -> {
-                        created?.close()
-                        rimeEngine
-                    }
-                    // 建的过程中服务已经销毁
-                    serviceDestroyed -> {
-                        created?.close()
-                        null
-                    }
-                    else -> {
-                        rimeEngine = created
-                        created
-                    }
+            val created = withContext(Dispatchers.IO) {
+                rimeSchemaMutex.withLock {
+                    if (replacing != null) RimeBoot.discard(replacing, resetRuntime)
+                    RimeBoot.create(this@ZheGuangImeService, wantsJapanese, wantsCantonese, wantsFuzzy)
                 }
             }
-            if (engine == null) {
-                // 服务已经销毁就别再弹失败提示
-                if (!serviceDestroyed) notifyRimeFailure()
+            // 服务销毁会取消协程，进程缓存里的会话可由下一个服务直接接手。
+            rimeEngineJob = null
+            if (created == null) {
+                notifyRimeFailure()
                 return@launch
             }
             rimeJapaneseLoaded = wantsJapanese
             rimeCantoneseLoaded = wantsCantonese
             rimeFuzzyRules = wantsFuzzy
             rimeGrammarSignature = wantsGrammar
-            // 新会话还没有载入当前自定义短语表，让下一次同步补上
             appliedUserDictVersion = null
-            appliedSchemaId = null
-            // 建的过程中开关又变了：再排一次重建，别把旧开关当成已生效
-            if (RimeBoot.fuzzyIds(this@ZheGuangImeService) != wantsFuzzy) {
-                syncFuzzySchema()
-            }
-            if (RimeBoot.grammarSignature(this@ZheGuangImeService) != wantsGrammar) syncGrammarModel()
-            if (japaneseEnabled() != wantsJapanese || cantoneseEnabled() != wantsCantonese) syncOptionalAssets()
-            // 新引擎的会话还没有推过开关，清掉缓存让 updateCandidates 重新同步
             deletedUserWords.clear()
             emojiOptionPushed = null
             predictionOptionPushed = null
             traditionalOptionPushed = null
             learningOptionPushed = null
             rimeFailureNotified = false
-            val schemaGeneration = rimeSchemaGeneration.incrementAndGet()
-            scope.launch {
-                // 首次选方案要载入词典、语法模型与短语表（几百毫秒），放到 IO 上做，别卡弹键盘这一帧
-                val applied = withContext(Dispatchers.IO) {
-                    rimeSchemaMutex.withLock { applyRimeSchemaBlocking(schemaGeneration) }
-                }
-                // 引擎建好前那次同步是空操作，这里补一次；即使方案被更新的请求接管也要补
-                scheduleUserDictSync()
-                if (!applied) return@launch
-                // applyRimeSchemaBlocking 里的 switchSchema 已经做过页缓存预读，记下时间戳免得立刻重复读一遍；
-                // 这里不立即调 warmUp()，避免刚建好主会话就用探针会话二次选方案抢锁卡住首键
-                lastRimePrefetchAt = SystemClock.elapsedRealtime()
-                warmSecondaryTables()
-                if (::keyboardView.isInitialized) {
-                    rebuildLayout("rime 就绪", immediate = !composition.isEmpty)
-                }
-            }
+            rimeEngine = created
+            // 部署期间可能已经换了语言、方案或模型，按现在的设置选一次。
+            syncOptionalAssets()
+            if (rimeEngine !== created) return@launch
+            syncFuzzySchema()
+            syncGrammarModel()
+            applyEngineMode()
+            scheduleUserDictSync()
         }
     }
 
     /** 引擎起不来时把原因露出来，同一个进程只提示一次。 */
     private fun notifyRimeFailure() {
+        pendingSpace = null
         val reason = RimeEngine.lastFailure ?: "未知原因"
         ZgTrace.on("rime") { "引擎不可用：$reason" }
         if (rimeFailureNotified) return
@@ -2610,6 +2632,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
+        pendingSpace = null
         inputViewShown = true
         // 待机久了页缓存可能已被回收：在窗口弹出动画开始前就提前在后台把方案文件预读进页缓存，
         // 抢在用户手指落到第一键之前完成（内部按 RIME_PREFETCH_INTERVAL_MS 节流，onWindowShown 不会重复跑）
@@ -2665,6 +2688,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         }
         applyTransparentWindowBackground()
         applyModeFromSettings()
+        settingsChanged = false
         if (voiceMode) warmupSpeechEngine()
         if (chinese && !privateInput) SentenceGuessEngine.warmupRanking(this)
         if (ZgSettings.sentenceGuessEnabled(this)) SentenceGuessEngine.warmup(this)
@@ -2883,9 +2907,8 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             }
         }
         if (refreshHardwareMode()) rebuildLayout("实体键盘", immediate = false)
-        val signature = settingsSignature()
-        pendingSettingsSignature = signature
-        if (signature != appliedSettingsSignature) {
+        if (settingsChanged) {
+            settingsChanged = false
             val modeChanged = applyModeFromSettings()
             if (modeChanged) {
                 composition.clearAll()
@@ -2895,33 +2918,20 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
                 shiftState = ShiftState.OFF
             }
             rebuildLayout("窗口显示时设置变化", immediate = false)
-            if (voiceMode) warmupSpeechEngine()
-            else if (ZgSettings.voiceSpaceLongPress(this) &&
-                preferredSpeechMode() != SpeechEngineMode.ONLINE_API &&
-                isSpeechEngineReady() &&
-                VoicePermissionActivity.hasPermission(this)
-            ) {
-                SpeechEngineClient.prebind(this)
-            }
-        } else {
-            pendingSettingsSignature = null
-            if (skinCache == null || isDarkTheme() != appliedDarkTheme ||
-                ZgSettings.appearanceScope(this) != skinScope
-            ) {
-                applyAppearance()
-            } else if (blockedWords != previousBlocked && !composition.isEmpty) {
-                updateCandidates()
-            }
-            if (voiceMode) warmupSpeechEngine()
-            else {
-                if (ZgSettings.voiceSpaceLongPress(this) &&
-                    preferredSpeechMode() != SpeechEngineMode.ONLINE_API &&
-                    isSpeechEngineReady() &&
-                    VoicePermissionActivity.hasPermission(this)
-                ) {
-                    SpeechEngineClient.prebind(this)
-                }
-            }
+        } else if (skinCache == null || isDarkTheme() != appliedDarkTheme ||
+            ZgSettings.appearanceScope(this) != skinScope
+        ) {
+            applyAppearance()
+        } else if (blockedWords != previousBlocked && !composition.isEmpty) {
+            updateCandidates()
+        }
+        if (voiceMode) warmupSpeechEngine()
+        else if (ZgSettings.voiceSpaceLongPress(this) &&
+            preferredSpeechMode() != SpeechEngineMode.ONLINE_API &&
+            isSpeechEngineReady() &&
+            VoicePermissionActivity.hasPermission(this)
+        ) {
+            SpeechEngineClient.prebind(this)
         }
         // 设置页里可能改过开关或忽略过某版，弹出键盘先按缓存把红点对一次
         refreshUpdateNotice()
@@ -3350,6 +3360,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
+        settingsChanged = true
         super.onConfigurationChanged(newConfig)
         cachedClipboardPanel = null
         dismissLanguagePicker(animated = false)
@@ -3378,6 +3389,8 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
+        languageDownloadJob?.cancel()
+        pendingSpace = null
         cachedClipboardPanel = null
         inputViewShown = false
         lastKeyAt = 0L
@@ -3436,13 +3449,14 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         // UI_HIDDEN / RUNNING_MODERATE 仅清页表保页缓存；真正内存吃紧或进入后台（RUNNING_LOW/CRITICAL、BACKGROUND 以上）才提示页缓存回收
         val shouldTrim = level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE
         if (!shouldTrim) return
+        recentLayouts.clear()
         cachedClipboardPanel = null
         val evictCache = level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
             level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
             level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
-        val engine = synchronized(rimeEngineLock) { rimeEngine } ?: return
-        if (!engine.hasExternalGrammar) return
+        val engine = rimeEngine ?: return
         statsScope.launch {
+            if (!inputViewShown) engine.releaseIdleProbe()
             val trimmedKb = engine.trimGrammarMemory(evictCache = evictCache, minRssMb = 0)
             if (trimmedKb > 0L) {
                 ZgTrace.on("grammar") { "onTrimMemory(level=$level evict=$evictCache) 释放 ${trimmedKb / 1024}MB" }
@@ -3452,23 +3466,25 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
 
     override fun onLowMemory() {
         super.onLowMemory()
-        val engine = synchronized(rimeEngineLock) { rimeEngine } ?: return
-        if (!engine.hasExternalGrammar) return
+        recentLayouts.clear()
+        cachedClipboardPanel = null
+        val engine = rimeEngine ?: return
         statsScope.launch {
+            if (!inputViewShown) engine.releaseIdleProbe()
             engine.trimGrammarMemory(evictCache = true, minRssMb = 0)
         }
     }
 
-    /** 收键盘空闲一段时间后主动释放大型 .gram 的进程页表映射，保留内核页缓存以便短时间再弹秒热。 */
+    /** 短时间切换输入框保留热缓存，长时间收起后释放探针会话和大型语法模型的驻留页。 */
     private fun scheduleGrammarIdleTrim() {
         grammarIdleTrimJob?.cancel()
-        val engine = synchronized(rimeEngineLock) { rimeEngine } ?: return
-        if (!engine.hasExternalGrammar) return
+        val engine = rimeEngine ?: return
         grammarIdleTrimJob = statsScope.launch {
             delay(GRAMMAR_IDLE_TRIM_DELAY_MS)
             if (inputViewShown || serviceDestroyed) return@launch
-            val current = synchronized(rimeEngineLock) { rimeEngine } ?: return@launch
-            val trimmedKb = current.trimGrammarMemory(evictCache = false, minRssMb = 0)
+            if (engine !== rimeEngine) return@launch
+            engine.releaseIdleProbe()
+            val trimmedKb = engine.trimGrammarMemory(evictCache = false, minRssMb = 0)
             if (trimmedKb > 0L) {
                 ZgTrace.on("grammar") { "收键盘空闲裁剪 .gram 映射 ${trimmedKb / 1024}MB" }
             }
@@ -3574,6 +3590,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
 
     /** 外观相关的设置一改就立刻重上面板颜色，其余设置等键盘下次显示再读。 */
     private val appearanceListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        settingsChanged = true
         if (key == null) {
             invalidateThemeCache()
             applyAppearance()
@@ -3627,10 +3644,10 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         grammarReloadJob?.cancel()
         grammarIdleTrimJob?.cancel()
         // 锁里只换引用，缓存回收在锁外
-        val engine = synchronized(rimeEngineLock) {
-            serviceDestroyed = true
-            rimeEngine.also { rimeEngine = null }
-        }
+        serviceDestroyed = true
+        cancelRimeSchemaSwitch()
+        val engine = rimeEngine
+        rimeEngine = null
         engine?.reset()
         engine?.trimGrammarMemory(evictCache = false, minRssMb = 0)
         // 手写推理进程解绑并释放模型
@@ -3769,8 +3786,6 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         val layoutStartedAt = SystemClock.elapsedRealtime()
         var specAt = 0L
         var metricsAt = 0L
-        appliedSettingsSignature = pendingSettingsSignature ?: settingsSignature()
-        pendingSettingsSignature = null
         if (hardwareBar) {
             resetHandwriting(refresh = false)
             cancelVoiceSession()
@@ -4015,8 +4030,9 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             safeLeftPx = cutoutLeft,
         )
         specAt = SystemClock.elapsedRealtime()
-        val raw = KeyboardMetricsCalculator.compute(
+        val inputs = LayoutInputs(
             layout = layout,
+            left = if (split || floating) 0 else keyboardLeft,
             widthPx = keyboardWidth,
             heightPx = baseHeight,
             density = dm.density,
@@ -4036,7 +4052,8 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             },
         )
         // 收窄只作用于键区，键盘背景依旧铺满整屏；悬浮键盘的视图本身就只有键盘那么宽，不用平移。
-        val metrics = if (split || floating) raw else raw.shifted(keyboardLeft.toFloat())
+        val measured = measureLayout(inputs)
+        val metrics = measured.metrics
         val tokens = currentTokens()
         val skin = currentSkin()
         val translateBarHeight = if (translateBarOpen) (TranslateBarView.BAR_HEIGHT_DP * dm.density).toInt() else 0
@@ -4048,7 +4065,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         metricsAt = SystemClock.elapsedRealtime()
         applySkinToViews(skin)
         keyboardView.setMetrics(metrics, animate = tuneOverlay == null)
-        correctionNeighbors = Correction.neighborsOf(metrics.keys)
+        correctionNeighbors = measured.neighbors
 
         // 悬浮键盘靠空白视图把窗口撑到整屏，键盘本体在窗口里按上移量落位。
         val windowHeight = if (floating) floatingWindowHeightPx(dm) else 0
@@ -5074,6 +5091,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         lastKeyAt = SystemClock.elapsedRealtime()
         // 正在写字：另外的手指或手掌按到任何键都不算数
         if (handwritingBlocksKey(spec)) return
+        pendingSpace = null
         // 又打字了，上一次删除就不该再撤销回来；退格自己往后累积
         if (spec.action != KeyAction.BACKSPACE) deleteUndo = null
         // 又打字了，刚上屏那几个字的「退格重出候选」也不再作数
@@ -5166,6 +5184,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
                     // 注音的空格是「一聲」：标完声调先不出字，再按一次空格或点候选才上屏
                     markZhuyinFirstTone()
                 } else if (composing.isNotEmpty()) {
+                    if (waitForFirstCandidate()) return
                     commitWord(candidates.firstOrNull() ?: rawCompositionText())
                     // 英文单词模式空格上屏候选后顺带补一个空格
                     if (english && englishWordMode && composing.isEmpty()) {
@@ -5493,6 +5512,8 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
 
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
         super.onStartInput(attribute, restarting)
+        languageDownloadJob?.cancel()
+        pendingSpace = null
         clearPredictionRow()
         // 换了输入框才作废气泡、抬会话代次：同一个框重起时气泡可能正是刚下发的那批，
         // 这时候清掉会把刚拿到的填充建议一起丢掉，系统也不会再发一次
@@ -5543,6 +5564,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         candidatesEnd: Int,
     ) {
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
+        if (oldSelStart != newSelStart || oldSelEnd != newSelEnd) pendingSpace = null
         if (clipboardSearchOpen && clipboardSearchFocused) {
             return
         }
@@ -5576,6 +5598,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        pendingSpace = null
         predictionRow?.job?.cancel()
         lastKeyAt = SystemClock.elapsedRealtime()
         if (handleHardwareKeyDown(keyCode, event)) {
@@ -5931,11 +5954,11 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             true
         }
         HardwareAction.CommitHighlighted -> {
-            val highlight = if (::hardwareBarView.isInitialized) hardwareBarView.highlightIndex else 0
-            val word = candidates.getOrNull(highlight)
-                ?: candidates.firstOrNull()
-                ?: rawCompositionText()
-            commitWord(word)
+            if (!waitForFirstCandidate()) {
+                val highlight = if (::hardwareBarView.isInitialized) hardwareBarView.highlightIndex else 0
+                val word = candidates.getOrNull(highlight) ?: candidates.firstOrNull() ?: rawCompositionText()
+                commitWord(word)
+            }
             true
         }
         HardwareAction.JapaneseConvert -> {
@@ -6347,6 +6370,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
     }
 
     private fun handleText(text: String) {
+        pendingSpace = null
         // 不经 onKey 进来的字符（气泡、滑动）也不能接在重出候选的编码后面
         if (recallPicking) cancelRecallPicking()
         val isLetter = text.length == 1 && text[0].isLetter()
@@ -6460,6 +6484,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
     }
 
     private fun handleBackspace() {
+        pendingSpace = null
         // 正在写字：另一只手指按到退格不删宿主文字
         if (handwritingPenDown) return
         // 手写板上有墨：只清画板
@@ -7746,7 +7771,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         recallPicking = false
         recallDemoteWord = null
         // 连续长时段打字时在句间软封顶大型 .gram 的进程 RSS（超过 64MB 才裁剪页表，热页留在内核页缓存）
-        val activeEngine = synchronized(rimeEngineLock) { rimeEngine }
+        val activeEngine = rimeEngine
         if (activeEngine?.hasExternalGrammar == true && ++grammarCommitCounter >= GRAMMAR_PSS_CHECK_COMMITS) {
             grammarCommitCounter = 0
             statsScope.launch {
@@ -8503,7 +8528,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
     }
 
     /** 当前输入方案对应的 rime schema。九键走数字方案，其余按输入布局选。 */
-    private fun rimeSchemaId(mode: InputMode): String? = when (mode) {
+    private fun rimeSchemaId(mode: InputMode): String = when (mode) {
         InputMode.FULL -> "zheguang_pinyin"
         InputMode.XIAOHE -> "zheguang_flypy"
         InputMode.ZIRANMA -> "zheguang_ziranma"
@@ -8519,35 +8544,6 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         InputMode.VOICE -> rimeSchemaId(
             voiceReturnMode.takeIf { it != InputMode.VOICE && it != InputMode.HANDWRITING } ?: InputMode.FULL,
         )
-    }
-
-    /** 把 rime 主会话切到当前方案；只允许在 IO 线程调用。 */
-    private fun applyRimeSchemaBlocking(generation: Int? = null): Boolean {
-        if (generation != null && generation != rimeSchemaGeneration.get()) return false
-        val id = when {
-            japanese -> "jaroomaji"
-            cantonese -> cantoneseSchemaId
-            // 英文会话不需要 rime；九键用户停在英文时先把 t9 载好，切回中文不用再等词典
-            english && languageFromNine -> rimeSchemaId(InputMode.NINE)
-            else -> rimeSchemaId(inputMode)
-        }
-        if (id == null) {
-            rimeModeReady = false
-            appliedSchemaId = null
-            return false
-        }
-        val ready = rimeEngine?.switchSchema(id) ?: false
-        if (generation != null && generation != rimeSchemaGeneration.get()) return false
-        rimeModeReady = ready
-        appliedSchemaId = if (ready) id else null
-        ZgTrace.on("rime") { "schema=$id ready=$ready japanese=$japanese cantonese=$cantonese" }
-        if (ready && (japanese || cantonese)) {
-            rimeEngine?.setOption("ascii_mode", false)
-        }
-        if (!ready) {
-            Log.w(TAG, "rime schema $id unavailable, falling back to kotlin engine")
-        }
-        return ready
     }
 
     /** 当前是否由 rime 出候选。 */
@@ -9105,7 +9101,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         loadJapaneseLearned()
         val learned = JapaneseLearned.wordsFor(japaneseLearned, input)
         val kana = JapaneseRomaji.candidates(input)
-        val engine = rimeEngine?.candidates(input).orEmpty()
+        val engine = activeEngine()?.candidates(input).orEmpty()
         return (learned + kana + engine).distinct().take(JAPANESE_CANDIDATE_LIMIT)
     }
 
@@ -9331,6 +9327,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
 
     /** 把当前 rime 方案的词库表、prism 与语法/联想文件交给内核预读。 */
     private fun prefetchRimeSchema(force: Boolean = false) {
+        if (!rimeModeReady) return
         val engine = rimeEngine ?: return
         val now = SystemClock.elapsedRealtime()
         if (!force && now - lastRimePrefetchAt < RIME_PREFETCH_INTERVAL_MS) return
@@ -11632,7 +11629,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         val overlay = tuneOverlay ?: return
         tuneOverlay = null
         if (::root.isInitialized) root.removeView(overlay)
-        appliedSettingsSignature = null
+        settingsChanged = true
         rebuildLayout()
     }
 
@@ -12430,7 +12427,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         panelHost.hide(animated = false)
         if (page != Page.LETTERS) hidePage()
         dropTuningOverlay()
-        appliedSettingsSignature = null
+        settingsChanged = true
         rebuildLayout("切换悬浮键盘")
         toast(if (next) "悬浮键盘已开启，长按工具栏可移动" else "已回到普通键盘")
     }
@@ -12445,7 +12442,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         panelHost.hide(animated = false)
         if (page != Page.LETTERS) hidePage()
         dropTuningOverlay()
-        appliedSettingsSignature = null
+        settingsChanged = true
         rebuildLayout("切换单手模式")
         toast(if (next) "单手模式已开启" else "已关闭单手模式")
     }
@@ -12455,7 +12452,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         if (!isOneHandedMode()) return
         val nextRight = !ZgSettings.oneHandedRight(this)
         ZgSettings.setOneHandedRight(this, nextRight)
-        appliedSettingsSignature = null
+        settingsChanged = true
         rebuildLayout("单手模式切换左右")
         toast(if (nextRight) "单手键盘已移到右侧" else "单手键盘已移到左侧")
     }
@@ -12484,7 +12481,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             }
         }
         applyTouchSettings()
-        appliedSettingsSignature = null
+        settingsChanged = true
         rebuildLayout("切换键盘手写")
         toast(if (next) "已开启键盘手写" else "已关闭键盘手写")
     }
@@ -12507,7 +12504,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         if (next && english) warmUpEnglishDictionary()
         if (next && chinese) rimeEngine?.codeWeight("a")
         applyTouchSettings()
-        appliedSettingsSignature = null
+        settingsChanged = true
         rebuildLayout("切换滑行输入")
         toast(if (next) "已开启滑行输入" else "已关闭滑行输入")
     }
@@ -12546,6 +12543,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
 
     /** 切布局、切语言或切双拼方案前统一清理旧组字、纠错探测、手写与预测状态；重排由调用方随后执行。 */
     private fun resetSwitchingState() {
+        pendingSpace = null
         shiftState = ShiftState.OFF
         cancelCorrectionProbe()
         composition.clearAll()
@@ -12638,7 +12636,37 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         }
     }
 
+    /** 请求只属于发起时的输入框和键盘。下载期间继续打字，完成后由用户再次选择。 */
+    private fun waitForLanguage(target: Language, select: () -> Unit): Boolean {
+        languageDownloadJob?.cancel()
+        if (LanguagePackDownloads.available(this, target.code)) return false
+        val original = language
+        val mode = inputMode
+        val keyAt = lastKeyAt
+        val connection = targetInputConnection()
+        toast("正在下载${target.displayName}词库，可继续使用当前键盘")
+        languageDownloadJob = scope.launch {
+            if (!LanguagePackDownloads.ensure(this@ZheGuangImeService, target.code)) {
+                toast("语言包下载失败，请检查网络和存储空间后重试")
+            } else if (inputViewShown && original == language && mode == inputMode &&
+                connection === targetInputConnection() && keyAt == lastKeyAt && composition.isEmpty
+            ) {
+                select()
+            } else {
+                toast("${target.displayName}词库已就绪，请重新选择键盘")
+            }
+        }
+        return true
+    }
+
     private fun selectKeyboardLayout(choice: LayoutMenuView.LayoutChoice) {
+        languageDownloadJob?.cancel()
+        val target = when (choice) {
+            LayoutMenuView.LayoutChoice.JAPANESE -> Language.JAPANESE
+            LayoutMenuView.LayoutChoice.CANTONESE -> Language.CANTONESE
+            else -> null
+        }
+        if (target != null && waitForLanguage(target) { selectKeyboardLayout(choice) }) return
         // 换键盘时把大写状态复位：九键与字形布局没有 Shift 键，带着 ONCE/LOCK 过去会让字母直接上屏
         shiftState = ShiftState.OFF
         backspaceDemote.reset()
@@ -12813,57 +12841,70 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         toast(if (ZgSettings.nineSplitNumbersLeft(this)) "数字键盘在左" else "数字键盘在右")
     }
 
-    private fun applyEngineMode() {
-        // 英文候选不走 rime，保留当前中文方案，切回中文时不用重新载入词典
-        if (english) return
-        // 输入方案变了，用户词索引由 refreshUserPriorityIndex 的 mode/scheme 检测重建
-        val engine = rimeEngine
+    /** 只在主线程读键盘状态并发布结果。等待期间输入仍留在 composition，完成时按最新整串取候选。 */
+    private fun applyEngineMode(retry: Boolean = true) {
+        val engine = rimeEngine ?: return
+        // 英文复用已有中文会话，冷启动时提前准备切回中文要用的方案。
+        if (english && (rimeModeReady || pendingSchemaId != null)) return
         val id = when {
             japanese -> "jaroomaji"
             cantonese -> cantoneseSchemaId
+            english && languageFromNine -> rimeSchemaId(InputMode.NINE)
             else -> rimeSchemaId(inputMode)
         }
-        if (engine == null || id == null) {
-            rimeModeReady = false
-            return
-        }
-        if (id == appliedSchemaId && rimeModeReady) return
-        val generation = rimeSchemaGeneration.incrementAndGet()
-        rimeSchemaJob?.cancel()
-        rimeModeReady = false
-        rimeSchemaJob = statsScope.launch {
-            val ok = rimeSchemaMutex.withLock {
-                runCatching { engine.switchSchema(id) }
-                    .getOrElse {
+        if (rimeModeReady && id == appliedSchemaId) return
+        if (id == pendingSchemaId && rimeSchemaJob?.isActive == true) return
+        cancelRimeSchemaSwitch()
+        pendingSchemaId = id
+        rimeSchemaJob = scope.launch {
+            val ready = withContext(Dispatchers.IO) {
+                rimeSchemaMutex.withLock {
+                    // nativeSelectSchema 无法中途取消。等前一个请求释放锁后再检查一次。
+                    currentCoroutineContext().ensureActive()
+                    runCatching {
+                        val selected = engine.switchSchema(id)
+                        if (selected && (id == "jaroomaji" || id == cantoneseSchemaId)) {
+                            engine.setOption("ascii_mode", false)
+                        }
+                        selected
+                    }.getOrElse {
                         Log.w(TAG, "switch schema $id failed", it)
                         false
                     }
-            }
-            if (generation != rimeSchemaGeneration.get()) return@launch
-            rimeModeReady = ok
-            appliedSchemaId = if (ok) id else null
-            ZgTrace.on("rime") { "schema=$id ready=$ok japanese=$japanese cantonese=$cantonese" }
-            if (ok && (japanese || cantonese)) engine.setOption("ascii_mode", false)
-            if (!ok) Log.w(TAG, "rime schema $id unavailable, falling back to kotlin engine")
-            withContext(Dispatchers.Main) {
-                if (generation != rimeSchemaGeneration.get()) return@withContext
-                if (::keyboardView.isInitialized && (!composition.isEmpty || predictions.isEmpty())) {
-                    updateCandidates()
                 }
             }
-            if (ok) {
-                // 仅当用户词库有未同步改动、或切到的新方案还没生成过短语表时，在空闲时补同步；
-                // 这里不立即调 warmUp()，避免刚切完方案就用探针会话二次选方案抢锁
-                if (engine.needsPhraseTableSync(id)) userDictDirty = true
-                if (userDictDirty) scheduleUserDictSync()
+            // 被更新请求取消的任务无法从 withContext 回到这里。
+            if (rimeEngine !== engine || pendingSchemaId != id) return@launch
+            pendingSchemaId = null
+            appliedSchemaId = id.takeIf { ready }
+            rimeModeReady = ready
+            ZgTrace.on("rime") { "schema=$id ready=$ready" }
+            if (!ready) {
+                Log.w(TAG, "rime schema $id unavailable")
+                if (retry) {
+                    delay(250L)
+                    applyEngineMode(retry = false)
+                } else {
+                    pendingSpace = null
+                    toast("输入方案加载失败，请重新切换键盘")
+                }
+                return@launch
             }
+            correctedCacheKey = ""
+            if (::keyboardView.isInitialized && (!composition.isEmpty || predictions.isEmpty())) {
+                updateCandidates()
+            }
+            finishPendingSpace()
+            warmSecondaryTables()
+            prefetchRimeSchema()
+            if (withContext(Dispatchers.IO) { engine.needsPhraseTableSync(id) }) userDictDirty = true
+            if (userDictDirty) scheduleUserDictSync()
         }
     }
 
-    /** 引擎要关闭重建时，先作废正在跑的方案切换，避免旧任务回写状态。 */
     private fun cancelRimeSchemaSwitch() {
-        rimeSchemaGeneration.incrementAndGet()
         rimeSchemaJob?.cancel()
+        pendingSchemaId = null
         rimeModeReady = false
         appliedSchemaId = null
     }
@@ -12877,8 +12918,12 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         languagePair = ZgSettings.languagePair(this)
         val savedLanguage = ZgSettings.inputLanguage(this)
         language = Language.entries.firstOrNull { it.code == savedLanguage } ?: Language.CHINESE
-        if (language.code !in enabledLanguages) {
-            language = firstEnabledLanguage()
+        // 恢复设置或迁移后可能只剩语言偏好，先用能离线输入的键盘，避免进入空方案。
+        if (language.code !in enabledLanguages || !LanguagePackDownloads.available(this, language.code)) {
+            language = Language.entries.firstOrNull {
+                it.code in enabledLanguages && LanguagePackDownloads.available(this, it.code)
+            } ?: Language.CHINESE
+            enableLanguage(language)
             ZgSettings.setInputLanguage(this, language.code)
         }
         englishWordMode = ZgSettings.englishWordMode(this)
@@ -12983,11 +13028,13 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
 
     /** 语言列表里有没有勾日语。 */
     private fun japaneseEnabled(): Boolean =
-        ZgSettings.enabledLanguages(this).contains(ZgSettings.LANGUAGE_JAPANESE)
+        ZgSettings.LANGUAGE_JAPANESE in ZgSettings.enabledLanguages(this) &&
+            LanguagePackDownloads.available(this, ZgSettings.LANGUAGE_JAPANESE)
 
     /** 语言列表里有没有勾粤语。 */
     private fun cantoneseEnabled(): Boolean =
-        ZgSettings.enabledLanguages(this).contains(ZgSettings.LANGUAGE_CANTONESE)
+        ZgSettings.LANGUAGE_CANTONESE in ZgSettings.enabledLanguages(this) &&
+            LanguagePackDownloads.available(this, ZgSettings.LANGUAGE_CANTONESE)
 
     /** 粤拼方案在 rime 里的 id；方案文件来自可选资源包。 */
     private val cantoneseSchemaId = "zheguang_jyutping"
@@ -12999,23 +13046,12 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
      * 先在后台通过 [rimeSchemaMutex] 等方案切换彻底退出，再销毁旧引擎并拉起新实例。
      */
     private fun reloadRimeEngine(resetRuntime: Boolean = false) {
-        val old = synchronized(rimeEngineLock) {
-            rimeEngine.also { rimeEngine = null }
-        }
-        if (old == null) return
+        val old = rimeEngine ?: return
         cancelRimeSchemaSwitch()
-        rimeJapaneseLoaded = false
-        rimeCantoneseLoaded = false
-        rimeFuzzyRules = null
-        rimeGrammarSignature = null
-        statsScope.launch {
-            rimeLifecycleMutex.withLock {
-                rimeSchemaMutex.withLock {
-                    RimeBoot.discard(old, resetRuntime = resetRuntime)
-                }
-                if (!serviceDestroyed) startRimeEngine()
-            }
-        }
+        rimeEngine = null
+        userDictSyncStamp.incrementAndGet()
+        userDictDirty = true
+        startRimeEngine(replacing = old, resetRuntime = resetRuntime)
     }
 
     /** 可选语法模型切换、下载完成或删除后：后台卸载旧 mmap、重写方案补丁并热重建引擎。 */
@@ -13024,7 +13060,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         val wanted = RimeBoot.grammarSignature(this)
         if (wanted == rimeGrammarSignature) return
         grammarReloadJob?.cancel()
-        grammarReloadJob = statsScope.launch {
+        grammarReloadJob = scope.launch {
             delay(GRAMMAR_RELOAD_DELAY_MS)
             val latest = RimeBoot.grammarSignature(this@ZheGuangImeService)
             if (latest == rimeGrammarSignature) return@launch
@@ -13048,7 +13084,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         if (rimeEngine == null) return
         if (RimeBoot.fuzzyIds(this) == rimeFuzzyRules) return
         if (fuzzyReloadJob?.isActive == true) return
-        fuzzyReloadJob = statsScope.launch {
+        fuzzyReloadJob = scope.launch {
             // 开关是连着点的，等手停下来再部署，只装最后一份
             delay(FUZZY_RELOAD_DELAY_MS)
             val wantedFuzzy = RimeBoot.fuzzyIds(this@ZheGuangImeService)
@@ -13056,10 +13092,6 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             reloadRimeEngine()
         }
     }
-
-    /** 已启用语言里的第一项。 */
-    private fun firstEnabledLanguage(): Language =
-        Language.entries.firstOrNull { it.code in enabledLanguages } ?: Language.CHINESE
 
     private fun enableLanguage(target: Language) {
         if (target.code in enabledLanguages) return
@@ -13092,11 +13124,13 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
 
     /** 切到指定语言，并同步输入模式、引擎与键盘布局。 */
     private fun switchLanguage(next: Language) {
+        languageDownloadJob?.cancel()
         if (next.code !in enabledLanguages || next == language) {
             dismissLanguagePicker(animated = false)
             return
         }
         dismissLanguagePicker(animated = false)
+        if (waitForLanguage(next) { switchLanguage(next) }) return
         // 正在打的编码按原文上屏，切语言不该把这串字丢掉
         if (!composition.isEmpty) commitRawInput()
         backspaceDemote.reset()
@@ -13271,112 +13305,6 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         if (inputMode !in qwertyPinyinModes) return
         ZgSettings.setDoublePinyin(this, doublePinyinCode(inputMode))
     }
-
-    private fun settingsSignature(): String = listOf(
-        ZgSettings.themeMode(this),
-        ZgSettings.keyboardProfile(this),
-        ZgSettings.keyboardColorSource(this),
-        ZgSettings.keyboardSeedColor(this).toString(),
-        ZgSettings.keyboardAlpha(this).toString(),
-        ZgSettings.keyCornerRadius(this).toString(),
-        ZgSettings.keyboardCornerRadius(this).toString(),
-        ZgSettings.keyGapDp(this).toString(),
-        ZgSettings.keyHeightDp(this).toString(),
-        ZgSettings.keyboardWidthScale(this).toString(),
-        ZgSettings.keyboardOffsetXDp(this).toString(),
-        ZgSettings.keyboardOffsetYDp(this).toString(),
-        ZgSettings.splitGapDp(this).toString(),
-        ZgSettings.splitScale(this).toString(),
-        ZgSettings.splitMarginDp(this).toString(),
-        ZgSettings.splitEnabled(this).toString(),
-        ZgSettings.floatingKeyboardEnabled(this).toString(),
-        ZgSettings.floatingWidthScale(this).toString(),
-        ZgSettings.floatingKeyHeightDp(this).toString(),
-        ZgSettings.floatingOffsetXDp(this).toString(),
-        ZgSettings.floatingOffsetYDp(this).toString(),
-        ZgSettings.oneHandedEnabled(this).toString(),
-        ZgSettings.oneHandedRight(this).toString(),
-        ZgSettings.oneHandedWidthScale(this).toString(),
-        ZgSettings.inputLayout(this),
-        ZgSettings.inputLanguage(this),
-        ZgSettings.enabledLanguages(this).sorted().joinToString(","),
-        ZgSettings.languageSwitchMode(this),
-        ZgSettings.languagePair(this).joinToString(","),
-        ZgSettings.englishWordMode(this).toString(),
-        ZgSettings.chinesePredictionEnabled(this).toString(),
-        ZgSettings.englishPredictionEnabled(this).toString(),
-        ZgSettings.predictionSpaceEnabled(this).toString(),
-        ZgSettings.rareCharsEnabled(this).toString(),
-        ZgSettings.shiftSeparatorEnabled(this).toString(),
-        ZgSettings.cursorMoveMode(this).code,
-        ZgSettings.voiceSpaceLongPress(this).toString(),
-        ZgSettings.voiceEngineMode(this),
-        ZgSettings.voiceDenoiseEnabled(this).toString(),
-        ZgSettings.voiceCorrectionRules(this),
-        ZgSettings.voiceOnlineAsrConfig(this).signature(),
-        ZgSettings.voiceOnlineVerifiedSig(this),
-        ZgSettings.toolbarAppIcon(this).toString(),
-        ZgSettings.updateNoticeEnabled(this).toString(),
-        ZgSettings.hardwareKeyboardBarEnabled(this).toString(),
-        ZgSettings.hardwareKeyboardBarFloating(this).toString(),
-        ZgSettings.handwritingFullKeyboard(this).toString(),
-        ZgSettings.keyboardHandwriting(this).toString(),
-        ZgSettings.glideTyping(this).toString(),
-        ZgSettings.doublePinyin(this),
-        ZgSettings.traditionalEnabled(this).toString(),
-        ZgSettings.fuzzyPinyinEnabled(this).toString(),
-        ZgSettings.fuzzyPinyinRules(this).sorted().joinToString(","),
-        ZgSettings.quickPunctuation(this),
-        ZgSettings.quickPunctuationSwipe(this).code,
-        ZgSettings.editRowPreset(this).code,
-        EditRowPreset.entries.joinToString("|") { ZgSettings.editRowLayout(this, it).let { row ->
-            EditRow.encodeOrder(row.order) + "/" + EditRow.encodeWeights(row.weights)
-        } },
-        ZgSettings.quickPunctuationFlickRatio(this).toString(),
-        ZgSettings.ninePunctuation(this),
-        ZgSettings.numpadSymbols(this),
-        ZgSettings.backspaceRepeatIntervalMs(this).toString(),
-        ZgSettings.backspaceContinuousDelete(this).toString(),
-        ZgSettings.backspaceClearPreedit(this).toString(),
-        ZgSettings.backspaceFastDelete(this).toString(),
-        ZgSettings.quickClearInputEnabled(this).toString(),
-        ZgSettings.effectsEnabled(this).toString(),
-        ZgSettings.boardColorEffect(this),
-        ZgSettings.boardEffectColorMode(this),
-        ZgSettings.boardEffectColorPreset(this),
-        ZgSettings.boardEffectCustomColors(this).joinToString(","),
-        ZgSettings.keyColorEffect(this),
-        ZgSettings.keyEffectColorMode(this),
-        ZgSettings.keyEffectColorPreset(this),
-        ZgSettings.keyEffectCustomColors(this).joinToString(","),
-        ZgSettings.keyMotionEffect(this),
-        ZgSettings.keyMotionIntensity(this).toString(),
-        ZgSettings.boardEffectScale(this).toString(),
-        ZgSettings.keyStickerEmojis(this).joinToString(","),
-        ZgSettings.keyStickerImageNames(this).joinToString(","),
-        ZgSettings.keyFillColor(this).toString(),
-        ZgSettings.keyFillAlpha(this).toString(),
-        ZgSettings.keyBorderColor(this).toString(),
-        ZgSettings.keyBorderAlpha(this).toString(),
-        ZgSettings.keyBorderWidthDp(this).toString(),
-        ZgSettings.keyAppearances(this).toString(),
-        ZgSettings.keyboardBackgrounds(this).toString(),
-        ZgSettings.keyboardFontFamily(this),
-        ZgSettings.keyboardFontFile(this),
-        ZgSettings.keyboardFontScale(this).toString(),
-        ZgSettings.toolbarBgColor(this).toString(),
-        ZgSettings.toolbarBgAlpha(this).toString(),
-        ZgSettings.toolbarBgImage(this),
-        ZgSettings.toolbarBgImageAlpha(this).toString(),
-        ZgSettings.toolbarBgImageScale(this).toString(),
-        ZgSettings.toolbarBgImageOffsetX(this).toString(),
-        ZgSettings.toolbarBgImageOffsetY(this).toString(),
-        ZgSettings.toolbarIconCornerRatio(this).toString(),
-        ZgSettings.toolbarIconScale(this).toString(),
-        ZgSettings.toolbarIconBorderColor(this).toString(),
-        ZgSettings.toolbarIconBorderWidthDp(this).toString(),
-        ZgSettings.toolbarIcons(this).toString(),
-    ).joinToString("|")
 
     private fun cachedEffectConfig(): KeyboardEffectConfig {
         effectConfigCache?.let { return it }

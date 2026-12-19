@@ -91,20 +91,19 @@ object MixedWordCodes {
         top: Int = MixedCandidates.COMPLETION_LIMIT,
         minKeys: Int = MixedCandidates.COMPLETION_MIN_KEYS,
     ): List<Row> {
-        val buckets = HashMap<String, MutableList<Row>>()
-        for (row in rows) {
-            if (!row.english) continue
+        if (top == 0) return emptyList()
+        // 先按权重排一次，每个前缀只保存已取数量。后续命中满额的前缀无需留住整桶词。
+        val ordered = rows.filter { it.english && it.code.length > minKeys }
+            .sortedWith(compareByDescending<Row> { it.weight }.thenBy { it.text })
+        val counts = HashMap<String, Int>()
+        val result = ArrayList<Row>()
+        for (row in ordered) {
             for (length in minKeys until row.code.length) {
-                buckets.getOrPut(row.code.substring(0, length)) { ArrayList(top) }.add(row)
-            }
-        }
-        val result = ArrayList<Row>(buckets.size * top)
-        for ((prefix, bucket) in buckets) {
-            if (bucket.size > top) {
-                bucket.sortWith(compareByDescending<Row> { it.weight }.thenBy { it.text })
-            }
-            for (row in bucket.take(top)) {
-                result.add(Row(row.text, prefix, row.weight, english = true))
+                val prefix = row.code.substring(0, length)
+                val count = counts[prefix] ?: 0
+                if (count >= top) continue
+                counts[prefix] = count + 1
+                result.add(row.copy(code = prefix))
             }
         }
         return result

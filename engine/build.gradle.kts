@@ -19,3 +19,14 @@ dependencies {
 tasks.test {
     useJUnitPlatform()
 }
+
+// 在构建机运行现有编码器，省去首次弹键盘时解析、补全和排序数万条英文词。
+val rimeAssets = rootProject.file("engine-rime/src/main/assets/rime")
+val mixedTables = layout.buildDirectory.dir("generated/mixed-assets/mixed-tables")
+tasks.register<JavaExec>("generateMixedTables") {
+    classpath = sourceSets["main"].runtimeClasspath
+    mainClass.set("dev.yunluo.zheguang.engine.MixedTables")
+    inputs.files(rimeAssets.resolve("mixed/en.txt"), rimeAssets.resolve("mixed/cn_en.txt"))
+    outputs.dir(mixedTables)
+    args(rimeAssets.absolutePath, mixedTables.get().asFile.absolutePath)
+}

@@ -39,7 +39,7 @@ jobs:
           fi
 
   android-release:
-    name: Build Android APK (arm64-v8a + x86_64)
+    name: Build Android APKs (universal and arm64-v8a)
     needs: meta
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -82,6 +82,13 @@ jobs:
             APK_NAME="zheguang-${TAG}-android-debug.apk"
           fi
           cp "$APK_SRC" "release-assets/${APK_NAME}"
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            ./gradlew --no-daemon -PopenSource=true -Parm64Only=true :app:assembleRelease
+            cp build/app-arm64/outputs/apk/release/app-release.apk "release-assets/zheguang-${TAG}-android-arm64-v8a-release.apk"
+          else
+            ./gradlew --no-daemon -PopenSource=true -Parm64Only=true :app:assembleDebug
+            cp build/app-arm64/outputs/apk/debug/app-debug.apk "release-assets/zheguang-${TAG}-android-arm64-v8a-debug.apk"
+          fi
 
       - name: Upload Android artifact
         uses: actions/upload-artifact@v4

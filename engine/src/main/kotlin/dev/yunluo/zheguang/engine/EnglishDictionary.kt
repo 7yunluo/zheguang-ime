@@ -212,9 +212,9 @@ class EnglishDictionary private constructor(
 
         /** 从 `单词<TAB>词频` 文本加载词表。 */
         fun load(stream: InputStream): EnglishDictionary {
-            val freqMap = HashMap<String, Int>(65536)
-            val lastIdMap = HashMap<String, Int>(65536)
-            val vocabWords = ArrayList<String>(65536)
+            class Word(var frequency: Int, var lastId: Int, var sortedIndex: Int = 0)
+            val entries = HashMap<String, Word>(65536)
+            val vocabWords = ArrayList<Word>(65536)
             BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).useLines { lines ->
                 lines.forEach { line ->
                     val text = line.trim()
@@ -228,13 +228,13 @@ class EnglishDictionary private constructor(
                     if (word.isEmpty() || frequency <= 0 || word.any { it !in 'a'..'z' }) return@forEach
                     // 行序就是 bigram 表里的 id，重复行也要占位，不能去重
                     val rowId = vocabWords.size
-                    vocabWords.add(word)
-                    lastIdMap[word] = rowId
-                    val prev = freqMap[word]
-                    if (prev == null || frequency > prev) freqMap[word] = frequency
+                    val entry = entries.getOrPut(word) { Word(frequency, rowId) }
+                    entry.lastId = rowId
+                    entry.frequency = maxOf(entry.frequency, frequency)
+                    vocabWords.add(entry)
                 }
             }
-            val sortedWords = freqMap.keys.toTypedArray()
+            val sortedWords = entries.keys.toTypedArray()
             sortedWords.sort()
             val count = sortedWords.size
             var totalBytes = 0
@@ -244,20 +244,20 @@ class EnglishDictionary private constructor(
             val starts = IntArray(count + 1)
             val frequencies = IntArray(count)
             val sortedToVocabId = IntArray(count)
-            val wordToSorted = HashMap<String, Int>((count / 0.75f).toInt().coerceAtLeast(16) + 1)
 
             var pos = 0
             for (i in 0 until count) {
                 val word = sortedWords[i]
                 starts[i] = pos
                 for (k in 0 until word.length) chars[pos++] = word[k].code.toByte()
-                frequencies[i] = freqMap[word]!!
-                sortedToVocabId[i] = lastIdMap[word]!!
-                wordToSorted[word] = i
+                val entry = entries.getValue(word)
+                frequencies[i] = entry.frequency
+                sortedToVocabId[i] = entry.lastId
+                entry.sortedIndex = i
             }
             starts[count] = pos
 
-            val vocabToSorted = IntArray(vocabWords.size) { rowId -> wordToSorted[vocabWords[rowId]]!! }
+            val vocabToSorted = IntArray(vocabWords.size) { rowId -> vocabWords[rowId].sortedIndex }
             return EnglishDictionary(chars, starts, frequencies, sortedToVocabId, vocabToSorted)
         }
     }

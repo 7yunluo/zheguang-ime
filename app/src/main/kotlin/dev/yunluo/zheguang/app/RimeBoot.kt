@@ -9,6 +9,7 @@ import dev.yunluo.zheguang.core.GrammarModels
 import dev.yunluo.zheguang.rimengine.ExternalGrammar
 import dev.yunluo.zheguang.rimengine.RimeEngine
 import dev.yunluo.zheguang.settings.GrammarModelCatalog
+import dev.yunluo.zheguang.settings.LanguagePackDownloads
 import dev.yunluo.zheguang.settings.ZgSettings
 import dev.yunluo.zheguang.settings.ZgSettingsKeys
 
@@ -35,6 +36,24 @@ internal object RimeBoot {
     private var cachedCantonese = false
     private var cachedFuzzy: Set<String> = emptySet()
     private var cachedGrammar: GrammarKey? = null
+
+    /** 只有预热先到时才跑样例。交给服务后，预热页不能再改主会话的方案、组字和学习开关。 */
+    fun warmIfNeeded(context: Context, smoke: (RimeEngine) -> Unit): Boolean = synchronized(cacheLock) {
+        if (cachedEngine != null) return true
+        val languages = ZgSettings.enabledLanguages(context).filter { LanguagePackDownloads.available(context, it) }
+        val engine = create(
+            context,
+            japanese = ZgSettings.LANGUAGE_JAPANESE in languages,
+            cantonese = ZgSettings.LANGUAGE_CANTONESE in languages,
+        ) ?: return false
+        try {
+            smoke(engine)
+        } finally {
+            engine.reset()
+            engine.setLearningEnabled(ZgSettings.learnUserInput(context))
+        }
+        true
+    }
 
     /** [japanese] / [cantonese] 为真时顺带铺对应的可选方案包，默认只铺中文与英文。 */
     fun create(
@@ -105,8 +124,10 @@ internal object RimeBoot {
     /** 当前设置对应的 rime 方案名；可选方案没铺下来时仍按拼音方案走。 */
     fun schema(context: Context): String = when {
         ZgSettings.inputLanguage(context) == ZgSettings.LANGUAGE_JAPANESE &&
+            LanguagePackDownloads.available(context, ZgSettings.LANGUAGE_JAPANESE) &&
             ZgSettings.enabledLanguages(context).contains(ZgSettings.LANGUAGE_JAPANESE) -> "jaroomaji"
         ZgSettings.inputLanguage(context) == ZgSettings.LANGUAGE_CANTONESE &&
+            LanguagePackDownloads.available(context, ZgSettings.LANGUAGE_CANTONESE) &&
             ZgSettings.enabledLanguages(context).contains(ZgSettings.LANGUAGE_CANTONESE) -> "zheguang_jyutping"
         ZgSettings.inputLayout(context) == ZgSettingsKeys.LAYOUT_NINE -> "zheguang_t9"
         ZgSettings.inputLayout(context) == ZgSettingsKeys.LAYOUT_STROKE -> "zheguang_stroke"

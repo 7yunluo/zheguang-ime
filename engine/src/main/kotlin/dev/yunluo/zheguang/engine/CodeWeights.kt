@@ -48,6 +48,11 @@ class CodeWeights private constructor(private val table: LongArray) {
                 if (code.isEmpty() || weight < MIN_WEIGHT) continue
                 if (weight > (best[code] ?: 0)) best[code] = weight
             }
+            return fromBest(best)
+        }
+
+        /** 词典解析器已完成去重与最低词频过滤，直接打包，避免再建一张读音表。 */
+        internal fun fromBest(best: Map<String, Int>): CodeWeights {
             if (best.isEmpty()) return EMPTY
             val packed = LongArray(best.size)
             var index = 0

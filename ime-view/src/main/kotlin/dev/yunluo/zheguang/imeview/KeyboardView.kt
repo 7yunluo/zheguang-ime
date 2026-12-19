@@ -746,6 +746,7 @@ class KeyboardView @JvmOverloads constructor(
     /** 更新键盘布局，animate 为 false 时立即跳到位。 */
     fun setMetrics(value: KeyboardMetrics, animate: Boolean = true) {
         val previous = targetMetrics
+        if (previous === value && (animate || morphAnimator == null)) return
         // 只有 label / active 变化、矩形完全没变时不必重排也不必起动画，更不要打断进行中的按压
         if (previous != null && sameGeometry(previous, value)) {
             // 上一次 morph 还没跑完，它结束时会把旧布局写回 liveMetrics

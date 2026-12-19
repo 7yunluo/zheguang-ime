@@ -4,6 +4,13 @@
 package dev.yunluo.zheguang.settings
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.LocalContext
+import android.widget.Toast
+import dev.yunluo.zheguang.core.RimeLanguagePack
+import kotlinx.coroutines.launch
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.extended.Info
@@ -42,15 +49,45 @@ internal object LanguageSwitchOptions {
 @Composable
 internal fun MultilingualPage(model: SettingsModel) {
     val state = model.state
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val progress by LanguagePackDownloads.progress.collectAsState()
+
+    fun withLanguage(code: String, apply: () -> Unit) {
+        if (LanguagePackDownloads.available(context, code)) {
+            apply()
+            return
+        }
+        scope.launch {
+            if (LanguagePackDownloads.ensure(context, code)) {
+                model.reload()
+                apply()
+            } else {
+                Toast.makeText(context, "语言包下载失败，请检查网络和存储空间后重试", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
     SettingsGroup(title = "已启用语言") {
         LanguageOptions.codes.forEachIndexed { index, code ->
             if (index > 0) GroupDivider()
+            val pack = RimeLanguagePack.forCode(code)
+            val percent = progress[code]
+            val summary = when {
+                percent != null -> "正在下载语言包 $percent%"
+                pack == null -> null
+                pack.available(context.filesDir) -> "已下载，可离线使用"
+                else -> "首次启用时下载，约占 ${(pack.size + 999_999) / 1_000_000} MB 空间"
+            }
             GlassSwitchPreference(
+                summary = summary,
                 title = LanguageOptions.label(code),
                 startAction = { SettingIcon(MiuixIcons.Tune) },
                 checked = code in state.enabledLanguages,
-                enabled = state.enabledLanguages.size > 1 || code !in state.enabledLanguages,
-                onCheckedChange = { model.setLanguageEnabled(code, it) },
+                enabled = percent == null && (state.enabledLanguages.size > 1 || code !in state.enabledLanguages),
+                onCheckedChange = { enable ->
+                    if (enable) withLanguage(code) { model.setLanguageEnabled(code, true) }
+                    else model.setLanguageEnabled(code, false)
+                },
             )
         }
     }
@@ -64,7 +101,9 @@ internal fun MultilingualPage(model: SettingsModel) {
             title = "当前语言",
             startAction = { SettingIcon(MiuixIcons.Info) },
             onSelectedIndexChange = { index ->
-                enabledCodes.getOrNull(index)?.let(model::setInputLanguage)
+                enabledCodes.getOrNull(index)?.let { code ->
+                    withLanguage(code) { model.setInputLanguage(code) }
+                }
             },
         )
     }

@@ -9,7 +9,9 @@ import android.util.Log
 import dev.yunluo.zheguang.core.GrammarHeader
 import dev.yunluo.zheguang.core.GrammarModels
 import dev.yunluo.zheguang.core.GrammarPatch
+import dev.yunluo.zheguang.core.RimeLanguagePack
 import dev.yunluo.zheguang.core.StrokeKeys
+import dev.yunluo.zheguang.core.Syllables
 import dev.yunluo.zheguang.engine.Correction
 import dev.yunluo.zheguang.engine.DoublePinyinScheme
 import dev.yunluo.zheguang.engine.InputEngine
@@ -316,8 +318,7 @@ class RimeEngine private constructor(
         }
         if (current == 0) return false
         if (current == 1) return true
-        // 先在锁外把新方案的 prism/table 交由内核异步预读进页缓存，避免后续 selectSchema 同步缺页卡顿
-        prefetchSchema(id)
+        // 预读会真实遍历整份词表，交给服务在切换成功后按时间间隔执行。
         // 不在这里现解词库写短语表、也不等 tableLock：盘上已有最新表时 selectSchema 直接载入，
         // 还没生成过时先切方案让用户立刻能打字，短语表交给空闲同步补齐
         return RimePhraseTable.withWriteLock {
@@ -568,6 +569,22 @@ class RimeEngine private constructor(
             val actual = rimeInput()
             val read = if (!sameInput(text, actual)) replay(text, limit) else readContext(session, limit)
             lastRead = read
+            // 九键只有点选了读音才会送纯字母。单个已确认音节优先单音节候选，
+            // 避免 xian 又拆回 xi'an。保留 lastRead 的原始顺序供选词和查拼写。
+            if (currentSchema == "zheguang_t9" && text.first() in 'a'..'z' && text in Syllables.ALL) {
+                val exact = ArrayList<String>()
+                val others = ArrayList<String>()
+                for (index in read.texts.indices) {
+                    val word = read.texts[index]
+                    val spelling = read.spellings[index].trim()
+                    if (spelling == text || (spelling.isEmpty() && word.codePointCount(0, word.length) == 1)) {
+                        exact.add(word)
+                    } else {
+                        others.add(word)
+                    }
+                }
+                if (exact.isNotEmpty() && others.isNotEmpty()) return exact + others
+            }
             return read.texts
         }
     }
@@ -702,7 +719,7 @@ class RimeEngine private constructor(
         if (raw.isNullOrEmpty()) return EMPTY_CANDIDATES
         val texts = ArrayList<String>(raw.size)
         val spellings = ArrayList<String>(raw.size)
-        val consumedList = ArrayList<Int>(raw.size)
+        val consumedKeys = IntArray(raw.size)
         for (item in raw) {
             if (item.isEmpty()) continue
             val separator = item.indexOf(SPELLING_SEPARATOR)
@@ -734,9 +751,9 @@ class RimeEngine private constructor(
             }
             texts.add(text)
             spellings.add(spelling)
-            consumedList.add(consumed)
+            consumedKeys[texts.lastIndex] = consumed
         }
-        return CandidateList(texts, spellings, consumedList.toIntArray())
+        return CandidateList(texts, spellings, consumedKeys)
     }
 
     override fun reset() = lockedQuickly("reset") {
@@ -854,7 +871,10 @@ class RimeEngine private constructor(
             val started = SystemClock.elapsedRealtime()
             try {
                 val lexicon = file.bufferedReader().useLines { SentenceLexicon.read(it) }
-                synchronized(DICTIONARY_LOCK) { DICTIONARY_CACHE[key] = lexicon }
+                synchronized(DICTIONARY_LOCK) {
+                    DICTIONARY_CACHE.clear()
+                    DICTIONARY_CACHE[key] = lexicon
+                }
                 sentenceLexicon = lexicon
                 Log.i(TAG, "dictionary words ${lexicon.words.size} in ${SystemClock.elapsedRealtime() - started}ms")
             } catch (error: Exception) {
@@ -1358,7 +1378,7 @@ class RimeEngine private constructor(
                     onProgress,
                 )?.let { return it }
                 Log.w(TAG, "rime 首次初始化失败（$lastFailure），清空配置后重试")
-                RimeAssets.reset(application)
+                RimeAssets.reset(application, keepUserData = true)
                 return attempt(
                     application,
                     fullCheck = true,
@@ -1410,7 +1430,7 @@ class RimeEngine private constructor(
                 activePatch,
             )
             // 中英混输的表要赶在建会话之前写好
-            RimeMixedTable.sync(install.userDataDir, install.sharedDataDir)
+            RimeMixedTable.sync(install.userDataDir, install.sharedDataDir, context.assets)
             val engine = RimeEngine(
                 install.userDataDir,
                 install.sharedDataDir,
@@ -1503,6 +1523,13 @@ class RimeEngine private constructor(
     }
 
     /** 销毁探针会话，下一次查询按当前方案重建。 */
+    /** 仅释放纠错探针，不碰主会话、已读候选和已选的通配符编码。 */
+    @Synchronized
+    fun releaseIdleProbe() {
+        destroyProbeSession()
+        clearProbeCaches()
+    }
+
     private fun destroyProbeSession() {
         if (probeSession != 0L) {
             RimeNative.nativeDestroySession(probeSession)
@@ -1560,16 +1587,16 @@ internal object RimeAssets {
 
     /** 按需铺开的可选方案包：assets 目录、方案文件名、方案 id。 */
     internal data class Pack(
-        val assets: String,
+        val language: RimeLanguagePack,
         val schemaFile: String,
         val schemaId: String,
     )
 
     /** 日语方案的文件，勾了日语键盘才铺。 */
-    internal val JAPANESE_PACK = Pack("rime-ja", "jaroomaji.schema.yaml", "jaroomaji")
+    internal val JAPANESE_PACK = Pack(RimeLanguagePack.JAPANESE, "jaroomaji.schema.yaml", "jaroomaji")
 
     /** 粤拼方案的文件，勾了粤语键盘才铺。 */
-    internal val CANTONESE_PACK = Pack("rime-yue", "zheguang_jyutping.schema.yaml", "zheguang_jyutping")
+    internal val CANTONESE_PACK = Pack(RimeLanguagePack.CANTONESE, "zheguang_jyutping.schema.yaml", "zheguang_jyutping")
 
     /** 这次要铺的可选包。 */
     internal fun packsOf(japanese: Boolean, cantonese: Boolean): List<Pack> = buildList {
@@ -1590,12 +1617,14 @@ internal object RimeAssets {
 
     /** 清掉随包副本与部署产物，下一次 install 会全量重来。 */
     @Synchronized
-    fun reset(context: Context) {
+    fun reset(context: Context, keepUserData: Boolean = false) {
         val root = root(context)
+        if (keepUserData) preserveLanguages(context, File(root, "shared"))
         File(root, "shared").deleteRecursively()
         File(root, "shared.staging").deleteRecursively()
         File(root, "shared.old").deleteRecursively()
-        File(root, "user").deleteRecursively()
+        // 失败重部署只重建派生产物，保留学习词典与用户短语。
+        File(root, if (keepUserData) "user/build" else "user").deleteRecursively()
         File(root, ".shared_version").delete()
     }
 
@@ -1623,11 +1652,8 @@ internal object RimeAssets {
         if (upToDate && isComplete(shared)) {
             // 可选包按需铺：这份副本里还没有就补一份
             val missing = wanted.filterNot { packReady(shared, it) }
-            val copied = missing.map { pack ->
-                runCatching { copyAssetDir(context, pack.assets, shared) }
-                    .isSuccess.also { Log.i(TAG, "补齐可选包 ${pack.assets} ok=$it") }
-            }.any { it }
-            val deployed = (wanted + ALL_PACKS.filter { packReady(shared, it) }).distinct()
+            val copied = missing.map { pack -> installPack(context, pack, shared) }.any { it }
+            val deployed = ALL_PACKS.filter { packReady(shared, it) }
             val relisted = writeSchemaList(context, shared, deployed)
             if (!copied && !relisted) return InstallResult(user, shared, false, deployed)
             // 方案列表换了，删掉部署快照逼一次重新部署
@@ -1636,14 +1662,8 @@ internal object RimeAssets {
         }
         val staging = File(root, "shared.staging")
         staging.deleteRecursively()
-        val total = countAssets(context, "rime")
-        var copiedFiles = 0
         val copied = runCatching {
-            staging.mkdirs()
-            copyAssetDir(context, "rime", staging) {
-                copiedFiles++
-                onProgress?.invoke(copiedFiles, total)
-            }
+            copyAssetDir(context, "rime", staging, onProgress)
             check(isComplete(staging)) { "随包配置不完整" }
         }.onFailure { Log.w(TAG, "拷贝 rime 配置失败，沿用上一份", it) }.isSuccess
         if (!copied) {
@@ -1653,6 +1673,8 @@ internal object RimeAssets {
         val old = File(root, "shared.old")
         old.deleteRecursively()
         val already = ALL_PACKS.filter { packReady(shared, it) }
+        preserveLanguages(context, shared)
+        for (pack in (wanted + already).distinct()) installPack(context, pack, staging)
         if (shared.exists() && !shared.renameTo(old)) {
             shared.deleteRecursively()
         }
@@ -1661,13 +1683,7 @@ internal object RimeAssets {
             copyAssetDir(context, "rime", shared)
         }
         old.deleteRecursively()
-        // 全量重拷只有中文与英文，之前铺过的可选包补回来
-        val deployed = (wanted + already).distinct()
-        for (pack in deployed) {
-            runCatching { copyAssetDir(context, pack.assets, shared) }
-                .onFailure { Log.w(TAG, "拷贝可选包 ${pack.assets} 失败", it) }
-        }
-        // 每个包自带一份方案列表时会互相覆盖，统一按实际铺下来的包重写
+        val deployed = ALL_PACKS.filter { packReady(shared, it) }
         writeSchemaList(context, shared, deployed)
         // 随包配置换过，整份部署产物删掉重新部署
         File(user, "build").deleteRecursively()
@@ -1719,9 +1735,25 @@ internal object RimeAssets {
     /** 全部可选方案包，用来判断副本与部署产物的完整性。 */
     private val ALL_PACKS = listOf(JAPANESE_PACK, CANTONESE_PACK)
 
-    /** 共享目录里有没有这个包的方案文件。 */
     private fun packReady(sharedDataDir: File, pack: Pack): Boolean =
-        File(sharedDataDir, pack.schemaFile).isFile
+        File(sharedDataDir, pack.schemaFile).isFile && pack.language.complete(sharedDataDir)
+
+    private fun preserveLanguages(context: Context, shared: File) {
+        for (pack in ALL_PACKS) {
+            if (!packReady(shared, pack)) continue
+            runCatching { pack.language.copyDictionaries(shared, pack.language.storage(context.filesDir)) }
+                .onFailure { Log.w(TAG, "保留旧词库失败 ${pack.schemaId}", it) }
+        }
+    }
+
+    private fun installPack(context: Context, pack: Pack, shared: File): Boolean = runCatching {
+        copyAssetDir(context, pack.language.assetDir, shared)
+        if (!pack.language.complete(shared)) {
+            pack.language.copyDictionaries(pack.language.storage(context.filesDir), shared)
+        }
+        check(packReady(shared, pack))
+        true
+    }.onFailure { Log.w(TAG, "安装语言包失败 ${pack.schemaId}", it) }.getOrDefault(false)
 
     /**
      * 按实际铺下来的可选包重写方案列表：主配置的 `schema_list` 加上各包的方案。
@@ -1747,30 +1779,39 @@ internal object RimeAssets {
     private fun isComplete(dir: File): Boolean =
         CRITICAL_FILES.all { name -> File(dir, name).let { it.isFile && it.length() > 0L } }
 
-    /** 随包 rime 配置的文件总数，进度条按它算百分比。 */
-    private fun countAssets(context: Context, assetPath: String): Int {
-        val children = context.assets.list(assetPath).orEmpty()
-        return if (children.isEmpty()) 1 else children.sumOf { countAssets(context, "$assetPath/$it") }
+    private fun collectAssets(context: Context, path: String, files: MutableList<String>) {
+        val children = context.assets.list(path).orEmpty()
+        if (children.isEmpty()) files.add(path)
+        else for (child in children) collectAssets(context, "$path/$child", files)
     }
 
     private fun copyAssetDir(
         context: Context,
         assetPath: String,
         target: File,
-        onFile: (() -> Unit)? = null,
+        onProgress: ((Int, Int) -> Unit)? = null,
     ) {
-        val children = context.assets.list(assetPath).orEmpty()
-        if (children.isEmpty()) {
-            context.assets.open(assetPath).use { input ->
-                target.parentFile?.mkdirs()
-                target.outputStream().use { output -> input.copyTo(output) }
-            }
-            onFile?.invoke()
-            return
+        // 枚举一次即得到进度分母，整批文件共用一块读写缓冲。
+        val files = ArrayList<String>()
+        collectAssets(context, assetPath, files)
+        val buffer = ByteArray(64 * 1024)
+        for ((index, path) in files.withIndex()) {
+            if (assetPath != "rime" && path == "$assetPath/default.yaml") continue
+            copyAsset(context, path, File(target, path.removePrefix("$assetPath/")), buffer)
+            onProgress?.invoke(index + 1, files.size)
         }
-        target.mkdirs()
-        for (child in children) {
-            copyAssetDir(context, "$assetPath/$child", File(target, child), onFile)
+    }
+
+    private fun copyAsset(context: Context, path: String, target: File, buffer: ByteArray) {
+        target.parentFile?.mkdirs()
+        context.assets.open(path).use { input ->
+            target.outputStream().use { output ->
+                while (true) {
+                    val count = input.read(buffer)
+                    if (count < 0) break
+                    output.write(buffer, 0, count)
+                }
+            }
         }
     }
 }

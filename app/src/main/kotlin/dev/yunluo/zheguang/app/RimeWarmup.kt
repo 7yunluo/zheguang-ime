@@ -75,27 +75,30 @@ object RimeWarmup : WarmupRunner {
     }
 
     private fun run(context: Context) {
-        var engine: RimeEngine? = null
         try {
             publish("准备界面组件", STAGES.indexOf("settings"))
             runCatching { SettingsWarmup.warm(context) }
-            engine = RimeBoot.create(context, optionalJapanese(context), optionalCantonese(context))
-            if (engine == null) {
+            val ready = RimeBoot.warmIfNeeded(context) { engine ->
+                publish("预热候选", STAGES.indexOf("smoke"))
+                val (schema, sample) = smokeTarget(context)
+                if (!engine.switchSchema(schema)) return@warmIfNeeded
+                engine.setEmojiEnabled(ZgSettings.emojiSpellEnabled(context))
+                engine.setPredictionEnabled(ZgSettings.chinesePredictionEnabled(context))
+                engine.setTraditionalEnabled(ZgSettings.traditionalEnabled(context))
+                engine.setLearningEnabled(false)
+                val first = engine.candidates(sample).firstOrNull()
+                if (first != null) {
+                    engine.selectCandidate(first, sample)
+                    engine.predictions()
+                }
+                if (ZgSettings.mixedInputEnabled(context)) engine.candidates("hello")
+            }
+            if (!ready) {
                 fail(RimeEngine.lastFailure ?: "输入引擎初始化失败")
                 return
             }
-            publish("预热候选", STAGES.indexOf("smoke"))
-            val (schema, sample) = smokeTarget(context)
-            engine.selectSchema(schema)
-            engine.setEmojiEnabled(ZgSettings.emojiSpellEnabled(context))
-            engine.setPredictionEnabled(ZgSettings.chinesePredictionEnabled(context))
-            engine.setTraditionalEnabled(ZgSettings.traditionalEnabled(context))
-            engine.setLearningEnabled(ZgSettings.learnUserInput(context))
-            // 取一次候选，把词库表、简繁、联想与中英混输那几张表都逼进内存
-            engine.candidates(sample)
-            if (ZgSettings.mixedInputEnabled(context)) engine.candidates("hello")
             publish("预热联想", STAGES.indexOf("predict"))
-            warmPrediction(engine, context, sample)
+            warmPrediction(context)
             // 生僻字表只在开关打开时用得上，先读好免得打第一个单音节时解一遍 gzip
             if (ZgSettings.rareCharsEnabled(context)) runCatching { RareChars.warm() }
             publish("准备英文词表", STAGES.indexOf("english"))
@@ -111,35 +114,22 @@ object RimeWarmup : WarmupRunner {
         }
     }
 
-    /**
-     * 预热联想：两张联想底表读进内存，再真跑一遍「上屏 → 取联想 → 融合」。
-     *
-     * 不这么做的话，用户第一次上屏要在打字线程上解 gzip（实测 389ms）；
-     * 冒烟那次提交临时关掉学习，别往用户词典里塞一个假词。
-     */
-    private fun warmPrediction(engine: RimeEngine, context: Context, sample: String) {
+    /** 大表解压不占用主会话，输入法服务可同时接手。 */
+    private fun warmPrediction(context: Context) {
         // 连续表与静态表都是进程级资源，静态表是并行的常驻一路
         runCatching { ContinuationTable.warm() }
         runCatching { AssociationTable.warm() }
         // 繁简互转表：繁→简词库读写要用，简→繁只在开着繁体模式时读
         runCatching { HanVariant.warm() }
         if (ZgSettings.traditionalEnabled(context)) runCatching { HanVariant.warmTraditional() }
-        val learning = ZgSettings.learnUserInput(context)
         runCatching {
-            engine.setLearningEnabled(false)
-            val first = engine.candidates(sample).firstOrNull()
-            if (first != null) {
-                engine.selectCandidate(first, sample)
-                PredictionFusion.merge(
-                    contexts = listOf(first),
-                    rime = engine.predictions(),
-                    personal = null,
-                    wholeWord = first.length >= 2,
-                )
-                engine.reset()
-            }
+            PredictionFusion.merge(
+                contexts = listOf("你"),
+                rime = emptyList(),
+                personal = null,
+                wholeWord = false,
+            )
         }
-        runCatching { engine.setLearningEnabled(learning) }
     }
 
     /** 谁来建引擎都会走这里，加载条按事件推进。 */
@@ -161,14 +151,6 @@ object RimeWarmup : WarmupRunner {
         val index = STAGES.indexOf(progress.stage)
         if (index >= 0) publish(labelOf(progress.stage), index)
     }
-
-    /** 语言列表里有没有勾日语；日语方案的文件是按需铺的。 */
-    private fun optionalJapanese(context: Context): Boolean =
-        ZgSettings.enabledLanguages(context).contains(ZgSettings.LANGUAGE_JAPANESE)
-
-    /** 语言列表里有没有勾粤语；粤拼方案的文件是按需铺的。 */
-    private fun optionalCantonese(context: Context): Boolean =
-        ZgSettings.enabledLanguages(context).contains(ZgSettings.LANGUAGE_CANTONESE)
 
     /** 冒烟用哪个方案、打什么：九键喂数字，粤拼喂一个粤语音节，其余喂一个音节。 */
     private fun smokeTarget(context: Context): Pair<String, String> {

@@ -29,6 +29,28 @@ class RimeEngineSmokeTest {
     }
 
     @Test
+    fun switchingAndResumingKeepsFirstInput() {
+        val engine = engine()
+        val targets = listOf(
+            "zheguang_pinyin" to "nihao",
+            "zheguang_t9" to "64426",
+            "zheguang_zhuyin" to "sucl",
+            "zheguang_flypy" to "nihc",
+        )
+        repeat(2) {
+            for ((schema, code) in targets) {
+                assertTrue(schema, engine.switchSchema(schema))
+                assertTrue(schema, engine.candidates(code.take(1)).isNotEmpty())
+                assertTrue(schema, engine.switchSchema(schema))
+                assertTrue(schema, "你好" in engine.candidates(code))
+                assertEquals(schema, "你好", engine.commitComposition())
+                engine.reset()
+            }
+        }
+        pinyin()
+    }
+
+    @Test
     fun probeKeepsMainComposition() {
         val engine = pinyin()
         val main = engine.candidates("nihao")
@@ -37,6 +59,8 @@ class RimeEngineSmokeTest {
         val probed = engine.probe("zhongguo")
         println("probe zhongguo -> $probed")
         assertTrue("probe 应返回候选，实际：$probed", probed.isNotEmpty())
+        engine.releaseIdleProbe()
+        assertTrue(engine.probe("zhongguo").isNotEmpty())
 
         assertEquals("你好", engine.candidates("nihao").first())
         assertEquals("你好", engine.commitComposition())
