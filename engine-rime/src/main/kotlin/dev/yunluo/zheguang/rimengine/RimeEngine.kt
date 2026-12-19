@@ -793,6 +793,12 @@ class RimeEngine private constructor(
     /** 用独立会话取某个编码的全部候选，供单字模式这类要一整屏的地方用。 */
     fun probeAll(input: String): List<String> = probeList(input, 0).texts
 
+    /** 用独立会话取某个编码的全部候选及其拼写提示，供单字模式按实际读音匹配学习词频。 */
+    fun probeAllWithSpellings(input: String): List<Pair<String, String>> {
+        val list = probeList(input, 0)
+        return list.texts.indices.map { index -> list.texts[index] to list.spellings[index] }
+    }
+
     /** 某个编码的探测候选里，[word] 的拼写提示；取不到时返回空串。 */
     fun probeSpellingOf(input: String, word: String): String {
         val list = probeList(input)

@@ -83,6 +83,8 @@ import dev.yunluo.zheguang.core.EditRow
 import dev.yunluo.zheguang.core.EditRowPreset
 import dev.yunluo.zheguang.core.EmailSuffixes
 import dev.yunluo.zheguang.core.FormulaCalc
+import dev.yunluo.zheguang.core.FuzzyPinyinRules
+import dev.yunluo.zheguang.core.FuzzyReadings
 import dev.yunluo.zheguang.core.HardwareAction
 import dev.yunluo.zheguang.core.HardwareKey
 import dev.yunluo.zheguang.core.HardwareKeyState
@@ -114,6 +116,7 @@ import dev.yunluo.zheguang.core.QuickPunctuation
 import dev.yunluo.zheguang.core.ShapeLearned
 import dev.yunluo.zheguang.core.SplitTuning
 import dev.yunluo.zheguang.core.StrokeKeys
+import dev.yunluo.zheguang.core.Syllables
 import dev.yunluo.zheguang.core.CangjieRoots
 import dev.yunluo.zheguang.core.ZhuyinKeys
 import dev.yunluo.zheguang.core.ZhuyinTones
@@ -7744,8 +7747,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
                 ) {
                     learnUserWord(composed, allSyllables.joinToString(" "))
                 }
-                if (word.length == 1 &&
-                    word[0] in '一'..'鿿' &&
+                if (isSingleHanChar(word) &&
                     stepSyllables.size == 1 &&
                     (!wasTopCandidate || libraryWord(word) in userWordSet)
                 ) {
@@ -8150,8 +8152,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         // 字形输入的码不是拼音，解不出音节，也进不了学习词库
         val stepSyllables = if (chinese && !shapeInput) resolveChosenSyllables(word, input) else emptyList()
         if (chinese && !shapeInput &&
-            word.length == 1 &&
-            word[0] in '一'..'鿿' &&
+            isSingleHanChar(word) &&
             stepSyllables.size == 1 &&
             (!wasTopCandidate || libraryWord(word) in userWordSet)
         ) {
@@ -10604,7 +10605,13 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             return candidates
         }
         syncRimeCorrectionConfig(code, engine)
-        val rawAll = toneRanked(engine.candidatesAll(code).withoutDeletedWords(), input)
+        val engineRaw = toneRanked(engine.candidatesAll(code).withoutDeletedWords(), input)
+        val rawAll = when {
+            shapeInput && inputMode != InputMode.ZHUYIN ->
+                ShapeLearned.promote(engineRaw, shapeLearnedTable(), code)
+            cantonese -> cantoneseLearnedPromote(engineRaw, input)
+            else -> engineRaw
+        }
         val nativeMarks = engine.nativeCorrectedWords()
         val raw = pruneNoisyNativeCorrections(rawAll, code, nativeMarks)
         if (nativeMarks.isNotEmpty() && correctionSourcesInput == input) {
@@ -10893,9 +10900,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
 
     /** 候选栏滑到已绑定候选的末尾，把档位翻一倍再读一次。 */
     private fun loadMoreCandidates() {
-        if (composing.isEmpty() || !chineseLike || japanese) return
-        // 上一档都没读满，引擎就没有更多候选了
-        if (barCandidateRead < barCandidateLimit) return
+        if (!canLoadMoreCandidates()) return
         barCandidateLimit = minOf(barCandidateLimit * 2, CANDIDATE_LIMIT)
         keepCandidateScroll = true
         updateCandidates()
@@ -11312,37 +11317,175 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         showPageView(view)
     }
 
+    private fun isBlockedCandidate(word: String): Boolean =
+        blockedWords.isNotEmpty() && (word in blockedWords || libraryWord(word) in blockedWords)
+
     /**
      * 单字模式列的单字：只取组字里第一个音节的候选，词与短句都不列。
      *
-     * 走独立探测会话，主会话的组字与候选因此不受影响；生僻字开关打开时把这个音节的
-     * 生僻字接在后面，逐字挑生僻字正是这个模式要干的事。
+     * 走独立探测会话，主会话的组字与候选因此不受影响；学过的单字严格按输入次数前置排列；
+     * 生僻字开关打开时把这个音节的生僻字接在后面，逐字挑生僻字正是这个模式要干的事。
      */
     private fun singleCharsForPanel(): List<String> {
         // 字形输入的码不是音节，挑不出「第一个音节的单字」
         if (!chineseLike || japanese || shapeInput || composing.isEmpty()) return emptyList()
         val source = composing.toString()
         // 粤拼按自己的音节表取第一个音节，拼音那套切分对不上
-        val code = if (cantonese) {
-            yueFirstSyllable(source) ?: return emptyList()
-        } else {
-            firstSyllableQuery(source)?.first ?: return emptyList()
+        if (cantonese) {
+            val code = yueFirstSyllable(source) ?: return emptyList()
+            val chars = rimeEngine?.probeAll(code).orEmpty()
+                .filter(::isSingleHanChar)
+                .withoutDeletedWords()
+                .filterNot(::isBlockedCandidate)
+            loadCantoneseLearned()
+            val learned = cantoneseLearned[code].orEmpty()
+                .filter {
+                    isSingleHanChar(it.word) &&
+                        (deletedUserWords.isEmpty() || libraryWord(it.word) !in deletedUserWords) &&
+                        !isBlockedCandidate(it.word)
+                }
+                .sortedByDescending { it.count }
+                .map { it.word }
+            val result = LinkedHashSet<String>(learned.size + chars.size)
+            result.addAll(learned)
+            result.addAll(chars)
+            ZgTrace.on("candidates") { "单字模式(粤拼) code='$code' promoted=${learned.size} n=${result.size}" }
+            return result.toList()
         }
-        val chars = rimeEngine?.probeAll(code).orEmpty()
-            .filter(::isSingleHanChar)
-            .withoutDeletedWords()
-        val result = LinkedHashSet(chars)
-        val syllable = if (cantonese) "" else firstSyllableLetters(source)
-        // 生僻字表按普通话音节建，粤拼不接；面板已按滚动分批渲染，这里不再截断条数
+        val code = firstSyllableQuery(source)?.first ?: return emptyList()
+        val probed = rimeEngine?.probeAllWithSpellings(code).orEmpty()
+        val chars = ArrayList<String>(probed.size)
+        val probedSyllables = LinkedHashSet<String>()
+        for ((word, rawSpelling) in probed) {
+            if (!isSingleHanChar(word)) continue
+            if (deletedUserWords.isNotEmpty() && libraryWord(word) in deletedUserWords) continue
+            if (isBlockedCandidate(word)) continue
+            chars.add(word)
+            val syl = normalizeSpelling(rawSpelling)
+                .split(PreeditText.SEPARATOR)
+                .singleOrNull { it.isNotEmpty() }
+            if (syl != null) probedSyllables.add(syl)
+        }
+        val charsSet = chars.toHashSet()
+        val promoted = learnedSingleCharsForPanel(code, probedSyllables)
+        val result = LinkedHashSet<String>(promoted.size + chars.size)
+        for (entry in promoted) {
+            val shown = displayWord(entry.word)
+            if (!isSingleHanChar(shown)) continue
+            if (deletedUserWords.isNotEmpty() && libraryWord(shown) in deletedUserWords) continue
+            if (isBlockedCandidate(shown)) continue
+            if (shown !in charsSet && !canRenderRareChar(shown)) continue
+            result.add(shown)
+        }
+        result.addAll(chars)
+        val syllable = firstSyllableLetters(source)
+        // 生僻字表按普通话音节建；面板已按滚动分批渲染，这里不再截断条数
         if (syllable.isNotEmpty() && ZgSettings.rareCharsEnabled(this)) {
             RareChars.charsOf(syllable).asSequence()
                 .filter(::canRenderRareChar)
                 .map(::displayWord)
                 .filter(::canRenderRareChar)
+                .filterNot { deletedUserWords.isNotEmpty() && libraryWord(it) in deletedUserWords }
+                .filterNot(::isBlockedCandidate)
                 .forEach { result.add(it) }
         }
-        ZgTrace.on("candidates") { "单字模式 code='$code' 音节='$syllable' n=${result.size}" }
+        ZgTrace.on("candidates") { "单字模式 code='$code' 音节='$syllable' promoted=${promoted.size} n=${result.size}" }
         return result.toList()
+    }
+
+    /** 查询单字模式下匹配当前首音节的已学单字，严格按输入次数降序排列。 */
+    private fun learnedSingleCharsForPanel(
+        code: String,
+        probedSyllables: Set<String>,
+    ): List<UserWordEntry> {
+        refreshUserPriorityIndex()
+        val scheme = pinyinEngineScheme()
+        val indexReady = indexMode == inputMode && indexScheme == scheme
+        val matched = ArrayList<UserWordEntry>()
+        val exactWords = HashSet<String>()
+        if (nineDigitMode()) {
+            val fixed = nineFixed().firstOrNull()
+            if (fixed != null) {
+                val digits = UserWordCode.nineDigits(fixed.letters)
+                val exactSyllable = Syllables.canonicalFullPinyinSyllable(fixed.letters)
+                val activeFuzzy = FuzzyPinyinRules.normalize(fuzzyReadingIds)
+                val allowedSyllables = HashSet<String>().apply {
+                    add(exactSyllable)
+                    if (activeFuzzy.isNotEmpty()) {
+                        addAll(FuzzyReadings.alternatives(exactSyllable, activeFuzzy))
+                    }
+                }
+                val bucket = if (indexReady) {
+                    userPriorityIndex.lookup(digits)
+                } else {
+                    sessionLearnedMap.values.filter { UserWordCode.nineDigits(it.pinyin) == digits }
+                }
+                for (entry in bucket) {
+                    if (!isSingleHanChar(entry.word)) continue
+                    val syl = Syllables.canonicalFullPinyinSyllable(entry.pinyin)
+                    if (syl !in allowedSyllables) continue
+                    matched.add(entry)
+                    if (syl == exactSyllable) exactWords.add(entry.word)
+                }
+            } else {
+                val bucket = if (indexReady) {
+                    userPriorityIndex.lookup(code)
+                } else {
+                    sessionLearnedMap.values.filter { UserWordCode.nineDigits(it.pinyin) == code }
+                }
+                for (entry in bucket) {
+                    if (!isSingleHanChar(entry.word)) continue
+                    matched.add(entry)
+                    exactWords.add(entry.word)
+                }
+            }
+        } else {
+            val full = fullPinyinInput()
+            val primaryCodes = UserWordCode.fuzzyPriorityCodes(
+                code = code,
+                fullPinyin = full,
+                scheme = scheme,
+                fuzzyIds = fuzzyReadingIds,
+            )
+            val lookupCodes = LinkedHashSet(primaryCodes)
+            val exactCodes = HashSet<String>()
+            primaryCodes.firstOrNull()?.let(exactCodes::add)
+            val incomplete = if (full) {
+                val canonical = Syllables.canonicalFullPinyin(code.lowercase(Locale.ROOT))
+                canonical !in Syllables.ALL && !RareChars.isExtraSyllable(canonical)
+            } else {
+                code.length < DOUBLE_PINYIN_SYLLABLE_KEYS
+            }
+            if (incomplete) {
+                for (syl in probedSyllables) {
+                    val enc = if (full) UserWordCode.full(syl) else UserWordCode.double(syl, scheme)
+                    if (enc.isNotEmpty()) {
+                        lookupCodes.add(enc)
+                        exactCodes.add(enc)
+                    }
+                }
+            }
+            if (indexReady) {
+                for (lookupCode in lookupCodes) {
+                    val isExact = lookupCode in exactCodes
+                    for (entry in userPriorityIndex.lookup(lookupCode)) {
+                        if (!isSingleHanChar(entry.word)) continue
+                        matched.add(entry)
+                        if (isExact) exactWords.add(entry.word)
+                    }
+                }
+            } else {
+                for (entry in sessionLearnedMap.values) {
+                    if (!isSingleHanChar(entry.word)) continue
+                    val entryCodes = priorityCodesOf(entry, inputMode, scheme)
+                    if (entryCodes.none { it in lookupCodes }) continue
+                    matched.add(entry)
+                    if (entryCodes.any { it in exactCodes }) exactWords.add(entry.word)
+                }
+            }
+        }
+        if (matched.isEmpty()) return emptyList()
+        return UserPriorityOrder.orderSingleChars(matched, recentlyLearnedAt, exactWords)
     }
 
     /** 粤拼第一个音节的查询码（不带声调）与它在输入里占的键数。 */
@@ -11470,9 +11613,19 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         val literals = composition.literalsText
         val text = composed + literals
         // rime 按这个音节的编码记一次选词，学到的单字进用户词典
+        var resolvedSyllable = ""
         if (usesRime()) {
             rimeEngine?.setInput(query.first)
+            if (chinese && !cantonese && !shapeInput) {
+                resolvedSyllable = normalizeSpelling(rimeEngine?.spellingOf(word).orEmpty())
+                    .split(PreeditText.SEPARATOR)
+                    .singleOrNull { it.isNotEmpty() }
+                    .orEmpty()
+            }
             rimeEngine?.selectCandidate(word, query.first)
+        }
+        if (chinese && !cantonese && !shapeInput && resolvedSyllable.isEmpty()) {
+            resolvedSyllable = firstSyllableLetters(input)
         }
         if (!connection.commitText(text, 1)) {
             ZgTrace.on("commit") { "单字上屏 '$text' 返回 false" }
@@ -11484,6 +11637,12 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         if (!cantonese) {
             recordChineseText(composed)
             recordAppWord(composed)
+        }
+        reviveBlocked(composed)
+        if (cantonese) {
+            learnCantoneseWord(word, query.first)
+        } else if (chinese && !shapeInput && isSingleHanChar(word) && resolvedSyllable.isNotEmpty()) {
+            learnUserWord(word, resolvedSyllable)
         }
         recordEnglishWord(composed)
         // 原文跟着这个字一起落屏了，组字里不该再留着

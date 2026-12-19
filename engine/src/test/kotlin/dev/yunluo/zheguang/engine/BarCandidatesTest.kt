@@ -376,7 +376,7 @@ class BarCandidatesTest {
     }
 
     @Test
-    fun `多音节输入只限制原生多字词与超长补全，不截断单字`() {
+    fun `多音节输入完整保留原生多字词、单字与后置超长补全`() {
         val multi = (1..20).map { "你" + "好吗呢吧啊呀啦哦哈嘛呵哇天国人大小上下中"[it - 1] }
         val chars = "你尼泥逆腻拟妮倪霓匿溺昵".map { it.toString() }
         val over = (1..8).map { "你好" + "吗呢吧啊呀啦哦哈"[it - 1] }
@@ -387,16 +387,11 @@ class BarCandidatesTest {
             nineDigits = false,
             chinese = true,
         )
-        assertEquals(
-            multi.take(BarCandidates.MAX_NATIVE_WORDS) +
-                chars +
-                over.take(BarCandidates.MAX_OVER_WORDS),
-            result,
-        )
+        assertEquals(multi + chars + over, result)
     }
 
     @Test
-    fun `用户词库与学习词不受原生候选数量上限限制`() {
+    fun `用户词库与学习词及原生多字词均完整保留`() {
         val multi = (1..15).map { "你" + "好吗呢吧啊呀啦哦哈嘛呵哇天国人"[it - 1] }
         val userSet = setOf(multi[13], multi[14])
         val result = BarCandidates.assemble(
@@ -407,9 +402,7 @@ class BarCandidatesTest {
             chinese = true,
             userWords = userSet,
         )
-        assertTrue(multi[13] in result)
-        assertTrue(multi[14] in result)
-        assertEquals(BarCandidates.MAX_NATIVE_WORDS + 2, result.size)
+        assertEquals(multi, result)
     }
 
     @Test
@@ -429,7 +422,7 @@ class BarCandidatesTest {
     }
 
     @Test
-    fun `九键保留更宽松的多字词上限且不截断单字`() {
+    fun `九键完整保留所有多字词与单字`() {
         val chars = "你尼泥逆腻拟妮倪霓匿溺昵好吗呢吧啊呀啦哦哈嘛呵哇天国人大小上".map { it.toString() }
         val multi = chars.map { "你$it" }
         val result = BarCandidates.assemble(
@@ -439,7 +432,7 @@ class BarCandidatesTest {
             nineDigits = true,
             chinese = true,
         )
-        assertEquals(multi.take(BarCandidates.MAX_NINE_NATIVE_WORDS) + chars, result)
+        assertEquals(multi + chars, result)
     }
 
     @Test

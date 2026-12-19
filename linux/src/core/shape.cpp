@@ -299,60 +299,9 @@ Candidates filterBlocked(Candidates items, const std::set<std::string> &blocked,
   return result;
 }
 
-namespace {
-
-int pureHanLength(const std::string &text) {
-  if (text.empty()) {
-    return -1;
-  }
-  int count = 0;
-  for (const auto &ch : utf8Split(text)) {
-    const uint32_t cp = utf8Codepoint(ch);
-    if (!isHanWide(cp)) {
-      return -1;
-    }
-    ++count;
-  }
-  return count;
-}
-
-}  // namespace
-
-Candidates trimNativeCandidates(Candidates items, int expectedSyllables,
-                                const std::set<std::string> &userWords) {
-  if (items.empty() || expectedSyllables <= 0) {
-    return items;
-  }
-  int nativeWords = 0;
-  int overWords = 0;
-  Candidates result;
-  result.reserve(items.size());
-  for (auto &item : items) {
-    // 用户词库词、rime 自学习词（带 ☯ 注释）不受原生数量上限限制
-    if (isUserWord(item.text, userWords) ||
-        item.comment.find("\xe2\x98\xaf") != std::string::npos) {
-      result.push_back(std::move(item));
-      continue;
-    }
-    const int han = pureHanLength(item.text);
-    if (han <= 1) {
-      // 非纯汉字与单字不限数量，确保翻页找字永远完整
-      result.push_back(std::move(item));
-    } else if (han <= expectedSyllables) {
-      if (nativeWords >= kMaxNativeWords) {
-        continue;
-      }
-      ++nativeWords;
-      result.push_back(std::move(item));
-    } else {
-      if (overWords >= kMaxOverWords) {
-        continue;
-      }
-      ++overWords;
-      result.push_back(std::move(item));
-    }
-  }
-  return result;
+Candidates trimNativeCandidates(Candidates items, int /*expectedSyllables*/,
+                                const std::set<std::string> & /*userWords*/) {
+  return items;
 }
 
 }  // namespace zg

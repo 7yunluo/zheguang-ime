@@ -104,6 +104,7 @@ class UserPriorityOrderTest {
 
     @Test
     fun `复合调频准入规则保护单字首槽且渐进提升词内多字词`() {
+        // 自动学习单字：即便次数很高也不直接篡改单字首选（“调词不调字”）
         assertFalse(
             UserPriorityOrder.shouldPromote(
                 UserWordEntry("喵", "miao", 15),
@@ -112,6 +113,7 @@ class UserPriorityOrderTest {
                 recentBurst = true,
             ),
         )
+        // 手动单字：允许置顶
         assertTrue(
             UserPriorityOrder.shouldPromote(
                 UserWordEntry("喵", "miao", 1),
@@ -119,6 +121,7 @@ class UserPriorityOrderTest {
                 inSystemDict = true,
             ),
         )
+        // 词典外自造新词：首次组词立即置顶
         assertTrue(
             UserPriorityOrder.shouldPromote(
                 UserWordEntry("晢珖", "zhe guang", 1),
@@ -126,6 +129,7 @@ class UserPriorityOrderTest {
                 inSystemDict = false,
             ),
         )
+        // 系统词库已有多字词：单次误选不置顶，满 3 次或短时连选 2 次才置顶
         assertFalse(
             UserPriorityOrder.shouldPromote(
                 UserWordEntry("时常", "shi chang", 1),
@@ -149,6 +153,29 @@ class UserPriorityOrderTest {
                 inSystemDict = true,
                 recentBurst = false,
             ),
+        )
+    }
+
+    @Test
+    fun `单字模式严格按输入次数降序，同次精确读音和最近选中优先`() {
+        val entries = listOf(
+            UserWordEntry("少", "shao", 2),
+            UserWordEntry("多", "duo", 5),
+            UserWordEntry("近", "jin", 2),
+            UserWordEntry("糊", "hu", 3),
+            UserWordEntry("精", "jing", 3),
+        )
+        val learnedAt = mapOf(
+            "少" to 100L,
+            "多" to 10L,
+            "近" to 500L,
+            "糊" to 900L,
+            "精" to 50L,
+        )
+        assertEquals(
+            listOf("多", "精", "糊", "近", "少"),
+            UserPriorityOrder.orderSingleChars(entries, learnedAt, exactWords = setOf("多", "精", "少", "近"))
+                .map { it.word },
         )
     }
 }

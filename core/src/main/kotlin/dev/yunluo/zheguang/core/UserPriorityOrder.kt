@@ -28,7 +28,10 @@ object UserPriorityOrder {
     /** 短时间内连续主动选中同一系统已有词 2 次即可提前写入强权重的时间窗口（5 分钟）。 */
     const val SHORT_REPEAT_WINDOW_MS = 5 * 60_000L
 
-    /** 判断一条用户词是否参与候选栏的永久个人加分。 */
+    /**
+     * 判断一条用户词是否参与候选栏的永久个人加分。
+     * 自动学习单字继续保护系统首选，手动单字仍可走强置顶路径。
+     */
     fun shouldApplyPersonalBoost(entry: UserWordEntry, isManual: Boolean): Boolean =
         isManual || entry.word.codePointCount(0, entry.word.length) >= 2
 
@@ -59,5 +62,19 @@ object UserPriorityOrder {
     ): List<UserWordEntry> = entries.sortedWith(
         compareByDescending<UserWordEntry> { it.count }
             .thenByDescending { it.word in exactWords },
+    )
+
+    /**
+     * 下拉候选面板「单字」模式的排序：严格按用户输入次数降序，
+     * 次数相同时精确读音优先，再相同时按最近一次选中时间降序（其余保持输入顺序）。
+     */
+    fun orderSingleChars(
+        entries: List<UserWordEntry>,
+        learnedAt: Map<String, Long>,
+        exactWords: Set<String> = emptySet(),
+    ): List<UserWordEntry> = entries.sortedWith(
+        compareByDescending<UserWordEntry> { it.count }
+            .thenByDescending { it.word in exactWords }
+            .thenByDescending { learnedAt[it.word] ?: Long.MIN_VALUE },
     )
 }

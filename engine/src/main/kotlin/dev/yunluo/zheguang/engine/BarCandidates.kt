@@ -18,15 +18,6 @@ object BarCandidates {
     /** 混输候选只在这一档内按位置摆放，之后的候选保持原序。 */
     const val SORT_WINDOW = 32
 
-    /** 26 键多音节输入下最多保留几条原生多字词（用户词与学习词不计入上限）。 */
-    const val MAX_NATIVE_WORDS = 12
-
-    /** 九键数字输入一串码对应多个读音，原生多字词上限放宽，避免次选读音的首词被裁掉。 */
-    const val MAX_NINE_NATIVE_WORDS = 24
-
-    /** 超长前缀补全候选最多保留几条。 */
-    const val MAX_OVER_WORDS = 4
-
     /** 常用字位表 lazy 加载一次，生僻字后置用。 */
     private val commonChars: BooleanArray? by lazy { CandidateOrder.loadCommonCharTable() }
 
@@ -94,20 +85,13 @@ object BarCandidates {
             )
         }
         val shaped = shape(texts, input, fullPinyin, nineDigits, syllables)
-        val trimmed = trimNative(
-            withoutBlocked(shaped, blocked),
-            input,
-            fullPinyin,
-            nineDigits,
-            syllables,
-            userWords,
-        )
+        val filtered = withoutBlocked(shaped, blocked)
         // 生僻字后置默认不做（对齐电脑端 pipeline.cpp）：rime 的权重排序已经把生僻字排在后面，
         // 再按常用字表重切会把含生僻字的用户词拼出的整句推到末尾
         val partitioned = if (partitionRare) {
-            CandidateOrder.partition(trimmed, commonChars, userWords)
+            CandidateOrder.partition(filtered, commonChars, userWords)
         } else {
-            trimmed
+            filtered
         }
         val ordered = MixedCandidates.place(
             partitioned,
@@ -251,77 +235,5 @@ object BarCandidates {
         if (inside.size < MIN_SHAPED) return words
         inside.addAll(over)
         return inside
-    }
-
-    /**
-     * 限制原生词库的同音多字词与超长补全数量；单字、用户词库与学习词不受限制。
-     */
-    private fun trimNative(
-        words: List<String>,
-        input: String,
-        fullPinyin: Boolean,
-        nineDigits: Boolean,
-        syllables: Int,
-        userWords: Set<String>,
-    ): List<String> {
-        if (words.isEmpty()) return words
-        if (nineDigits) {
-            var nativeWords = 0
-            val result = ArrayList<String>(words.size)
-            for (word in words) {
-                if (CandidateOrder.isUserWord(word, userWords)) {
-                    result.add(word)
-                    continue
-                }
-                val han = pureHanLength(word)
-                if (han >= 2) {
-                    if (nativeWords >= MAX_NINE_NATIVE_WORDS) continue
-                    nativeWords++
-                }
-                result.add(word)
-            }
-            return result
-        }
-        val expected = expectedLength(input, fullPinyin, syllables)
-        if (expected <= 0) return words
-        var nativeWords = 0
-        var overWords = 0
-        val result = ArrayList<String>(words.size)
-        for (word in words) {
-            if (CandidateOrder.isUserWord(word, userWords)) {
-                result.add(word)
-                continue
-            }
-            val han = pureHanLength(word)
-            when {
-                han <= 1 -> result.add(word) // 非纯汉字与单字不限数量，确保翻页找字永远完整
-                han <= expected -> {
-                    if (nativeWords >= MAX_NATIVE_WORDS) continue
-                    nativeWords++
-                    result.add(word)
-                }
-                else -> {
-                    if (overWords >= MAX_OVER_WORDS) continue
-                    overWords++
-                    result.add(word)
-                }
-            }
-        }
-        return result
-    }
-
-    /** 纯汉字词的码点字数；含非汉字（数字、字母、标点、表情）时返回 -1。 */
-    private fun pureHanLength(word: String): Int {
-        if (word.isEmpty()) return -1
-        var count = 0
-        var index = 0
-        while (index < word.length) {
-            val cp = word.codePointAt(index)
-            val isHan = cp in 0x4E00..0x9FFF || cp in 0x3400..0x4DBF || cp in 0x20000..0x3FFFF
-            if (!isHan) return -1
-            count++
-            index += Character.charCount(cp)
-        }
-        return count
     }
 }

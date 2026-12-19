@@ -276,8 +276,8 @@ void testTrimNative() {
   raw.push_back(make("齯", 40));
   const std::set<std::string> users = {"你" + chars[14]};
   const zg::Candidates out = zg::trimNativeCandidates(raw, 2, users);
-  // 12 条原生双字词 + 1 条超限但属用户词 + 全部 13 个单字（含「齯」在内单字永不截断）
-  CHECK(out.size() == static_cast<size_t>(zg::kMaxNativeWords + 1 + 13));
+  // 完整保留全部 15 条多字词与 13 个单字，不再按上限截断原生词组候选
+  CHECK(out.size() == raw.size());
 
   // 单音节输入不截断单字数量（方便翻页找字）
   zg::Candidates manySingles;

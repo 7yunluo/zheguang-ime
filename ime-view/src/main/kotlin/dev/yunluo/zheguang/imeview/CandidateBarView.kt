@@ -28,15 +28,11 @@ class CandidateBarView @JvmOverloads constructor(
         isHorizontalScrollBarEnabled = false
         isFillViewport = false
         overScrollMode = OVER_SCROLL_NEVER
-        setOnScrollChangeListener { view, scrollX, _, _, _ ->
+        setOnScrollChangeListener { _, _, _, _, _ ->
             // 滚动时重画候选条，让「只画可视区间」的裁剪跟着滚动位置更新
             strip.invalidate()
             // 快滑到已绑定的末尾时向服务要下一档候选
-            val remaining = strip.width - (scrollX + view.width)
-            if (!awaitingMore && remaining <= dp(LOAD_MORE_MARGIN_DP)) {
-                awaitingMore = true
-                onLoadMore?.invoke()
-            }
+            maybeLoadMore()
         }
     }
 
@@ -164,6 +160,18 @@ class CandidateBarView @JvmOverloads constructor(
             strip.animate().alpha(1f).setDuration(FADE_MS).start()
         } else {
             strip.alpha = 1f
+        }
+        if (candidates.isNotEmpty()) {
+            post { maybeLoadMore() }
+        }
+    }
+
+    private fun maybeLoadMore() {
+        if (awaitingMore || candidates.isEmpty() || scroller.width <= 0) return
+        val remaining = strip.width - (scroller.scrollX + scroller.width)
+        if (remaining <= dp(LOAD_MORE_MARGIN_DP)) {
+            awaitingMore = true
+            onLoadMore?.invoke()
         }
     }
 
