@@ -1624,49 +1624,71 @@ class KeyboardView @JvmOverloads constructor(
         }
 
         if (imageDrawable != null) {
-            // 自选图片图标或七七头像：按「圆到方」裁切并居中铺满，外面套一圈可调颜色与粗细的描边
             rect.set(cx - boxHalf, cy - boxHalf, cx + boxHalf, cy + boxHalf)
-            canvas.save()
-            stickerPath.reset()
-            stickerPath.addRoundRect(rect, corner, corner, Path.Direction.CW)
-            canvas.clipPath(stickerPath)
-            val iw = imageDrawable.intrinsicWidth
-            val ih = imageDrawable.intrinsicHeight
-            val boxSize = boxHalf * 2f
-            if (iw > 0 && ih > 0) {
-                val cover = max(boxSize / iw, boxSize / ih)
-                val tw = (iw * cover).coerceAtLeast(1f)
-                val th = (ih * cover).coerceAtLeast(1f)
-                imageDrawable.setBounds(
-                    (cx - tw / 2f).toInt(),
-                    (cy - th / 2f).toInt(),
-                    (cx + tw / 2f).toInt(),
-                    (cy + th / 2f).toInt(),
-                )
-            } else {
+            if (appIcon) {
+                // 内置图标是透明底圆形图：不套方框、不画外描边，直接显示完整圆形
+                canvas.save()
+                stickerPath.reset()
+                stickerPath.addOval(rect, Path.Direction.CW)
+                canvas.clipPath(stickerPath)
                 imageDrawable.setBounds(
                     (cx - boxHalf).toInt(),
                     (cy - boxHalf).toInt(),
                     (cx + boxHalf).toInt(),
                     (cy + boxHalf).toInt(),
                 )
-            }
-            imageDrawable.setTintList(null)
-            imageDrawable.draw(canvas)
-            // 按下整颗压暗一层，别把图案盖掉
-            if (active > 0f) {
-                keyPaint.color = TOOL_APP_PRESSED_SCRIM
-                keyPaint.alpha = (TOOL_APP_PRESSED_SCRIM_ALPHA * active).toInt().coerceIn(0, 255)
-                canvas.drawRect(rect, keyPaint)
-            }
-            canvas.restore()
+                imageDrawable.setTintList(null)
+                imageDrawable.draw(canvas)
+                if (active > 0f) {
+                    keyPaint.color = TOOL_APP_PRESSED_SCRIM
+                    keyPaint.alpha = (TOOL_APP_PRESSED_SCRIM_ALPHA * active).toInt().coerceIn(0, 255)
+                    canvas.drawOval(rect, keyPaint)
+                }
+                canvas.restore()
+            } else {
+                // 自选图片图标：按「圆到方」裁切并居中铺满，外面套一圈可调颜色与粗细的描边
+                canvas.save()
+                stickerPath.reset()
+                stickerPath.addRoundRect(rect, corner, corner, Path.Direction.CW)
+                canvas.clipPath(stickerPath)
+                val iw = imageDrawable.intrinsicWidth
+                val ih = imageDrawable.intrinsicHeight
+                val boxSize = boxHalf * 2f
+                if (iw > 0 && ih > 0) {
+                    val cover = max(boxSize / iw, boxSize / ih)
+                    val tw = (iw * cover).coerceAtLeast(1f)
+                    val th = (ih * cover).coerceAtLeast(1f)
+                    imageDrawable.setBounds(
+                        (cx - tw / 2f).toInt(),
+                        (cy - th / 2f).toInt(),
+                        (cx + tw / 2f).toInt(),
+                        (cy + th / 2f).toInt(),
+                    )
+                } else {
+                    imageDrawable.setBounds(
+                        (cx - boxHalf).toInt(),
+                        (cy - boxHalf).toInt(),
+                        (cx + boxHalf).toInt(),
+                        (cy + boxHalf).toInt(),
+                    )
+                }
+                imageDrawable.setTintList(null)
+                imageDrawable.draw(canvas)
+                // 按下整颗压暗一层，别把图案盖掉
+                if (active > 0f) {
+                    keyPaint.color = TOOL_APP_PRESSED_SCRIM
+                    keyPaint.alpha = (TOOL_APP_PRESSED_SCRIM_ALPHA * active).toInt().coerceIn(0, 255)
+                    canvas.drawRect(rect, keyPaint)
+                }
+                canvas.restore()
 
-            if (borderWidthPx > 0f && Color.alpha(borderColor) > 0) {
-                strokePaint.color = borderColor
-                strokePaint.strokeWidth = borderWidthPx
-                val expand = borderWidthPx / 2f
-                rect.set(cx - boxHalf - expand, cy - boxHalf - expand, cx + boxHalf + expand, cy + boxHalf + expand)
-                canvas.drawRoundRect(rect, corner + expand, corner + expand, strokePaint)
+                if (borderWidthPx > 0f && Color.alpha(borderColor) > 0) {
+                    strokePaint.color = borderColor
+                    strokePaint.strokeWidth = borderWidthPx
+                    val expand = borderWidthPx / 2f
+                    rect.set(cx - boxHalf - expand, cy - boxHalf - expand, cx + boxHalf + expand, cy + boxHalf + expand)
+                    canvas.drawRoundRect(rect, corner + expand, corner + expand, strokePaint)
+                }
             }
         } else {
             val pressHalf = min(18f * density * iconScale, available * 0.46f) * (1f - 0.08f * progress)

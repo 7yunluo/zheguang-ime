@@ -2199,18 +2199,25 @@ private fun ToolbarIconCell(
     val strokeColor = if (borderColor != 0) Color(borderColor) else MiuixTheme.colorScheme.outline
     val strokeWidth = borderWidthDp.coerceIn(0.5f, 4f).dp
 
+    val isBuiltinAppIcon = thumbnail == null && !forceGrid && shortcut.icon == KeyIcon.APP
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier.width(60.dp),
     ) {
         Box(modifier = Modifier.size(boxSize)) {
             Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clip(shape)
-                    .background(MiuixTheme.colorScheme.surfaceContainer, shape)
-                    .border(strokeWidth, strokeColor, shape)
-                    .clickable { onClick() },
+                modifier = if (isBuiltinAppIcon) {
+                    Modifier
+                        .fillMaxSize()
+                        .clickable { onClick() }
+                } else {
+                    Modifier
+                        .fillMaxSize()
+                        .clip(shape)
+                        .background(MiuixTheme.colorScheme.surfaceContainer, shape)
+                        .border(strokeWidth, strokeColor, shape)
+                        .clickable { onClick() }
+                },
                 contentAlignment = Alignment.Center,
             ) {
                 when {
@@ -2230,10 +2237,8 @@ private fun ToolbarIconCell(
                             Image(
                                 painter = painterResource(res),
                                 contentDescription = shortcut.label,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .clip(shape),
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.fillMaxSize(),
                             )
                         }
                     }

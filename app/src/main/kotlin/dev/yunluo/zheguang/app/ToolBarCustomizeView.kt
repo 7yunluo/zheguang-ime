@@ -163,12 +163,13 @@ internal class ToolBarCustomizeView(
         return cell
     }
 
-    /** 两端固定的那两个：同样的圆底，图标淡一点，不能拖也不能撤。 */
+    /** 两端固定的那两个：内置应用图标直接显示透明圆图不套圆环底，其余保持同样的圆底。 */
     private fun fixedCell(toolId: String, icon: KeyIcon, label: String): View {
-        val ring = circleCell()
+        val ring = if (icon == KeyIcon.APP) FrameLayout(context) else circleCell()
+        val iconSize = if (icon == KeyIcon.APP) RING_DP else ICON_DP
         ring.addView(
             iconView(toolId, icon, label).apply { alpha = 0.35f },
-            FrameLayout.LayoutParams(panelDp(ICON_DP), panelDp(ICON_DP), Gravity.CENTER),
+            FrameLayout.LayoutParams(panelDp(iconSize), panelDp(iconSize), Gravity.CENTER),
         )
         return wrapCell(ring)
     }
