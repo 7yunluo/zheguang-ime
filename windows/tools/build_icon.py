@@ -15,10 +15,8 @@ LINUX_ICON_SIZES = (16, 22, 24, 32, 48, 64, 128, 256)
 
 def main() -> None:
     src = Image.open(SRC_WEBP).convert("RGBA")
-    # Foreground content bbox inside 432x432 is (67, 86, 354, 359).
-    # 292x292 crop flush with both the left (x=67) and bottom (y=359) artwork edges
-    # avoids any straight crop seams inside the circle while keeping the face bold at 16px.
-    crop = src.crop((67, 67, 359, 359)).resize((1024, 1024), Image.Resampling.LANCZOS)
+    # Foreground artwork fills the centered 72dp safe zone (288x288 at 72..360 inside 432x432).
+    crop = src.crop((72, 72, 360, 360)).resize((1024, 1024), Image.Resampling.LANCZOS)
 
     # Smooth circular mask (4x supersampled at 1024x1024 for crisp anti-aliased edges).
     mask = Image.new("L", (1024, 1024), 0)
