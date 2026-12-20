@@ -45,6 +45,20 @@ std::string joinRange(const std::vector<std::string> &chars, size_t from,
   return out;
 }
 
+// 纯汉字词返回其码点字数，含非汉字或为空返回 0。
+size_t pureHanLength(const std::string &text) {
+  if (text.empty()) {
+    return 0;
+  }
+  const auto chars = utf8Split(text);
+  for (const auto &ch : chars) {
+    if (!isHan(utf8Codepoint(ch))) {
+      return 0;
+    }
+  }
+  return chars.size();
+}
+
 }  // namespace
 
 Candidates demoteCandidates(Candidates items,
@@ -79,9 +93,26 @@ Candidates demoteCandidates(Candidates items,
     }
     return restored;
   }
+  const size_t headHanLen = pureHanLength(units[0][0].text);
   size_t nextIndex = units.size();
+  bool crossedShorterHan = false;
   for (size_t i = 1; i < units.size(); ++i) {
-    if (demotedSet.count(units[i][0].text) == 0) {
+    const std::string &candidateText = units[i][0].text;
+    const size_t candHanLen = pureHanLength(candidateText);
+    if (headHanLen > 0) {
+      if (candHanLen > 0) {
+        if (candHanLen != headHanLen) {
+          if (candHanLen < headHanLen) {
+            crossedShorterHan = true;
+          }
+          continue;
+        }
+      } else if (crossedShorterHan || isEmoji(candidateText)) {
+        // 已经进入短字前缀区后，不跨区把末尾英文或符号拉到首位
+        continue;
+      }
+    }
+    if (demotedSet.count(candidateText) == 0) {
       nextIndex = i;
       break;
     }

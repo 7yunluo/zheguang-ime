@@ -189,6 +189,48 @@ void testEmojiAndSymbolWithAssemble() {
   CHECK(assembled[3].text == "作");
 }
 
+void testNeverPromoteShorterHanOverMultiCharWord() {
+  // 只有一条两字词、后面紧跟单字前缀时，退格重打不能把单字顶到首位
+  bool applied = false;
+  const auto onlySingleAfter = zg::demoteCandidates(
+      words({"笑答", "小", "笑", "😄", "消", "效"}), {"笑答"}, &applied);
+  CHECK(!applied);
+  CHECK(textsOf(onlySingleAfter) ==
+        (std::vector<std::string>{"笑答", "小", "笑", "😄", "消", "效"}));
+
+  // 有另一条同字数词时正常顺延，但同字数词都退完后不能继续顺延到单字
+  const auto withPeer = zg::demoteCandidates(
+      words({"笑答", "小大", "小", "笑"}), {"笑答"}, &applied);
+  CHECK(applied);
+  CHECK(textsOf(withPeer) == (std::vector<std::string>{"小大", "笑答", "小", "笑"}));
+
+  const auto allMultiDemoted = zg::demoteCandidates(
+      words({"笑答", "小大", "小", "笑"}), {"笑答", "小大"}, &applied);
+  CHECK(!applied);
+  CHECK(textsOf(allMultiDemoted) ==
+        (std::vector<std::string>{"笑答", "小大", "小", "笑"}));
+
+  // 跨过单字前缀区后，不把末尾的英文回退项拉到首位
+  const auto trailingLatin = zg::demoteCandidates(
+      words({"小的", "小", "笑", "xnda"}), {"小的"}, &applied);
+  CHECK(!applied);
+  CHECK(textsOf(trailingLatin) ==
+        (std::vector<std::string>{"小的", "小", "笑", "xnda"}));
+
+  // 紧邻首位的中英混输英文候选仍可替补首位
+  const auto mixedEnglish = zg::demoteCandidates(
+      words({"阿婆", "app", "阿", "啊"}), {"阿婆"}, &applied);
+  CHECK(applied);
+  CHECK(textsOf(mixedEnglish) ==
+        (std::vector<std::string>{"app", "阿婆", "阿", "啊"}));
+
+  // 单字首位不被后面的多字补全词替补
+  const auto singleWithCompletion = zg::demoteCandidates(
+      words({"小", "小学"}), {"小"}, &applied);
+  CHECK(!applied);
+  CHECK(textsOf(singleWithCompletion) == (std::vector<std::string>{"小", "小学"}));
+}
+
 }  // namespace
 
 int main() {
@@ -202,6 +244,7 @@ int main() {
   testTrailingPunctAndWholeWord();
   testDeletedTextMatching();
   testEmojiAndSymbolWithAssemble();
+  testNeverPromoteShorterHanOverMultiCharWord();
   if (gFailures == 0) {
     std::cout << "OK: " << gChecks << " checks passed\n";
     return 0;

@@ -49,10 +49,27 @@ object BackspaceDemote {
         if (units.size < 2) return Result(candidates, false)
         val headAnchor = textOf(units[0][0])
         if (headAnchor !in demotedSet) return Result(candidates, false)
-        // 找到第一个没被退格后移的候选单元，把它提到首位，前面的退格词整体退后 1 位
+        // 找到第一个没被退格后移且可替补首位的候选单元，把它提到首位，前面的退格词整体退后 1 位
+        val headHanLen = pureHanLength(headAnchor)
         var nextIndex = -1
+        var crossedShorterHan = false
         for (index in 1 until units.size) {
-            if (textOf(units[index][0]) !in demotedSet) {
+            val candidateItem = units[index][0]
+            val candidateText = textOf(candidateItem)
+            if (headHanLen > 0) {
+                val candHanLen = pureHanLength(candidateText)
+                if (candHanLen > 0) {
+                    if (candHanLen != headHanLen) {
+                        if (candHanLen < headHanLen) {
+                            crossedShorterHan = true
+                        }
+                        continue
+                    }
+                } else if (crossedShorterHan || isAttached(candidateItem)) {
+                    continue
+                }
+            }
+            if (candidateText !in demotedSet) {
                 nextIndex = index
                 break
             }
@@ -93,6 +110,26 @@ object BackspaceDemote {
             }
         }
         return units
+    }
+
+    private fun isHanCodePoint(cp: Int): Boolean =
+        cp in 0x4E00..0x9FFF ||
+            cp in 0x3400..0x4DBF ||
+            cp in 0xF900..0xFAFF ||
+            cp in 0x20000..0x2FA1F ||
+            cp in 0x30000..0x3FFFF
+
+    private fun pureHanLength(text: String): Int {
+        if (text.isEmpty()) return 0
+        var count = 0
+        var index = 0
+        while (index < text.length) {
+            val cp = Character.codePointAt(text, index)
+            if (!isHanCodePoint(cp)) return 0
+            count++
+            index += Character.charCount(cp)
+        }
+        return count
     }
 }
 

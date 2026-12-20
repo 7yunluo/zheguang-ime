@@ -20,6 +20,7 @@
 #include "core/paths.h"
 #include "core/pipeline.h"
 #include "core/sentence_guess_engine.h"
+#include "core/text.h"
 #include "core/typing_stats.h"
 #include "ipc_protocol.h"
 #include "popup_presenter.h"
@@ -784,15 +785,29 @@ int runTests() {
     ZG_CHECK(r6.eaten == 1 && r6.commitTextUTF8.empty() && popup->visible);
     sendKey(eng, 10, s, 0, VK_ESCAPE);
 
-    // (b) BackspaceDemote: commit slot 0 ("你好"), backspace twice, retype "nihao" -> "你好" demoted
-    for (char c : std::string("nihao")) sendKey(eng, 10, s, c, c);
+    // (b) BackspaceDemote:
+    //   1) When multiple same-length words exist ("shishi"), top word demotes to another 2-char word.
+    for (char c : std::string("shishi")) sendKey(eng, 10, s, c, c);
     auto cTop = sendKey(eng, 10, s, 0, VK_SPACE);
-    ZG_CHECK(cTop.commitTextUTF8 == "你好");
+    ZG_CHECK(zg::utf8Length(cTop.commitTextUTF8) == 2);
+    sendKey(eng, 10, s, 0, VK_BACK);
+    sendKey(eng, 10, s, 0, VK_BACK);
+    for (char c : std::string("shishi")) sendKey(eng, 10, s, c, c);
+    ZG_CHECK(popup->visible && !popup->lastState.candidates.empty());
+    ZG_CHECK(popup->lastState.candidates.front().text != cTop.commitTextUTF8);
+    ZG_CHECK(zg::utf8Length(popup->lastState.candidates.front().text) == 2);
+    sendKey(eng, 10, s, 0, VK_ESCAPE);
+
+    //   2) When only one 2-char word exists ("nihao" -> "你好"), backspacing it must NOT promote
+    //      a single-char prefix ("你") into slot 0.
+    for (char c : std::string("nihao")) sendKey(eng, 10, s, c, c);
+    auto cNiHao = sendKey(eng, 10, s, 0, VK_SPACE);
+    ZG_CHECK(cNiHao.commitTextUTF8 == "你好");
     sendKey(eng, 10, s, 0, VK_BACK);
     sendKey(eng, 10, s, 0, VK_BACK);
     for (char c : std::string("nihao")) sendKey(eng, 10, s, c, c);
     ZG_CHECK(popup->visible && !popup->lastState.candidates.empty());
-    ZG_CHECK(popup->lastState.candidates.front().text != "你好");
+    ZG_CHECK(popup->lastState.candidates.front().text == "你好");
     sendKey(eng, 10, s, 0, VK_ESCAPE);
 
     // (c) Ctrl+Delete blocks current top candidate and refreshes immediately

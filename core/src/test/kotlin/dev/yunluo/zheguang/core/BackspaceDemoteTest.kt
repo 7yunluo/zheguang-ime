@@ -267,4 +267,44 @@ class BackspaceDemoteTest {
         tracker.reset()
         assertEquals(emptyList(), tracker.activeDemoted)
     }
+
+    @Test
+    fun `多字首位词退格后不会把单字前缀顶到首位`() {
+        val raw = listOf("笑答", "小", "笑", "😄", "消", "效")
+        val unchanged = BackspaceDemote.demote(
+            candidates = raw,
+            demoted = listOf("笑答"),
+            isAttached = { it == "😄" },
+        )
+        assertFalse(unchanged.applied)
+        assertSame(raw, unchanged.items)
+
+        // 有等长词时先顺延到等长词；等长词都退完后不再顺延到单字
+        val withPeer = listOf("笑答", "小大", "小", "笑")
+        val step1 = BackspaceDemote.demote(withPeer, listOf("笑答"))
+        assertTrue(step1.applied)
+        assertEquals(listOf("小大", "笑答", "小", "笑"), step1.items)
+
+        val step2 = BackspaceDemote.demote(withPeer, listOf("笑答", "小大"))
+        assertFalse(step2.applied)
+        assertSame(withPeer, step2.items)
+
+        // 不跨过单字前缀区把末尾英文回退项拉到首位
+        val trailingLatin = listOf("小的", "小", "笑", "xnda")
+        val latinUnchanged = BackspaceDemote.demote(trailingLatin, listOf("小的"))
+        assertFalse(latinUnchanged.applied)
+        assertSame(trailingLatin, latinUnchanged.items)
+
+        // 紧邻首位的中英混输英文词仍可替补首位
+        val mixedEnglish = listOf("阿婆", "app", "阿", "啊")
+        val englishPromoted = BackspaceDemote.demote(mixedEnglish, listOf("阿婆"))
+        assertTrue(englishPromoted.applied)
+        assertEquals(listOf("app", "阿婆", "阿", "啊"), englishPromoted.items)
+
+        // 单字首位不被多字补全词替补
+        val singleWithCompletion = listOf("小", "小学")
+        val completionUnchanged = BackspaceDemote.demote(singleWithCompletion, listOf("小"))
+        assertFalse(completionUnchanged.applied)
+        assertSame(singleWithCompletion, completionUnchanged.items)
+    }
 }
