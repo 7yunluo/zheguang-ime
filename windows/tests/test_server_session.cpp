@@ -1183,6 +1183,84 @@ int runTests() {
     sendEnd(eng, 14, s);
   }
 
+  // 15. End-to-end learning: newly composed OOV phrase ("鱼八股"), punctuation commit, and single char
+  {
+    const uint64_t s = sendHello(eng, 15);
+    sendFocus(eng, 15, s, true);
+
+    auto pickWordOnAnyPage = [&](const std::string& target) -> std::string {
+      for (int pageAttempt = 0; pageAttempt < 20; ++pageAttempt) {
+        for (size_t i = 0; i < popup->lastState.candidates.size(); ++i) {
+          if (popup->lastState.candidates[i].text == target) {
+            const char key = static_cast<char>('1' + i);
+            auto resp = sendKey(eng, 15, s, key, key);
+            ZG_CHECK(resp.eaten == 1);
+            return resp.commitTextUTF8;
+          }
+        }
+        auto next = sendKey(eng, 15, s, '=', VK_OEM_PLUS);
+        if (next.eaten != 1) break;
+      }
+      return {};
+    };
+
+    // (a) Type "yubagu", pick "鱼", then pick "八股" -> commits "鱼八股"
+    for (char c : std::string("yubagu")) sendKey(eng, 15, s, c, c);
+    ZG_CHECK(popup->visible && !popup->lastState.candidates.empty());
+    (void)pickWordOnAnyPage("\xE9\xB1\xBC");  // 鱼
+    ZG_CHECK(popup->visible && !popup->lastState.candidates.empty());
+    const std::string committedPhrase = pickWordOnAnyPage("\xE5\x85\xAB\xE8\x82\xA1");  // 八股
+    ZG_CHECK(committedPhrase == "\xE9\xB1\xBC\xE5\x85\xAB\xE8\x82\xA1");  // 鱼八股
+
+    // Retype "yubagu": "鱼八股" must appear immediately on page 1 at slot #2 (preserving slot #1)
+    for (char c : std::string("yubagu")) sendKey(eng, 15, s, c, c);
+    ZG_CHECK(popup->visible && popup->lastState.candidates.size() >= 2);
+    ZG_CHECK(popup->lastState.candidates[1].text == "\xE9\xB1\xBC\xE5\x85\xAB\xE8\x82\xA1");
+    sendKey(eng, 15, s, 0, VK_ESCAPE);
+
+    // (b) Type "yubaba", pick "鱼", then commit "爸爸" via ',' -> also learns "鱼爸爸"
+    for (char c : std::string("yubaba")) sendKey(eng, 15, s, c, c);
+    ZG_CHECK(popup->visible && !popup->lastState.candidates.empty());
+    (void)pickWordOnAnyPage("\xE9\xB1\xBC");  // 鱼
+    ZG_CHECK(popup->visible && !popup->lastState.candidates.empty());
+    auto punctComposed = sendKey(eng, 15, s, ',', VK_OEM_COMMA);
+    ZG_CHECK(punctComposed.eaten == 1 &&
+             punctComposed.commitTextUTF8 == "\xE9\xB1\xBC\xE7\x88\xB8\xE7\x88\xB8\xEF\xBC\x8C");  // 鱼爸爸，
+    for (char c : std::string("yubaba")) sendKey(eng, 15, s, c, c);
+    ZG_CHECK(popup->visible && popup->lastState.candidates.size() >= 2);
+    ZG_CHECK(popup->lastState.candidates[1].text == "\xE9\xB1\xBC\xE7\x88\xB8\xE7\x88\xB8");  // 鱼爸爸
+    sendKey(eng, 15, s, 0, VK_ESCAPE);
+
+    // (c) Single character learning: "鱼" was picked twice during partial selection so it's already at slot #2 on "yu";
+    // and picking a fresh character from page 2 on "ma" brings it immediately to slot #2 while preserving slot #1.
+    for (char c : std::string("yu")) sendKey(eng, 15, s, c, c);
+    ZG_CHECK(popup->visible && popup->lastState.candidates.size() >= 2);
+    ZG_CHECK(popup->lastState.candidates[1].text == "\xE9\xB1\xBC");  // 鱼
+    sendKey(eng, 15, s, 0, VK_ESCAPE);
+
+    // Finish sentence with '。' so preceding context is empty before measuring pure learned ranking
+    sendKey(eng, 15, s, '.', VK_OEM_PERIOD);
+    for (char c : std::string("ma")) sendKey(eng, 15, s, c, c);
+    ZG_CHECK(popup->visible && !popup->lastState.candidates.empty());
+    const std::string originalTopMa = popup->lastState.candidates[0].text;
+    ZG_CHECK(sendKey(eng, 15, s, '=', VK_OEM_PLUS).eaten == 1);
+    ZG_CHECK(popup->lastState.page == 1 && !popup->lastState.candidates.empty());
+    const std::string page2Char = popup->lastState.candidates[0].text;
+    ZG_CHECK(page2Char != originalTopMa);
+    auto pickChar = sendKey(eng, 15, s, '1', '1');
+    ZG_CHECK(pickChar.eaten == 1 && pickChar.commitTextUTF8 == page2Char);
+    sendKey(eng, 15, s, '.', VK_OEM_PERIOD);
+
+    // Retype "ma" in a fresh sentence: slot #1 stays protected, learned char appears immediately at slot #2!
+    for (char c : std::string("ma")) sendKey(eng, 15, s, c, c);
+    ZG_CHECK(popup->visible && popup->lastState.candidates.size() >= 2);
+    ZG_CHECK(popup->lastState.candidates[0].text == originalTopMa);
+    ZG_CHECK(popup->lastState.candidates[1].text == page2Char);
+    sendKey(eng, 15, s, 0, VK_ESCAPE);
+
+    sendEnd(eng, 15, s);
+  }
+
   eng.shutdown();
   std::printf("test_server_session: all assertions passed\n");
   return 0;

@@ -55,12 +55,22 @@ class UserWords {
   /** 从内存索引中移除指定词面；persist 为真时一并清理磁盘用户词库文件里的同名条目。 */
   void remove(const std::string &word, bool persist = true);
 
-  /** 候选栏个人排序使用的一条用户词，次数永久保留，手动词继续走强置顶。 */
+  /** 候选栏个人排序使用的一条用户词，手动词继续强置顶，学习词/导入词走次选位个人排序。 */
   struct PriorityCandidate {
     std::string word;
     int count = 0;
     bool manual = false;
+    int64_t recentAt = 0;
+    double personalScore = 0.0;
   };
+
+  /** 计算「对数词频 + 14 天半衰期余温」长期个人排序分（供排序与单测复用）。 */
+  static double personalScoreOf(int count, int64_t lastUsedSec, int64_t nowSec);
+
+  /** 查指定词在当前输入编码/方案下对应的规范全拼音节；查不到时返回空串。 */
+  std::string pinyinFor(const std::string &word, const std::string &input,
+                        const std::string &schemaId,
+                        const std::set<std::string> &fuzzyIds = {});
 
   /** 当前编码命中的用户词，按永久累计次数从多到少；手动词与自动学习词一并返回。 */
   std::vector<PriorityCandidate> priorityEntriesFor(
@@ -138,8 +148,11 @@ class UserWords {
   std::unordered_map<std::string, uint32_t> entryByKey_;
   std::unordered_map<std::string, uint32_t> wordRefCount_;
   std::unordered_map<std::string, std::vector<uint32_t>> index_;
-  /** 本进程最近学习过的词与时间（毫秒），仅用于避免误伤刚主动选过的单次整句。 */
+  /** 本进程最近学习过的词与时间戳（单调毫秒），用于刚打过的字词立刻前移到第 2 位。 */
   std::unordered_map<std::string, int64_t> recentlyLearned_;
+  /** 持久化在 learned_recent.tsv 中的最近使用时间（Unix 秒），跨重启保留多天余温。 */
+  std::unordered_map<std::string, int64_t> lastUsedSec_;
+  int64_t lastRecentAt_ = 0;
   std::string dir_;
   std::string stamp_;
   int64_t lastStampCheckMs_ = 0;

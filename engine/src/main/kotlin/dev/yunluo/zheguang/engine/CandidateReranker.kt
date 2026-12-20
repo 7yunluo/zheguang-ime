@@ -531,6 +531,8 @@ object CandidateReranker {
                 val candEv = evidences[slots[order[i]]]
                 // 规则 5：纠错候选只有在原始输入没有可信精确命中时，才允许争夺首位
                 if (pos == 0 && candEv.corrected && decision.hasTrustedExactHit) continue
+                // 保护用户学习词：非学习候选不得把已前移到次选位的学习词或词典外自造首选顶下去
+                if (topEv.userLearned && !candEv.userLearned && (pos > 0 || !topEv.trustedDictionaryHit)) continue
                 // v2 分级保护：可信词典首位严禁被非可信词典词（如组句碎片）抢占
                 if (tiered && pos == 0 && trustedTop && !candEv.trustedDictionaryHit) continue
                 val distance = if (pos == 0 && length == 1) minOf(i, 4) else i - pos

@@ -20,11 +20,48 @@ class UserPriorityOrderTest {
     }
 
     @Test
-    fun `永久排序不因最近选中过而改变`() {
-        val entries = listOf(UserWordEntry("老词", "chang da de", 3), UserWordEntry("新词", "chang da de", 1))
+    fun `近期刚选中的字词排在历史高次数之前，窗口外回落到永久累计次数`() {
+        val entries = listOf(
+            UserWordEntry("玲", "ling", 662),
+            UserWordEntry("灵", "ling", 66),
+            UserWordEntry("泠", "ling", 3),
+        )
+        val now = 100_000L
         assertEquals(
-            listOf("老词", "新词"),
-            UserPriorityOrder.order(entries).map { it.word },
+            listOf("泠", "玲", "灵"),
+            UserPriorityOrder.order(entries, learnedAt = mapOf("泠" to now - 5_000L), now = now).map { it.word },
+        )
+        // 超出 30 分钟热窗口后，14 天半衰期余温让「泠」稳在「玲(662)」后、「灵(66)/领(26)」前；90 天后才回落
+        val nowSec = 1_800_000_000L
+        val entriesWithMid = listOf(
+            UserWordEntry("玲", "ling", 662),
+            UserWordEntry("灵", "ling", 66),
+            UserWordEntry("领", "ling", 26),
+            UserWordEntry("泠", "ling", 3),
+        )
+        assertEquals(
+            listOf("玲", "泠", "灵", "领"),
+            UserPriorityOrder.order(
+                entriesWithMid,
+                lastUsedSec = mapOf("泠" to nowSec - 86_400L),
+                nowSec = nowSec,
+            ).map { it.word },
+        )
+        assertEquals(
+            listOf("玲", "灵", "泠", "领"),
+            UserPriorityOrder.order(
+                entriesWithMid,
+                lastUsedSec = mapOf("泠" to nowSec - 14L * 86_400L),
+                nowSec = nowSec,
+            ).map { it.word },
+        )
+        assertEquals(
+            listOf("玲", "灵", "领", "泠"),
+            UserPriorityOrder.order(
+                entriesWithMid,
+                lastUsedSec = mapOf("泠" to nowSec - 100L * 86_400L),
+                nowSec = nowSec,
+            ).map { it.word },
         )
     }
 
@@ -50,16 +87,22 @@ class UserPriorityOrderTest {
     }
 
     @Test
-    fun `多字自动学习词参与永久加分，自动学习单字继续保护首选`() {
+    fun `自动学习多字词与单字都参与永久个人排序，单字仍由首位保护不强置顶`() {
         assertTrue(
             UserPriorityOrder.shouldApplyPersonalBoost(
                 UserWordEntry("少见词", "shao jian ci", 1),
                 isManual = false,
             ),
         )
-        assertFalse(
+        assertTrue(
             UserPriorityOrder.shouldApplyPersonalBoost(
                 UserWordEntry("喵", "miao", 99),
+                isManual = false,
+            ),
+        )
+        assertFalse(
+            UserPriorityOrder.shouldApplyPersonalBoost(
+                UserWordEntry("喵", "miao", 0),
                 isManual = false,
             ),
         )

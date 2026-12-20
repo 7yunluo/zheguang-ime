@@ -617,6 +617,10 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
 
     /** 本进程里最近学到的词与时间，同一编码下刚学的排最前。 */
     private val recentlyLearnedAt = ConcurrentHashMap<String, Long>()
+    private val lastRecentLearnedAt = AtomicLong()
+
+    /** 持久化在 learned_recent.tsv 中的最近使用时间（Unix 秒），跨重启保留 14 天半衰期余温。 */
+    private val lastUsedSecMap = ConcurrentHashMap<String, Long>()
 
     /** 短时间窗口（5 分钟）内连续第 2 次以上主动选中的词与时间，用于渐进门槛临时置顶。 */
     private val recentBurstAt = ConcurrentHashMap<String, Long>()
@@ -624,6 +628,10 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
     /** 仅来源于自动学习（未出现在手动词表或导入用户词库）的键集合（`词\t拼音`）。 */
     @Volatile
     private var autoLearnedOnlyKeys: Set<String> = emptySet()
+
+    /** 仅来源于显式手动词表（`user_words.txt`）的键集合（`词\t拼音`），不含导入用户词库。 */
+    @Volatile
+    private var manualUserKeys: Set<String> = emptySet()
     private var sentenceUserKeys = CompactWordSet()
     private var sentenceUserWords = CompactWordSet()
 
@@ -3084,6 +3092,8 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         val sentenceKeys: CompactWordSet,
         val sentenceWords: CompactWordSet,
         val autoKeys: Set<String>,
+        val manualKeys: Set<String>,
+        val lastUsedSec: Map<String, Long>,
         val ownStamp: String,
         val staticVersion: String,
         val entries: List<UserWordEntry>,
@@ -3114,6 +3124,8 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
                     userDictWriteMutex.withLock {
                         val entries = userDictRepository.userEntries()
                         val autoKeys = userDictRepository.autoLearnedOnlyKeys()
+                        val manualKeys = userDictRepository.manualKeys()
+                        val lastUsedSec = userDictRepository.readLastUsedSec()
                         val allOwn = rimeUserEntries()
                         val now = SystemClock.elapsedRealtime()
                         val promotableOwn = allOwn.filter { shouldPromoteWithAutoKeys(it, autoKeys, now) }
@@ -3139,6 +3151,8 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
                             sentenceKeys = CompactWordSet.fromMutableList(sentenceKeys),
                             sentenceWords = CompactWordSet.fromMutableList(sentenceWords),
                             autoKeys = autoKeys,
+                            manualKeys = manualKeys,
+                            lastUsedSec = lastUsedSec,
                             ownStamp = userDictRepository.ownStamp(),
                             staticVersion = userDictRepository.staticVersion(),
                             entries = entries,
@@ -3170,6 +3184,10 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             // 新集合在 IO 建好，主线程只换引用；pending 的学习词由 applyUserPriorityEntries 补回
             userWordSet = snapshot.words
             autoLearnedOnlyKeys = snapshot.autoKeys
+            manualUserKeys = snapshot.manualKeys
+            for ((w, ts) in snapshot.lastUsedSec) {
+                lastUsedSecMap.merge(w, ts) { a, b -> maxOf(a, b) }
+            }
             sentenceUserKeys = snapshot.sentenceKeys
             sentenceUserWords = snapshot.sentenceWords
             applyUserPriorityEntries(snapshot.entries, snapshot.learnedGeneration)
@@ -3250,17 +3268,28 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
     /** 读一次用户词库（含导入的那几份），建候选置顶索引。 */
     private fun loadUserPriorityEntries() {
         scope.launch {
-            val (entries, autoKeys, gen) = withContext(Dispatchers.IO) {
+            val loaded = withContext(Dispatchers.IO) {
                 userDictWriteMutex.withLock {
-                    Triple(
+                    arrayOf(
                         userDictRepository.userEntries(),
                         userDictRepository.autoLearnedOnlyKeys(),
+                        userDictRepository.manualKeys(),
+                        userDictRepository.readLastUsedSec(),
                         learnedGeneration.get(),
                     )
                 }
             }
-            autoLearnedOnlyKeys = autoKeys
-            applyUserPriorityEntries(entries, gen)
+            @Suppress("UNCHECKED_CAST")
+            val entries = loaded[0] as List<UserWordEntry>
+            @Suppress("UNCHECKED_CAST")
+            autoLearnedOnlyKeys = loaded[1] as Set<String>
+            @Suppress("UNCHECKED_CAST")
+            manualUserKeys = loaded[2] as Set<String>
+            @Suppress("UNCHECKED_CAST")
+            for ((w, ts) in loaded[3] as Map<String, Long>) {
+                lastUsedSecMap.merge(w, ts) { a, b -> maxOf(a, b) }
+            }
+            applyUserPriorityEntries(entries, loaded[4] as Long)
         }
     }
 
@@ -8349,7 +8378,10 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         val entry = UserWordEntry(target, normalized, (oldCount + 1).coerceAtMost(UserWords.MAX_COUNT))
         sessionLearnedMap[sessionKey] = entry
         val now = SystemClock.elapsedRealtime()
-        val prevLearned = recentlyLearnedAt.put(target, now)
+        val recentStamp = lastRecentLearnedAt.updateAndGet { prev -> if (now > prev) now else prev + 1L }
+        val prevLearned = recentlyLearnedAt.put(target, recentStamp)
+        val unixSec = System.currentTimeMillis() / 1000L
+        if (unixSec > 0L) lastUsedSecMap[target] = unixSec
         if (prevLearned != null && now - prevLearned in 0..UserPriorityOrder.SHORT_REPEAT_WINDOW_MS) {
             recentBurstAt[target] = now
         }
@@ -8366,6 +8398,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
                 runCatching {
                     val learned = userDictWriteMutex.withLock {
                         val saved = userDictRepository.learnAndGetEntry(target, normalized)
+                        if (unixSec > 0L) userDictRepository.recordLastUsed(target, unixSec)
                         // 与落盘同一把锁里推进代次，之后读到的快照一定包含这个词
                         learnedGenerationOf[target] = learnedGeneration.incrementAndGet()
                         saved
@@ -8498,6 +8531,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
                 sentenceUserWords.remove(word)
                 for (entry in entries) sentenceUserKeys.remove(word + "\t" + entry.pinyin)
                 recentlyLearnedAt.remove(word)
+                lastUsedSecMap.remove(word)
                 recentBurstAt.remove(word)
                 sessionAutoLearnedKeys.removeAll { it.startsWith("$word\t") }
                 correctedCacheKey = ""
@@ -8752,7 +8786,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
                     symbol = symbol,
                     learnedEnglish = learnedEnglish,
                     learnedCandidates = priority.filterNot { it.manual }.map {
-                        CandidateOrder.LearnedCandidate(it.word, it.count)
+                        CandidateOrder.LearnedCandidate(it.word, it.count, it.recentAt, it.score)
                     },
                 )
                 // 按上文补齐并重排覆盖完整编码的同音候选
@@ -9742,7 +9776,8 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         val code = priorityInputCode(input) ?: return words to evidences
         val first = words.first()
         val corrected = correctionMarksFor(input)
-        if (code.length < 2 || first in corrected || first in prioritySpellings ||
+        val firstPinned = evidences.firstOrNull()?.userPinned ?: (first in prioritySpellings)
+        if (code.length < 2 || first in corrected || firstPinned ||
             first in quickPhraseText || first.length !in 1..SentenceGuessModels.MAX_CANDIDATE_CHARS
         ) return words to evidences
         val reading = nineSpellingOf(first)
@@ -10296,15 +10331,17 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         return MixedContext(valid)
     }
 
-    /** 候选栏个人排序使用的一条用户词，次数永久保留，手动词继续走强置顶。 */
+    /** 候选栏个人排序使用的一条用户词，显式手动词强置顶，学习词与导入词走次选位个人排序。 */
     private data class PriorityCandidate(
         val word: String,
         val pinyin: String,
         val count: Int,
         val manual: Boolean,
+        val recentAt: Long = 0L,
+        val score: Double = 0.0,
     )
 
-    /** 当前输入命中的用户词，按永久累计次数排出个人排序顺序。 */
+    /** 当前输入命中的用户词，近期选词优先前移至第 2 位，其余按「对数词频 + 14 天余温」降序。 */
     private fun priorityWordsFor(input: String): List<PriorityCandidate> {
         // 用户词的码是拼音，字形输入与粤拼的编码空间不同，命中不了
         if (!chinese || japanese || cantonese || shapeInput || input.isEmpty() || !usesRime()) return emptyList()
@@ -10328,33 +10365,49 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         }
         val matched = ArrayList<UserWordEntry>()
         val exactWords = HashSet<String>()
+        val manualKeys = manualUserKeys
         for (index in codes.indices) {
             val bucket = userPriorityIndex.lookup(codes[index])
             if (bucket.isEmpty()) continue
             for (entry in bucket) {
                 if (!CandidateLength.matches(entry.word, expected)) continue
-                val manual = isManualUserEntry(entry, autoLearnedOnlyKeys)
+                val manual = "${entry.word}\t${entry.pinyin}" in manualKeys
                 if (!UserPriorityOrder.shouldApplyPersonalBoost(entry, manual)) continue
                 matched.add(entry)
                 if (index == 0) exactWords.add(entry.word)
             }
         }
         if (matched.isEmpty()) return emptyList()
+        val now = maxOf(SystemClock.elapsedRealtime(), lastRecentLearnedAt.get())
+        val nowSec = System.currentTimeMillis() / 1000L
         val seen = HashSet<String>()
         val result = ArrayList<PriorityCandidate>()
         val ordered = UserPriorityOrder.order(
             matched,
             exactWords = exactWords,
+            learnedAt = recentlyLearnedAt,
+            now = now,
+            lastUsedSec = lastUsedSecMap,
+            nowSec = nowSec,
         )
         for (entry in ordered) {
             // 拼音统一成音节分隔的写法，气泡与部分选字按音节取
             if (seen.add(entry.word)) {
+                val manual = "${entry.word}\t${entry.pinyin}" in manualKeys
+                val recentAt = if (manual) 0L else UserPriorityOrder.activeRecentAt(entry.word, recentlyLearnedAt, now)
+                val score = if (manual) {
+                    UserPriorityOrder.personalScore(entry.count)
+                } else {
+                    UserPriorityOrder.personalScore(entry.count, lastUsedSecMap[entry.word] ?: 0L, nowSec)
+                }
                 result.add(
                     PriorityCandidate(
                         word = displayWord(entry.word),
                         pinyin = UserWordCode.syllables(entry.pinyin).joinToString(" "),
                         count = entry.count,
-                        manual = isManualUserEntry(entry, autoLearnedOnlyKeys),
+                        manual = manual,
+                        recentAt = recentAt,
+                        score = score,
                     ),
                 )
             }
@@ -10791,7 +10844,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             syllables = yueSyllables,
             symbol = symbolCandidate,
             learnedCandidates = priority.filterNot { it.manual }.map {
-                CandidateOrder.LearnedCandidate(it.word, it.count)
+                CandidateOrder.LearnedCandidate(it.word, it.count, it.recentAt, it.score)
             },
         )
         fullPanelLoadedInput = code

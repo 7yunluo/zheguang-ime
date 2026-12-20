@@ -95,6 +95,9 @@ class UserDictRepository(private val root: File) {
 
     /** 自动学习到的词与手动词分开存，学一个词不会触发 rime 自定义短语重建。 */
     private val learnedFile = File(root, "learned.txt")
+
+    /** 近期学过字词的最近使用时间（`词\tUnix秒`），独立旁路落盘不影响云同步格式。 */
+    private val recentFile = File(root, "learned_recent.tsv")
     private val dictsDir = File(root, "dicts")
     private val manifestFile = File(root, "dicts.tsv")
 
@@ -166,6 +169,79 @@ class UserDictRepository(private val root: File) {
 
     /** 手动词表。 */
     fun baseEntries(): List<UserWordEntry> = readEntries(baseFile)
+
+    /** 仅来自手动词表（`user_words.txt`）的键集合（`词\t拼音`），不含导入词库与自动学习。 */
+    fun manualKeys(): Set<String> {
+        val base = baseEntries()
+        if (base.isEmpty()) return emptySet()
+        val keys = HashSet<String>((base.size / 0.75f).toInt().coerceAtLeast(16) + 1)
+        for (entry in base) {
+            keys.add("${entry.word}\t${entry.pinyin}")
+        }
+        return keys
+    }
+
+    /** 读取持久化的最近使用时间（Unix 秒），自动清理超过 90 天的陈旧记录并在行数过多时压缩。 */
+    fun readLastUsedSec(nowSec: Long = System.currentTimeMillis() / 1000L): Map<String, Long> = writeLock.withLock {
+        if (!recentFile.isFile) return@withLock emptyMap()
+        val result = HashMap<String, Long>()
+        var rawLines = 0
+        recentFile.forEachLine(Charsets.UTF_8) { line ->
+            rawLines++
+            if (line.isEmpty() || line[0] == '#') return@forEachLine
+            val tab = line.indexOf('\t')
+            if (tab <= 0 || tab + 1 >= line.length) return@forEachLine
+            val word = line.substring(0, tab)
+            val ts = line.substring(tab + 1).trim().toLongOrNull() ?: return@forEachLine
+            if (ts <= 0L) return@forEachLine
+            if (nowSec > 0L && nowSec - ts > UserPriorityOrder.WARM_MAX_AGE_SEC) return@forEachLine
+            val prev = result[word]
+            if (prev == null || ts > prev) result[word] = ts
+        }
+        if (rawLines >= 2000) {
+            writeRecentMapLocked(result)
+        }
+        result
+    }
+
+    /** 追加记录某字/词的最近使用时间（Unix 秒）。 */
+    fun recordLastUsed(word: String, unixSec: Long = System.currentTimeMillis() / 1000L) {
+        val target = HanVariant.toSimplified(word)
+        if (target.isEmpty() || unixSec <= 0L) return
+        writeLock.withLock {
+            recentFile.parentFile?.mkdirs()
+            recentFile.appendText("$target\t$unixSec\n", Charsets.UTF_8)
+        }
+    }
+
+    private fun removeRecentLocked(word: String) {
+        if (!recentFile.isFile) return
+        val kept = HashMap<String, Long>()
+        var changed = false
+        recentFile.forEachLine(Charsets.UTF_8) { line ->
+            val tab = line.indexOf('\t')
+            if (tab <= 0 || tab + 1 >= line.length) return@forEachLine
+            val w = line.substring(0, tab)
+            if (w == word) {
+                changed = true
+                return@forEachLine
+            }
+            val ts = line.substring(tab + 1).trim().toLongOrNull() ?: return@forEachLine
+            if (ts > 0L) {
+                val prev = kept[w]
+                if (prev == null || ts > prev) kept[w] = ts
+            }
+        }
+        if (changed) writeRecentMapLocked(kept)
+    }
+
+    private fun writeRecentMapLocked(map: Map<String, Long>) {
+        val sb = StringBuilder(map.size * 18)
+        for ((w, ts) in map) {
+            sb.append(w).append('\t').append(ts).append('\n')
+        }
+        writeAtomically(recentFile, sb.toString())
+    }
 
     /** 自动学习到的词。 */
     fun learnedEntries(): List<UserWordEntry> = readEntries(learnedFile)
@@ -280,6 +356,7 @@ class UserDictRepository(private val root: File) {
                 saveLearned(learnedWords.filterNot { it.word == target })
                 learned = true
             }
+            removeRecentLocked(target)
             // 流式扫描每份词库是否含这个词，命中的那份才整份读出重写，避免为了删一个词把几十万条全拉进堆
             for (dictionary in dictionaries()) {
                 if (!fileContainsWord(dictionaryFile(dictionary.id), target)) continue

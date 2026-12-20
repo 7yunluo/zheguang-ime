@@ -63,6 +63,18 @@ class UserPriorityIndexTest {
     }
 
     @Test
+    fun `空基础词库建出的索引仍能承接会话内首次学词`() {
+        val index = UserPriorityIndex.build(emptyList(), emptyList()) {
+            UserWordCode.fullCodes(it.pinyin)
+        }
+        assertTrue(index.lookup("yubagu").isEmpty())
+        index.upsert(UserWordEntry("鱼八股", "yu ba gu", 1))
+        assertEquals(listOf("鱼八股"), index.lookup("yubagu").map { it.word })
+        // 共享 EMPTY 不会被污染
+        assertTrue(UserPriorityIndex.EMPTY.lookup("yubagu").isEmpty())
+    }
+
+    @Test
     fun `大规模词条排序与查询全部精确命中`() {
         val count = 30_000
         val entries = ArrayList<UserWordEntry>(count)

@@ -200,25 +200,32 @@ void testFuzzyPriority() {
   CHECK(words.priorityFor("nfg", "zheguang_flypy", {"eng_en"}) ==
         (std::vector<std::string>{"能干"}));
 
-  // 全拼下同理，且次数完全相同时精确读音「死」排在近音「事」前面
+  // 全拼下同理，且次数完全相同时精确读音「死」排在近音「事」前面（自动学习单字「是」也带入个人排序但 manual=false）
   CHECK(words.priorityFor("nen", "zheguang_pinyin", {"eng_en"}) ==
         (std::vector<std::string>{"能", "嫩", "恁"}));
-  CHECK(words.priorityFor("si", "zheguang_pinyin", {"sh_s"}) ==
-        (std::vector<std::string>{"死", "事"}));
+  const auto siEntries = words.priorityEntriesFor("si", "zheguang_pinyin", {"sh_s"});
+  CHECK(siEntries.size() == 3);
+  CHECK(siEntries[0].word == "死" && siEntries[0].manual);
+  CHECK(siEntries[1].word == "事" && siEntries[1].manual);
+  CHECK(siEntries[2].word == "是" && !siEntries[2].manual);
 }
 
 void testRecentLearning() {
   zg::UserWords &words = zg::UserWords::instance();
+  // 导入词库（dicts/user-imported.txt）里的高频历史单字走软前移（manual=false），不强置顶压死刚学到的字
+  const auto imported = words.priorityEntriesFor("ciku", "zheguang_pinyin");
+  CHECK(imported.size() == 1 && imported[0].word == "词库" && !imported[0].manual);
+
+  // 显式手动词（user_words.txt）保持按永久累计次数排序
   words.upsert("甲", "jia", 4);
   words.upsert("乙", "jia", 6);
   CHECK(words.priorityFor("jia", "zheguang_pinyin") ==
         (std::vector<std::string>{"乙", "甲"}));
   CHECK(words.learn("甲", "jia", "zheguang_pinyin", /*wasFirstSlot=*/false,
                     /*persist=*/false));
-  // 永久累计排序不加近期临时奖励：甲变成 5 次，仍排在 6 次的乙后面
+  // 手动词不叠加近期抢位：甲(manual=true) 变成 5 次，仍排在 6 次的乙后面
   CHECK(words.priorityFor("jia", "zheguang_pinyin") ==
         (std::vector<std::string>{"乙", "甲"}));
-  // 累计次数超过乙后稳定排在前面
   CHECK(words.learn("甲", "jia", "zheguang_pinyin", /*wasFirstSlot=*/false,
                     /*persist=*/false));
   CHECK(words.learn("甲", "jia", "zheguang_pinyin", /*wasFirstSlot=*/false,
@@ -226,12 +233,37 @@ void testRecentLearning() {
   CHECK(words.priorityFor("jia", "zheguang_pinyin") ==
         (std::vector<std::string>{"甲", "乙"}));
 
+  // 自动学习/导入单字：同音已有大量高词频历史字（如 玲 662、灵 66、领 26）时，
+  // 刚主动选中的「泠」立刻凭借近期时间戳排到最前（次选第 2 位）
+  words.upsert("玲", "ling", 662, false, false);
+  words.upsert("灵", "ling", 66, false, false);
+  words.upsert("领", "ling", 26, false, false);
+  words.upsert("泠", "ling", 1, false, false);
+  CHECK(words.learnPinyin("泠", "ling", /*wasFirstSlot=*/false, /*persist=*/false));
+  const auto lingEntries = words.priorityEntriesFor("ling", "zheguang_pinyin");
+  CHECK(lingEntries.size() >= 4);
+  CHECK(lingEntries[0].word == "泠" && !lingEntries[0].manual && lingEntries[0].recentAt > 0);
+  CHECK(lingEntries[1].word == "玲" && lingEntries[1].count == 662);
+
+  // 对数词频 + 14 天半衰期余温：退下 30 分钟热槽后，数天至两周内仍稳居首页中前段，90 天外回落
+  const int64_t nowSec = 1800000000LL;
+  const double lingTop = zg::UserWords::personalScoreOf(662, 0, nowSec);
+  const double lingMid = zg::UserWords::personalScoreOf(26, 0, nowSec);
+  const double lingLow = zg::UserWords::personalScoreOf(4, 0, nowSec);
+  const double warmDay1 = zg::UserWords::personalScoreOf(3, nowSec - 86400LL, nowSec);
+  const double warmDay14 = zg::UserWords::personalScoreOf(3, nowSec - 14LL * 86400LL, nowSec);
+  const double coldDay100 = zg::UserWords::personalScoreOf(3, nowSec - 100LL * 86400LL, nowSec);
+  CHECK(warmDay1 < lingTop && warmDay1 > lingMid);
+  CHECK(warmDay14 > lingMid);
+  CHECK(coldDay100 < lingLow);
+
   // 部分选字用候选拼音学习：两字词按「ni hao」写入
   CHECK(words.learnPinyin("拟好", "ni hao", /*wasFirstSlot=*/false,
                           /*persist=*/false));
   const auto nihaoEntries = words.priorityEntriesFor("nihao", "zheguang_pinyin");
   CHECK(nihaoEntries.size() == 1 && nihaoEntries[0].word == "拟好" &&
-        !nihaoEntries[0].manual && nihaoEntries[0].count == 1);
+        !nihaoEntries[0].manual && nihaoEntries[0].count == 1 &&
+        nihaoEntries[0].recentAt > 0);
 }
 
 void testSentenceComposition() {
@@ -341,13 +373,26 @@ void testHybridPromotionRules() {
   zg::UserWords &words = zg::UserWords::instance();
   CHECK(zg::WordSet::instance().loaded());
 
-  // 1. 单字锁首：自动学习非首选单字「喵」可参与整句，但单敲 miao 绝不参与候选栏个人排序
+  // 1. 单字锁首：自动学习非首选单字「喵」参与个人软排序（manual=false，走第 2 位起），不强置顶篡改单字首选
   CHECK(words.learn("喵", "miao", "zheguang_pinyin", /*wasFirstSlot=*/false,
                     /*persist=*/false));
-  CHECK(words.priorityFor("miao", "zheguang_pinyin").empty());
+  const auto miaoEntries = words.priorityEntriesFor("miao", "zheguang_pinyin");
+  CHECK(miaoEntries.size() == 1 && miaoEntries[0].word == "喵" &&
+        !miaoEntries[0].manual && miaoEntries[0].count == 2);
+  CHECK(words.pinyinFor("喵", "miao", "zheguang_pinyin") == "miao");
+  {
+    zg::AssembleOptions charOpts;
+    charOpts.schema = "zheguang_pinyin";
+    charOpts.correction = false;
+    charOpts.learnedCandidates = {{miaoEntries[0].word, miaoEntries[0].count}};
+    const zg::Candidates miaoRaw = {{"秒", "miao", 0}, {"妙", "miao", 1}, {"庙", "miao", 2},
+                                    {"描", "miao", 3}, {"瞄", "miao", 4}, {"喵", "miao", 5}};
+    const auto miaoOut = zg::assemble(miaoRaw, "miao", charOpts, {});
+    CHECK(miaoOut.size() == 6 && miaoOut[0].text == "秒" && miaoOut[1].text == "喵");
+  }
   words.remove("喵", false);
 
-  // 2. 词典外自造新词（如「晢珖」）：首次学习即进入个人排序（非手动，走软前移）
+  // 2. 词典外自造新词（如「晢珖」「鱼八股」）：首次学习即进入个人排序（非手动，走软前移到第 2 位）
   CHECK(!zg::WordSet::instance().contains("晢珖"));
   CHECK(words.learnPinyin("晢珖", "zhe guang", /*wasFirstSlot=*/false,
                           /*persist=*/false));
@@ -355,6 +400,19 @@ void testHybridPromotionRules() {
       words.priorityEntriesFor("zheguang", "zheguang_pinyin");
   CHECK(zheguangEntries.size() == 1 && zheguangEntries[0].word == "晢珖" &&
         !zheguangEntries[0].manual && zheguangEntries[0].count == 1);
+  CHECK(words.pinyinFor("晢珖", "zheguang", "zheguang_pinyin") == "zhe guang");
+  {
+    zg::AssembleOptions oovOpts;
+    oovOpts.schema = "zheguang_pinyin";
+    oovOpts.correction = false;
+    oovOpts.learnedCandidates = {{zheguangEntries[0].word, zheguangEntries[0].count}};
+    zg::Candidates longRaw = {{"折光", "zhe guang", 0}, {"遮光", "zhe guang", 1}};
+    for (int i = 2; i < 40; ++i) {
+      longRaw.push_back({"这", "zhe", i});
+    }
+    const auto oovOut = zg::assemble(longRaw, "zheguang", oovOpts, {});
+    CHECK(oovOut.size() >= 2 && oovOut[0].text == "折光" && oovOut[1].text == "晢珖");
+  }
   words.remove("晢珖", false);
 
   // 3. 系统已有词（如「时常」）：默认首槽上屏无竞争时不污染词库；
@@ -477,6 +535,20 @@ void testSentenceCorrection() {
 
 void testRemovePersisted(const std::filesystem::path &root) {
   zg::UserWords &words = zg::UserWords::instance();
+  // 持久化余温测试：落盘「泠」后模拟重启（reset + load），无内存热窗口时仍凭借 14 天余温排在 灵(66)/领(26) 之前
+  words.upsert("玲", "ling", 662, true, false);
+  words.upsert("灵", "ling", 66, true, false);
+  words.upsert("领", "ling", 26, true, false);
+  CHECK(words.learnPinyin("泠", "ling", /*wasFirstSlot=*/false, /*persist=*/true));
+  words.reset();
+  words.load(zg::pathToUtf8(root));
+  const auto afterRestart = words.priorityEntriesFor("ling", "zheguang_pinyin");
+  CHECK(afterRestart.size() >= 4);
+  CHECK(afterRestart[0].word == "玲");
+  CHECK(afterRestart[1].word == "泠" && afterRestart[1].recentAt == 0 &&
+        afterRestart[1].personalScore > afterRestart[2].personalScore);
+  CHECK(afterRestart[2].word == "灵");
+
   CHECK(words.contains("测试"));
   CHECK(words.contains("词库"));
   words.remove("测试", true);

@@ -6,6 +6,8 @@ package dev.yunluo.zheguang.engine
 import dev.yunluo.zheguang.core.HanVariant
 import dev.yunluo.zheguang.core.UserPriorityOrder
 import java.io.InputStream
+import kotlin.math.abs
+import kotlin.math.ln
 
 /**
  * 候选排序：常用字组成的候选排前面，含生僻字/繁体异体的排后面。
@@ -14,10 +16,12 @@ import java.io.InputStream
  */
 object CandidateOrder {
 
-    /** 一条参与候选栏永久个人加分的用户词。 */
+    /** 一条参与候选栏个人排序的自动学习/导入用户词。 */
     data class LearnedCandidate(
         val word: String,
         val count: Int,
+        val recentAt: Long = 0L,
+        val score: Double = 0.0,
     )
 
     private const val RESOURCE = "/common_chars.txt"
@@ -123,9 +127,9 @@ object CandidateOrder {
     /**
      * 按永久学习次数调整候选顺序。
      *
-     * 原始候选的第一位保留，自动学习词在其后的候选里按「原始名次 + 饱和加分」竞争，
-     * 因此一次选中会留下永久影响，累计次数会继续增强，学习词最多前移到第二位。
-     * 引擎原本已经排在第一位的学习词保持第一位。
+     * 原始候选的第一位保留（引擎原本已经排在第一位的学习词保持第一位）；
+     * 其余自动学习词（包含词典外自造新词、靠后词条与单字）统一前移到第二位起，
+     * 按永久累计次数降序排列（同次数保持输入顺序，即精确读音优先），其余候选保持原序。
      */
     fun rankWithLearnedBoost(
         candidates: List<String>,
@@ -133,37 +137,61 @@ object CandidateOrder {
     ): List<String> {
         if (learned.isEmpty()) return candidates
 
-        val learnedByWord = HashMap<String, LearnedCandidate>(learned.size)
-        for (item in learned) {
+        fun effectiveScore(item: LearnedCandidate): Double =
+            if (item.score > 0.0) item.score else ln(1.0 + item.count.coerceAtLeast(0).toDouble())
+
+        val learnedByWord = LinkedHashMap<String, LearnedCandidate>(learned.size)
+        val learnedOrder = HashMap<String, Int>(learned.size)
+        for ((index, item) in learned.withIndex()) {
+            if (item.word.isEmpty()) continue
+            val eff = effectiveScore(item)
             val previous = learnedByWord[item.word]
-            if (previous == null || item.count > previous.count) learnedByWord[item.word] = item
+            if (previous == null) {
+                learnedByWord[item.word] = item.copy(score = eff)
+                learnedOrder[item.word] = index
+            } else {
+                val mergedCount = maxOf(previous.count, item.count)
+                val mergedRecent = maxOf(previous.recentAt, item.recentAt)
+                val mergedScore = maxOf(previous.score, eff)
+                if (mergedCount != previous.count || mergedRecent != previous.recentAt ||
+                    mergedScore != previous.score
+                ) {
+                    learnedByWord[item.word] = LearnedCandidate(item.word, mergedCount, mergedRecent, mergedScore)
+                }
+            }
         }
         if (learnedByWord.isEmpty()) return candidates
 
-        val ordered = ArrayList<String>(candidates.size + learnedByWord.size)
-        val seen = HashSet<String>(candidates.size + learnedByWord.size)
-        for (word in candidates) {
-            if (seen.add(word)) ordered.add(word)
+        val comparator = Comparator<LearnedCandidate> { a, b ->
+            if ((a.recentAt > 0L) != (b.recentAt > 0L)) return@Comparator if (a.recentAt > 0L) -1 else 1
+            if (a.recentAt != b.recentAt) return@Comparator b.recentAt.compareTo(a.recentAt)
+            if (abs(a.score - b.score) > 1e-9) return@Comparator b.score.compareTo(a.score)
+            if (a.count != b.count) return@Comparator b.count.compareTo(a.count)
+            (learnedOrder[a.word] ?: Int.MAX_VALUE).compareTo(learnedOrder[b.word] ?: Int.MAX_VALUE)
         }
-        for (item in learned) {
-            if (seen.add(item.word)) ordered.add(item.word)
-        }
-        if (ordered.size < 2) return ordered
 
-        val originalIndex = HashMap<String, Int>(ordered.size)
-        for (index in ordered.indices) originalIndex[ordered[index]] = index
-        val first = ordered.first()
-        val tail = ordered.drop(1).sortedWith(
-            compareByDescending<String> { word ->
-                val base = -(originalIndex[word] ?: Int.MAX_VALUE).toDouble()
-                val entry = learnedByWord[word]
-                if (entry == null) base else base + UserPriorityOrder.permanentBoost(entry.count)
-            }.thenBy { originalIndex[it] ?: Int.MAX_VALUE },
-        )
-        return ArrayList<String>(ordered.size).apply {
-            add(first)
-            addAll(tail)
+        if (candidates.isEmpty()) {
+            return learnedByWord.values
+                .sortedWith(comparator)
+                .map { it.word }
         }
+
+        val first = candidates.first()
+        val boostedWords = learnedByWord.values
+            .filter { it.word != first }
+            .sortedWith(comparator)
+
+        val result = ArrayList<String>(candidates.size + boostedWords.size)
+        val seen = HashSet<String>(candidates.size + boostedWords.size)
+        if (seen.add(first)) result.add(first)
+        for (item in boostedWords) {
+            if (seen.add(item.word)) result.add(item.word)
+        }
+        for (i in 1 until candidates.size) {
+            val word = candidates[i]
+            if (seen.add(word)) result.add(word)
+        }
+        return result
     }
 
     /** 是不是用户词库里的词；集合为空时直接放过，免得白归一。 */

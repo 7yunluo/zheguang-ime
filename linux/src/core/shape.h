@@ -5,6 +5,7 @@
 #ifndef ZG_PORT_SHAPE_H_
 #define ZG_PORT_SHAPE_H_
 
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <set>
@@ -28,10 +29,12 @@ constexpr int kMaxOverWords = 4;
 constexpr double kLearnedBoostMax = 4.0;
 constexpr double kLearnedBoostPivot = 2.0;
 
-/** 一条参与候选栏永久个人加分的自动学习词。 */
+/** 一条参与候选栏个人排序的自动学习/导入用户词。 */
 struct LearnedCandidate {
   std::string word;
   int count = 0;
+  int64_t recentAt = 0;
+  double score = 0.0;
 };
 
 /** 按永久选中次数计算饱和加分，不随时间衰减。 */
@@ -67,8 +70,8 @@ Candidates partitionRare(Candidates items, const std::set<std::string> &commonCh
 
 /**
  * 按永久学习次数调整候选顺序（与 Android CandidateOrder.rankWithLearnedBoost 对齐）。
- * 原始候选第 1 位保留，自动学习词在其后按「原始名次 + 饱和加分」竞争，最多前移到第 2 位；
- * 引擎原本已在第 1 位的学习词保持第 1 位。
+ * 原始候选第 1 位保留（引擎原本已在第 1 位的学习词保持第 1 位），其余自动学习词（含词典外新词、
+ * 靠后词条与单字）统一前移至第 2 位起，按永久累计次数降序排列。
  */
 Candidates rankWithLearnedBoost(Candidates items,
                                 const std::vector<LearnedCandidate> &learned);

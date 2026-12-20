@@ -1091,7 +1091,8 @@ void ServerEngine::updateSessionAndPopup(SessionState& s, bool& outShowPopup,
           if (entry.manual) {
             options.priorityWords.push_back(std::move(word));
           } else {
-            options.learnedCandidates.push_back({std::move(word), entry.count});
+            options.learnedCandidates.push_back(
+                {std::move(word), entry.count, entry.recentAt, entry.personalScore});
           }
         }
         if (settings_.mixedInput) {
@@ -1354,14 +1355,28 @@ std::string ServerEngine::commitFirstCandidate(SessionState& s) {
                               static_cast<int>(s.assembled.size()) - 1);
   const zg::Candidate first = s.assembled[static_cast<size_t>(slot)];
   s.spelledInput = rime.input(s.rimeSession);
+  const std::string currentSchema = rime.currentSchema(s.rimeSession);
+  const std::set<std::string> fuzzyIds =
+      settings_.fuzzyEnabled ? settings_.fuzzyRules : std::set<std::string>{};
+  const auto& hv = zg::HanVariant::instance();
+  const std::string learnFirst = hv.toSimplified(first.text);
+  std::string selectedPinyin = pinyinOfComment(first.comment);
+  if (selectedPinyin.empty() && isHanWord(learnFirst)) {
+    const std::string activeCode =
+        zg::appendedCode(rime.snapshot(s.rimeSession, 0).preedit, s.spelledInput);
+    selectedPinyin = zg::UserWords::instance().pinyinFor(
+        learnFirst, activeCode, currentSchema, fuzzyIds);
+  }
   bool splitWord = false;
   const std::string trailing =
       tailLiteralsOf(s.spelledInput, s.literals, &splitWord);
   std::string out;
+  bool consumedAll = false;
   if (first.index >= 0) {
     rime.selectCandidate(s.rimeSession, first.index);
     out = flushCommit(s);
-    if (s.rimeSession != 0 && !rime.input(s.rimeSession).empty()) {
+    consumedAll = (s.rimeSession != 0 && rime.input(s.rimeSession).empty());
+    if (s.rimeSession != 0 && !consumedAll) {
       rime.commitComposition(s.rimeSession);
       out += flushCommit(s);
       if (!rime.input(s.rimeSession).empty()) {
@@ -1369,6 +1384,7 @@ std::string ServerEngine::commitFirstCandidate(SessionState& s) {
       }
     }
   } else {
+    consumedAll = true;
     out = injectedText(s.rimeSession, first.text, s.literals);
     recordCommit(first.text, true);
     const std::string litText = zg::literalsText(s.literals);
@@ -1378,8 +1394,31 @@ std::string ServerEngine::commitFirstCandidate(SessionState& s) {
     s.literals.clear();
     rime.clearComposition(s.rimeSession);
   }
+  const bool hadPicked = !s.pickedText.empty();
   reviveBlocked(s.pickedText + first.text);
-  if (!splitWord && s.pickedText.empty() &&
+  if (consumedAll && !first.guessed && !splitWord) {
+    if (hadPicked) {
+      if (!selectedPinyin.empty()) {
+        std::string composed = hv.toSimplified(s.pickedText + first.text);
+        std::string composedPinyin = s.pickedPinyin;
+        if (!composedPinyin.empty()) {
+          composedPinyin.push_back(' ');
+        }
+        composedPinyin += selectedPinyin;
+        zg::UserWords::instance().learnPinyin(composed, composedPinyin, false, true);
+      }
+      if (isHanWord(learnFirst) && !selectedPinyin.empty()) {
+        zg::UserWords::instance().learnPinyin(learnFirst, selectedPinyin, slot == 0, true);
+      }
+    } else if (isHanWord(learnFirst) && !selectedPinyin.empty()) {
+      if (!zg::UserWords::instance().learnPinyin(learnFirst, selectedPinyin, slot == 0, true)) {
+        zg::UserWords::instance().learn(learnFirst, s.spelledInput, currentSchema, slot == 0);
+      }
+    } else {
+      zg::UserWords::instance().learn(learnFirst, s.spelledInput, currentSchema, slot == 0);
+    }
+  }
+  if (!splitWord && !hadPicked &&
       zg::EnglishLearned::isPureEnglish(first.text)) {
     zg::EnglishLearned::instance().learn(first.text);
   }
@@ -1429,12 +1468,22 @@ bool ServerEngine::selectSlot(SessionState& s, int slot, std::string& outCommitt
   auto& rime = zg::RimeEngine::instance();
   const zg::Candidate candidate = s.assembled[static_cast<size_t>(slot)];
   cancelSessionGuess(s);
-  const std::string selectedPinyin = pinyinOfComment(candidate.comment);
+  const auto& hv = zg::HanVariant::instance();
+  const std::string learnCandidate = hv.toSimplified(candidate.text);
+  std::string selectedPinyin = pinyinOfComment(candidate.comment);
   s.spelledInput = rime.input(s.rimeSession);
   bool splitWord = false;
   const std::string trailing =
       tailLiteralsOf(s.spelledInput, s.literals, &splitWord);
   const std::string currentSchema = rime.currentSchema(s.rimeSession);
+  if (selectedPinyin.empty() && isHanWord(learnCandidate)) {
+    const std::set<std::string> fuzzyIds =
+        settings_.fuzzyEnabled ? settings_.fuzzyRules : std::set<std::string>{};
+    const std::string activeCode =
+        zg::appendedCode(rime.snapshot(s.rimeSession, 0).preedit, s.spelledInput);
+    selectedPinyin = zg::UserWords::instance().pinyinFor(
+        learnCandidate, activeCode, currentSchema, fuzzyIds);
+  }
 
   if (candidate.index >= 0) {
     rime.selectCandidate(s.rimeSession, candidate.index);
@@ -1450,8 +1499,6 @@ bool ServerEngine::selectSlot(SessionState& s, int slot, std::string& outCommitt
     rime.clearComposition(s.rimeSession);
   }
 
-  const auto& hv = zg::HanVariant::instance();
-  const std::string learnCandidate = hv.toSimplified(candidate.text);
   if (rime.input(s.rimeSession).empty()) {
     const bool hadPicked = !s.pickedText.empty();
     reviveBlocked(s.pickedText + candidate.text);

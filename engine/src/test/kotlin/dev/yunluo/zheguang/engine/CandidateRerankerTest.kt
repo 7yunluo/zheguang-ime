@@ -343,6 +343,24 @@ class CandidateRerankerTest {
         assertEquals("前夕", blocked.words.first())
     }
 
+    @Test
+    fun `COORDINATED_V2 不把已前移到次选位的用户学习词顶下去`() {
+        val list = listOf(
+            ev("与八股", "yu'ba'gu", 0, CandidateSource.RIME_LATTICE, trusted = false, weight = 0),
+            ev("鱼八股", "yu'ba'gu", 1, CandidateSource.USER_LEARNED, trusted = false, weight = 0, learned = true),
+            ev("余八股", "yu'ba'gu", 2, CandidateSource.RIME_LATTICE, trusted = false, weight = 0),
+        )
+        val result = CandidateReranker.rankWithEvidence(
+            evidences = list,
+            context = "我今天看了",
+            reading = "yu'ba'gu",
+            mode = RerankMode.COORDINATED_V2,
+            score = { _, _ -> floatArrayOf(-3.0f, -9.0f, -3.2f) },
+        )
+        assertEquals("与八股", result.words[0])
+        assertEquals("鱼八股", result.words[1])
+    }
+
     companion object {
         private val dictionary by lazy {
             File("../engine-rime/src/main/assets/rime/zheguang_pinyin_26.dict.yaml")

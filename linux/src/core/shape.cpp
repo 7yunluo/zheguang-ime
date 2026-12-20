@@ -4,6 +4,7 @@
 #include "shape.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <unordered_map>
 #include <utility>
@@ -252,59 +253,105 @@ Candidates rankWithLearnedBoost(Candidates items,
   if (learned.empty()) {
     return items;
   }
-  std::unordered_map<std::string, int> learnedByWord;
-  learnedByWord.reserve(learned.size());
-  for (const auto &entry : learned) {
+  struct LearnedInfo {
+    std::string word;
+    int count = 0;
+    int64_t recentAt = 0;
+    double score = 0.0;
+    size_t order = 0;
+  };
+  const auto effectiveScore = [](int count, double score) -> double {
+    return score > 0.0 ? score
+                       : std::log1p(static_cast<double>(std::max(0, count)));
+  };
+  std::unordered_map<std::string, size_t> posByWord;
+  posByWord.reserve(learned.size());
+  std::vector<LearnedInfo> uniqueLearned;
+  uniqueLearned.reserve(learned.size());
+  for (size_t i = 0; i < learned.size(); ++i) {
+    const auto &entry = learned[i];
     if (entry.word.empty()) continue;
-    auto [it, inserted] = learnedByWord.emplace(entry.word, entry.count);
-    if (!inserted && entry.count > it->second) {
-      it->second = entry.count;
+    const double eff = effectiveScore(entry.count, entry.score);
+    auto [it, inserted] = posByWord.emplace(entry.word, uniqueLearned.size());
+    if (inserted) {
+      uniqueLearned.push_back(
+          LearnedInfo{entry.word, entry.count, entry.recentAt, eff, i});
+    } else {
+      if (entry.count > uniqueLearned[it->second].count) {
+        uniqueLearned[it->second].count = entry.count;
+      }
+      if (entry.recentAt > uniqueLearned[it->second].recentAt) {
+        uniqueLearned[it->second].recentAt = entry.recentAt;
+      }
+      if (eff > uniqueLearned[it->second].score) {
+        uniqueLearned[it->second].score = eff;
+      }
     }
   }
-  if (learnedByWord.empty()) {
+  if (uniqueLearned.empty()) {
     return items;
   }
-  Candidates ordered;
-  ordered.reserve(items.size() + learnedByWord.size());
-  std::set<std::string> seen;
-  for (auto &item : items) {
-    if (seen.insert(item.text).second) {
-      ordered.push_back(std::move(item));
+  std::stable_sort(uniqueLearned.begin(), uniqueLearned.end(),
+                   [](const LearnedInfo &a, const LearnedInfo &b) {
+                     if ((a.recentAt > 0) != (b.recentAt > 0)) {
+                       return a.recentAt > 0;
+                     }
+                     if (a.recentAt != b.recentAt) {
+                       return a.recentAt > b.recentAt;
+                     }
+                     if (std::fabs(a.score - b.score) > 1e-9) {
+                       return a.score > b.score;
+                     }
+                     if (a.count != b.count) {
+                       return a.count > b.count;
+                     }
+                     return a.order < b.order;
+                   });
+  if (items.empty()) {
+    Candidates result;
+    result.reserve(uniqueLearned.size());
+    for (const auto &entry : uniqueLearned) {
+      result.push_back(Candidate{entry.word, std::string(), -1, false});
     }
+    return result;
   }
-  for (const auto &entry : learned) {
-    if (!entry.word.empty() && seen.insert(entry.word).second) {
-      ordered.push_back(Candidate{entry.word, std::string(), -1, false});
-    }
+
+  std::unordered_map<std::string, size_t> itemIndexByWord;
+  itemIndexByWord.reserve(items.size());
+  for (size_t i = 0; i < items.size(); ++i) {
+    itemIndexByWord.emplace(items[i].text, i);
   }
-  if (ordered.size() < 2) {
-    return ordered;
-  }
-  std::vector<size_t> tail(ordered.size() - 1);
-  for (size_t i = 0; i < tail.size(); ++i) {
-    tail[i] = i + 1;
-  }
-  const auto scoreOf = [&](size_t idx) -> double {
-    const double base = -static_cast<double>(idx);
-    const auto found = learnedByWord.find(ordered[idx].text);
-    if (found == learnedByWord.end()) {
-      return base;
-    }
-    return base + permanentLearnedBoost(found->second);
-  };
-  std::stable_sort(tail.begin(), tail.end(), [&](size_t a, size_t b) {
-    const double sa = scoreOf(a);
-    const double sb = scoreOf(b);
-    if (sa != sb) {
-      return sa > sb;
-    }
-    return a < b;
-  });
+
   Candidates result;
-  result.reserve(ordered.size());
-  result.push_back(std::move(ordered[0]));
-  for (size_t idx : tail) {
-    result.push_back(std::move(ordered[idx]));
+  result.reserve(items.size() + uniqueLearned.size());
+  std::vector<bool> taken(items.size(), false);
+  std::set<std::string> seen;
+
+  taken[0] = true;
+  seen.insert(items[0].text);
+  result.push_back(std::move(items[0]));
+
+  for (const auto &entry : uniqueLearned) {
+    if (!seen.insert(entry.word).second) {
+      continue;
+    }
+    const auto found = itemIndexByWord.find(entry.word);
+    if (found != itemIndexByWord.end() && !taken[found->second]) {
+      taken[found->second] = true;
+      result.push_back(std::move(items[found->second]));
+    } else {
+      result.push_back(Candidate{entry.word, std::string(), -1, false});
+    }
+  }
+
+  for (size_t i = 1; i < items.size(); ++i) {
+    if (taken[i]) {
+      continue;
+    }
+    if (!seen.insert(items[i].text).second) {
+      continue;
+    }
+    result.push_back(std::move(items[i]));
   }
   return result;
 }

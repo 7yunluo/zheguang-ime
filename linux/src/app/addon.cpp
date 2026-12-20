@@ -2829,7 +2829,8 @@ void ZheGuangEngine::update(InputContext *ic, ZheGuangState *state) {
         if (entry.manual) {
           options.priorityWords.push_back(entry.word);
         } else {
-          options.learnedCandidates.push_back({entry.word, entry.count});
+          options.learnedCandidates.push_back(
+              {entry.word, entry.count, entry.recentAt, entry.personalScore});
         }
       }
       if (settings_.mixedInput) {
@@ -3128,12 +3129,26 @@ void ZheGuangEngine::commitFirstCandidate(InputContext *ic,
                               static_cast<int>(state->assembled.size()) - 1);
   const zg::Candidate first = state->assembled[static_cast<size_t>(slot)];
   state->spelledInput = engine().input(state->session);
+  const std::string currentSchema = engine().currentSchema(state->session);
+  const std::set<std::string> fuzzyIds =
+      settings_.fuzzyEnabled ? settings_.fuzzyRules : std::set<std::string>{};
+  const auto &hv = zg::HanVariant::instance();
+  const std::string learnFirst = hv.toSimplified(first.text);
+  std::string selectedPinyin = pinyinOfComment(first.comment);
+  if (selectedPinyin.empty() && isHanWord(learnFirst)) {
+    const std::string activeCode = zg::appendedCode(
+        engine().snapshot(state->session, 0).preedit, state->spelledInput);
+    selectedPinyin = zg::UserWords::instance().pinyinFor(
+        learnFirst, activeCode, currentSchema, fuzzyIds);
+  }
   bool splitWord = false;
   const std::string trailing =
       tailLiteralsOf(state->spelledInput, state->literals, &splitWord);
+  bool consumedAll = false;
   if (first.index >= 0) {
     engine().selectCandidate(state->session, first.index);
   } else {
+    consumedAll = true;
     // 注入的候选不在 rime 候选里：已选的字和攒下的原文都要跟着出去
     const std::string full = injectedText(state->session, first.text, state->literals);
     ic->commitString(full);
@@ -3148,16 +3163,46 @@ void ZheGuangEngine::commitFirstCandidate(InputContext *ic,
     engine().clearComposition(state->session);
   }
   flushCommit(ic, state);
-  if (first.index >= 0 && state->session != 0 &&
-      !engine().input(state->session).empty()) {
-    engine().commitComposition(state->session);
-    flushCommit(ic, state);
-    if (!engine().input(state->session).empty()) {
-      engine().clearComposition(state->session);
+  if (first.index >= 0 && state->session != 0) {
+    consumedAll = engine().input(state->session).empty();
+    if (!consumedAll) {
+      engine().commitComposition(state->session);
+      flushCommit(ic, state);
+      if (!engine().input(state->session).empty()) {
+        engine().clearComposition(state->session);
+      }
     }
   }
+  const bool hadPicked = !state->pickedText.empty();
   reviveBlocked(state->pickedText + first.text);
-  if (!splitWord && state->pickedText.empty() &&
+  if (consumedAll && !first.guessed && !splitWord) {
+    if (hadPicked) {
+      if (!selectedPinyin.empty()) {
+        std::string composed = hv.toSimplified(state->pickedText + first.text);
+        std::string composedPinyin = state->pickedPinyin;
+        if (!composedPinyin.empty()) {
+          composedPinyin.push_back(' ');
+        }
+        composedPinyin += selectedPinyin;
+        zg::UserWords::instance().learnPinyin(
+            composed, composedPinyin, /*wasFirstSlot=*/false, /*persist=*/true);
+      }
+      if (isHanWord(learnFirst) && !selectedPinyin.empty()) {
+        zg::UserWords::instance().learnPinyin(
+            learnFirst, selectedPinyin, slot == 0, true);
+      }
+    } else if (isHanWord(learnFirst) && !selectedPinyin.empty()) {
+      if (!zg::UserWords::instance().learnPinyin(
+              learnFirst, selectedPinyin, slot == 0, true)) {
+        zg::UserWords::instance().learn(learnFirst, state->spelledInput,
+                                        currentSchema, slot == 0);
+      }
+    } else {
+      zg::UserWords::instance().learn(learnFirst, state->spelledInput,
+                                      currentSchema, slot == 0);
+    }
+  }
+  if (!splitWord && !hadPicked &&
       zg::EnglishLearned::isPureEnglish(first.text)) {
     zg::EnglishLearned::instance().learn(first.text);
   }
@@ -3216,12 +3261,22 @@ bool ZheGuangEngine::selectSlot(InputContext *ic, ZheGuangState *state,
   // slot 是装配后列表里的绝对序号（按键那边已按当前页换算过）
   const zg::Candidate candidate = active->assembled[static_cast<size_t>(slot)];
   cancelStateGuess(active);
-  const std::string selectedPinyin = pinyinOfComment(candidate.comment);
+  const auto &hv = zg::HanVariant::instance();
+  const std::string learnCandidate = hv.toSimplified(candidate.text);
+  std::string selectedPinyin = pinyinOfComment(candidate.comment);
   active->spelledInput = engine().input(active->session);
   bool splitWord = false;
   const std::string trailing =
       tailLiteralsOf(active->spelledInput, active->literals, &splitWord);
   const std::string currentSchema = engine().currentSchema(active->session);
+  if (selectedPinyin.empty() && isHanWord(learnCandidate)) {
+    const std::set<std::string> fuzzyIds =
+        settings_.fuzzyEnabled ? settings_.fuzzyRules : std::set<std::string>{};
+    const std::string activeCode = zg::appendedCode(
+        engine().snapshot(active->session, 0).preedit, active->spelledInput);
+    selectedPinyin = zg::UserWords::instance().pinyinFor(
+        learnCandidate, activeCode, currentSchema, fuzzyIds);
+  }
   if (candidate.index >= 0) {
     engine().selectCandidate(active->session, candidate.index);
   } else {
@@ -3246,7 +3301,7 @@ bool ZheGuangEngine::selectSlot(InputContext *ic, ZheGuangState *state,
     if (!candidate.guessed) {
       if (hadPicked) {
         if (!selectedPinyin.empty()) {
-          std::string composed = active->pickedText + candidate.text;
+          std::string composed = hv.toSimplified(active->pickedText + candidate.text);
           std::string composedPinyin = active->pickedPinyin;
           if (!composedPinyin.empty()) {
             composedPinyin.push_back(' ');
@@ -3255,20 +3310,20 @@ bool ZheGuangEngine::selectSlot(InputContext *ic, ZheGuangState *state,
           zg::UserWords::instance().learnPinyin(
               composed, composedPinyin, /*wasFirstSlot=*/false, /*persist=*/true);
         }
-        if (isHanWord(candidate.text) && !selectedPinyin.empty()) {
+        if (isHanWord(learnCandidate) && !selectedPinyin.empty()) {
           zg::UserWords::instance().learnPinyin(
-              candidate.text, selectedPinyin, slot == 0, true);
+              learnCandidate, selectedPinyin, slot == 0, true);
         }
         clearPicked(active);
-      } else if (isHanWord(candidate.text) && !selectedPinyin.empty()) {
+      } else if (isHanWord(learnCandidate) && !selectedPinyin.empty()) {
         if (!zg::UserWords::instance().learnPinyin(
-                candidate.text, selectedPinyin, slot == 0, true)) {
+                learnCandidate, selectedPinyin, slot == 0, true)) {
           // 注释不是完整拼音（例如自定义短语只给编码）时退回按输入码解析
-          zg::UserWords::instance().learn(candidate.text, active->spelledInput,
+          zg::UserWords::instance().learn(learnCandidate, active->spelledInput,
                                           currentSchema, slot == 0);
         }
       } else {
-        zg::UserWords::instance().learn(candidate.text, active->spelledInput,
+        zg::UserWords::instance().learn(learnCandidate, active->spelledInput,
                                         currentSchema, slot == 0);
       }
     } else if (hadPicked) {

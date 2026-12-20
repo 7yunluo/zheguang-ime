@@ -545,6 +545,21 @@ void testCoordinatedV2Rules() {
     check("v2 高置信搭配补词晋升",
           cs.front().text == "千玺" && cs.front().completion && !tr.untrustedOverTrusted);
   }
+  // 4) Do not let unlearned candidates demote a user-learned candidate at slot #2
+  {
+    zg::Candidates cs;
+    zg::CandidateEvidenceList es;
+    build({makeEv("与八股", "yu'ba'gu", 0, zg::CandidateSource::RimeLattice, false, 0),
+           makeEv("鱼八股", "yu'ba'gu", 1, zg::CandidateSource::UserLearned, false, 0, false, true),
+           makeEv("余八股", "yu'ba'gu", 2, zg::CandidateSource::RimeLattice, false, 0)}, cs, es);
+    zg::rerankCandidatesWithGate(
+        cs, es, "我今天看了", "yu'ba'gu", zg::RerankMode::CoordinatedV2,
+        [](const std::string &, const std::vector<std::string> &) {
+          return std::vector<float>{-3.0f, -9.0f, -3.2f};
+        });
+    check("v2 不把已前移到次选位的用户学习词顶下去",
+          cs.size() >= 2 && cs[0].text == "与八股" && cs[1].text == "鱼八股");
+  }
 }
 
 }  // namespace

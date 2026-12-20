@@ -145,7 +145,6 @@ class UserPriorityIndex private constructor(
             sessionExtras: List<UserWordEntry> = emptyList(),
             codesOf: (UserWordEntry) -> List<String>,
         ): UserPriorityIndex {
-            if (entries.isEmpty() && sessionExtras.isEmpty()) return EMPTY
             if (entries.isEmpty()) {
                 val emptyBase = UserPriorityIndex(emptyList(), LongArray(0), IntArray(0), codesOf)
                 for (extra in sessionExtras) emptyBase.upsert(extra)

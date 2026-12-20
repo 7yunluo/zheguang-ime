@@ -165,7 +165,8 @@ zg::Candidates assembleSnapshot(const zg::Settings &settings,
     if (entry.manual) {
       options.priorityWords.push_back(entry.word);
     } else {
-      options.learnedCandidates.push_back({entry.word, entry.count});
+      options.learnedCandidates.push_back(
+          {entry.word, entry.count, entry.recentAt, entry.personalScore});
     }
   }
   if (settings.mixedInput) {

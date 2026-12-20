@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -29,6 +30,75 @@ namespace {
 constexpr int kSystemWordPromoteCount = 3;
 /** 目录时间戳检查的最小间隔，避免每次按键高频 stat 磁盘。 */
 constexpr int64_t kStampCheckIntervalMs = 1500;
+/** 近期选词窗口（30 分钟）：窗口内刚打过的字词优先排到第 2 位，过期后平滑回落到对数词频+余温排序。 */
+constexpr int64_t kRecentWindowMs = 30LL * 60 * 1000;
+/** 持久化余温加分上限与 14 天半衰期（90 天外清理，确保刚打过的冷门字退下第 2 位后数周内仍留在首页中前段）。 */
+constexpr double kWarmBoostMax = 4.0;
+constexpr double kWarmHalfLifeSec = 14.0 * 24.0 * 3600.0;
+constexpr int64_t kWarmMaxAgeSec = 90LL * 24 * 3600;
+constexpr size_t kRecentFileCompactThreshold = 2000;
+constexpr double kScoreEpsilon = 1e-9;
+
+int64_t unixNowSec() {
+  return std::chrono::duration_cast<std::chrono::seconds>(
+             std::chrono::system_clock::now().time_since_epoch())
+      .count();
+}
+
+void loadRecentFile(const std::filesystem::path &file,
+                    std::unordered_map<std::string, int64_t> *out,
+                    int64_t nowSec) {
+  out->clear();
+  std::ifstream in(file, std::ios::binary);
+  if (!in) {
+    return;
+  }
+  size_t rawLines = 0;
+  std::string line;
+  while (std::getline(in, line)) {
+    ++rawLines;
+    if (!line.empty() && line.back() == '\r') {
+      line.pop_back();
+    }
+    if (line.empty() || line[0] == '#') {
+      continue;
+    }
+    const size_t tab = line.find('\t');
+    if (tab == std::string::npos || tab == 0 || tab + 1 >= line.size()) {
+      continue;
+    }
+    const std::string word = line.substr(0, tab);
+    int64_t ts = 0;
+    for (size_t k = tab + 1; k < line.size(); ++k) {
+      const char ch = line[k];
+      if (ch >= '0' && ch <= '9') {
+        ts = ts * 10 + (ch - '0');
+      } else {
+        break;
+      }
+    }
+    if (ts <= 0) {
+      continue;
+    }
+    if (nowSec > 0 && nowSec - ts > kWarmMaxAgeSec) {
+      continue;
+    }
+    auto [it, inserted] = out->emplace(word, ts);
+    if (!inserted && ts > it->second) {
+      it->second = ts;
+    }
+  }
+  in.close();
+  if (rawLines >= kRecentFileCompactThreshold) {
+    std::ofstream compact(file, std::ios::binary | std::ios::trunc);
+    if (compact) {
+      for (const auto &[word, ts] : *out) {
+        compact << word << '\t' << ts << '\n';
+      }
+      compact.flush();
+    }
+  }
+}
 
 bool canCompose(const std::string &word, int count, bool manuallyAdded) {
   return manuallyAdded || count >= kSystemWordPromoteCount || utf8Length(word) == 1;
@@ -463,6 +533,8 @@ void UserWords::reset() {
   wordRefCount_.clear();
   index_.clear();
   recentlyLearned_.clear();
+  lastUsedSec_.clear();
+  lastRecentAt_ = 0;
   dir_.clear();
   stamp_.clear();
   lastStampCheckMs_ = 0;
@@ -478,6 +550,8 @@ void UserWords::load(const std::string &dir) {
   }
   if (dir_ != dir) {
     recentlyLearned_.clear();
+    lastUsedSec_.clear();
+    lastRecentAt_ = 0;
   }
   dir_ = dir;
   loadFromDir(dir);
@@ -522,6 +596,7 @@ void UserWords::loadFromDir(const std::string &dir) {
   lastStampCheckMs_ = nowMs();
   namespace fs = std::filesystem;
   const fs::path root = utf8Path(dir);
+  loadRecentFile(root / "learned_recent.tsv", &lastUsedSec_, unixNowSec());
   const std::vector<fs::path> files = userDictFiles(root);
 
   uintmax_t totalBytes = 0;
@@ -541,12 +616,15 @@ void UserWords::loadFromDir(const std::string &dir) {
   std::string keyBuf;
   keyBuf.reserve(64);
   for (const fs::path &file : files) {
-    const bool isManualFile = (file.filename() != "learned.txt");
+    // 只有用户显式添加的 user_words.txt 走强置顶；导入的外部用户词库（如 rime_frost/搜狗备份）
+    // 属于历史词频，和 learned.txt 一样走软前移，避免大词库里几十个单字强占首页并压死刚学到的字
     const bool explicitlyAdded = file == root / "user_words.txt";
+    const bool isManualFile = explicitlyAdded;
+    const bool isLearnedFile = (file.filename() == "learned.txt");
     readEntriesFileFast(file, [&](std::string_view word, std::string_view pinyin, int count) {
       std::string wordStr(word);
       const bool composable = explicitlyAdded ||
-          (!isManualFile && canCompose(wordStr, count, false));
+          (isLearnedFile && canCompose(wordStr, count, false));
       keyBuf.clear();
       keyBuf.append(word.data(), word.size());
       keyBuf.push_back('\t');
@@ -784,7 +862,7 @@ bool UserWords::hasCompetingEntry(const std::string &word,
 }
 
 bool UserWords::shouldApplyPersonalBoost(const Entry &entry) const {
-  return entry.count > 0 && (entry.manual || utf8Length(entry.word) >= 2);
+  return entry.count > 0 && !entry.word.empty();
 }
 
 bool UserWords::recordLearning(const std::string &word,
@@ -805,11 +883,28 @@ bool UserWords::recordLearning(const std::string &word,
     currentCount = entries_[found->second].count;
   }
   const int64_t now = nowMs();
+  const int64_t recentStamp = (now > lastRecentAt_) ? now : (lastRecentAt_ + 1);
+  lastRecentAt_ = recentStamp;
   // 主动选非首选单字时至少记到 2 次，立即可参与整句组词（不会置顶单字首选）
   const int nextCount =
       (charLen == 1 && currentCount == 0) ? 2 : (currentCount + 1);
   upsert(word, pinyin, nextCount, persist, /*manual=*/false);
-  recentlyLearned_[word] = now;
+  recentlyLearned_[word] = recentStamp;
+  const int64_t secNow = unixNowSec();
+  if (secNow > 0) {
+    lastUsedSec_[word] = secNow;
+    if (persist && !dir_.empty()) {
+      const std::filesystem::path recentPath =
+          utf8Path(dir_) / "learned_recent.tsv";
+      std::error_code ec;
+      std::filesystem::create_directories(recentPath.parent_path(), ec);
+      std::ofstream out(recentPath, std::ios::binary | std::ios::app);
+      if (out) {
+        out << word << '\t' << secNow << '\n';
+        out.flush();
+      }
+    }
+  }
   return true;
 }
 
@@ -818,6 +913,7 @@ void UserWords::remove(const std::string &word, bool persist) {
     return;
   }
   recentlyLearned_.erase(word);
+  lastUsedSec_.erase(word);
   entries_.erase(
       std::remove_if(entries_.begin(), entries_.end(),
                      [&word](const Entry &e) { return e.word == word; }),
@@ -836,11 +932,13 @@ void UserWords::remove(const std::string &word, bool persist) {
   indexReady_ = false;
   if (persist && !dir_.empty()) {
     bool anyChanged = false;
-    for (const std::filesystem::path &file : userDictFiles(utf8Path(dir_))) {
+    const std::filesystem::path root = utf8Path(dir_);
+    for (const std::filesystem::path &file : userDictFiles(root)) {
       if (removeWordFromFile(file, word)) {
         anyChanged = true;
       }
     }
+    removeWordFromFile(root / "learned_recent.tsv", word);
     if (anyChanged) {
       stamp_ = dirStamp(dir_);
       lastStampCheckMs_ = nowMs();
@@ -910,6 +1008,57 @@ void UserWords::buildIndex(const std::string &schemaId) {
   }
 }
 
+std::string UserWords::pinyinFor(const std::string &word,
+                                 const std::string &input,
+                                 const std::string &schemaId,
+                                 const std::set<std::string> &fuzzyIds) {
+  if (word.empty() || !loaded_ || schemaId.empty()) {
+    return {};
+  }
+  reloadIfChanged();
+  if (!indexReady_ || indexedSchema_ != schemaId) {
+    buildIndex(schemaId);
+  }
+  const std::string rawCode = codeFromInput(input);
+  const std::string code =
+      isDoubleSchema(schemaId) ? rawCode : canonicalFullPinyin(rawCode);
+  if (!code.empty()) {
+    const std::vector<std::string> codes =
+        fuzzyPriorityCodes(code, schemaId, fuzzyIds);
+    for (const std::string &candidateCode : codes) {
+      const auto found = index_.find(candidateCode);
+      if (found == index_.end()) continue;
+      for (const uint32_t slot : found->second) {
+        const Entry &entry = entries_[slot];
+        if (entry.count > 0 && entry.word == word && !entry.pinyin.empty()) {
+          return entry.pinyin;
+        }
+      }
+    }
+  }
+  for (const Entry &entry : entries_) {
+    if (entry.count > 0 && entry.word == word && !entry.pinyin.empty()) {
+      return entry.pinyin;
+    }
+  }
+  return {};
+}
+
+double UserWords::personalScoreOf(int count, int64_t lastUsedSec,
+                                  int64_t nowSec) {
+  const double base = std::log1p(static_cast<double>(std::max(0, count)));
+  if (lastUsedSec <= 0 || nowSec <= 0) {
+    return base;
+  }
+  const int64_t age = nowSec - lastUsedSec;
+  if (age < 0 || age > kWarmMaxAgeSec) {
+    return base;
+  }
+  const double warm =
+      kWarmBoostMax * std::pow(0.5, static_cast<double>(age) / kWarmHalfLifeSec);
+  return base + warm;
+}
+
 std::vector<UserWords::PriorityCandidate> UserWords::priorityEntriesFor(
     const std::string &input, const std::string &schemaId,
     const std::set<std::string> &fuzzyIds) {
@@ -961,10 +1110,44 @@ std::vector<UserWords::PriorityCandidate> UserWords::priorityEntriesForNoReload(
   if (bucket.empty()) {
     return {};
   }
+  const int64_t now = std::max(nowMs(), lastRecentAt_);
+  const int64_t nowSec = unixNowSec();
+  const auto recentAtOf = [&](const Entry &e) -> int64_t {
+    if (forComposition || e.manual) return 0;
+    const auto it = recentlyLearned_.find(e.word);
+    if (it == recentlyLearned_.end()) return 0;
+    const int64_t age = now - it->second;
+    if (age < 0 || age > kRecentWindowMs) return 0;
+    return it->second;
+  };
+  const auto scoreOf = [&](const Entry &e) -> double {
+    if (e.manual) {
+      return std::log1p(static_cast<double>(std::max(0, e.count)));
+    }
+    const auto it = lastUsedSec_.find(e.word);
+    const int64_t ts = (it != lastUsedSec_.end()) ? it->second : 0;
+    return personalScoreOf(e.count, ts, nowSec);
+  };
   std::sort(bucket.begin(), bucket.end(),
-            [this, &exactWords](uint32_t left, uint32_t right) {
+            [&](uint32_t left, uint32_t right) {
               const Entry &a = entries_[left];
               const Entry &b = entries_[right];
+              if (a.manual != b.manual) {
+                return a.manual;
+              }
+              const int64_t recA = recentAtOf(a);
+              const int64_t recB = recentAtOf(b);
+              if ((recA > 0) != (recB > 0)) {
+                return recA > 0;
+              }
+              if (recA != recB) {
+                return recA > recB;
+              }
+              const double scoreA = scoreOf(a);
+              const double scoreB = scoreOf(b);
+              if (std::fabs(scoreA - scoreB) > kScoreEpsilon) {
+                return scoreA > scoreB;
+              }
               if (a.count != b.count) {
                 return a.count > b.count;
               }
@@ -981,7 +1164,9 @@ std::vector<UserWords::PriorityCandidate> UserWords::priorityEntriesForNoReload(
   for (const uint32_t index : bucket) {
     const Entry &entry = entries_[index];
     if (shown.insert(entry.word).second) {
-      result.push_back(PriorityCandidate{entry.word, entry.count, entry.manual});
+      result.push_back(PriorityCandidate{
+          entry.word, entry.count, entry.manual, recentAtOf(entry),
+          scoreOf(entry)});
     }
   }
   return result;
