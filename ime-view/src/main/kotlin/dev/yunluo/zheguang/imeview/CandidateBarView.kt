@@ -150,7 +150,7 @@ class CandidateBarView @JvmOverloads constructor(
         hasMore: Boolean = false,
     ) {
         val scrollX = scroller.scrollX
-        val previousCount = candidates.size
+        val previousCount = this.candidates.size
         this.candidates = candidates
         this.hasMore = hasMore
         awaitingMore = false

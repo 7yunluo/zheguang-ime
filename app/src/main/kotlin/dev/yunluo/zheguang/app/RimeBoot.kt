@@ -39,7 +39,7 @@ internal object RimeBoot {
 
     /** 只有预热先到时才跑样例。交给服务后，预热页不能再改主会话的方案、组字和学习开关。 */
     fun warmIfNeeded(context: Context, smoke: (RimeEngine) -> Unit): Boolean = synchronized(cacheLock) {
-        if (cachedEngine != null) return true
+        if (cachedEngine?.isSessionAlive == true) return true
         val languages = ZgSettings.enabledLanguages(context).filter { LanguagePackDownloads.available(context, it) }
         val engine = create(
             context,
@@ -65,7 +65,8 @@ internal object RimeBoot {
         val (grammarKey, externalGrammar) = resolveGrammar(context)
         cachedEngine
             ?.takeIf {
-                cachedJapanese == japanese &&
+                it.isSessionAlive &&
+                    cachedJapanese == japanese &&
                     cachedCantonese == cantonese &&
                     cachedFuzzy == fuzzyIds &&
                     cachedGrammar == grammarKey

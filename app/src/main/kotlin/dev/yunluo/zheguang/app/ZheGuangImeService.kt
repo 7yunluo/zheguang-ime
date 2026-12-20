@@ -501,6 +501,9 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
     /** 上次给 rime 页缓存做预读的时间，避免每次弹键盘都读一遍大文件。 */
     private var lastRimePrefetchAt = 0L
 
+    /** 上次因异常空候选触发 Rime 自愈的时间，防止循环重建。 */
+    private var lastRimeRecoveryAt = 0L
+
     /** 设置里一改模糊音或语言模型就后台重建引擎，不等下次弹键盘；回调在写设置那一侧的主线程。 */
     private val fuzzyPrefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key == null) {
@@ -2972,8 +2975,11 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         scheduleUserDictSync()
         // 设置里改过手动词或学习词时，置顶索引跟着刷新
         loadUserPriorityEntries()
-        // 上次没建起来就在这里再试一次
+        // 上次没建起来就在这里再试一次；会话若意外失活则切回方案重建会话
         startRimeEngine()
+        if (rimeEngine != null && (!rimeModeReady || rimeEngine?.isSessionAlive == false)) {
+            applyEngineMode()
+        }
         prefetchRimeSchema()
     }
 
@@ -3261,7 +3267,9 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
                         deferUserDictSync(failure = true)
                     }
             }
-            if (!rimeModeReady && rimeSchemaJob?.isActive != true) applyEngineMode()
+            if ((!rimeModeReady || rimeEngine?.isSessionAlive == false) && rimeSchemaJob?.isActive != true) {
+                applyEngineMode()
+            }
         }
     }
 
@@ -3493,20 +3501,23 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         // 系统通知内存收紧或退到后台时，立即释放大型 .gram 的进程页表映射（不阻塞主线程）：
-        // UI_HIDDEN / RUNNING_MODERATE 仅清页表保页缓存；真正内存吃紧或进入后台（RUNNING_LOW/CRITICAL、BACKGROUND 以上）才提示页缓存回收
+        // 键盘仍在前景打字时只清页表保页缓存，避免 MADV_PAGEOUT 把热页踢回闪存导致首字数秒卡顿；
+        // 键盘已收起且内存吃紧或进入后台（RUNNING_LOW/CRITICAL、BACKGROUND 以上）才提示页缓存回收
         val shouldTrim = level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE
         if (!shouldTrim) return
         recentLayouts.clear()
         cachedClipboardPanel = null
-        val evictCache = level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
-            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
-            level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
+        val evictCache = !inputViewShown && (
+            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+                level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+                level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
+            )
         val engine = rimeEngine ?: return
         statsScope.launch {
             if (!inputViewShown) engine.releaseIdleProbe()
             val trimmedKb = engine.trimGrammarMemory(evictCache = evictCache, minRssMb = 0)
             if (trimmedKb > 0L) {
-                ZgTrace.on("grammar") { "onTrimMemory(level=$level evict=$evictCache) 释放 ${trimmedKb / 1024}MB" }
+                ZgTrace.on("grammar") { "onTrimMemory(level=$level shown=$inputViewShown evict=$evictCache) 释放 ${trimmedKb / 1024}MB" }
             }
         }
     }
@@ -3518,7 +3529,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         val engine = rimeEngine ?: return
         statsScope.launch {
             if (!inputViewShown) engine.releaseIdleProbe()
-            engine.trimGrammarMemory(evictCache = true, minRssMb = 0)
+            engine.trimGrammarMemory(evictCache = !inputViewShown, minRssMb = 0)
         }
     }
 
@@ -8597,7 +8608,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
     }
 
     /** 当前是否由 rime 出候选。 */
-    private fun usesRime(): Boolean = rimeModeReady && rimeEngine != null
+    private fun usesRime(): Boolean = rimeModeReady && rimeEngine?.isSessionAlive == true
 
     /** 方案切换中会话正在重建，别在主线程上等引擎锁。 */
     private fun resetRimeIfReady() {
@@ -8845,6 +8856,9 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             "input=$input top='$topSpelling' n=${shownItems.size} " +
                 "${SystemClock.elapsedRealtime() - startedAt}ms ${shownItems.take(8)}"
         }
+        if (composingActive && candidates.isEmpty()) {
+            diagnoseAndRecoverEmptyRimeCandidates(input)
+        }
         val keepScroll = keepCandidateScroll
         keepCandidateScroll = false
         val fade = fadeCandidates
@@ -8911,6 +8925,56 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         if (japanese && japaneseConverted) candidateBar.select(japaneseCandidateIndex)
         refreshReadingPanel()
         scheduleSentenceGuess(input, candidates.firstOrNull(), topSpelling)
+    }
+
+    /**
+     * 中文拼音/粤拼组字返回空候选时输出诊断快照，并在引擎/会话失活或单键异常空候选时节流自愈。
+     */
+    private fun diagnoseAndRecoverEmptyRimeCandidates(input: String) {
+        if (input.isEmpty() || !chineseLike || shapeInput || japanese) return
+        val engine = rimeEngine
+        val engineJobActive = rimeEngineJob?.isActive == true
+        val schemaJobActive = rimeSchemaJob?.isActive == true
+        val sessionAlive = engine?.isSessionAlive == true
+        ZgTrace.on("rime") {
+            "空候选诊断 input=$input mode=$inputMode ready=$rimeModeReady " +
+                "engine=${engine != null} alive=$sessionAlive " +
+                "engineJob=$engineJobActive schemaJob=$schemaJobActive " +
+                "applied=$appliedSchemaId pending=$pendingSchemaId " +
+                "grammar=${engine?.hasExternalGrammar == true} trad=$traditionalActive"
+        }
+        if (serviceDestroyed || engineJobActive || schemaJobActive) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastRimeRecoveryAt < RIME_RECOVERY_COOLDOWN_MS) return
+        when {
+            engine == null -> {
+                lastRimeRecoveryAt = now
+                ZgTrace.on("rime") { "空候选自愈：引擎为空，重新拉起" }
+                startRimeEngine()
+            }
+            !sessionAlive || !rimeModeReady -> {
+                lastRimeRecoveryAt = now
+                ZgTrace.on("rime") { "空候选自愈：会话失活或未就绪(alive=$sessionAlive ready=$rimeModeReady)，重选方案" }
+                applyEngineMode()
+            }
+            isGuaranteedSingleKey(input) -> {
+                lastRimeRecoveryAt = now
+                Log.w(TAG, "rime returned empty candidates for '$input' despite ready session, reloading engine")
+                ZgTrace.on("rime") { "空候选自愈：单键 '$input' 在就绪态仍为空，重建引擎" }
+                reloadRimeEngine(resetRuntime = true)
+            }
+        }
+    }
+
+    /** 必然存在候选的单键输入：用于识别“会话表面存活但实际已坏死”的异常空候选。 */
+    private fun isGuaranteedSingleKey(input: String): Boolean {
+        if (input.length != 1) return false
+        val ch = input[0]
+        return if (nineDigitMode()) {
+            ch in '2'..'9'
+        } else {
+            ch in 'a'..'z' && ch != 'i' && ch != 'u' && ch != 'v'
+        }
     }
 
     /**
@@ -13217,7 +13281,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             english && languageFromNine -> rimeSchemaId(InputMode.NINE)
             else -> rimeSchemaId(inputMode)
         }
-        if (rimeModeReady && id == appliedSchemaId) return
+        if (rimeModeReady && engine.isSessionAlive && id == appliedSchemaId) return
         if (id == pendingSchemaId && rimeSchemaJob?.isActive == true) return
         cancelRimeSchemaSwitch()
         pendingSchemaId = id
@@ -14192,6 +14256,9 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
 
         /** 收键盘空闲多久后裁剪大型语法模型的进程页表映射，毫秒。 */
         const val GRAMMAR_IDLE_TRIM_DELAY_MS = 15_000L
+
+        /** 检测到 Rime 会话异常空候选后的自愈冷却时长，毫秒。 */
+        const val RIME_RECOVERY_COOLDOWN_MS = 10_000L
 
         /** 连续打字期间每多少次上屏检查一次大型语法模型 RSS 上限（实测 9 句即可映射 ~190MB，12 句一检可把峰值压稳）。 */
         const val GRAMMAR_PSS_CHECK_COMMITS = 12

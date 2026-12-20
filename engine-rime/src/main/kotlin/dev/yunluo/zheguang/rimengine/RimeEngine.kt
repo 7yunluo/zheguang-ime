@@ -62,7 +62,12 @@ class RimeEngine private constructor(
     /** 通配符展开后合并出的一档候选，以及上屏时重放用的「词 → 真实编码」。 */
     private class WildcardRead(val read: CandidateList, val source: Map<String, String>)
 
+    @Volatile
     private var session: Long = 0
+
+    @Volatile
+    private var closed: Boolean = false
+
     @Volatile
     private var lastRead: CandidateList = EMPTY_CANDIDATES
 
@@ -182,6 +187,9 @@ class RimeEngine private constructor(
 
     /** 是否正在使用外置大型语法模型。 */
     val hasExternalGrammar: Boolean get() = externalGrammarLanguage != null
+
+    /** 主会话当前是否存活；重载失败或关闭后为假，上层可据此触发自愈重建。 */
+    val isSessionAlive: Boolean get() = !closed && session != 0L
 
     /**
      * 裁剪外置大型 `.gram` 的进程页表映射（MADV_DONTNEED），防止长时段打字后 PSS 持续膨胀被系统杀进程。
@@ -312,8 +320,8 @@ class RimeEngine private constructor(
     fun switchSchema(id: String): Boolean {
         val current = synchronized(this) {
             when {
-                session == 0L -> 0
-                id == currentSchema -> 1
+                closed -> 0
+                session != 0L && id == currentSchema -> 1
                 else -> 2
             }
         }
@@ -324,12 +332,20 @@ class RimeEngine private constructor(
         // 还没生成过时先切方案让用户立刻能打字，短语表交给空闲同步补齐
         return RimePhraseTable.withWriteLock {
             synchronized(this) {
-                if (session == 0L) {
+                if (closed) {
                     false
-                } else if (id == currentSchema) {
+                } else if (session != 0L && id == currentSchema) {
                     true
                 } else {
-                    RimeNative.nativeClearComposition(session)
+                    if (session == 0L) {
+                        session = RimeNative.nativeCreateSession()
+                        if (session == 0L) {
+                            Log.w(TAG, "switch schema $id: nativeCreateSession returned 0")
+                            return@synchronized false
+                        }
+                    } else {
+                        RimeNative.nativeClearComposition(session)
+                    }
                     if (!selectSchema(id)) {
                         false
                     } else {
@@ -592,10 +608,11 @@ class RimeEngine private constructor(
             reset()
             return emptyList()
         }
-        if (session == 0L) return emptyList()
+        if (closed || session == 0L) return emptyList()
         // 通配符 rime 不认，展开成具体编码分别取候选后再合并
         if (text.contains(StrokeKeys.WILDCARD)) return wildcardCandidates(text, limit).texts
         synchronized(this) {
+            if (closed || session == 0L) return emptyList()
             wildcardSource = emptyMap()
             advanceInput(text)
             // 推进完再核一次：真的对不上就按整串重放，别把残缺的候选端上去
@@ -1204,12 +1221,14 @@ class RimeEngine private constructor(
                 } else if (!wrote && loadedPhraseSignature == signature) {
                     // 表可能是别处（词库页导入后在后台建好的）写的，会话里的还是旧的，要重新载入
                     false
-                } else if (session == 0L) {
-                    true
+                } else if (closed || session == 0L) {
+                    false
                 } else {
-                    reloadSessionsLocked()
-                    loadedPhraseSignature = RimePhraseTable.stampOf(userDataDir, schema) ?: signature
-                    session != 0L
+                    val reloaded = reloadSessionsLocked()
+                    if (reloaded) {
+                        loadedPhraseSignature = RimePhraseTable.stampOf(userDataDir, schema) ?: signature
+                    }
+                    reloaded
                 }
             }
         }
@@ -1261,30 +1280,40 @@ class RimeEngine private constructor(
 
     /** 重建主会话，让自定义短语重新载入。 */
     @Synchronized
-    fun reloadSessions(): Boolean {
-        if (session == 0L) return false
-        reloadSessionsLocked()
-        return session != 0L
-    }
+    fun reloadSessions(): Boolean = reloadSessionsLocked()
 
-    private fun reloadSessionsLocked() {
-        if (session == 0L) return
+    private fun reloadSessionsLocked(): Boolean {
+        if (closed) return false
         destroyProbeSession()
-        RimeNative.nativeDestroySession(session)
-        session = RimeNative.nativeCreateSession()
+        if (session != 0L) {
+            RimeNative.nativeDestroySession(session)
+            session = 0
+        }
+        val created = RimeNative.nativeCreateSession()
         lastRead = EMPTY_CANDIDATES
         lastPredictions = emptyList()
         clearProbeCaches()
-        if (session != 0L && currentSchema.isNotEmpty()) {
-            RimeNative.nativeSelectSchema(session, currentSchema)
-            // 新会话的开关回到方案里的默认值，把当前设置再推一次
-            RimeNative.nativeSetOption(session, EMOJI_OPTION, emojiEnabled)
-            RimeNative.nativeSetOption(session, PREDICTION_OPTION, predictionEnabled)
-            applyTraditionalOption(session, traditionalEnabled)
+        if (created == 0L) {
+            Log.w(TAG, "reloadSessions: nativeCreateSession returned 0")
+            return false
+        }
+        if (currentSchema.isNotEmpty()) {
+            if (!RimeNative.nativeSelectSchema(created, currentSchema)) {
+                Log.w(TAG, "reloadSessions: nativeSelectSchema($currentSchema) failed")
+                RimeNative.nativeDestroySession(created)
+                return false
+            }
+            // 新会话的开关与纠错属性回到方案里的默认值，把当前设置再推一次
+            RimeNative.nativeSetOption(created, EMOJI_OPTION, emojiEnabled)
+            RimeNative.nativeSetOption(created, PREDICTION_OPTION, predictionEnabled)
+            applyTraditionalOption(created, traditionalEnabled)
+            applyCorrectionProperties(created)
             if (externalGrammarLanguage != null) {
                 RimeNative.nativeOptimizeGrammarMapping()
             }
         }
+        session = created
+        return true
     }
 
     /** 建立引擎；任一环节失败时返回 null。 */
@@ -1551,6 +1580,7 @@ class RimeEngine private constructor(
     override fun close() {
         synchronized(tableLock) {
             synchronized(this) {
+                closed = true
                 destroyProbeSession()
                 if (session != 0L) {
                     RimeNative.nativeDestroySession(session)
