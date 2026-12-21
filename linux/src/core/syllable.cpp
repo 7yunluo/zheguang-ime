@@ -3,6 +3,8 @@
 
 #include "syllable.h"
 
+#include "core/text.h"
+
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -192,20 +194,6 @@ std::string trimAscii(const std::string &text) {
   if (begin == std::string::npos) return std::string();
   const size_t end = text.find_last_not_of(kWs);
   return text.substr(begin, end - begin + 1);
-}
-
-std::vector<std::string> splitKeepEmpty(const std::string &text, char sep) {
-  std::vector<std::string> out;
-  size_t start = 0;
-  while (true) {
-    const size_t at = text.find(sep, start);
-    if (at == std::string::npos) {
-      out.push_back(text.substr(start));
-      return out;
-    }
-    out.push_back(text.substr(start, at - start));
-    start = at + 1;
-  }
 }
 
 // 键数换算成音节数：两个键一个音节，至少算一个。
@@ -834,38 +822,12 @@ std::string formatPreedit(const std::string &rimePreedit,
   if (source.empty()) {
     return {};
   }
-  std::string out;
-  std::string asciiRun;
-  size_t i = 0;
-  while (i < source.size()) {
-    const unsigned char lead = static_cast<unsigned char>(source[i]);
-    if (lead < 0x80) {
-      asciiRun.push_back(source[i]);
-      ++i;
-      continue;
-    }
-    if (!asciiRun.empty()) {
-      out += formatAsciiCodeChunk(asciiRun, doublePinyin);
-      asciiRun.clear();
-    }
-    size_t width = 1;
-    if ((lead & 0xE0) == 0xC0) {
-      width = 2;
-    } else if ((lead & 0xF0) == 0xE0) {
-      width = 3;
-    } else if ((lead & 0xF8) == 0xF0) {
-      width = 4;
-    }
-    if (i + width > source.size()) {
-      width = 1;
-    }
-    out.append(source, i, width);
-    i += width;
+  const size_t prefixEnd = selectedPreeditEnd(source);
+  if (prefixEnd == 0) {
+    return formatAsciiCodeChunk(source, doublePinyin);
   }
-  if (!asciiRun.empty()) {
-    out += formatAsciiCodeChunk(asciiRun, doublePinyin);
-  }
-  return out;
+  return source.substr(0, prefixEnd) +
+         formatAsciiCodeChunk(source.substr(prefixEnd), doublePinyin);
 }
 
 }  // namespace zg

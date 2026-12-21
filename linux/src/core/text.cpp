@@ -172,20 +172,46 @@ std::string asciiLetters(const std::string &text) {
   return result;
 }
 
-std::string appendedCode(const std::string &preedit, const std::string &input) {
-  bool selected = false;
-  std::string code;
-  for (const std::string &ch : utf8Split(preedit)) {
-    const uint32_t codepoint = utf8Codepoint(ch);
-    if (isHan(codepoint)) {
-      selected = true;
-      continue;
+size_t selectedPreeditEnd(const std::string &preedit) {
+  size_t end = 0;
+  size_t i = 0;
+  while (i < preedit.size()) {
+    const auto lead = static_cast<unsigned char>(preedit[i]);
+    size_t width = 1;
+    if ((lead & 0x80) == 0) {
+      width = 1;
+    } else if ((lead & 0xE0) == 0xC0) {
+      width = 2;
+    } else if ((lead & 0xF0) == 0xE0) {
+      width = 3;
+    } else if ((lead & 0xF8) == 0xF0) {
+      width = 4;
     }
-    if (codepoint < 0x80) {
-      code.push_back(static_cast<char>(codepoint));
+    if (i + width > preedit.size()) {
+      width = 1;
     }
+    if (lead >= 0x80) {
+      end = i + width;
+    }
+    i += width;
   }
-  return selected ? code : input;
+  return end;
+}
+
+bool hasSelectedPreedit(const std::string &preedit) {
+  return selectedPreeditEnd(preedit) > 0;
+}
+
+std::string selectedPreeditPrefix(const std::string &preedit) {
+  return preedit.substr(0, selectedPreeditEnd(preedit));
+}
+
+std::string appendedCode(const std::string &preedit, const std::string &input) {
+  const size_t end = selectedPreeditEnd(preedit);
+  if (end == 0) {
+    return input;
+  }
+  return preedit.substr(end);
 }
 
 std::string toHalfWidth(const std::string &text) {

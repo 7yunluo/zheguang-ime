@@ -253,6 +253,12 @@ void testFormatPreedit() {
         "双拼连续编码按两键自动分词");
   check(zg::formatPreedit("我们uu ru fa", "womfuurufa", true) == "我们uu'ru'fa",
         "部分选字保留已选汉字并分隔剩余编码");
+  check(zg::formatPreedit("📖zd na", "uuzdna", true) == "📖zd'na",
+        "部分选字保留已选 emoji 并分隔剩余双拼编码");
+  check(zg::formatPreedit("📖zai na", "shuzaina", false) == "📖zai'na",
+        "部分选字保留已选 emoji 并分隔剩余全拼编码");
+  check(zg::formatPreedit("1️⃣zd na", "yizdna", true) == "1️⃣zd'na",
+        "部分选字保留键帽 emoji 并分隔剩余编码");
   check(zg::formatPreedit("xi'", "xi'", false) == "xi'",
         "保留手打的末尾分隔符");
   check(zg::formatPreedit("he llo", "hello", false, true) == "hello",

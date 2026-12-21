@@ -7743,7 +7743,9 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         // 字形输入没有拼音可选，这段码不参与学习
         val stepSyllables = if (chinese && !shapeInput) resolveChosenSyllables(word, currentInput) else emptyList()
         if ((chineseLike || japanese) && usesRime()) {
-            if (chinese && composition.picked.isNotEmpty()) {
+            val hasEmojiPiece = CandidateOrder.isEmoji(word) ||
+                composition.picked.any { CandidateOrder.isEmoji(it.text) }
+            if (chinese && composition.picked.isNotEmpty() && !hasEmojiPiece) {
                 // 分段选完的整串交给 rime 按原分段重放，让它把几段合成新词写进用户词典，
                 // 下次输入同样的编码立刻能出（自定义短语那条路要等空闲同步）
                 // 九键重放要用读音字母而不是数字码，否则 rime 按数字切出的读音与用户选的不一致；
@@ -8059,8 +8061,23 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         return rest.ifEmpty { null }
     }
 
-    /** 候选吃掉的按键数：优先用引擎拼写，单字候选没有拼写时按候选字数和首条候选的切分推算。 */
+    /** 候选吃掉的按键数：优先用引擎拼写，表情按挂靠原词换算，单字候选没有拼写时按候选字数和首条候选的切分推算。 */
     private fun consumedKeys(candidate: String, input: String): Int {
+        // 表情候选没有自己的拼写与汉字长度，按挂靠原词换算消耗的输入键数（用户手动加的带拼音表情词仍优先走自身拼写）
+        if (CandidateOrder.isEmoji(candidate) &&
+            chosenSyllables(candidate).isEmpty() &&
+            correctionSourceOf(candidate, input) == null &&
+            (rimeEngine?.correctedConsumedKeys(candidate) ?: -1) <= 0
+        ) {
+            val ignored = buildSet {
+                symbolCandidate?.let(::add)
+                sentenceGuessCandidate?.let(::add)
+            }
+            val anchor = CandidateOrder.emojiAnchorOf(candidates, candidate, candidateEmojiByWord, ignored)
+            if (anchor != null && anchor != candidate) {
+                return consumedKeys(anchor, input)
+            }
+        }
         // 注音的码是注音符号，按输入自己切出的音节数算
         if (inputMode == InputMode.ZHUYIN) return zhuyinConsumedKeys(candidate, input)
         val remaining = input.count { it != PreeditText.SEPARATOR[0] }
@@ -8706,6 +8723,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         fullPanelLoadedInput = ""
         // 快速打符号只在中文候选这一路给，日英与空组字一律收掉
         symbolCandidate = null
+        candidateEmojiByWord = emptyMap()
         candidates = when {
             // 组字清空要同时收掉引擎会话里的组字，否则下一次打字会叠在残留上。
             // 方案切换在跑时 rime 的会话正在重建，这里等锁就是切换那一下的卡顿，交给切换自己清
@@ -8755,8 +8773,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
                     // 光靠发字母段 rime 不会把别的读法剔掉（28 上确认 cu，「不知道」照样在最前）
                     val chain = nineFixedChain()
                     if (chain.isEmpty()) list else {
-                        val (hit, miss) = list.partition { nineSpellingOf(it).startsWith(chain) }
-                        hit + miss
+                        CandidateOrder.partitionKeepingEmoji(list) { nineSpellingOf(it).startsWith(chain) }
                     }
                 }
                 // 学过的用户词也要接着已确认的读音走，否则会把别的读音一起带进个人排序
@@ -8776,6 +8793,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
                 // 快速打符号：编码或候选正好是符号名字时补一条符号候选，摆在第二位
                 val symbol = symbolFor(input, raw)
                 symbolCandidate = symbol
+                candidateEmojiByWord = CandidateOrder.splitEmoji(raw).second
                 val assembled = BarCandidates.assemble(
                     raw = raw,
                     input = candidateLengthBasis.ifEmpty { input },
@@ -10657,6 +10675,9 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
     /** 本次输入置顶的用户词到拼音拼写的映射，rime 候选里没有它们时也能算音节。 */
     private var prioritySpellings: Map<String, String> = emptyMap()
 
+    /** 本次候选原始列表中「词面 -> 表情」的映射，供选中表情时定位挂靠原词并换算消耗键数。 */
+    private var candidateEmojiByWord: Map<String, String> = emptyMap()
+
     private var sentenceReadingWord = ""
     private var sentenceReadingInput = ""
     private var sentenceReading = ""
@@ -10882,14 +10903,14 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         // 与候选栏那条路径一致：已确认的读音优先，置顶词也接着它走
         val chain = nineFixedChain()
         val ranked = if (chain.isEmpty()) all else {
-            val (hit, miss) = all.partition { nineSpellingOf(it).startsWith(chain) }
-            hit + miss
+            CandidateOrder.partitionKeepingEmoji(all) { nineSpellingOf(it).startsWith(chain) }
         }
         val yueSyllables = if (cantonese) YueSyllables.syllableCountOf(input) else 0
         val priority = priorityWordsFor(input).filter { candidate ->
             chain.isEmpty() || candidate.pinyin.replace(" ", "")
                 .startsWith(chain.replace(PreeditText.SEPARATOR, ""))
         }
+        candidateEmojiByWord = CandidateOrder.splitEmoji(ranked).second
         val assembled = BarCandidates.assemble(
             ranked,
             candidateLengthBasis.ifEmpty { input },

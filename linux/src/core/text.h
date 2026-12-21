@@ -27,10 +27,22 @@ int hanCount(const std::string &text);
 std::string asciiLetters(const std::string &text);
 
 /**
+ * 预编辑串中已确认前缀的结束字节位置（最后一个非 ASCII UTF-8 字符之后）。
+ *
+ * 未选字时 rime 的 preedit 全是 ASCII 编码，返回 0；部分选字后（含汉字、emoji 及 1️⃣ 这类
+ * 键帽表情），已选段必以非 ASCII 字符收尾，其前为已选文本，其后为剩余未选编码。
+ */
+size_t selectedPreeditEnd(const std::string &preedit);
+/** 预编辑串里是否已包含部分选字（汉字、emoji 等非 ASCII 已选片段）。 */
+bool hasSelectedPreedit(const std::string &preedit);
+/** 预编辑串里已选中的前缀文本；没有部分选字时返回空串。 */
+std::string selectedPreeditPrefix(const std::string &preedit);
+
+/**
  * 部分选字后气泡里剩下的编码。
  *
- * 已选的汉字留在 preedit 里（「你hc」），rime 的 input 却是整串（「nihc」），
- * 查用户词要按剩下的这一段。没有已选字时原样返回 input。
+ * 已选的字/表情留在 preedit 里（「你hc」「📖zd na」），rime 的 input 却是整串（「nihc」「uuzdna」），
+ * 查用户词要按剩下的这一段。没有已选片段时原样返回 input。
  */
 std::string appendedCode(const std::string &preedit, const std::string &input);
 /** 全角转半角（含全角标点）。 */

@@ -180,11 +180,23 @@ void testAppendedCode() {
   // 已选的字留在 preedit 里，查用户词要按剩下的那段
   CHECK(zg::appendedCode("你hc", "nihc") == "hc");
   CHECK(zg::appendedCode("你hao", "nihao") == "hao");
+  // 已选的是 emoji（含键帽表情）时同样只提取剩余未选编码
+  CHECK(zg::appendedCode("📖zd na", "uuzdna") == "zd na");
+  CHECK(zg::appendedCode("📖zai na", "shuzaina") == "zai na");
+  CHECK(zg::appendedCode("1️⃣zd na", "yizdna") == "zd na");
+  CHECK(zg::appendedCode("书📖na", "uuzdna") == "na");
+  CHECK(zg::hasSelectedPreedit("📖zd na"));
+  CHECK(zg::hasSelectedPreedit("1️⃣zd na"));
+  CHECK(!zg::hasSelectedPreedit("uu zd na"));
+  CHECK(zg::selectedPreeditPrefix("📖zd na") == "📖");
+  CHECK(zg::selectedPreeditPrefix("1️⃣zd na") == "1️⃣");
+  CHECK(zg::selectedPreeditPrefix("uu zd na").empty());
   // 没选过字时就是整串输入
   CHECK(zg::appendedCode("nihao", "nihao") == "nihao");
   CHECK(zg::appendedCode("", "nihao") == "nihao");
   // 整串都选完了
   CHECK(zg::appendedCode("你好", "nihao").empty());
+  CHECK(zg::appendedCode("📖", "uu").empty());
 }
 
 void testFuzzyPriority() {

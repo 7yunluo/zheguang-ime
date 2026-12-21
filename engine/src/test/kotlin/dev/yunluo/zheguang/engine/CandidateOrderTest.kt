@@ -246,4 +246,27 @@ class CandidateOrderTest {
         )
         assertEquals(listOf("领", "玲", "泠", "灵"), result)
     }
+
+    @Test
+    fun `emoji 挂靠原词可正确反查，即使中间插入符号或同表情对应不同词长`() {
+        val bar = listOf("输在哪", "是在哪", "书在哪", "输在", "数载", "书", "📖", "数")
+        val emojiByWord = mapOf("书" to "📖")
+        assertEquals("书", CandidateOrder.emojiAnchorOf(bar, "📖", emojiByWord))
+
+        // 同一个表情同时对应多字词和单字时，按实际展示位置前最近的映射词反查
+        val multi = listOf("书本在哪", "书本", "📖", "书", "数")
+        val multiMap = mapOf("书本" to "📖", "书" to "📖")
+        assertEquals("书本", CandidateOrder.emojiAnchorOf(multi, "📖", multiMap))
+
+        // 首位词与它的表情之间插了符号候选时跳过忽略项仍能定位原词
+        val withSymbol = listOf("书", "←", "📖", "数")
+        assertEquals("书", CandidateOrder.emojiAnchorOf(withSymbol, "📖", emojiByWord, setOf("←")))
+    }
+
+    @Test
+    fun `按读音过滤候选时表情紧跟原词一起归组`() {
+        val raw = listOf("输在哪", "书", "📖", "数", "术")
+        val partitioned = CandidateOrder.partitionKeepingEmoji(raw) { it == "书" || it == "数" }
+        assertEquals(listOf("书", "📖", "数", "输在哪", "术"), partitioned)
+    }
 }

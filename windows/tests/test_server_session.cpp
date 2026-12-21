@@ -1276,6 +1276,87 @@ int runTests() {
     sendEnd(eng, 15, s);
   }
 
+  // 16. Partial emoji selection keeps remaining syllables in preedit (both Flypy & Full Pinyin)
+  {
+    const std::string kBookEmoji = "\xF0\x9F\x93\x96";          // 📖
+    const std::string kZaiNa = "\xE5\x9C\xA8\xE5\x93\xAA";      // 在哪
+
+    auto pickTargetOnAnyPage = [&](uint64_t conn, uint64_t sid, const std::string& target,
+                                   KeyEventResponse& outResp) -> bool {
+      for (int pageAttempt = 0; pageAttempt < 20; ++pageAttempt) {
+        for (size_t i = 0; i < popup->lastState.candidates.size(); ++i) {
+          if (popup->lastState.candidates[i].text == target) {
+            const char key = static_cast<char>('1' + i);
+            outResp = sendKey(eng, conn, sid, key, key);
+            return true;
+          }
+        }
+        auto next = sendKey(eng, conn, sid, '=', VK_OEM_PLUS);
+        if (next.eaten != 1) break;
+      }
+      return false;
+    };
+
+    // (a) Flypy double pinyin: "uuzdna" (书在哪) -> pick 📖 -> preedit keeps "📖zd'na" -> pick "在哪" -> commits "📖在哪"
+    ZG_CHECK(zg::writeFile(zg::settingsFilePath(),
+                         "schema=zheguang_flypy\n"
+                         "emoji=true\n"
+                         "page_size=9\n"));
+    eng.onIdleTick();
+    const uint64_t sFly = sendHello(eng, 16);
+    sendFocus(eng, 16, sFly, true);
+    for (char c : std::string("uuzdna")) sendKey(eng, 16, sFly, c, c);
+    ZG_CHECK(popup->visible && !popup->lastState.candidates.empty());
+    KeyEventResponse pickEmojiResp{};
+    ZG_CHECK(pickTargetOnAnyPage(16, sFly, kBookEmoji, pickEmojiResp));
+    ZG_CHECK(pickEmojiResp.eaten == 1);
+    ZG_CHECK(pickEmojiResp.commitTextUTF8.empty());
+    ZG_CHECK(popup->visible && !popup->lastState.candidates.empty());
+    ZG_CHECK(popup->lastState.preedit == kBookEmoji + "zd'na");
+
+    KeyEventResponse pickRestResp{};
+    ZG_CHECK(pickTargetOnAnyPage(16, sFly, kZaiNa, pickRestResp));
+    ZG_CHECK(pickRestResp.eaten == 1);
+    ZG_CHECK(pickRestResp.commitTextUTF8 == kBookEmoji + kZaiNa);
+    ZG_CHECK(!popup->visible);
+
+    // (b) Enter (commitRaw) after partial emoji selection preserves emoji prefix ("📖zdna")
+    for (char c : std::string("uuzdna")) sendKey(eng, 16, sFly, c, c);
+    ZG_CHECK(pickTargetOnAnyPage(16, sFly, kBookEmoji, pickEmojiResp));
+    ZG_CHECK(popup->visible && popup->lastState.preedit == kBookEmoji + "zd'na");
+    auto rawEnter = sendKey(eng, 16, sFly, 0, VK_RETURN);
+    ZG_CHECK(rawEnter.eaten == 1);
+    ZG_CHECK(rawEnter.commitTextUTF8 == kBookEmoji + "zdna");
+    ZG_CHECK(!popup->visible);
+
+    // (c) Single syllable "uu" -> pick 📖 commits immediately
+    for (char c : std::string("uu")) sendKey(eng, 16, sFly, c, c);
+    ZG_CHECK(pickTargetOnAnyPage(16, sFly, kBookEmoji, pickEmojiResp));
+    ZG_CHECK(pickEmojiResp.eaten == 1 && pickEmojiResp.commitTextUTF8 == kBookEmoji);
+    ZG_CHECK(!popup->visible);
+
+    sendEnd(eng, 16, sFly);
+
+    // (d) Full pinyin: "shuzaina" -> pick 📖 -> preedit keeps "📖zai'na" -> pick "在哪" -> commits "📖在哪"
+    ZG_CHECK(zg::writeFile(zg::settingsFilePath(),
+                         "schema=zheguang_pinyin\n"
+                         "emoji=true\n"
+                         "page_size=9\n"));
+    eng.onIdleTick();
+    const uint64_t sFull = sendHello(eng, 17);
+    sendFocus(eng, 17, sFull, true);
+    for (char c : std::string("shuzaina")) sendKey(eng, 17, sFull, c, c);
+    ZG_CHECK(popup->visible && !popup->lastState.candidates.empty());
+    ZG_CHECK(pickTargetOnAnyPage(17, sFull, kBookEmoji, pickEmojiResp));
+    ZG_CHECK(pickEmojiResp.eaten == 1 && pickEmojiResp.commitTextUTF8.empty());
+    ZG_CHECK(popup->visible && popup->lastState.preedit == kBookEmoji + "zai'na");
+    ZG_CHECK(pickTargetOnAnyPage(17, sFull, kZaiNa, pickRestResp));
+    ZG_CHECK(pickRestResp.eaten == 1 && pickRestResp.commitTextUTF8 == kBookEmoji + kZaiNa);
+    ZG_CHECK(!popup->visible);
+
+    sendEnd(eng, 17, sFull);
+  }
+
   eng.shutdown();
   std::printf("test_server_session: all assertions passed\n");
   return 0;

@@ -165,14 +165,8 @@ std::string encodeBase64(const std::string &input) {
  */
 std::string injectedText(int64_t session, const std::string &word,
                          const std::vector<zg::Literal> &literals) {
-  std::string text;
   const zg::RimeSnapshot snapshot = zg::RimeEngine::instance().snapshot(session, 0);
-  for (const std::string &ch : zg::utf8Split(snapshot.preedit)) {
-    if (zg::isHan(zg::utf8Codepoint(ch))) {
-      text += ch;
-    }
-  }
-  return text + word + zg::literalsText(literals);
+  return zg::selectedPreeditPrefix(snapshot.preedit) + word + zg::literalsText(literals);
 }
 
 bool isLatinKey(uint32_t sym) {
@@ -3349,13 +3343,15 @@ bool ZheGuangEngine::selectSlot(InputContext *ic, ZheGuangState *state,
     ic->updatePreedit();
     ic->updateUserInterface(UserInterfaceComponent::InputPanel);
   } else {
-    // 部分选字时先把这段文字与拼音攒起来，整串选完再学成一个词
-    if (isHanWord(candidate.text) && !selectedPinyin.empty()) {
+    // 部分选字时先把这段文字与拼音攒起来，整串选完再学成一个词；中途插入非汉字（如 emoji）则打断拼词学习
+    if (isHanWord(learnCandidate) && !selectedPinyin.empty()) {
       appendPicked(active, candidate.text, selectedPinyin);
-      if (zg::utf8Length(candidate.text) == 1) {
+      if (zg::utf8Length(learnCandidate) == 1) {
         zg::UserWords::instance().learnPinyin(
-            candidate.text, selectedPinyin, slot == 0, true);
+            learnCandidate, selectedPinyin, slot == 0, true);
       }
+    } else {
+      clearPicked(active);
     }
     // 部分选字后候选整批换成剩余编码的，页码与读取上限跟着复位
     active->page = 0;
@@ -3376,14 +3372,8 @@ std::string ZheGuangEngine::composingDisplay(const ZheGuangState *state,
     }
     return zg::literalsText(state->literals);
   }
-  // 只有部分选字时 preedit 才带汉字；平时按 input 的键位安放大写字母
-  bool selected = false;
-  for (const std::string &ch : zg::utf8Split(snapshot.preedit)) {
-    if (zg::isHan(zg::utf8Codepoint(ch))) {
-      selected = true;
-      break;
-    }
-  }
+  // 部分选字时 preedit 带有已选的汉字或 emoji；平时按 input 的键位安放大写字母
+  const bool selected = zg::hasSelectedPreedit(snapshot.preedit);
   if (selectedOut != nullptr) {
     *selectedOut = selected;
   }
@@ -3435,18 +3425,12 @@ void ZheGuangEngine::commitRaw(InputContext *ic, ZheGuangState *state) {
   const zg::RimeSnapshot snapshot =
       state->session != 0 ? engine().snapshot(state->session, 1)
                           : zg::RimeSnapshot{};
-  // 部分选字时 preedit 里带着已确定的字（如「你hao」），直接用它才对
-  bool hasHan = false;
-  for (const auto &ch : zg::utf8Split(snapshot.preedit)) {
-    if (zg::isHan(zg::utf8Codepoint(ch))) {
-      hasHan = true;
-      break;
-    }
-  }
+  // 部分选字时 preedit 里带着已确定的字或 emoji（如「你hao」「📖zdna」），直接用它才对
+  const bool hasSelected = zg::hasSelectedPreedit(snapshot.preedit);
   const std::string rawInput =
       state->session != 0 ? engine().input(state->session) : std::string();
   const std::string basis =
-      hasHan && !snapshot.preedit.empty() ? snapshot.preedit : rawInput;
+      hasSelected && !snapshot.preedit.empty() ? snapshot.preedit : rawInput;
   std::string cleaned;
   for (char ch : basis) {
     if (ch != '\'' && ch != ' ') {
@@ -3455,7 +3439,7 @@ void ZheGuangEngine::commitRaw(InputContext *ic, ZheGuangState *state) {
   }
   // 组字原文与攒下的大写按位置一起上屏
   const std::string rawOut = zg::insertLiterals(cleaned, state->literals);
-  if (!hasHan && state->pickedText.empty()) {
+  if (!hasSelected && state->pickedText.empty()) {
     const std::string learned = state->directEnglish.consumeWithRaw(rawOut);
     if (!learned.empty()) {
       zg::EnglishLearned::instance().learn(learned);

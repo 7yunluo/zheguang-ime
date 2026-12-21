@@ -52,17 +52,17 @@ int shapedCount(const Candidates &items, int expectedSyllables);
 /** 整条都由表情与符号区字符组成（汉字混进去就不算）。 */
 bool isEmoji(const std::string &text);
 
-/** 表情候选从它那个词后面摘出来，按词面归类。 */
+/** 表情候选从它那个词后面摘出来，按词面归类（保留原始 Candidate 及 rime index）。 */
 struct EmojiSplit {
-  Candidates words;                               // 不含表情候选
-  std::map<std::string, std::string> emojiByWord;  // 词面 → 表情候选词面
+  Candidates words;                              // 不含表情候选
+  std::map<std::string, Candidate> emojiByWord;  // 词面 → 表情候选（含原始 rime index）
 };
 
 /** 摘出表情候选；表情前面没有词就丢掉，同一个词只留第一条表情。 */
 EmojiSplit splitEmoji(const Candidates &items);
 
 /** 排完序把表情挂回它那个词后面，整表只挂一条；词不在了就不挂。 */
-Candidates attachEmoji(Candidates items, const std::map<std::string, std::string> &emojiByWord);
+Candidates attachEmoji(Candidates items, const std::map<std::string, Candidate> &emojiByWord);
 
 /** 生僻字候选整体后置：命中常用字表或用户词的留在前段，其余挪后面，顺序稳定。 */
 Candidates partitionRare(Candidates items, const std::set<std::string> &commonChars,

@@ -338,4 +338,67 @@ object CandidateOrder {
         }
         return result
     }
+
+    /**
+     * 按谓词把候选拆成命中与未命中两段，紧跟在词后的表情随原词一起归组，
+     * 避免九键确认音节过滤时把表情从它所属词后面拆散。
+     */
+    fun partitionKeepingEmoji(
+        candidates: List<String>,
+        predicate: (String) -> Boolean,
+    ): List<String> {
+        if (candidates.size < 2) return candidates
+        val hit = ArrayList<String>(candidates.size)
+        val miss = ArrayList<String>()
+        var lastHit = false
+        var hasAnchor = false
+        for (item in candidates) {
+            if (isEmoji(item)) {
+                if (hasAnchor && lastHit) hit.add(item) else miss.add(item)
+                continue
+            }
+            lastHit = predicate(item)
+            hasAnchor = true
+            if (lastHit) hit.add(item) else miss.add(item)
+        }
+        if (hit.isEmpty() || miss.isEmpty()) return candidates
+        hit.addAll(miss)
+        return hit
+    }
+
+    /**
+     * 找出候选中表情 [emoji] 所挂靠的原词，供部分选字按原词换算消耗的输入键数。
+     *
+     * 优先在展示列表 [candidates] 中 [emoji] 之前寻找与 [emojiByWord] 映射一致的最近词面；
+     * 若未提供映射或已被重排，回退到 [emoji] 之前最近的非表情、非忽略项候选词。
+     */
+    fun emojiAnchorOf(
+        candidates: List<String>,
+        emoji: String,
+        emojiByWord: Map<String, String> = emptyMap(),
+        ignored: Set<String> = emptySet(),
+    ): String? {
+        if (!isEmoji(emoji)) return null
+        val emojiIndex = candidates.indexOf(emoji)
+        if (emojiIndex > 0) {
+            if (emojiByWord.isNotEmpty()) {
+                for (i in emojiIndex - 1 downTo 0) {
+                    val word = candidates[i]
+                    if (word in ignored || isEmoji(word)) continue
+                    if (emojiByWord[word] == emoji) return word
+                }
+            }
+            for (i in emojiIndex - 1 downTo 0) {
+                val word = candidates[i]
+                if (word in ignored || isEmoji(word)) continue
+                return word
+            }
+        }
+        if (emojiByWord.isNotEmpty()) {
+            for ((word, mapped) in emojiByWord) {
+                if (mapped == emoji) return word
+            }
+        }
+        return null
+    }
 }

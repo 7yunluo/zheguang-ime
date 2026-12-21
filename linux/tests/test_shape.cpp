@@ -143,7 +143,8 @@ void testEmoji() {
   expectTexts(split.words, {"书", "数", "术"}, __LINE__);
   expectIndices(split.words, {0, 3, 4}, __LINE__);
   CHECK(split.emojiByWord.size() == 1);
-  CHECK(split.emojiByWord.at("书") == "📖");  // 同一个词只留第一条
+  CHECK(split.emojiByWord.at("书").text == "📖");  // 同一个词只留第一条
+  CHECK(split.emojiByWord.at("书").index == 1);    // 保留原始 rime index
 
   // 表情前面没有词就丢掉
   const zg::EmojiSplit leading = zg::splitEmoji({make("😊", 0), make("你好", 1)});
@@ -155,24 +156,25 @@ void testEmoji() {
   CHECK(onlyEmoji.words.empty());
   CHECK(onlyEmoji.emojiByWord.empty());
 
-  // 排完再挂回：挂在它那个词后面，index 为 -1
+  // 排完再挂回：挂在它那个词后面，保留原始 rime index 以支持部分选字
   const zg::Candidates attached =
       zg::attachEmoji({make("数", 3), make("术", 4), make("书", 0)}, split.emojiByWord);
   expectTexts(attached, {"数", "术", "书", "📖"}, __LINE__);
-  expectIndices(attached, {3, 4, 0, -1}, __LINE__);
+  expectIndices(attached, {3, 4, 0, 1}, __LINE__);
 
   // 词没了就不挂
   const zg::Candidates gone = zg::attachEmoji({make("数", 3), make("术", 4)}, split.emojiByWord);
   expectTexts(gone, {"数", "术"}, __LINE__);
 
   // 整表只挂一条
-  std::map<std::string, std::string> two = {{"书", "📖"}, {"数", "🔢"}};
+  std::map<std::string, zg::Candidate> two = {{"书", make("📖", 10)}, {"数", make("🔢", 20)}};
   const zg::Candidates firstOnly = zg::attachEmoji({make("数", 0), make("书", 1)}, two);
   expectTexts(firstOnly, {"数", "🔢", "书"}, __LINE__);
+  expectIndices(firstOnly, {0, 20, 1}, __LINE__);
 
   // 空表原样返回
   const zg::Candidates empty = zg::attachEmoji({make("书", 0)},
-                                               std::map<std::string, std::string>());
+                                               std::map<std::string, zg::Candidate>());
   expectTexts(empty, {"书"}, __LINE__);
 }
 
@@ -306,7 +308,7 @@ void testPipelineKeepsIndex() {
   out = zg::filterBlocked(std::move(out), {"不存在的词"}, nullptr);
   out = zg::attachEmoji(std::move(out), split.emojiByWord);
   expectTexts(out, {"世界", "你好", "hello", "你好世界", "📖"}, __LINE__);
-  expectIndices(out, {4, 2, 3, 0, -1}, __LINE__);
+  expectIndices(out, {4, 2, 3, 0, 1}, __LINE__);
 }
 
 void testTrimNative() {

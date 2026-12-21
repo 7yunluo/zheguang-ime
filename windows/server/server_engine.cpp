@@ -174,14 +174,8 @@ std::string joinBlockedWordsCsv(const std::vector<std::string>& words) {
 
 std::string injectedText(int64_t rimeSession, const std::string& word,
                          const std::vector<zg::Literal>& literals) {
-  std::string text;
   const zg::RimeSnapshot snapshot = zg::RimeEngine::instance().snapshot(rimeSession, 0);
-  for (const std::string& ch : zg::utf8Split(snapshot.preedit)) {
-    if (zg::isHan(zg::utf8Codepoint(ch))) {
-      text += ch;
-    }
-  }
-  return text + word + zg::literalsText(literals);
+  return zg::selectedPreeditPrefix(snapshot.preedit) + word + zg::literalsText(literals);
 }
 
 int32_t utf16UnitsAfterCodepoints(const std::string& utf8, size_t codepointCursor) {
@@ -194,13 +188,8 @@ int32_t utf16UnitsAfterCodepoints(const std::string& utf8, size_t codepointCurso
   return units;
 }
 
-bool snapshotHasHan(const std::string& preedit) {
-  for (const std::string& ch : zg::utf8Split(preedit)) {
-    if (zg::isHan(zg::utf8Codepoint(ch))) {
-      return true;
-    }
-  }
-  return false;
+bool snapshotHasSelected(const std::string& preedit) {
+  return zg::hasSelectedPreedit(preedit);
 }
 
 bool fileWriteTime64(const std::filesystem::path& path, uint64_t& outWriteTime) {
@@ -936,7 +925,7 @@ std::string ServerEngine::composingDisplay(const SessionState& s,
     }
     return zg::literalsText(s.literals);
   }
-  const bool selected = snapshotHasHan(snapshotPreedit);
+  const bool selected = snapshotHasSelected(snapshotPreedit);
   if (selectedOut != nullptr) {
     *selectedOut = selected;
   }
@@ -1550,6 +1539,8 @@ bool ServerEngine::selectSlot(SessionState& s, int slot, std::string& outCommitt
       if (zg::utf8Length(learnCandidate) == 1) {
         zg::UserWords::instance().learnPinyin(learnCandidate, selectedPinyin, slot == 0, true);
       }
+    } else {
+      clearPicked(s);
     }
     s.page = 0;
     s.highlighted = 0;
@@ -1585,9 +1576,9 @@ std::string ServerEngine::commitRaw(SessionState& s) {
   }
   auto& rime = zg::RimeEngine::instance();
   const auto snapshot = rime.snapshot(s.rimeSession, 1);
-  const bool hasHan = snapshotHasHan(snapshot.preedit);
+  const bool hasSelected = snapshotHasSelected(snapshot.preedit);
   const std::string basis =
-      (hasHan && !snapshot.preedit.empty()) ? snapshot.preedit : rime.input(s.rimeSession);
+      (hasSelected && !snapshot.preedit.empty()) ? snapshot.preedit : rime.input(s.rimeSession);
   std::string cleaned;
   for (char ch : basis) {
     if (ch != '\'' && ch != ' ') {
@@ -1597,7 +1588,7 @@ std::string ServerEngine::commitRaw(SessionState& s) {
   std::string out = flushCommit(s);
   rime.clearComposition(s.rimeSession);
   const std::string rawOut = zg::insertLiterals(cleaned, s.literals);
-  if (!hasHan && s.pickedText.empty()) {
+  if (!hasSelected && s.pickedText.empty()) {
     const std::string learned = s.directEnglish.consumeWithRaw(rawOut);
     if (!learned.empty()) {
       zg::EnglishLearned::instance().learn(learned);

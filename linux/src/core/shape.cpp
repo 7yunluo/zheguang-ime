@@ -187,12 +187,12 @@ EmojiSplit splitEmoji(const Candidates &items) {
     if (result.words.empty()) {
       continue;
     }
-    result.emojiByWord.emplace(result.words.back().text, item.text);
+    result.emojiByWord.emplace(result.words.back().text, item);
   }
   return result;
 }
 
-Candidates attachEmoji(Candidates items, const std::map<std::string, std::string> &emojiByWord) {
+Candidates attachEmoji(Candidates items, const std::map<std::string, Candidate> &emojiByWord) {
   if (emojiByWord.empty()) {
     return items;
   }
@@ -209,7 +209,7 @@ Candidates attachEmoji(Candidates items, const std::map<std::string, std::string
     if (found == emojiByWord.end()) {
       continue;
     }
-    result.push_back(Candidate{found->second, std::string(), -1, false});
+    result.push_back(found->second);
     attached = true;
   }
   return result;
