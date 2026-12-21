@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 cmake_minimum_required(VERSION 3.20)
-project(zheguang VERSION 0.6.4 LANGUAGES CXX)
+project(zheguang VERSION 0.6.5 LANGUAGES CXX)
 
 include(GNUInstallDirs)
 
