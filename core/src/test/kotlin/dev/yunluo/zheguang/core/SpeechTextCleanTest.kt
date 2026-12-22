@@ -91,5 +91,29 @@ class SpeechTextCleanTest {
             "价格是3.14和1,000元，谢谢",
             SpeechTextClean.normalizeCjkSpacing("价 格 是 3.14 和 1,000 元， 谢 谢！", SpeechPunctuationMode.OMIT_TRAILING),
         )
+
+        // 7. MSIME 风格整理：缩写收紧、中文后半角标点转全角、英文句间补空格、时间与域名保护
+        assertEquals("提一个 PR", SpeechTextClean.normalizeCjkSpacing("提 一 个 P R", true))
+        assertEquals("今天是星期三。", SpeechTextClean.normalizeCjkSpacing("今天是星期三.", true))
+        assertEquals("真的吗？", SpeechTextClean.normalizeCjkSpacing("真的吗?", true))
+        assertEquals("monday. Today", SpeechTextClean.normalizeCjkSpacing("monday.Today", true))
+        assertEquals("10:30开会", SpeechTextClean.applyVoicePunctuation("10:30开会。", SpeechPunctuationMode.OMIT_ALL))
+        assertEquals("访问example.com下载v1.2", SpeechTextClean.applyVoicePunctuation("访问example.com，下载v1.2。", SpeechPunctuationMode.OMIT_ALL))
+    }
+
+    @Test
+    fun `中文口语数字反归一化覆盖百分比日期时间小数与成语保护`() {
+        assertEquals("今年增长了12.5%", SpeechTextClean.normalizeChineseNumbers("今年增长了百分之十二点五"))
+        assertEquals("百分之百确定", SpeechTextClean.normalizeChineseNumbers("百分之百确定"))
+        assertEquals("2026年第三季度", SpeechTextClean.normalizeChineseNumbers("二零二六年第三季度"))
+        assertEquals("3月15日", SpeechTextClean.normalizeChineseNumbers("三月十五日"))
+        assertEquals("明天上午10点半开会", SpeechTextClean.normalizeChineseNumbers("明天上午十点半开会"))
+        assertEquals("下周二10点半开会", SpeechTextClean.normalizeChineseNumbers("下周二十点半开会"))
+        assertEquals("星期三点菜", SpeechTextClean.normalizeChineseNumbers("星期三点菜"))
+        assertEquals("重量0.5公斤", SpeechTextClean.normalizeChineseNumbers("重量零点五公斤"))
+        assertEquals("编号12345", SpeechTextClean.normalizeChineseNumbers("编号一二三四五"))
+        assertEquals("预算25000元", SpeechTextClean.normalizeChineseNumbers("预算两万五千元"))
+        assertEquals("一举两得", SpeechTextClean.normalizeChineseNumbers("一举两得"))
+        assertEquals("两个人", SpeechTextClean.normalizeChineseNumbers("两个人"))
     }
 }

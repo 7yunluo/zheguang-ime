@@ -60,6 +60,16 @@ class WordPairs private constructor(
         counts[HanVariant.toSimplified(previous)]?.values?.sum() ?: 0
     }
 
+    /** 精确词对（前词 → 后词）的累计出现次数。 */
+    fun countOf(previous: String, next: String): Int {
+        if (previous.isEmpty() || next.isEmpty()) return 0
+        val from = HanVariant.toSimplified(previous)
+        val to = HanVariant.toSimplified(next)
+        return synchronized(lock) {
+            counts[from]?.get(to) ?: 0
+        }
+    }
+
     /** 落盘用的文本，一行一条「前词 TAB 后词 TAB 次数」。 */
     fun toText(): String = synchronized(lock) {
         buildString {

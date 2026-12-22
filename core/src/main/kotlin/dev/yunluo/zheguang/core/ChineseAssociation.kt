@@ -138,6 +138,19 @@ class ChineseAssociation private constructor(
         }
     }
 
+    /** 精确词对次数（前词 3 字及以上未命中时自动回退查末尾 2 字后缀），供语音同音上下文纠错使用。 */
+    fun pairCount(previous: String, next: String): Int {
+        if (previous.isEmpty() || next.isEmpty()) return 0
+        synchronized(lock) {
+            val exact = pairs.countOf(previous, next)
+            if (exact > 0) return exact
+            if (previous.length >= 3) {
+                return pairs.countOf(previous.takeLast(2), next)
+            }
+            return 0
+        }
+    }
+
     /** 整词优先、逐级回退到 1 字后缀，返回第一个有记录的前缀。 */
     private fun resolvedKey(previous: String): String? {
         if (previous.isEmpty()) return null

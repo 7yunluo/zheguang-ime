@@ -93,4 +93,69 @@ class VoiceCorrectorTest {
         // 同音候选冲突时，通讯录联系人「张伟」优先于普通词库「张微」
         assertEquals("找张伟开会", dict.correct("找章伟开会"))
     }
+
+    @Test
+    fun `个人上下词搭配消歧、高频个人专有词纠偏与词频保护`() {
+        val assoc = ChineseAssociation.empty()
+        repeat(5) { assoc.record("联系", "张微") }
+        repeat(5) { assoc.record("找", "张伟") }
+        repeat(3) { assoc.record("的", "面捕") }
+
+        val weights = mapOf(
+            "折光" to 3000,
+            "有利" to 6611,
+            "有理" to 1220,
+            "明明" to 12311,
+            "棉布" to 355,
+        )
+        val dict = VoiceDictCorrector.build(
+            targets = listOf(
+                VoiceDictCorrector.Target("晢珖", "zhe guang", VoiceDictCorrector.PRIORITY_LEARNED, 131, 8.8, true),
+                VoiceDictCorrector.Target("折光", "zhe guang", VoiceDictCorrector.PRIORITY_LEARNED, 6, 1.9, true),
+                VoiceDictCorrector.Target("由里", "you li", VoiceDictCorrector.PRIORITY_LEARNED, 60, 7.2, true),
+                VoiceDictCorrector.Target("鸣鸣", "ming ming", VoiceDictCorrector.PRIORITY_LEARNED, 25, 6.8, true),
+                VoiceDictCorrector.Target("历史", "li shi", VoiceDictCorrector.PRIORITY_LEARNED, 200, 9.2, true),
+                VoiceDictCorrector.Target("张伟", "zhang wei", VoiceDictCorrector.PRIORITY_LEARNED, 10, 2.4, true),
+                VoiceDictCorrector.Target("张微", "zhang wei", VoiceDictCorrector.PRIORITY_LEARNED, 10, 2.4, true),
+                VoiceDictCorrector.Target("面捕", "mian bu", VoiceDictCorrector.PRIORITY_LEARNED, 4, 1.6, true),
+            ),
+            fuzzyIds = setOf("zh_z", "ch_c", "sh_s", "n_l", "ang_an", "eng_en", "ing_in"),
+            personalBigrams = { prev, next -> assoc.pairCount(prev, next) },
+            wordWeight = { w -> weights[w] ?: 0 },
+        )
+
+        // 高频非标准个人词可修正同音中频标准词，即使词库里也曾出现低频「折光」
+        assertEquals("用晢珖输入法", dict.correct("用折光输入法"))
+        // 高频日常标准词与未达强门槛的中频标准词绝不误改
+        assertEquals("明明就是", dict.correct("明明就是"))
+        assertEquals("有利", dict.correct("有利"))
+        assertEquals("有理", dict.correct("有理"))
+        assertEquals("理事会", dict.correct("理事会"))
+        // 同音多候选按个人上下词搭配上下文消歧
+        assertEquals("联系张微", dict.correct("联系章伟"))
+        assertEquals("找张伟", dict.correct("找章伟"))
+        // 个人二元搭配命中的上下文下自动纠偏
+        assertEquals("的面捕", dict.correct("的棉布"))
+    }
+
+    @Test
+    fun `自学习英文大小写还原避开路径域名且显式规则优先`() {
+        val caseMap = VoiceCorrector.buildEnglishCaseMap(
+            listOf(
+                EnglishLearned.Entry("Windows", 32),
+                EnglishLearned.Entry("GPT", 18),
+                EnglishLearned.Entry("What", 20), // 常见停用词跳过
+                EnglishLearned.Entry("Abc", 2),   // 次数不足 3 跳过
+            ),
+        )
+        val vc = VoiceCorrector(
+            dictCorrector = VoiceDictCorrector.EMPTY,
+            rules = VoiceCorrectionRules.parse("msime -> MSIME\n"),
+            englishCaseMap = caseMap,
+        )
+        assertEquals(
+            "我在 Windows 上用 GPT 和 MSIME，看 windows.exe 和 example.com，what about abc",
+            vc.apply("我在 windows 上用 gpt 和 msime，看 windows.exe 和 example.com，what about abc"),
+        )
+    }
 }
