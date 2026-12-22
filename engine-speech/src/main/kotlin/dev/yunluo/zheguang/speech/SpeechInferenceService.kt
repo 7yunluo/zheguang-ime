@@ -7,6 +7,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.util.Log
 import com.k2fsa.sherpa.onnx.EndpointConfig
+import com.k2fsa.sherpa.onnx.EndpointRule
 import com.k2fsa.sherpa.onnx.FeatureConfig
 import com.k2fsa.sherpa.onnx.OfflineModelConfig
 import com.k2fsa.sherpa.onnx.OfflineRecognizer
@@ -27,10 +28,12 @@ import com.k2fsa.sherpa.onnx.SileroVadModelConfig
 import com.k2fsa.sherpa.onnx.Vad
 import com.k2fsa.sherpa.onnx.VadModelConfig
 import dev.yunluo.zheguang.core.SpeechTextClean
+import dev.yunluo.zheguang.core.VoiceHotwords
 import java.io.File
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.abs
 
 /**
  * 跑在独立 `:asr` 进程里的离线语音推理服务。
@@ -53,6 +56,12 @@ class SpeechInferenceService : Service() {
     private var loadedOnlineKey: String = ""
     private var loadedOfflineKey: String = ""
     private var loadedDenoiserKey: String = ""
+    private var loadedOnlineNativeHotwords: Boolean = false
+    private var loadedOfflineNativeHotwords: Boolean = false
+    private var onlineHotwordsStamp: String = ""
+    private var onlineHotwords: String = ""
+    private var offlineHotwordsStamp: String = ""
+    private var offlineHotwords: String = ""
 
     private val activeSessionId = AtomicLong(-1L)
 
@@ -234,9 +243,10 @@ class SpeechInferenceService : Service() {
                 (mode == SpeechEngineMode.TWO_PASS && !useXasr && hasModelFiles(senseDir))
 
             val stamp = hotwordsStamp(hotwordsPath)
-            val desiredOnlineKey = if (useXasrStreaming) "xasr_stream:$stamp" else ""
+            // Transducer 识别器通过 per-stream 热词注入，热词内容更新不再触发 130 MB 模型重载。
+            val desiredOnlineKey = if (useXasrStreaming) "xasr_stream_ep1_hw1" else ""
             val desiredOfflineKey = when {
-                useXasr -> "xasr:$stamp"
+                useXasr -> "xasr"
                 useSense -> "sensevoice"
                 else -> ""
             }
@@ -246,13 +256,26 @@ class SpeechInferenceService : Service() {
                 else -> "gtcrn"
             }
 
-            // 按下时（reuseLoaded）：模型已就绪就直接用，热词文件只是更新了也不在此刻重载（要几秒，用户已经在说话）；
-            // 新热词留给下次空闲预热时换。
-            fun same(a: String, b: String) =
-                if (reuseLoaded) a.substringBefore(':') == b.substringBefore(':') else a == b
+            if (useXasrStreaming) {
+                refreshStreamHotwordsLocked(
+                    tokensFile = File(xasrStreamingDir, "tokens.txt"),
+                    hotwordsPath = hotwordsPath,
+                    stamp = stamp,
+                    isOnline = true,
+                )
+            }
+            if (useXasr) {
+                refreshStreamHotwordsLocked(
+                    tokensFile = File(xasrDir, "tokens.txt"),
+                    hotwordsPath = hotwordsPath,
+                    stamp = stamp,
+                    isOnline = false,
+                )
+            }
+
             if (loadedRoot == rootPath &&
-                same(desiredOnlineKey, loadedOnlineKey) &&
-                same(desiredOfflineKey, loadedOfflineKey) &&
+                desiredOnlineKey == loadedOnlineKey &&
+                desiredOfflineKey == loadedOfflineKey &&
                 desiredDenoiserKey == loadedDenoiserKey &&
                 isReadyFor(mode)
             ) {
@@ -272,10 +295,10 @@ class SpeechInferenceService : Service() {
                             sileroVadModelConfig = SileroVadModelConfig(
                                 model = "speech/silero_vad.onnx",
                                 threshold = 0.50f,
-                                minSilenceDuration = 0.55f,
-                                minSpeechDuration = 0.12f,
+                                minSilenceDuration = 0.50f,
+                                minSpeechDuration = 0.25f,
                                 windowSize = VAD_WINDOW_SAMPLES,
-                                maxSpeechDuration = 12f,
+                                maxSpeechDuration = MAX_OFFLINE_SPEECH_SEC.toFloat(),
                             ),
                             sampleRate = SAMPLE_RATE,
                             numThreads = 1,
@@ -285,8 +308,9 @@ class SpeechInferenceService : Service() {
                 }
                 if (desiredOnlineKey != loadedOnlineKey || (useXasrStreaming && onlineRecognizer == null)) {
                     runCatching { onlineRecognizer?.release() }
+                    loadedOnlineNativeHotwords = false
                     onlineRecognizer = if (useXasrStreaming) {
-                        createStreamingXasrRecognizer(xasrStreamingDir, hotwordsPath)
+                        createStreamingXasrRecognizer(xasrStreamingDir)
                     } else {
                         null
                     }
@@ -296,8 +320,9 @@ class SpeechInferenceService : Service() {
                     runCatching { offlineRecognizer?.release() }
                     offlineRecognizer = null
                     offlineIsXasr = false
+                    loadedOfflineNativeHotwords = false
                     if (useXasr) {
-                        offlineRecognizer = createXasrRecognizer(xasrDir, hotwordsPath)
+                        offlineRecognizer = createXasrRecognizer(xasrDir)
                         offlineIsXasr = true
                     } else if (useSense) {
                         val model = File(senseDir, "model.int8.onnx").absolutePath
@@ -377,24 +402,28 @@ class SpeechInferenceService : Service() {
                 File(dir, "encoder.int8.onnx").isFile ||
                 File(dir, "encoder-epoch-99-avg-1.int8.onnx").isFile)
 
-    /** 加载 X-ASR 480ms 流式 Zipformer Transducer（支持边说边出字、标点与 BPE 热词）。 */
-    private fun createStreamingXasrRecognizer(dir: File, hotwordsPath: String): OnlineRecognizer {
+    /** 加载 X-ASR 480ms 流式 Zipformer Transducer（原生端点检测 + per-stream BPE 热词）。 */
+    private fun createStreamingXasrRecognizer(dir: File): OnlineRecognizer {
         val encoder = File(dir, "encoder.int8.onnx").absolutePath
         val decoder = File(dir, "decoder.onnx").absolutePath
         val joiner = File(dir, "joiner.int8.onnx").absolutePath
         val tokensFile = File(dir, "tokens.txt")
         val transducer = OnlineTransducerModelConfig(encoder = encoder, decoder = decoder, joiner = joiner)
-        val bpeVocabFile = if (tokensUseSentencePiece(tokensFile)) prepareBpeVocab(tokensFile, dir) else null
-        val preparedHotwords = if (bpeVocabFile != null) {
-            prepareBpeHotwords(tokensFile, hotwordsPath)
-        } else {
-            prepareTokenizedHotwords(tokensFile, hotwordsPath)
-        }
-        if (preparedHotwords != null) {
-            val modelingUnit = if (bpeVocabFile != null) "bpe" else "cjkchar"
+        val validTokens = loadValidTokens(tokensFile)
+        val usesSp = tokensUseSentencePiece(tokensFile)
+        val spacedCjk = VoiceHotwords.cjkSpelledAsWords(validTokens)
+        val bpeVocabFile = if (usesSp || spacedCjk) prepareBpeVocab(tokensFile, dir) else null
+        val modelingUnit = if (spacedCjk || bpeVocabFile != null) "bpe" else "cjkchar"
+        val canUseNativeHw = !spacedCjk || bpeVocabFile != null
+        val endpointCfg = EndpointConfig(
+            rule1 = EndpointRule(mustContainNonSilence = false, minTrailingSilence = 2.4f, minUtteranceLength = 0.0f),
+            rule2 = EndpointRule(mustContainNonSilence = true, minTrailingSilence = 1.0f, minUtteranceLength = 0.0f),
+            rule3 = EndpointRule(mustContainNonSilence = false, minTrailingSilence = 0.0f, minUtteranceLength = 20.0f),
+        )
+        if (canUseNativeHw) {
             runCatching {
-                Log.i(TAG, "Loading X-ASR Streaming ($modelingUnit) with hotwords: ${preparedHotwords.absolutePath}")
-                return OnlineRecognizer(
+                Log.i(TAG, "Loading X-ASR Streaming ($modelingUnit) with per-stream hotwords")
+                val rec = OnlineRecognizer(
                     null,
                     OnlineRecognizerConfig(
                         featConfig = FeatureConfig(sampleRate = SAMPLE_RATE, featureDim = 80),
@@ -407,18 +436,20 @@ class SpeechInferenceService : Service() {
                             modelingUnit = modelingUnit,
                             bpeVocab = bpeVocabFile?.absolutePath.orEmpty(),
                         ),
-                        endpointConfig = EndpointConfig(),
-                        enableEndpoint = false,
+                        endpointConfig = endpointCfg,
+                        enableEndpoint = true,
                         decodingMethod = "modified_beam_search",
                         maxActivePaths = 4,
-                        hotwordsFile = preparedHotwords.absolutePath,
-                        hotwordsScore = 1.5f,
+                        hotwordsScore = 2.0f,
                     ),
                 )
+                loadedOnlineNativeHotwords = true
+                return rec
             }.onFailure {
-                Log.w(TAG, "X-ASR Streaming hotwords load failed, fallback to greedy_search", it)
+                Log.w(TAG, "X-ASR Streaming modified_beam_search failed, fallback to greedy_search", it)
             }
         }
+        loadedOnlineNativeHotwords = false
         return OnlineRecognizer(
             null,
             OnlineRecognizerConfig(
@@ -430,72 +461,67 @@ class SpeechInferenceService : Service() {
                     provider = "cpu",
                     modelType = "zipformer2",
                 ),
-                endpointConfig = EndpointConfig(),
-                enableEndpoint = false,
+                endpointConfig = endpointCfg,
+                enableEndpoint = true,
                 decodingMethod = "greedy_search",
             ),
         )
     }
 
     /**
-     * 加载 X-ASR 离线 Transducer；X-ASR 的 tokens.txt 为 SentencePiece `▁` 词表，
-     * 优先基于 tokens.txt 生成 bpe.vocab 并用 modelingUnit="bpe" + modified_beam_search 注入热词；
-     * 若没有可用热词则用 greedy_search。
+     * 加载 X-ASR 离线 Transducer；通过 per-stream 热词（`createStream(hotwords)`）注入热词，
+     * 避免词库更新时重复加载模型，并使用更宽 beam（8）提升精校准确率。
      */
-    private fun createXasrRecognizer(dir: File, hotwordsPath: String): OfflineRecognizer {
+    private fun createXasrRecognizer(dir: File): OfflineRecognizer {
         val encoder = File(dir, "encoder-epoch-99-avg-1.int8.onnx").absolutePath
         val decoder = File(dir, "decoder-epoch-99-avg-1.onnx").absolutePath
         val joiner = File(dir, "joiner-epoch-99-avg-1.int8.onnx").absolutePath
         val tokensFile = File(dir, "tokens.txt")
-        val usesSentencePiece = tokensUseSentencePiece(tokensFile)
-        val bpeVocabFile = if (usesSentencePiece) prepareBpeVocab(tokensFile, dir) else null
-        val preparedHotwords = if (bpeVocabFile != null) {
-            prepareBpeHotwords(tokensFile, hotwordsPath)
-        } else {
-            prepareTokenizedHotwords(tokensFile, hotwordsPath)
-        }
-        if (preparedHotwords != null) {
-            val modelingUnit = if (bpeVocabFile != null) "bpe" else "cjkchar"
-            val hotwordModelConfig = OfflineModelConfig(
-                transducer = OfflineTransducerModelConfig(
-                    encoder = encoder,
-                    decoder = decoder,
-                    joiner = joiner,
-                ),
-                tokens = tokensFile.absolutePath,
-                numThreads = 2,
-                provider = "cpu",
-                modelType = "transducer",
-                modelingUnit = modelingUnit,
-                bpeVocab = bpeVocabFile?.absolutePath.orEmpty(),
-            )
+        val validTokens = loadValidTokens(tokensFile)
+        val usesSp = tokensUseSentencePiece(tokensFile)
+        val spacedCjk = VoiceHotwords.cjkSpelledAsWords(validTokens)
+        val bpeVocabFile = if (usesSp || spacedCjk) prepareBpeVocab(tokensFile, dir) else null
+        val modelingUnit = if (spacedCjk || bpeVocabFile != null) "bpe" else "cjkchar"
+        val canUseNativeHw = !spacedCjk || bpeVocabFile != null
+        val transducer = OfflineTransducerModelConfig(
+            encoder = encoder,
+            decoder = decoder,
+            joiner = joiner,
+        )
+        if (canUseNativeHw) {
             runCatching {
-                Log.i(TAG, "Loading X-ASR ($modelingUnit) with hotwords: ${preparedHotwords.absolutePath}")
-                return OfflineRecognizer(
+                Log.i(TAG, "Loading X-ASR offline ($modelingUnit) with per-stream hotwords")
+                val rec = OfflineRecognizer(
                     null,
                     OfflineRecognizerConfig(
                         featConfig = FeatureConfig(sampleRate = SAMPLE_RATE, featureDim = 80),
-                        modelConfig = hotwordModelConfig,
+                        modelConfig = OfflineModelConfig(
+                            transducer = transducer,
+                            tokens = tokensFile.absolutePath,
+                            numThreads = 2,
+                            provider = "cpu",
+                            modelType = "transducer",
+                            modelingUnit = modelingUnit,
+                            bpeVocab = bpeVocabFile?.absolutePath.orEmpty(),
+                        ),
                         decodingMethod = "modified_beam_search",
-                        maxActivePaths = 4,
-                        hotwordsFile = preparedHotwords.absolutePath,
-                        hotwordsScore = 1.5f,
+                        maxActivePaths = 8,
+                        hotwordsScore = 2.0f,
                     ),
                 )
+                loadedOfflineNativeHotwords = true
+                return rec
             }.onFailure {
-                Log.w(TAG, "X-ASR hotwords load failed, fallback to greedy_search", it)
+                Log.w(TAG, "X-ASR offline bpe beam failed, fallback to greedy_search", it)
             }
         }
+        loadedOfflineNativeHotwords = false
         return OfflineRecognizer(
             null,
             OfflineRecognizerConfig(
                 featConfig = FeatureConfig(sampleRate = SAMPLE_RATE, featureDim = 80),
                 modelConfig = OfflineModelConfig(
-                    transducer = OfflineTransducerModelConfig(
-                        encoder = encoder,
-                        decoder = decoder,
-                        joiner = joiner,
-                    ),
+                    transducer = transducer,
                     tokens = tokensFile.absolutePath,
                     numThreads = 2,
                     provider = "cpu",
@@ -506,102 +532,71 @@ class SpeechInferenceService : Service() {
         )
     }
 
+    private fun loadValidTokens(tokensFile: File): Set<String> {
+        if (!tokensFile.isFile) return emptySet()
+        val valid = HashSet<String>(8192)
+        tokensFile.forEachLine(Charsets.UTF_8) { line ->
+            val tok = line.substringBefore(' ').trim()
+            if (tok.isNotEmpty()) valid.add(tok)
+        }
+        return valid
+    }
+
+    private fun refreshStreamHotwordsLocked(
+        tokensFile: File,
+        hotwordsPath: String,
+        stamp: String,
+        isOnline: Boolean,
+    ) {
+        val currentStamp = if (isOnline) onlineHotwordsStamp else offlineHotwordsStamp
+        if (stamp == currentStamp) return
+        val prepared = if (hotwordsPath.isBlank() || !tokensFile.isFile) {
+            ""
+        } else {
+            val rawFile = File(hotwordsPath)
+            if (!rawFile.isFile || rawFile.length() == 0L) {
+                ""
+            } else {
+                val validTokens = loadValidTokens(tokensFile)
+                rawFile.useLines(Charsets.UTF_8) { lines ->
+                    VoiceHotwords.prepareTransducerHotwords(validTokens, lines, maxWords = 200).hotwords
+                }
+            }
+        }
+        if (isOnline) {
+            onlineHotwords = prepared
+            onlineHotwordsStamp = stamp
+        } else {
+            offlineHotwords = prepared
+            offlineHotwordsStamp = stamp
+        }
+    }
+
     private fun tokensUseSentencePiece(tokensFile: File): Boolean {
         if (!tokensFile.isFile) return false
-        tokensFile.useLines { lines ->
+        tokensFile.useLines(Charsets.UTF_8) { lines ->
             return lines.take(40).any { it.startsWith("\u2581") }
         }
     }
 
-    /** 从 X-ASR 的 tokens.txt 生成 ssentencepiece 所需的 bpe.vocab（`<piece>\t<score>`）。 */
+    /** 从 X-ASR 的 tokens.txt 生成均匀 0.0 分数的 bpe.vocab（自动重建旧版含 `<unk>\t0.0` 的损坏词表）。 */
     private fun prepareBpeVocab(tokensFile: File, dir: File): File? {
         if (!tokensFile.isFile) return null
         val vocabFile = File(dir, "bpe.vocab")
         if (vocabFile.isFile && vocabFile.length() > 0L && vocabFile.lastModified() >= tokensFile.lastModified()) {
-            return vocabFile
-        }
-        val lines = ArrayList<String>(8192)
-        val seen = HashSet<String>(8192)
-        lines.add("<unk>\t0.0")
-        seen.add("<unk>")
-        var index = 0
-        tokensFile.forEachLine { raw ->
-            val piece = raw.substringBefore(' ').trim()
-            if (piece.isNotEmpty() && piece != "<blk>" && piece != "<sos/eos>" && seen.add(piece)) {
-                lines.add("$piece\t-${index * 0.001f}")
+            val firstLine = runCatching {
+                vocabFile.bufferedReader(Charsets.UTF_8).use { it.readLine().orEmpty() }
+            }.getOrDefault("")
+            if (!firstLine.startsWith("<unk>\t")) {
+                return vocabFile
             }
-            index++
         }
-        if (lines.size <= 1) return null
+        val lines = tokensFile.useLines(Charsets.UTF_8) { VoiceHotwords.prepareBpeVocabLines(it) }
+        if (lines.isEmpty()) return null
         val tmp = File(dir, "bpe.vocab.tmp")
-        tmp.writeText(lines.joinToString("\n") + "\n")
+        tmp.writeText(lines.joinToString("\n") + "\n", Charsets.UTF_8)
         if (vocabFile.exists()) vocabFile.delete()
         return if (tmp.renameTo(vocabFile)) vocabFile else null
-    }
-
-    /** BPE 模式热词文件：保留原词并附加权重（如 `盐糯 :1.8`），只保留单字均在词表内的词条。 */
-    private fun prepareBpeHotwords(tokensFile: File, rawHotwordsPath: String): File? {
-        if (rawHotwordsPath.isBlank()) return null
-        val rawFile = File(rawHotwordsPath)
-        if (!rawFile.isFile || rawFile.length() == 0L || !tokensFile.isFile) return null
-        val validTokens = HashSet<String>(8192)
-        tokensFile.forEachLine { line ->
-            val token = line.substringBefore(' ').trim()
-            if (token.isNotEmpty()) validTokens.add(token)
-        }
-        val lines = ArrayList<String>()
-        rawFile.forEachLine { raw ->
-            val word = raw.trim()
-            if (word.length in 2..6 && word.all { it in '\u4E00'..'\u9FFF' }) {
-                val allInVocab = word.all { ch -> "\u2581$ch" in validTokens || ch.toString() in validTokens }
-                if (allInVocab) lines.add("$word :1.8")
-            }
-        }
-        if (lines.isEmpty()) return null
-        val out = File(rawFile.parentFile, "hotwords.bpe.txt")
-        out.writeText(lines.joinToString("\n") + "\n")
-        Log.i(TAG, "Prepared ${lines.size} X-ASR BPE hotwords -> ${out.absolutePath}")
-        return out
-    }
-
-    /** 把用户词库热词按 X-ASR 的 tokens.txt 逐字拆成空格分隔 token（兼容带 `▁` 前缀的 SentencePiece 词表）。 */
-    private fun prepareTokenizedHotwords(tokensFile: File, rawHotwordsPath: String): File? {
-        if (rawHotwordsPath.isBlank()) return null
-        val rawFile = File(rawHotwordsPath)
-        if (!rawFile.isFile || rawFile.length() == 0L || !tokensFile.isFile) return null
-        val validTokens = HashSet<String>(8192)
-        tokensFile.forEachLine { line ->
-            val token = line.substringBefore(' ').trim()
-            if (token.isNotEmpty()) validTokens.add(token)
-        }
-        val lines = ArrayList<String>()
-        rawFile.forEachLine { raw ->
-            val word = raw.trim()
-            if (word.length in 2..6 && word.all { it in '\u4E00'..'\u9FFF' }) {
-                val mapped = ArrayList<String>(word.length)
-                var allMatched = true
-                for (ch in word) {
-                    val plain = ch.toString()
-                    val sp = "\u2581$ch"
-                    when {
-                        sp in validTokens -> mapped.add(sp)
-                        plain in validTokens -> mapped.add(plain)
-                        else -> {
-                            allMatched = false
-                            break
-                        }
-                    }
-                }
-                if (allMatched) {
-                    lines.add("${mapped.joinToString(" ")} :1.8")
-                }
-            }
-        }
-        if (lines.isEmpty()) return null
-        val out = File(rawFile.parentFile, "hotwords.tokenized.txt")
-        out.writeText(lines.joinToString("\n") + "\n")
-        Log.i(TAG, "Prepared ${lines.size} X-ASR hotwords -> ${out.absolutePath}")
-        return out
     }
 
     private fun isReadyFor(mode: SpeechEngineMode): Boolean {
@@ -632,6 +627,12 @@ class SpeechInferenceService : Service() {
         loadedOnlineKey = ""
         loadedOfflineKey = ""
         loadedDenoiserKey = ""
+        loadedOnlineNativeHotwords = false
+        loadedOfflineNativeHotwords = false
+        onlineHotwordsStamp = ""
+        onlineHotwords = ""
+        offlineHotwordsStamp = ""
+        offlineHotwords = ""
     }
 
     /**
@@ -653,21 +654,20 @@ class SpeechInferenceService : Service() {
     private fun workerLoop() {
         var sessionId = -1L
         var stream: OnlineStream? = null
-        val vadResidual = FloatArray(VAD_WINDOW_SAMPLES)
-        var vadResidualLen = 0
-        val tailSamples = ArrayList<Float>(SAMPLE_RATE * 4)
-        var committedPrefix = ""
+        val sessionChunks = ArrayList<FloatArray>(128)
+        var sessionAudioLen = 0
+        var committedPrefix = ""       // 纯流式模式已定稿前缀
+        var onlinePreviewPrefix = ""   // 双模型模式未定稿流式预览前缀（不句中切段精校）
         var lastPartialSent = ""
-        var segmentHasSpeech = false
 
         fun resetSessionState(newSession: Long) {
             runCatching { stream?.release() }
             stream = null
-            vadResidualLen = 0
-            tailSamples.clear()
+            sessionChunks.clear()
+            sessionAudioLen = 0
             committedPrefix = ""
+            onlinePreviewPrefix = ""
             lastPartialSent = ""
-            segmentHasSpeech = false
             sessionId = newSession
             synchronized(engineLock) {
                 denoiser?.reset()
@@ -676,56 +676,77 @@ class SpeechInferenceService : Service() {
                     (currentSessionMode == SpeechEngineMode.XASR_STREAMING ||
                         currentSessionMode == SpeechEngineMode.TWO_PASS)
                 ) {
-                    stream = onlineRecognizer?.createStream("")
+                    val hw = if (loadedOnlineNativeHotwords) onlineHotwords else ""
+                    stream = runCatching { onlineRecognizer?.createStream(hw) }.getOrNull()
+                        ?: onlineRecognizer?.createStream("")
                 }
             }
         }
 
-        fun joinText(prefix: String, segment: String): String {
-            if (prefix.isEmpty()) return segment
-            if (segment.isEmpty()) return prefix
-            val left = prefix.last()
-            val right = segment.first()
-            val needSpace = left.code < 128 && right.code < 128 &&
-                (left.isLetterOrDigit() || left in ",.?!;:") && right.isLetterOrDigit()
-            return if (needSpace) "$prefix $segment" else "$prefix$segment"
+        fun joinText(prefix: String, segment: String): String =
+            SpeechTextClean.joinSpeechText(prefix, segment)
+
+        fun cleanXasrText(raw: String): String {
+            val cleaned = SpeechTextClean.cleanStreaming(raw)
+            return if (cleaned.isEmpty()) "" else SpeechTextClean.normalizeChineseNumbers(cleaned)
         }
 
-        fun computeRms(samples: FloatArray): Float {
-            if (samples.isEmpty()) return 0f
-            var sum = 0.0
-            for (s in samples) sum += s * s
-            return kotlin.math.sqrt(sum / samples.size).toFloat()
+        fun computePeakAbs(samples: FloatArray): Float {
+            var peak = 0f
+            for (s in samples) {
+                val a = abs(s)
+                if (a > peak) peak = a
+            }
+            return peak
+        }
+
+        fun flattenSessionAudio(): FloatArray {
+            if (sessionAudioLen <= 0) return FloatArray(0)
+            val out = FloatArray(sessionAudioLen)
+            var pos = 0
+            for (chunk in sessionChunks) {
+                val n = minOf(chunk.size, sessionAudioLen - pos)
+                if (n <= 0) break
+                System.arraycopy(chunk, 0, out, pos, n)
+                pos += n
+            }
+            return out
         }
 
         fun decodeOfflineSegment(samples: FloatArray): String {
-            if (samples.size < 1600) return ""
-            val rms = computeRms(samples)
-            if (rms < MIN_SPEECH_RMS) {
-                Log.d(TAG, "skip quiet segment samples=${samples.size} rms=$rms")
+            if (samples.size < MIN_OFFLINE_SAMPLES) return ""
+            if (computePeakAbs(samples) < MIN_DIGITAL_PEAK) {
+                Log.d(TAG, "skip digital-silence segment samples=${samples.size}")
                 return ""
             }
             val recognizer = synchronized(engineLock) { offlineRecognizer } ?: return ""
             val isXasr = offlineIsXasr
+            val hw = synchronized(engineLock) {
+                if (isXasr && loadedOfflineNativeHotwords) offlineHotwords else ""
+            }
             // X-ASR int8 在 < 1440 样本时会 Conv 维度异常，垫零到至少 4000 样本 (0.25s)
             val inputSamples = if (isXasr && samples.size < XASR_MIN_SAMPLES) {
                 samples.copyOf(XASR_MIN_SAMPLES)
             } else {
                 samples
             }
-            val offStream = recognizer.createStream()
+            val offStream = if (hw.isNotEmpty()) {
+                runCatching { recognizer.createStream(hw) }.getOrNull() ?: recognizer.createStream()
+            } else {
+                recognizer.createStream()
+            }
             return try {
                 offStream.acceptWaveform(inputSamples, SAMPLE_RATE)
                 recognizer.decode(offStream)
                 val result = recognizer.getResult(offStream)
                 val cleaned = if (isXasr) {
-                    SpeechTextClean.cleanStreaming(result.text)
+                    cleanXasrText(result.text)
                 } else {
                     SpeechTextClean.cleanSenseVoice(result.text, result.lang, keepPunctuation = true)
                 }
                 Log.i(
                     TAG,
-                    "offline(${if (isXasr) "xasr" else "sensevoice"}) samples=${samples.size} rms=$rms " +
+                    "offline(${if (isXasr) "xasr" else "sensevoice"}) samples=${samples.size} " +
                         "lang=${result.lang} event=${result.event} raw='${result.text}' clean='$cleaned'",
                 )
                 cleaned
@@ -734,81 +755,151 @@ class SpeechInferenceService : Service() {
             }
         }
 
-        fun feedVadAndCheckSegments(samples: FloatArray, sid: Long, isTwoPass: Boolean, isOfflineOnly: Boolean) {
-            val v = synchronized(engineLock) { vad } ?: return
-            var offset = 0
-            while (offset < samples.size) {
-                val need = VAD_WINDOW_SAMPLES - vadResidualLen
-                val take = minOf(need, samples.size - offset)
-                System.arraycopy(samples, offset, vadResidual, vadResidualLen, take)
-                vadResidualLen += take
-                offset += take
-                if (vadResidualLen == VAD_WINDOW_SAMPLES) {
-                    v.acceptWaveform(vadResidual)
-                    if (v.isSpeechDetected()) segmentHasSpeech = true
-                    vadResidualLen = 0
-                }
+        fun decodeOnlineTail(flushTail: Boolean): String {
+            val online = synchronized(engineLock) { onlineRecognizer } ?: return ""
+            val s = stream ?: return ""
+            if (flushTail) {
+                s.acceptWaveform(FloatArray(XASR_STREAMING_TAIL_SAMPLES), SAMPLE_RATE)
+                s.inputFinished()
+                while (online.isReady(s)) online.decode(s)
             }
-            while (!v.empty()) {
-                val seg = v.front()
-                v.pop()
-                if (activeSessionId.get() != sid) continue
-                if (isOfflineOnly || isTwoPass) {
-                    val refined = decodeOfflineSegment(seg.samples)
-                    if (refined.isNotEmpty()) {
-                        committedPrefix = joinText(committedPrefix, refined)
-                        lastPartialSent = committedPrefix
-                        runCatching { currentCallback?.onSegmentFinal(sid, committedPrefix) }
-                    }
-                    tailSamples.clear()
-                    if (isTwoPass) {
-                        stream?.let { s ->
-                            synchronized(engineLock) { onlineRecognizer?.reset(s) }
+            return cleanXasrText(online.getResult(s).text)
+        }
+
+        /** 整句结束后用 Silero VAD + 起音回溯 + 最大上下文合并（单段至多 28s）做整句精校。 */
+        fun refineCompletedAudio(audio: FloatArray, allowUnsegmentedFallback: Boolean): String {
+            if (audio.size < MIN_OFFLINE_SAMPLES || computePeakAbs(audio) < MIN_DIGITAL_PEAK) return ""
+            val v = synchronized(engineLock) { vad }
+            if (v == null) {
+                return decodeOfflineSegment(audio.copyOf(audio.size + OFFLINE_FLUSH_TAIL_PAD_SAMPLES))
+            }
+            val rawVadSegments = ArrayList<VoiceHotwords.AudioSpan>()
+            var vadEverDetected = false
+            synchronized(engineLock) {
+                v.reset()
+                var off = 0
+                val winBuf = FloatArray(VAD_WINDOW_SAMPLES)
+                fun drainMeta() {
+                    while (!v.empty()) {
+                        val seg = v.front()
+                        v.pop()
+                        if (seg.samples.isNotEmpty()) {
+                            rawVadSegments.add(VoiceHotwords.AudioSpan(seg.start, seg.start + seg.samples.size))
                         }
                     }
-                } else {
-                    val online = synchronized(engineLock) { onlineRecognizer }
-                    val s = stream
-                    if (online != null && s != null) {
-                        val live = SpeechTextClean.cleanStreaming(online.getResult(s).text)
-                        if (live.isNotEmpty()) {
-                            committedPrefix = joinText(committedPrefix, live)
-                            lastPartialSent = committedPrefix
-                            runCatching { currentCallback?.onSegmentFinal(sid, committedPrefix) }
-                            synchronized(engineLock) { online.reset(s) }
-                        }
-                    }
-                    tailSamples.clear()
                 }
-                segmentHasSpeech = false
+                while (off < audio.size) {
+                    val rem = audio.size - off
+                    if (rem >= VAD_WINDOW_SAMPLES) {
+                        System.arraycopy(audio, off, winBuf, 0, VAD_WINDOW_SAMPLES)
+                        v.acceptWaveform(winBuf)
+                        off += VAD_WINDOW_SAMPLES
+                    } else {
+                        winBuf.fill(0f)
+                        System.arraycopy(audio, off, winBuf, 0, rem)
+                        v.acceptWaveform(winBuf)
+                        off = audio.size
+                    }
+                    if (v.isSpeechDetected()) vadEverDetected = true
+                    drainMeta()
+                }
+                v.flush()
+                drainMeta()
             }
+
+            val maxSpanSamples = MAX_OFFLINE_SPEECH_SEC * SAMPLE_RATE
+            val spans = VoiceHotwords.planOfflineDecodeSpans(audio, rawVadSegments, maxSpanSamples)
+            if (spans.isEmpty()) {
+                if (!vadEverDetected && !allowUnsegmentedFallback) {
+                    Log.d(TAG, "no VAD speech detected on finish, audio=${audio.size}")
+                    return ""
+                }
+                val len = minOf(audio.size, maxSpanSamples)
+                val clip = FloatArray(len + OFFLINE_FLUSH_TAIL_PAD_SAMPLES)
+                System.arraycopy(audio, 0, clip, 0, len)
+                return decodeOfflineSegment(clip)
+            }
+
+            var refined = ""
+            for (idx in spans.indices) {
+                val sp = spans[idx]
+                if (sp.end <= sp.begin) continue
+                val spanLen = sp.end - sp.begin
+                val tailPad = if (idx == spans.lastIndex) OFFLINE_FLUSH_TAIL_PAD_SAMPLES else 0
+                val clip = FloatArray(spanLen + tailPad)
+                System.arraycopy(audio, sp.begin, clip, 0, spanLen)
+                val text = decodeOfflineSegment(clip)
+                if (text.isNotEmpty()) {
+                    refined = joinText(refined, text)
+                }
+            }
+            return refined
         }
 
         fun processAudioSamples(samples: FloatArray, sid: Long, mode: SpeechEngineMode, offlineOnly: Boolean) {
             if (samples.isEmpty()) return
-            if (offlineOnly || mode == SpeechEngineMode.TWO_PASS) {
-                for (f in samples) tailSamples.add(f)
+            val isTwoPass = mode == SpeechEngineMode.TWO_PASS
+            val isPureStreaming = mode == SpeechEngineMode.XASR_STREAMING
+
+            // 离线/双模型模式缓存完整音频，松手后再整句精校，避免句中停顿切碎上下文。
+            if (!isPureStreaming) {
+                val room = MAX_SESSION_AUDIO_SAMPLES - sessionAudioLen
+                if (room > 0) {
+                    val keep = minOf(room, samples.size)
+                    sessionChunks.add(if (keep == samples.size) samples else samples.copyOf(keep))
+                    sessionAudioLen += keep
+                }
+                if (offlineOnly) return
             }
-            if (mode == SpeechEngineMode.XASR_STREAMING || mode == SpeechEngineMode.TWO_PASS) {
-                val online = synchronized(engineLock) { onlineRecognizer }
-                val s = stream
-                if (online != null && s != null) {
-                    s.acceptWaveform(samples, SAMPLE_RATE)
-                    while (online.isReady(s)) online.decode(s)
-                    val live = SpeechTextClean.cleanStreaming(online.getResult(s).text)
+
+            val online = synchronized(engineLock) { onlineRecognizer } ?: return
+            val s = stream ?: return
+            var live = ""
+            var hitEndpoint = false
+            synchronized(engineLock) {
+                s.acceptWaveform(samples, SAMPLE_RATE)
+                while (online.isReady(s)) online.decode(s)
+                live = cleanXasrText(online.getResult(s).text)
+                if (online.isEndpoint(s)) {
+                    hitEndpoint = true
+                    online.reset(s)
+                }
+            }
+            if (activeSessionId.get() != sid) return
+
+            if (isPureStreaming) {
+                if (hitEndpoint) {
+                    if (live.isNotEmpty()) {
+                        committedPrefix = joinText(committedPrefix, live)
+                        lastPartialSent = committedPrefix
+                        runCatching { currentCallback?.onSegmentFinal(sid, committedPrefix) }
+                    }
+                } else if (live.isNotEmpty()) {
                     val full = joinText(committedPrefix, live)
-                    if (full.isNotEmpty() && full != lastPartialSent && activeSessionId.get() == sid) {
+                    if (full != lastPartialSent) {
                         lastPartialSent = full
                         runCatching { currentCallback?.onPartial(sid, full) }
                     }
                 }
+                return
             }
-            feedVadAndCheckSegments(
-                samples,
-                sid,
-                isTwoPass = mode == SpeechEngineMode.TWO_PASS,
-                isOfflineOnly = offlineOnly,
-            )
+
+            // TWO_PASS：流式结果仅作整句实时预览，不在句中切段提交精校
+            if (hitEndpoint) {
+                if (live.isNotEmpty()) {
+                    onlinePreviewPrefix = joinText(onlinePreviewPrefix, live)
+                    if (onlinePreviewPrefix != lastPartialSent) {
+                        lastPartialSent = onlinePreviewPrefix
+                        runCatching { currentCallback?.onPartial(sid, onlinePreviewPrefix) }
+                    }
+                }
+            } else if (live.isNotEmpty()) {
+                val fullPreview = joinText(onlinePreviewPrefix, live)
+                if (fullPreview != lastPartialSent) {
+                    lastPartialSent = fullPreview
+                    runCatching { currentCallback?.onPartial(sid, fullPreview) }
+                }
+            }
         }
 
         while (!Thread.currentThread().isInterrupted) {
@@ -872,78 +963,40 @@ class SpeechInferenceService : Service() {
                     val mode = currentSessionMode
                     val offlineOnly = mode == SpeechEngineMode.SENSEVOICE ||
                         mode == SpeechEngineMode.XASR
+                    val isPureStreaming = mode == SpeechEngineMode.XASR_STREAMING
                     val cb = currentCallback
                     val flushedDenoiser = synchronized(engineLock) { denoiser }
                         ?.let { d -> runCatching { d.flush().samples }.getOrNull() }
                     if (flushedDenoiser != null && flushedDenoiser.isNotEmpty()) {
                         processAudioSamples(flushedDenoiser, sid, mode, offlineOnly)
                     }
-                    synchronized(engineLock) {
-                        vad?.let { v ->
-                            if (vadResidualLen > 0) {
-                                val padded = FloatArray(VAD_WINDOW_SAMPLES)
-                                System.arraycopy(vadResidual, 0, padded, 0, vadResidualLen)
-                                v.acceptWaveform(padded)
-                                vadResidualLen = 0
-                            }
-                            v.flush()
+
+                    val finalText = if (isPureStreaming) {
+                        val tail = decodeOnlineTail(flushTail = true)
+                        joinText(committedPrefix, tail)
+                    } else {
+                        val streamingFallback = if (mode == SpeechEngineMode.TWO_PASS) {
+                            val tail = decodeOnlineTail(flushTail = true)
+                            joinText(onlinePreviewPrefix, tail)
+                        } else {
+                            ""
+                        }
+                        val audio = flattenSessionAudio()
+                        val refined = refineCompletedAudio(
+                            audio = audio,
+                            allowUnsegmentedFallback = streamingFallback.isNotEmpty(),
+                        )
+                        if (refined.isEmpty() && mode == SpeechEngineMode.TWO_PASS) {
+                            streamingFallback
+                        } else {
+                            refined
                         }
                     }
-                    if (offlineOnly || mode == SpeechEngineMode.TWO_PASS) {
-                        val v = synchronized(engineLock) { vad }
-                        var consumedByVad = false
-                        if (v != null) {
-                            while (!v.empty()) {
-                                consumedByVad = true
-                                val seg = v.front()
-                                v.pop()
-                                val refined = decodeOfflineSegment(seg.samples)
-                                if (refined.isNotEmpty()) {
-                                    committedPrefix = joinText(committedPrefix, refined)
-                                }
-                            }
-                        }
-                        if (!consumedByVad && segmentHasSpeech && tailSamples.size >= 1600) {
-                            val tailArr = FloatArray(tailSamples.size) { tailSamples[it] }
-                            val refined = decodeOfflineSegment(tailArr)
-                            if (refined.isNotEmpty()) {
-                                committedPrefix = joinText(committedPrefix, refined)
-                            }
-                        } else if (!consumedByVad) {
-                            Log.d(TAG, "no VAD speech detected on finish, tail=${tailSamples.size}")
-                        }
-                        if (committedPrefix.isEmpty() && mode == SpeechEngineMode.TWO_PASS) {
-                            val online = synchronized(engineLock) { onlineRecognizer }
-                            val s = stream
-                            if (online != null && s != null) {
-                                s.acceptWaveform(FloatArray(XASR_STREAMING_TAIL_SAMPLES), SAMPLE_RATE)
-                                s.inputFinished()
-                                while (online.isReady(s)) online.decode(s)
-                                val live = SpeechTextClean.cleanStreaming(online.getResult(s).text)
-                                committedPrefix = joinText(committedPrefix, live)
-                            }
-                        }
-                        if (activeSessionId.get() == sid) {
-                            activeSessionId.set(-1L)
-                            currentCallback = null
-                            runCatching { cb?.onFinal(sid, committedPrefix) }
-                        }
-                    } else {
-                        val online = synchronized(engineLock) { onlineRecognizer }
-                        val s = stream
-                        var resultText = committedPrefix
-                        if (online != null && s != null) {
-                            s.acceptWaveform(FloatArray(XASR_STREAMING_TAIL_SAMPLES), SAMPLE_RATE)
-                            s.inputFinished()
-                            while (online.isReady(s)) online.decode(s)
-                            val live = SpeechTextClean.cleanStreaming(online.getResult(s).text)
-                            resultText = joinText(committedPrefix, live)
-                        }
-                        if (activeSessionId.get() == sid) {
-                            activeSessionId.set(-1L)
-                            currentCallback = null
-                            runCatching { cb?.onFinal(sid, resultText) }
-                        }
+
+                    if (activeSessionId.get() == sid) {
+                        activeSessionId.set(-1L)
+                        currentCallback = null
+                        runCatching { cb?.onFinal(sid, finalText) }
                     }
                     resetSessionState(-1L)
                     scheduleIdleRelease()
@@ -957,9 +1010,13 @@ class SpeechInferenceService : Service() {
         const val TAG = "ZgSpeech"
         const val SAMPLE_RATE = 16_000
         const val VAD_WINDOW_SAMPLES = 512
-        const val XASR_STREAMING_TAIL_SAMPLES = 8_000
+        const val XASR_STREAMING_TAIL_SAMPLES = 19_200     // 1.2s，防止 480ms 前瞻窗口吞尾字
+        const val OFFLINE_FLUSH_TAIL_PAD_SAMPLES = 4_000   // 0.25s，松手截尾保护
         const val XASR_MIN_SAMPLES = 4_000
-        const val MIN_SPEECH_RMS = 0.004f
+        const val MIN_OFFLINE_SAMPLES = 1_600
+        const val MAX_OFFLINE_SPEECH_SEC = 28
+        const val MAX_SESSION_AUDIO_SAMPLES = SAMPLE_RATE * 600
+        const val MIN_DIGITAL_PEAK = 0.0003f               // -70 dBFS 纯静音保护，不再按 RMS 误杀轻声
         const val IDLE_RELEASE_MS = 300_000L
     }
 }

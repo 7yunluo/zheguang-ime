@@ -49,7 +49,7 @@ object SpeechEngineClient {
     private const val CHUNK_SAMPLES = 1_600 // 100ms
     private const val PRE_START_MAX_CHUNKS = 60 // 6s 环形缓冲，覆盖冷启动加载窗口
     private const val CONNECT_TIMEOUT_MS = 2_500L
-    private const val FINISH_TIMEOUT_MS = 6_000L
+    private const val FINISH_TIMEOUT_MS = 15_000L
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val connectLock = Any()

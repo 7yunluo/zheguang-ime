@@ -138,6 +138,7 @@ import dev.yunluo.zheguang.core.UserWords
 import dev.yunluo.zheguang.core.VoiceCorrectionRules
 import dev.yunluo.zheguang.core.VoiceCorrector
 import dev.yunluo.zheguang.core.VoiceDictCorrector
+import dev.yunluo.zheguang.core.VoiceHotwords
 import dev.yunluo.zheguang.core.SymbolNames
 import dev.yunluo.zheguang.core.ToolBarShortcuts
 import dev.yunluo.zheguang.core.withActiveTools
@@ -674,6 +675,8 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
     private val englishLearnedLock = Any()
     @Volatile
     private var englishLearned: List<EnglishLearned.Entry> = emptyList()
+    @Volatile
+    private var englishLearnedRevision = 0L
     @Volatile
     private var englishLearnedLoaded = false
     private val englishLearnedWriteMutex = Mutex()
@@ -2195,6 +2198,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         synchronized(englishLearnedLock) {
             englishLearned = emptyList()
             englishLearnedLoaded = true
+            englishLearnedRevision++
         }
     }
 
@@ -4615,7 +4619,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         SpeechEngineClient.warmup(this, mode, existingHotwords, denoiseEnabled, punctuationMode)
         scope.launch(Dispatchers.IO) {
             val hotwords = prepareVoiceHotwordsPath()
-            if (hotwords != existingHotwords && hotwords.isNotEmpty()) {
+            if (hotwords.isNotEmpty()) {
                 SpeechEngineClient.warmup(this@ZheGuangImeService, mode, hotwords, denoiseEnabled, punctuationMode)
             }
         }
@@ -4822,10 +4826,10 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         }
     }
 
-    /** 根据通讯录联系人与当前用户词库（手动词、快捷短语、高频非标准个人词）和显式规则构建同音纠错器。 */
+    /** 根据通讯录、用户词库、近期打字热度、个人上下词搭配与英文历史构建同音纠错器及热词表。 */
     private fun refreshVoiceCorrector() {
         val rulesText = ZgSettings.voiceCorrectionRules(this)
-        val dictVersion = userDictRepository.version()
+        val dictVersion = "${userDictRepository.version()}|${userDictRepository.ownStamp()}"
         val phrases = ZgSettings.quickPhrases(this)
         val hasContacts = VoiceContactsReader.hasPermission(this)
         val contactNames = if (hasContacts) VoiceContactsReader.readContactNames(this) else emptyList()
@@ -4834,57 +4838,117 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         } else {
             emptySet()
         }
-        val key = "$dictVersion|$hasContacts|${contactNames.size}|$rulesText|${phrases.size}|${userFuzzy.sorted().joinToString(",")}"
+        val pairsRev = chinesePairsRevision
+        val engRev = englishLearnedRevision
+        val recentCount = lastUsedSecMap.size
+        val key = "$dictVersion|$recentCount|$pairsRev|$engRev|$hasContacts|${contactNames.size}|$rulesText|${phrases.size}|${userFuzzy.sorted().joinToString(",")}"
         if (key == cachedVoiceCorrectorKey) return
+
+        val nowSec = System.currentTimeMillis() / 1000L
+        val persistedRecent = userDictRepository.readLastUsedSec(nowSec)
+        val lastUsedSec = HashMap<String, Long>(persistedRecent.size + lastUsedSecMap.size)
+        lastUsedSec.putAll(persistedRecent)
+        for ((w, ts) in lastUsedSecMap) {
+            lastUsedSec.merge(w, ts) { a, b -> maxOf(a, b) }
+        }
 
         val rules = VoiceCorrectionRules.parse(rulesText)
         val base = userDictRepository.baseEntries()
         val learned = userDictRepository.learnedEntries()
-        val allUser = userDictRepository.userEntries()
-        val baseWords = base.mapTo(HashSet(base.size)) { it.word }
-        val learnedWords = learned.mapTo(HashSet(learned.size)) { it.word }
+        val imported = userDictRepository.importedEntries()
+        val englishEntries = loadEnglishLearned()
+        val pairs = chineseWordPairs()
 
-        // 优先级：1) 通讯录联系人人名（如有）；2) 用户手动词与短语；3) 个人/学习词中的非标准专有词
-        val targets = ArrayList<VoiceDictCorrector.Target>(contactNames.size + base.size + phrases.size + 256)
+        // 优先级：1) 通讯录联系人人名；2) 用户手动词与快捷短语；3) 自学习历史词与导入用户词（同属批量层，按频次+余温竞争）
+        val targets = ArrayList<VoiceDictCorrector.Target>(contactNames.size + base.size + phrases.size + 512)
         for (name in contactNames) {
             targets.add(VoiceDictCorrector.Target(name, "", VoiceDictCorrector.PRIORITY_CONTACT, 100))
         }
         for (e in base) {
-            targets.add(VoiceDictCorrector.Target(e.word, e.pinyin, VoiceDictCorrector.PRIORITY_MANUAL, e.count))
+            val score = VoiceHotwords.personalScore(e.count, lastUsedSec[e.word] ?: 0L, nowSec)
+            targets.add(VoiceDictCorrector.Target(e.word, e.pinyin, VoiceDictCorrector.PRIORITY_MANUAL, e.count, score, false))
         }
         for (phrase in phrases) {
             if (phrase.text.length in 2..6) {
-                targets.add(VoiceDictCorrector.Target(phrase.text, "", VoiceDictCorrector.PRIORITY_MANUAL, 1))
+                val score = VoiceHotwords.personalScore(1, lastUsedSec[phrase.text] ?: 0L, nowSec)
+                targets.add(VoiceDictCorrector.Target(phrase.text, "", VoiceDictCorrector.PRIORITY_IMPORTED, 1, score, false))
             }
         }
-        val oovLearned = learned.asSequence()
-            .filter { e -> e.count >= 3 && e.word !in baseWords && !AssociationTable.containsWord(e.word) }
-            .sortedByDescending { it.count }
-            .take(MAX_OOV_VOICE_TARGETS)
-            .toList()
-        for (e in oovLearned) {
-            targets.add(VoiceDictCorrector.Target(e.word, e.pinyin, VoiceDictCorrector.PRIORITY_LEARNED, e.count))
-        }
-        val oovImported = allUser.asSequence()
+
+        val rankedLearned = learned.asSequence()
             .filter { e ->
-                e.count >= 3 &&
-                    e.word !in baseWords &&
-                    e.word !in learnedWords &&
-                    !AssociationTable.containsWord(e.word)
+                val ts = lastUsedSec[e.word] ?: 0L
+                val recent = ts > 0L && (nowSec - ts) in -3600L..VoiceHotwords.RECENT_INCLUDE_WINDOW_SEC
+                e.count >= 3 || (recent && e.count >= 1)
             }
-            .sortedByDescending { it.count }
+            .map { e -> e to VoiceHotwords.personalScore(e.count, lastUsedSec[e.word] ?: 0L, nowSec) }
+            .sortedWith(
+                Comparator { a, b ->
+                    val diff = b.second.compareTo(a.second)
+                    if (diff != 0) diff else b.first.count.compareTo(a.first.count)
+                },
+            )
             .take(MAX_OOV_VOICE_TARGETS)
             .toList()
-        for (e in oovImported) {
-            targets.add(VoiceDictCorrector.Target(e.word, e.pinyin, VoiceDictCorrector.PRIORITY_IMPORTED, e.count))
+        for ((e, score) in rankedLearned) {
+            targets.add(
+                VoiceDictCorrector.Target(
+                    word = e.word,
+                    pinyin = e.pinyin,
+                    priority = VoiceDictCorrector.PRIORITY_LEARNED,
+                    count = e.count,
+                    personalScore = score,
+                    fromLearned = true,
+                ),
+            )
         }
-        val protectedWords = learned.filter { it.count >= 2 }.mapTo(HashSet()) { it.word }
+
+        val learnedWordSet = rankedLearned.mapTo(HashSet(rankedLearned.size)) { it.first.word }
+        val rankedImported = imported.asSequence()
+            .filter { e -> e.count >= 1 && e.word !in learnedWordSet }
+            .map { e -> e to VoiceHotwords.personalScore(e.count, lastUsedSec[e.word] ?: 0L, nowSec) }
+            .sortedWith(
+                Comparator { a, b ->
+                    val diff = b.second.compareTo(a.second)
+                    if (diff != 0) diff else b.first.count.compareTo(a.first.count)
+                },
+            )
+            .take(MAX_OOV_VOICE_TARGETS)
+            .toList()
+        for ((e, score) in rankedImported) {
+            targets.add(
+                VoiceDictCorrector.Target(
+                    word = e.word,
+                    pinyin = e.pinyin,
+                    priority = VoiceDictCorrector.PRIORITY_LEARNED,
+                    count = e.count,
+                    personalScore = score,
+                    fromLearned = false,
+                ),
+            )
+        }
+
         val fuzzyIds = userFuzzy.ifEmpty { DEFAULT_VOICE_FUZZY_IDS }
-        val dictCorrector = VoiceDictCorrector.build(targets, fuzzyIds = fuzzyIds, protectedWords = protectedWords)
-        cachedVoiceCorrector = VoiceCorrector(dictCorrector, rules)
+        val dictCorrector = VoiceDictCorrector.build(
+            targets = targets,
+            fuzzyIds = fuzzyIds,
+            personalBigrams = { prev, next -> pairs.pairCount(prev, next) },
+        )
+        val englishCaseMap = VoiceCorrector.buildEnglishCaseMap(englishEntries)
+        cachedVoiceCorrector = VoiceCorrector(dictCorrector, rules, englishCaseMap)
         cachedVoiceCorrectorKey = key
-        val hotwordsVersion = "$dictVersion|$hasContacts|${contactNames.size}"
-        prepareVoiceHotwordsPath(contactNames, base, phrases, oovLearned, oovImported, hotwordsVersion)
+        val hotwordsVersion = "$dictVersion|$recentCount|$engRev|$hasContacts|${contactNames.size}|${phrases.size}"
+        prepareVoiceHotwordsPath(
+            contactNames = contactNames,
+            base = base,
+            phrases = phrases,
+            learned = learned,
+            imported = imported,
+            lastUsedSec = lastUsedSec,
+            englishEntries = englishEntries,
+            nowSec = nowSec,
+            version = hotwordsVersion,
+        )
     }
 
     /** 确保词库纠错器与 X-ASR 热词清单已构建，并返回热词文件路径。 */
@@ -4893,32 +4957,40 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         return cachedHotwordsPath
     }
 
-    /** 为 X-ASR 写出热词清单（有联系人时最优先写入联系人名字，其次手动词与短语、高频非标准个人词）。 */
+    /** 为 X-ASR 写出中英混合热词清单（联系人 > 手动词 > 快捷短语 > 近期+高频个人词 > 英文专有词）。 */
     private fun prepareVoiceHotwordsPath(
         contactNames: List<String>,
         base: List<UserWordEntry>,
         phrases: List<QuickPhrase>,
-        oovLearned: List<UserWordEntry>,
-        oovImported: List<UserWordEntry>,
+        learned: List<UserWordEntry>,
+        imported: List<UserWordEntry>,
+        lastUsedSec: Map<String, Long>,
+        englishEntries: List<EnglishLearned.Entry>,
+        nowSec: Long,
         version: String,
     ): String {
         if (version == cachedHotwordsVersion && cachedHotwordsPath.isNotEmpty()) {
             return cachedHotwordsPath
         }
-        val words = LinkedHashSet<String>()
-        contactNames.forEach { words.add(it) }
-        base.forEach { words.add(it.word) }
-        phrases.forEach { words.add(it.text) }
-        oovLearned.forEach { words.add(it.word) }
-        oovImported.forEach { words.add(it.word) }
+        val words = VoiceHotwords.buildHotwordsList(
+            contactNames = contactNames,
+            manualEntries = base,
+            quickPhrases = phrases.map { it.text },
+            learnedEntries = learned,
+            importedEntries = imported,
+            lastUsedSec = lastUsedSec,
+            englishEntries = englishEntries,
+            nowSec = nowSec,
+            maxWords = 200,
+        )
 
         val dir = File(filesDir, "speech").apply { mkdirs() }
         val hotwordsFile = File(dir, "hotwords.txt")
-        val content = words.asSequence()
-            .filter { w -> w.length in 2..6 && w.all { it in '\u4E00'..'\u9FFF' } }
-            .take(500)
-            .joinToString("\n")
-        hotwordsFile.writeText(if (content.isEmpty()) "" else "$content\n")
+        val content = if (words.isEmpty()) "" else words.joinToString("\n") + "\n"
+        val existing = if (hotwordsFile.isFile) runCatching { hotwordsFile.readText(Charsets.UTF_8) }.getOrNull() else null
+        if (existing != content) {
+            hotwordsFile.writeText(content, Charsets.UTF_8)
+        }
         cachedHotwordsPath = if (content.isEmpty()) "" else hotwordsFile.absolutePath
         cachedHotwordsVersion = version
         return cachedHotwordsPath
@@ -9405,6 +9477,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             val current = loadEnglishLearned()
             val next = EnglishLearned.record(current, trimmed)
             englishLearned = next
+            englishLearnedRevision++
             next
         }
         ZgTrace.on("userdict") { "学习英文词 '$trimmed' 共=${updated.size}" }
@@ -9418,6 +9491,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             val next = EnglishLearned.remove(current, word)
             if (next === current) return@synchronized null
             englishLearned = next
+            englishLearnedRevision++
             next
         } ?: return
         persistEnglishLearned(updated)
