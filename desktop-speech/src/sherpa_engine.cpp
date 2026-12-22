@@ -32,8 +32,8 @@ constexpr size_t kXasrStreamingTailSamples = 19200;     // 1.2 s (matching MSIME
 constexpr size_t kOfflineFlushTailPadSamples = 4000;    // 0.25 s tail silence pad on abrupt stop/flush
 constexpr size_t kXasrMinSamples = 4000;
 constexpr size_t kMinOfflineSamples = 1600;
+constexpr size_t kMaxSessionAudioSamples = kSherpaSampleRate * 600;  // 10 min safety cap (~38 MB)
 constexpr float kMinDigitalPeak = 0.0003f;              // ~ -70 dBFS digital-silence guard (no quiet-mic RMS block)
-constexpr int64_t kVadHistorySlackSamples = kSherpaSampleRate * 5;
 constexpr uint64_t kDpdfNet2ExpectedSize = 10249356ULL;
 constexpr size_t kMaxQueueItems = 1024;
 
@@ -295,6 +295,41 @@ int64_t localVadSegmentStart(const float *audio,
     }
   }
   return std::max(lower, onset - kOnsetPreRoll);
+}
+
+std::vector<AudioSpan> planOfflineDecodeSpans(const float *audio,
+                                              size_t count,
+                                              const std::vector<AudioSpan> &vadSegments,
+                                              int64_t maxSpanSamples) {
+  std::vector<AudioSpan> merged;
+  if (!audio || count == 0 || vadSegments.empty()) return merged;
+
+  const int64_t totalSamples = static_cast<int64_t>(count);
+  int64_t prevSpanEnd = 0;
+
+  for (const auto &raw : vadSegments) {
+    const int64_t segStart = std::clamp<int64_t>(raw.begin, 0, totalSamples);
+    const int64_t segEnd = std::clamp<int64_t>(raw.end, segStart, totalSamples);
+    if (segEnd <= segStart) continue;
+
+    if (!merged.empty() &&
+        (maxSpanSamples <= 0 || (segEnd - merged.back().begin) <= maxSpanSamples)) {
+      // Adjacent segment fits inside the offline model's context budget: keep one continuous clip.
+      merged.back().end = segEnd;
+      prevSpanEnd = segEnd;
+      continue;
+    }
+
+    const int64_t onsetBegin =
+        localVadSegmentStart(audio, count, 0, segStart, prevSpanEnd);
+    const int64_t clampedBegin =
+        (maxSpanSamples > 0 && (segEnd - onsetBegin) > maxSpanSamples)
+            ? std::max(onsetBegin, segEnd - maxSpanSamples)
+            : onsetBegin;
+    merged.push_back(AudioSpan{clampedBegin, segEnd});
+    prevSpanEnd = segEnd;
+  }
+  return merged;
 }
 
 bool isModelInstalled(const std::string &modelRootDir, const std::string &modeId) {
@@ -1138,73 +1173,24 @@ void SherpaEngine::workerLoop() {
   SpeechCallbacks currentCbs;
   std::string currentMode;
   OnlineStreamPtr onlineStream;
-  std::vector<float> vadResidual(kVadWindowSamples, 0.0f);
-  size_t vadResidualLen = 0;
-  std::vector<float> audioHistory;
-  int64_t historyStart = 0;
-  size_t historyLimit = static_cast<size_t>(28 * kSherpaSampleRate + kVadHistorySlackSamples);
-  int64_t decodedEnd = 0;
-  std::string committedPrefix;
+  std::vector<float> sessionAudio;
+  std::string committedPrefix;      // Committed segments (pure xasr_streaming only)
+  std::string onlinePreviewPrefix;  // Uncommitted multi-endpoint preview prefix (two_pass only)
   std::string lastDraftSent;
-  bool segmentHasSpeech = false;
 
   auto resetState = [&](int64_t newSid) {
     onlineStream.reset();
-    vadResidualLen = 0;
-    audioHistory.clear();
-    historyStart = 0;
-    decodedEnd = 0;
+    sessionAudio.clear();
     committedPrefix.clear();
+    onlinePreviewPrefix.clear();
     lastDraftSent.clear();
-    segmentHasSpeech = false;
     currentSid = newSid;
     std::lock_guard<std::mutex> lock(engineMutex_);
     resetSessionStateLocked(newSid);
-    if (loadedVadMaxSpeechSec_ > 0.0f) {
-      historyLimit = static_cast<size_t>(loadedVadMaxSpeechSec_) * kSherpaSampleRate +
-                     static_cast<size_t>(kVadHistorySlackSamples);
-    }
     if (newSid != -1 && (currentMode == "xasr_streaming" || currentMode == "two_pass") &&
         handles_->online) {
       onlineStream.reset(createOnlineStreamLocked(currentOpts));
     }
-  };
-
-  auto rememberHistory = [&](const float *data, size_t count) {
-    if (!data || count == 0) return;
-    audioHistory.insert(audioHistory.end(), data, data + count);
-    if (audioHistory.size() > historyLimit + static_cast<size_t>(kSherpaSampleRate)) {
-      const size_t drop = audioHistory.size() - historyLimit;
-      audioHistory.erase(audioHistory.begin(),
-                         audioHistory.begin() + static_cast<std::ptrdiff_t>(drop));
-      historyStart += static_cast<int64_t>(drop);
-    }
-  };
-
-  auto buildVadSegmentWithOnset = [&](const SherpaOnnxSpeechSegment &seg,
-                                      bool padTailForFlush) -> std::vector<float> {
-    const int64_t segStart = seg.start;
-    const int64_t begin = localVadSegmentStart(
-        audioHistory.data(), audioHistory.size(), historyStart, segStart, decodedEnd);
-    decodedEnd = std::max(decodedEnd, segStart + static_cast<int64_t>(seg.n));
-    const int64_t histEnd = historyStart + static_cast<int64_t>(audioHistory.size());
-    const size_t preLen =
-        (begin < segStart && begin >= historyStart && segStart <= histEnd)
-            ? static_cast<size_t>(segStart - begin)
-            : 0;
-    const size_t tailPad = padTailForFlush ? kOfflineFlushTailPadSamples : 0;
-    std::vector<float> out;
-    out.reserve(preLen + static_cast<size_t>(seg.n) + tailPad);
-    if (preLen > 0) {
-      const auto off = static_cast<std::ptrdiff_t>(begin - historyStart);
-      out.insert(out.end(), audioHistory.begin() + off,
-                 audioHistory.begin() + off + static_cast<std::ptrdiff_t>(preLen));
-    }
-    out.insert(out.end(), seg.samples, seg.samples + seg.n);
-    if (tailPad > 0) {
-      out.insert(out.end(), tailPad, 0.0f);
-    }
-    return out;
   };
 
   auto decodeOnlineText = [&](bool flushTail) -> std::string {
@@ -1225,28 +1211,98 @@ void SherpaEngine::workerLoop() {
     return postProcessText(res->text, "", true, currentOpts);
   };
 
-  auto resyncTwoPassOnlineLocked = [&]() -> std::string {
-    if (!handles_->online || !onlineStream) return {};
-    SherpaOnnxOnlineStreamReset(handles_->online.get(), onlineStream.get());
-    const int64_t histEnd = historyStart + static_cast<int64_t>(audioHistory.size());
-    const int64_t replayFrom = std::max(decodedEnd, historyStart);
-    if (replayFrom < histEnd) {
-      const auto off = static_cast<size_t>(replayFrom - historyStart);
-      const size_t n = audioHistory.size() - off;
-      SherpaOnnxOnlineStreamAcceptWaveform(onlineStream.get(), kSherpaSampleRate,
-                                           audioHistory.data() + off, static_cast<int32_t>(n));
+  // Run whole-utterance offline refine on the completed sessionAudio buffer.
+  // Normal utterances within maxSpeechSec are refined as ONE continuous clip (no mid-sentence cut).
+  auto refineCompletedAudioLocked = [&](const std::vector<float> &audio,
+                                        const SpeechSessionOptions &opts,
+                                        bool allowUnsegmentedFallback) -> std::string {
+    if (!handles_->offline || audio.size() < kMinOfflineSamples) return {};
+    if (computePeakAbs(audio) < kMinDigitalPeak) return {};
+
+    const SpeechPunctuationMode punctMode = opts.effectivePunctuationMode();
+    const int64_t maxSpanSamples =
+        loadedVadMaxSpeechSec_ > 0.0f
+            ? static_cast<int64_t>(loadedVadMaxSpeechSec_) * kSherpaSampleRate
+            : static_cast<int64_t>(28) * kSherpaSampleRate;
+
+    if (!handles_->vad) {
+      std::vector<float> buf = audio;
+      buf.insert(buf.end(), kOfflineFlushTailPadSamples, 0.0f);
+      return decodeOfflineSegmentLocked(buf, opts);
     }
-    if (vadResidualLen > 0) {
-      SherpaOnnxOnlineStreamAcceptWaveform(onlineStream.get(), kSherpaSampleRate,
-                                           vadResidual.data(), static_cast<int32_t>(vadResidualLen));
+
+    SherpaOnnxVoiceActivityDetectorReset(handles_->vad.get());
+    std::vector<AudioSpan> rawVadSegments;
+    bool vadEverDetected = false;
+
+    auto drainVadMeta = [&]() {
+      while (!SherpaOnnxVoiceActivityDetectorEmpty(handles_->vad.get())) {
+        std::unique_ptr<const SherpaOnnxSpeechSegment, SpeechSegmentDel> seg(
+            SherpaOnnxVoiceActivityDetectorFront(handles_->vad.get()));
+        SherpaOnnxVoiceActivityDetectorPop(handles_->vad.get());
+        if (seg && seg->n > 0) {
+          rawVadSegments.push_back(AudioSpan{
+              static_cast<int64_t>(seg->start),
+              static_cast<int64_t>(seg->start) + static_cast<int64_t>(seg->n)});
+        }
+      }
+    };
+
+    size_t off = 0;
+    while (off < audio.size()) {
+      const size_t rem = audio.size() - off;
+      if (rem >= static_cast<size_t>(kVadWindowSamples)) {
+        SherpaOnnxVoiceActivityDetectorAcceptWaveform(
+            handles_->vad.get(), audio.data() + off, kVadWindowSamples);
+        off += static_cast<size_t>(kVadWindowSamples);
+      } else {
+        std::vector<float> padded(kVadWindowSamples, 0.0f);
+        std::copy_n(audio.data() + off, rem, padded.data());
+        SherpaOnnxVoiceActivityDetectorAcceptWaveform(
+            handles_->vad.get(), padded.data(), kVadWindowSamples);
+        off = audio.size();
+      }
+      if (SherpaOnnxVoiceActivityDetectorDetected(handles_->vad.get())) {
+        vadEverDetected = true;
+      }
+      drainVadMeta();
     }
-    while (SherpaOnnxIsOnlineStreamReady(handles_->online.get(), onlineStream.get())) {
-      SherpaOnnxDecodeOnlineStream(handles_->online.get(), onlineStream.get());
+    SherpaOnnxVoiceActivityDetectorFlush(handles_->vad.get());
+    drainVadMeta();
+
+    const auto spans = planOfflineDecodeSpans(
+        audio.data(), audio.size(), rawVadSegments, maxSpanSamples);
+
+    if (spans.empty()) {
+      if (!vadEverDetected && !allowUnsegmentedFallback) return {};
+      // Recover short/soft utterance that fell below Silero VAD's min_speech_duration.
+      const size_t len = std::min(audio.size(), static_cast<size_t>(maxSpanSamples));
+      std::vector<float> buf(audio.begin(), audio.begin() + static_cast<std::ptrdiff_t>(len));
+      buf.insert(buf.end(), kOfflineFlushTailPadSamples, 0.0f);
+      return decodeOfflineSegmentLocked(buf, opts);
     }
-    std::unique_ptr<const SherpaOnnxOnlineRecognizerResult, OnlineResultDel> res(
-        SherpaOnnxGetOnlineStreamResult(handles_->online.get(), onlineStream.get()));
-    if (!res || !res->text) return {};
-    return postProcessText(res->text, "", true, currentOpts);
+
+    std::string refined;
+    for (size_t i = 0; i < spans.size(); ++i) {
+      const auto &sp = spans[i];
+      if (sp.end <= sp.begin) continue;
+      const bool isLast = (i + 1 == spans.size());
+      const size_t spanLen = static_cast<size_t>(sp.end - sp.begin);
+      const size_t tailPad = isLast ? kOfflineFlushTailPadSamples : 0;
+      std::vector<float> clip;
+      clip.reserve(spanLen + tailPad);
+      clip.insert(clip.end(),
+                  audio.begin() + static_cast<std::ptrdiff_t>(sp.begin),
+                  audio.begin() + static_cast<std::ptrdiff_t>(sp.end));
+      if (tailPad > 0) {
+        clip.insert(clip.end(), tailPad, 0.0f);
+      }
+      const std::string text = decodeOfflineSegmentLocked(clip, opts);
+      if (!text.empty()) {
+        refined = joinSpeechText(refined, text, punctMode);
+      }
+    }
+    return refined;
   };
 
   auto processSamples = [&](const std::vector<float> &samples, int64_t sid) {
@@ -1254,31 +1310,46 @@ void SherpaEngine::workerLoop() {
     const SpeechPunctuationMode punctMode = currentOpts.effectivePunctuationMode();
     const bool isTwoPass = (currentMode == "two_pass");
     const bool isPureStreaming = (currentMode == "xasr_streaming");
-    const bool isOnline = (isPureStreaming || isTwoPass);
 
-    if (isPureStreaming) {
-      std::string live;
-      bool hitEndpoint = false;
-      {
-        std::lock_guard<std::mutex> lock(engineMutex_);
-        if (handles_->online && onlineStream) {
-          SherpaOnnxOnlineStreamAcceptWaveform(onlineStream.get(), kSherpaSampleRate,
-                                               samples.data(), static_cast<int32_t>(samples.size()));
-          while (SherpaOnnxIsOnlineStreamReady(handles_->online.get(), onlineStream.get())) {
-            SherpaOnnxDecodeOnlineStream(handles_->online.get(), onlineStream.get());
-          }
-          std::unique_ptr<const SherpaOnnxOnlineRecognizerResult, OnlineResultDel> res(
-              SherpaOnnxGetOnlineStreamResult(handles_->online.get(), onlineStream.get()));
-          if (res && res->text) {
-            live = postProcessText(res->text, "", true, currentOpts);
-          }
-          if (SherpaOnnxOnlineStreamIsEndpoint(handles_->online.get(), onlineStream.get())) {
-            hitEndpoint = true;
-            SherpaOnnxOnlineStreamReset(handles_->online.get(), onlineStream.get());
-          }
+    // In offline / two_pass modes, buffer the full utterance cleanly and defer offline refine
+    // to kFinish so mid-sentence thinking pauses never chop context or stall live preview.
+    if (!isPureStreaming) {
+      if (sessionAudio.size() < kMaxSessionAudioSamples) {
+        const size_t room = kMaxSessionAudioSamples - sessionAudio.size();
+        const size_t keep = std::min(room, samples.size());
+        sessionAudio.insert(sessionAudio.end(), samples.begin(),
+                            samples.begin() + static_cast<std::ptrdiff_t>(keep));
+      }
+      if (!isTwoPass) {
+        return;
+      }
+    }
+
+    // Streaming X-ASR decode (live commit in pure xasr_streaming; full uncommitted preview in two_pass).
+    std::string live;
+    bool hitEndpoint = false;
+    {
+      std::lock_guard<std::mutex> lock(engineMutex_);
+      if (handles_->online && onlineStream) {
+        SherpaOnnxOnlineStreamAcceptWaveform(onlineStream.get(), kSherpaSampleRate,
+                                             samples.data(), static_cast<int32_t>(samples.size()));
+        while (SherpaOnnxIsOnlineStreamReady(handles_->online.get(), onlineStream.get())) {
+          SherpaOnnxDecodeOnlineStream(handles_->online.get(), onlineStream.get());
+        }
+        std::unique_ptr<const SherpaOnnxOnlineRecognizerResult, OnlineResultDel> res(
+            SherpaOnnxGetOnlineStreamResult(handles_->online.get(), onlineStream.get()));
+        if (res && res->text) {
+          live = postProcessText(res->text, "", true, currentOpts);
+        }
+        if (SherpaOnnxOnlineStreamIsEndpoint(handles_->online.get(), onlineStream.get())) {
+          hitEndpoint = true;
+          SherpaOnnxOnlineStreamReset(handles_->online.get(), onlineStream.get());
         }
       }
-      if (activeSessionId_.load(std::memory_order_acquire) != sid) return;
+    }
+    if (activeSessionId_.load(std::memory_order_acquire) != sid) return;
+
+    if (isPureStreaming) {
       if (hitEndpoint) {
         if (!live.empty()) {
           const std::string nextCommitted = joinSpeechText(committedPrefix, live, punctMode);
@@ -1299,100 +1370,22 @@ void SherpaEngine::workerLoop() {
       return;
     }
 
-    if (isOnline) {
-      std::string live;
-      {
-        std::lock_guard<std::mutex> lock(engineMutex_);
-        if (handles_->online && onlineStream) {
-          SherpaOnnxOnlineStreamAcceptWaveform(onlineStream.get(), kSherpaSampleRate,
-                                               samples.data(), static_cast<int32_t>(samples.size()));
-          while (SherpaOnnxIsOnlineStreamReady(handles_->online.get(), onlineStream.get())) {
-            SherpaOnnxDecodeOnlineStream(handles_->online.get(), onlineStream.get());
-          }
-          std::unique_ptr<const SherpaOnnxOnlineRecognizerResult, OnlineResultDel> res(
-              SherpaOnnxGetOnlineStreamResult(handles_->online.get(), onlineStream.get()));
-          if (res && res->text) {
-            live = postProcessText(res->text, "", true, currentOpts);
+    // two_pass: keep the entire utterance as live preview (never commit mid-sentence).
+    if (hitEndpoint) {
+      if (!live.empty()) {
+        onlinePreviewPrefix = joinSpeechText(onlinePreviewPrefix, live, punctMode);
+        if (onlinePreviewPrefix != lastDraftSent) {
+          lastDraftSent = onlinePreviewPrefix;
+          if (currentCbs.onPartial) {
+            currentCbs.onPartial(sid, onlinePreviewPrefix, onlinePreviewPrefix);
           }
         }
       }
-      if (!live.empty() && live != lastDraftSent &&
-          activeSessionId_.load(std::memory_order_acquire) == sid) {
-        lastDraftSent = live;
-        const std::string full = joinSpeechText(committedPrefix, live, punctMode);
-        if (currentCbs.onPartial) currentCbs.onPartial(sid, live, full);
-      }
-    }
-
-    // Feed Silero VAD in strict 512-sample windows and record exact history for onset lookback.
-    bool poppedAnySegment = false;
-    size_t offset = 0;
-    while (offset < samples.size()) {
-      const size_t need = static_cast<size_t>(kVadWindowSamples) - vadResidualLen;
-      const size_t take = std::min(need, samples.size() - offset);
-      std::copy_n(samples.data() + offset, take, vadResidual.data() + vadResidualLen);
-      vadResidualLen += take;
-      offset += take;
-      if (vadResidualLen == static_cast<size_t>(kVadWindowSamples)) {
-        rememberHistory(vadResidual.data(), static_cast<size_t>(kVadWindowSamples));
-        {
-          std::lock_guard<std::mutex> lock(engineMutex_);
-          if (handles_->vad) {
-            SherpaOnnxVoiceActivityDetectorAcceptWaveform(
-                handles_->vad.get(), vadResidual.data(), kVadWindowSamples);
-            if (SherpaOnnxVoiceActivityDetectorDetected(handles_->vad.get())) {
-              segmentHasSpeech = true;
-            }
-          }
-        }
-        vadResidualLen = 0;
-
-        for (;;) {
-          std::vector<float> segSamples;
-          {
-            std::lock_guard<std::mutex> lock(engineMutex_);
-            if (!handles_->vad || SherpaOnnxVoiceActivityDetectorEmpty(handles_->vad.get())) break;
-            std::unique_ptr<const SherpaOnnxSpeechSegment, SpeechSegmentDel> seg(
-                SherpaOnnxVoiceActivityDetectorFront(handles_->vad.get()));
-            SherpaOnnxVoiceActivityDetectorPop(handles_->vad.get());
-            if (seg && seg->samples && seg->n > 0) {
-              segSamples = buildVadSegmentWithOnset(*seg, /*padTailForFlush=*/false);
-            }
-            segmentHasSpeech = (SherpaOnnxVoiceActivityDetectorDetected(handles_->vad.get()) != 0);
-          }
-          poppedAnySegment = true;
-          if (activeSessionId_.load(std::memory_order_acquire) != sid) continue;
-          if (segSamples.empty()) continue;
-
-          std::string segText;
-          {
-            std::lock_guard<std::mutex> lock(engineMutex_);
-            segText = decodeOfflineSegmentLocked(segSamples, currentOpts);
-          }
-          if (!segText.empty()) {
-            const std::string nextCommitted = joinSpeechText(committedPrefix, segText, punctMode);
-            const std::string segDelta = nextCommitted.substr(committedPrefix.size());
-            committedPrefix = nextCommitted;
-            lastDraftSent.clear();
-            if (currentCbs.onSegmentFinal) {
-              currentCbs.onSegmentFinal(sid, segDelta, committedPrefix);
-            }
-          }
-        }
-      }
-    }
-
-    if (poppedAnySegment && isTwoPass &&
-        activeSessionId_.load(std::memory_order_acquire) == sid) {
-      std::string resyncedDraft;
-      {
-        std::lock_guard<std::mutex> lock(engineMutex_);
-        resyncedDraft = resyncTwoPassOnlineLocked();
-      }
-      lastDraftSent = resyncedDraft;
-      if (!resyncedDraft.empty() && currentCbs.onPartial) {
-        const std::string full = joinSpeechText(committedPrefix, resyncedDraft, punctMode);
-        currentCbs.onPartial(sid, resyncedDraft, full);
+    } else if (!live.empty()) {
+      const std::string fullPreview = joinSpeechText(onlinePreviewPrefix, live, punctMode);
+      if (fullPreview != lastDraftSent) {
+        lastDraftSent = fullPreview;
+        if (currentCbs.onPartial) currentCbs.onPartial(sid, fullPreview, fullPreview);
       }
     }
   };
@@ -1542,72 +1535,20 @@ void SherpaEngine::workerLoop() {
         if (isPureStreaming) {
           tailText = decodeOnlineText(true);
         } else {
-          // Pad remaining VAD window and flush.
-          if (vadResidualLen > 0) {
-            std::vector<float> padded(kVadWindowSamples, 0.0f);
-            std::copy_n(vadResidual.data(), vadResidualLen, padded.data());
-            rememberHistory(padded.data(), static_cast<size_t>(kVadWindowSamples));
-            std::lock_guard<std::mutex> lock(engineMutex_);
-            if (handles_->vad) {
-              SherpaOnnxVoiceActivityDetectorAcceptWaveform(
-                  handles_->vad.get(), padded.data(), kVadWindowSamples);
-              if (SherpaOnnxVoiceActivityDetectorDetected(handles_->vad.get())) {
-                segmentHasSpeech = true;
-              }
-            }
-            vadResidualLen = 0;
+          // Whole-utterance offline refine on the completed recording (no mid-sentence cut).
+          std::string streamingFallback;
+          if (isTwoPass) {
+            const std::string onlineTail = decodeOnlineText(true);
+            streamingFallback = joinSpeechText(onlinePreviewPrefix, onlineTail, punctMode);
           }
           {
             std::lock_guard<std::mutex> lock(engineMutex_);
-            if (handles_->vad) {
-              SherpaOnnxVoiceActivityDetectorFlush(handles_->vad.get());
-            }
+            tailText = refineCompletedAudioLocked(
+                sessionAudio, currentOpts,
+                /*allowUnsegmentedFallback=*/!streamingFallback.empty());
           }
-
-          bool consumedByVad = false;
-          for (;;) {
-            std::vector<float> segSamples;
-            {
-              std::lock_guard<std::mutex> lock(engineMutex_);
-              if (!handles_->vad || SherpaOnnxVoiceActivityDetectorEmpty(handles_->vad.get())) break;
-              consumedByVad = true;
-              std::unique_ptr<const SherpaOnnxSpeechSegment, SpeechSegmentDel> seg(
-                  SherpaOnnxVoiceActivityDetectorFront(handles_->vad.get()));
-              SherpaOnnxVoiceActivityDetectorPop(handles_->vad.get());
-              if (seg && seg->samples && seg->n > 0) {
-                segSamples = buildVadSegmentWithOnset(*seg, /*padTailForFlush=*/true);
-              }
-            }
-            if (!segSamples.empty()) {
-              std::lock_guard<std::mutex> lock(engineMutex_);
-              const std::string refined = decodeOfflineSegmentLocked(segSamples, currentOpts);
-              if (!refined.empty()) {
-                tailText = joinSpeechText(tailText, refined, punctMode);
-              }
-            }
-          }
-
-          if (!consumedByVad && segmentHasSpeech) {
-            const int64_t histEnd = historyStart + static_cast<int64_t>(audioHistory.size());
-            const int64_t remStart = std::max(decodedEnd, historyStart);
-            if (histEnd > remStart &&
-                static_cast<size_t>(histEnd - remStart) >= kMinOfflineSamples) {
-              const auto off = static_cast<std::ptrdiff_t>(remStart - historyStart);
-              std::vector<float> remBuf(audioHistory.begin() + off, audioHistory.end());
-              remBuf.insert(remBuf.end(), kOfflineFlushTailPadSamples, 0.0f);
-              std::lock_guard<std::mutex> lock(engineMutex_);
-              const std::string refined = decodeOfflineSegmentLocked(remBuf, currentOpts);
-              if (!refined.empty()) {
-                tailText = joinSpeechText(tailText, refined, punctMode);
-              }
-            }
-          }
-
-          // In two-pass mode, onlineStream is kept resynchronized to decodedEnd, so if the
-          // offline refiner produced no tail (e.g. very short or very quiet final phrase),
-          // fall back to online streaming with 1.2s tail flush without duplicating committedPrefix.
           if (tailText.empty() && isTwoPass) {
-            tailText = decodeOnlineText(true);
+            tailText = streamingFallback;
           }
         }
 
@@ -1721,43 +1662,20 @@ bool SherpaEngine::transcribeSamples(const std::vector<float> &samples,
     return true;
   }
 
-  // Offline or two-pass offline refiner via Silero VAD + onset lookback + whole-buffer fallback.
+  // Offline or two-pass offline refiner via whole-utterance span merging + fallback.
   if (handles_->vad) {
     SherpaOnnxVoiceActivityDetectorReset(handles_->vad.get());
-    std::vector<float> vadHistory;
-    vadHistory.reserve(procSamples.size() + kVadWindowSamples);
-    int64_t decodedEnd = 0;
-    bool anySeg = false;
+    std::vector<AudioSpan> rawVadSegments;
 
-    auto drainVad = [&](bool padTailForFlush) {
+    auto drainVadMeta = [&]() {
       while (!SherpaOnnxVoiceActivityDetectorEmpty(handles_->vad.get())) {
-        anySeg = true;
         std::unique_ptr<const SherpaOnnxSpeechSegment, SpeechSegmentDel> seg(
             SherpaOnnxVoiceActivityDetectorFront(handles_->vad.get()));
         SherpaOnnxVoiceActivityDetectorPop(handles_->vad.get());
-        if (seg && seg->samples && seg->n > 0) {
-          const int64_t segStart = seg->start;
-          const int64_t begin = localVadSegmentStart(
-              vadHistory.data(), vadHistory.size(), 0, segStart, decodedEnd);
-          decodedEnd = std::max(decodedEnd, segStart + static_cast<int64_t>(seg->n));
-          const size_t preLen =
-              (begin < segStart && begin >= 0 &&
-               segStart <= static_cast<int64_t>(vadHistory.size()))
-                  ? static_cast<size_t>(segStart - begin)
-                  : 0;
-          const size_t tailPad = padTailForFlush ? kOfflineFlushTailPadSamples : 0;
-          std::vector<float> segBuf;
-          segBuf.reserve(preLen + static_cast<size_t>(seg->n) + tailPad);
-          if (preLen > 0) {
-            segBuf.insert(segBuf.end(), vadHistory.begin() + static_cast<std::ptrdiff_t>(begin),
-                          vadHistory.begin() + static_cast<std::ptrdiff_t>(segStart));
-          }
-          segBuf.insert(segBuf.end(), seg->samples, seg->samples + seg->n);
-          if (tailPad > 0) {
-            segBuf.insert(segBuf.end(), tailPad, 0.0f);
-          }
-          const std::string text = decodeOfflineSegmentLocked(segBuf, opts);
-          if (!text.empty()) outText = joinSpeechText(outText, text, punctMode);
+        if (seg && seg->n > 0) {
+          rawVadSegments.push_back(AudioSpan{
+              static_cast<int64_t>(seg->start),
+              static_cast<int64_t>(seg->start) + static_cast<int64_t>(seg->n)});
         }
       }
     };
@@ -1766,28 +1684,50 @@ bool SherpaEngine::transcribeSamples(const std::vector<float> &samples,
     while (off < procSamples.size()) {
       const size_t rem = procSamples.size() - off;
       if (rem >= static_cast<size_t>(kVadWindowSamples)) {
-        vadHistory.insert(vadHistory.end(), procSamples.data() + off,
-                          procSamples.data() + off + kVadWindowSamples);
         SherpaOnnxVoiceActivityDetectorAcceptWaveform(
             handles_->vad.get(), procSamples.data() + off, kVadWindowSamples);
         off += static_cast<size_t>(kVadWindowSamples);
       } else {
         std::vector<float> padded(kVadWindowSamples, 0.0f);
         std::copy_n(procSamples.data() + off, rem, padded.data());
-        vadHistory.insert(vadHistory.end(), padded.begin(), padded.end());
         SherpaOnnxVoiceActivityDetectorAcceptWaveform(
             handles_->vad.get(), padded.data(), kVadWindowSamples);
         off = procSamples.size();
       }
-      drainVad(/*padTailForFlush=*/false);
+      drainVadMeta();
     }
     SherpaOnnxVoiceActivityDetectorFlush(handles_->vad.get());
-    drainVad(/*padTailForFlush=*/true);
+    drainVadMeta();
 
-    if (!anySeg) {
+    const int64_t maxSpanSamples =
+        loadedVadMaxSpeechSec_ > 0.0f
+            ? static_cast<int64_t>(loadedVadMaxSpeechSec_) * kSherpaSampleRate
+            : static_cast<int64_t>(28) * kSherpaSampleRate;
+    const auto spans = planOfflineDecodeSpans(
+        procSamples.data(), procSamples.size(), rawVadSegments, maxSpanSamples);
+
+    if (spans.empty()) {
       std::vector<float> fallbackBuf = procSamples;
       fallbackBuf.insert(fallbackBuf.end(), kOfflineFlushTailPadSamples, 0.0f);
       outText = decodeOfflineSegmentLocked(fallbackBuf, opts);
+    } else {
+      for (size_t i = 0; i < spans.size(); ++i) {
+        const auto &sp = spans[i];
+        if (sp.end <= sp.begin) continue;
+        const bool isLast = (i + 1 == spans.size());
+        const size_t spanLen = static_cast<size_t>(sp.end - sp.begin);
+        const size_t tailPad = isLast ? kOfflineFlushTailPadSamples : 0;
+        std::vector<float> clip;
+        clip.reserve(spanLen + tailPad);
+        clip.insert(clip.end(),
+                    procSamples.begin() + static_cast<std::ptrdiff_t>(sp.begin),
+                    procSamples.begin() + static_cast<std::ptrdiff_t>(sp.end));
+        if (tailPad > 0) {
+          clip.insert(clip.end(), tailPad, 0.0f);
+        }
+        const std::string text = decodeOfflineSegmentLocked(clip, opts);
+        if (!text.empty()) outText = joinSpeechText(outText, text, punctMode);
+      }
     }
     if (outText.empty() && outResolvedMode == "two_pass" && handles_->online) {
       outText = decodeOnlineAll();

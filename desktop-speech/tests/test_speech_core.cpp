@@ -276,6 +276,39 @@ void testLocalVadSegmentStart() {
   std::vector<float> silence(16000 * 2, 0.0f);
   const int64_t beginSil = localVadSegmentStart(silence.data(), silence.size(), 0, 16000, 0);
   CHECK(beginSil == 16000 - 4800);
+
+  // 6. planOfflineDecodeSpans merges mid-sentence pause segments into ONE whole-utterance clip
+  //    whenever total active span <= maxSpanSamples, and packs into maximal non-overlapping spans
+  //    when exceeding maxSpanSamples.
+  std::vector<float> longAudio(16000 * 30, 0.0005f);
+  // 4 speech segments across 30 s: [1..6s], [7..14s], [15..22s], [23..29s]
+  for (size_t i = 16000 * 1; i < 16000 * 6; ++i) longAudio[i] = 0.1f;
+  for (size_t i = 16000 * 7; i < 16000 * 14; ++i) longAudio[i] = 0.1f;
+  for (size_t i = 16000 * 15; i < 16000 * 22; ++i) longAudio[i] = 0.1f;
+  for (size_t i = 16000 * 23; i < 16000 * 29; ++i) longAudio[i] = 0.1f;
+
+  // Two segments within 18 s -> merged into 1 single continuous utterance clip!
+  const std::vector<AudioSpan> twoSegs = {{16000 * 1, 16000 * 6}, {16000 * 7, 16000 * 14}};
+  const auto mergedOne = planOfflineDecodeSpans(
+      longAudio.data(), longAudio.size(), twoSegs, 16000 * 18);
+  CHECK(mergedOne.size() == 1);
+  CHECK(mergedOne[0].begin == 16000 - 4800);  // onset + 0.30 s pre-roll
+  CHECK(mergedOne[0].end == 16000 * 14);      // spans continuously across the 1 s mid-sentence pause
+
+  // Four segments across 29 s with 18 s cap -> greedily packed into 2 non-overlapping spans!
+  const std::vector<AudioSpan> fourSegs = {
+      {16000 * 1, 16000 * 6},
+      {16000 * 7, 16000 * 14},
+      {16000 * 15, 16000 * 22},
+      {16000 * 23, 16000 * 29},
+  };
+  const auto packedTwo = planOfflineDecodeSpans(
+      longAudio.data(), longAudio.size(), fourSegs, 16000 * 18);
+  CHECK(packedTwo.size() == 2);
+  CHECK(packedTwo[0].begin == 16000 - 4800 && packedTwo[0].end == 16000 * 14);
+  CHECK(packedTwo[1].begin >= packedTwo[0].end && packedTwo[1].end == 16000 * 29);
+  CHECK((packedTwo[0].end - packedTwo[0].begin) <= 16000 * 18);
+  CHECK((packedTwo[1].end - packedTwo[1].begin) <= 16000 * 18);
 }
 
 void testVoiceCorrector() {

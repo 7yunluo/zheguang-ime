@@ -90,6 +90,23 @@ int64_t localVadSegmentStart(const float *audio,
                              int64_t vadStart,
                              int64_t earliest);
 
+/** Half-open sample span [begin, end) within a 16 kHz mono buffer. */
+struct AudioSpan {
+  int64_t begin = 0;
+  int64_t end = 0;
+};
+
+/**
+ * Merge Silero VAD segments of a completed utterance into maximal-context offline decode
+ * spans (up to maxSpanSamples each) with onset lookback and zero overlap. Normal utterances
+ * fitting within maxSpanSamples become ONE continuous clip so mid-sentence thinking pauses
+ * are never chopped before refine.
+ */
+std::vector<AudioSpan> planOfflineDecodeSpans(const float *audio,
+                                              size_t count,
+                                              const std::vector<AudioSpan> &vadSegments,
+                                              int64_t maxSpanSamples);
+
 /**
  * Thread-safe single-worker wrapper around sherpa-onnx C API v1.13.8.
  * Supports X-ASR streaming, Qwen3-ASR, Two-Pass, X-ASR offline, SenseVoice,

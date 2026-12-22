@@ -3789,8 +3789,8 @@ void ServerEngine::onVoiceTick() {
   }
 
   if (voiceState_ == VoiceState::Finishing) {
-    // Allow up to 25 s for slow CPU offline refiners (e.g. Qwen3-ASR on an 18 s utterance).
-    if ((now - voiceStateSinceMs_) >= 25000) {
+    // Allow up to 35 s for whole-utterance CPU offline refine (e.g. Qwen3-ASR on a long dictation).
+    if ((now - voiceStateSinceMs_) >= 35000) {
       const uint64_t timedOutSid = voiceSpeechSessionId_;
       std::string fallback = voiceDraftText_;
       if (voiceCommittedAnySegment_ && !fallback.empty() &&
