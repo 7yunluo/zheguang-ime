@@ -8,11 +8,7 @@ import android.os.Looper
 import android.util.Log
 import com.k2fsa.sherpa.onnx.EndpointConfig
 import com.k2fsa.sherpa.onnx.FeatureConfig
-import com.k2fsa.sherpa.onnx.OfflineDolphinModelConfig
 import com.k2fsa.sherpa.onnx.OfflineModelConfig
-import com.k2fsa.sherpa.onnx.OfflinePunctuation
-import com.k2fsa.sherpa.onnx.OfflinePunctuationConfig
-import com.k2fsa.sherpa.onnx.OfflinePunctuationModelConfig
 import com.k2fsa.sherpa.onnx.OfflineRecognizer
 import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
 import com.k2fsa.sherpa.onnx.OfflineSenseVoiceModelConfig
@@ -51,15 +47,12 @@ class SpeechInferenceService : Service() {
     private var onlineRecognizer: OnlineRecognizer? = null
     private var offlineRecognizer: OfflineRecognizer? = null
     private var offlineIsXasr: Boolean = false
-    private var offlineIsDolphin: Boolean = false
-    private var punctuation: OfflinePunctuation? = null
     private var denoiser: OnlineSpeechDenoiser? = null
     private var vad: Vad? = null
     private var loadedRoot: String? = null
     private var loadedOnlineKey: String = ""
     private var loadedOfflineKey: String = ""
     private var loadedDenoiserKey: String = ""
-    private var loadedPunctuationKey: String = ""
 
     private val activeSessionId = AtomicLong(-1L)
 
@@ -230,8 +223,6 @@ class SpeechInferenceService : Service() {
             val xasrStreamingDir = File(root, SpeechModelCatalog.MODEL_XASR_STREAMING)
             val xasrDir = File(root, SpeechModelCatalog.MODEL_XASR)
             val senseDir = File(root, SpeechModelCatalog.MODEL_SENSEVOICE)
-            val dolphinDir = File(root, SpeechModelCatalog.MODEL_DOLPHIN)
-            val punctFile = File(root, "${SpeechModelCatalog.MODEL_PUNCTUATION}/model.int8.onnx")
             val dpdfFile = File(root, "${SpeechModelCatalog.MODEL_DPDFNET2}/dpdfnet2.onnx")
 
             val useXasrStreaming = mode == SpeechEngineMode.XASR_STREAMING || mode == SpeechEngineMode.TWO_PASS
@@ -239,26 +230,18 @@ class SpeechInferenceService : Service() {
                 (mode == SpeechEngineMode.TWO_PASS && hasModelFiles(xasrDir))
             val useSense = mode == SpeechEngineMode.SENSEVOICE ||
                 (mode == SpeechEngineMode.TWO_PASS && !useXasr && hasModelFiles(senseDir))
-            val useDolphin = mode == SpeechEngineMode.DOLPHIN ||
-                (mode == SpeechEngineMode.TWO_PASS && !useXasr && !useSense && hasModelFiles(dolphinDir))
 
             val stamp = hotwordsStamp(hotwordsPath)
             val desiredOnlineKey = if (useXasrStreaming) "xasr_stream:$stamp" else ""
             val desiredOfflineKey = when {
                 useXasr -> "xasr:$stamp"
                 useSense -> "sensevoice"
-                useDolphin -> "dolphin"
                 else -> ""
             }
             val desiredDenoiserKey = when {
                 !denoiseEnabled -> "none"
                 dpdfFile.isFile && dpdfFile.length() == 10_249_356L -> "dpdfnet2:${dpdfFile.length()}"
                 else -> "gtcrn"
-            }
-            val desiredPunctKey = if (useDolphin && punctFile.isFile && punctFile.length() > 0L) {
-                "punct:${punctFile.length()}"
-            } else {
-                "none"
             }
 
             // 按下时（reuseLoaded）：模型已就绪就直接用，热词文件只是更新了也不在此刻重载（要几秒，用户已经在说话）；
@@ -269,7 +252,6 @@ class SpeechInferenceService : Service() {
                 same(desiredOnlineKey, loadedOnlineKey) &&
                 same(desiredOfflineKey, loadedOfflineKey) &&
                 desiredDenoiserKey == loadedDenoiserKey &&
-                desiredPunctKey == loadedPunctuationKey &&
                 isReadyFor(mode)
             ) {
                 return@synchronized true
@@ -312,7 +294,6 @@ class SpeechInferenceService : Service() {
                     runCatching { offlineRecognizer?.release() }
                     offlineRecognizer = null
                     offlineIsXasr = false
-                    offlineIsDolphin = false
                     if (useXasr) {
                         offlineRecognizer = createXasrRecognizer(xasrDir, hotwordsPath)
                         offlineIsXasr = true
@@ -336,47 +317,8 @@ class SpeechInferenceService : Service() {
                                 decodingMethod = "greedy_search",
                             ),
                         )
-                    } else if (useDolphin) {
-                        val model = File(dolphinDir, "model.int8.onnx").absolutePath
-                        val tokens = File(dolphinDir, "tokens.txt").absolutePath
-                        offlineRecognizer = OfflineRecognizer(
-                            null,
-                            OfflineRecognizerConfig(
-                                featConfig = FeatureConfig(sampleRate = SAMPLE_RATE, featureDim = 80),
-                                modelConfig = OfflineModelConfig(
-                                    dolphin = OfflineDolphinModelConfig(model = model),
-                                    tokens = tokens,
-                                    numThreads = 2,
-                                    provider = "cpu",
-                                ),
-                                decodingMethod = "greedy_search",
-                            ),
-                        )
-                        offlineIsDolphin = true
                     }
                     loadedOfflineKey = desiredOfflineKey
-                }
-                if (desiredPunctKey != loadedPunctuationKey) {
-                    runCatching { punctuation?.release() }
-                    punctuation = if (desiredPunctKey != "none") {
-                        runCatching {
-                            OfflinePunctuation(
-                                null,
-                                OfflinePunctuationConfig(
-                                    model = OfflinePunctuationModelConfig(
-                                        ctTransformer = punctFile.absolutePath,
-                                        numThreads = 1,
-                                        provider = "cpu",
-                                    ),
-                                ),
-                            )
-                        }.onFailure {
-                            Log.w(TAG, "Failed to load OfflinePunctuation", it)
-                        }.getOrNull()
-                    } else {
-                        null
-                    }
-                    loadedPunctuationKey = desiredPunctKey
                 }
                 loadedRoot = rootPath
                 isReadyFor(mode)
@@ -459,6 +401,7 @@ class SpeechInferenceService : Service() {
                             tokens = tokensFile.absolutePath,
                             numThreads = 2,
                             provider = "cpu",
+                            modelType = "zipformer2",
                             modelingUnit = modelingUnit,
                             bpeVocab = bpeVocabFile?.absolutePath.orEmpty(),
                         ),
@@ -483,6 +426,7 @@ class SpeechInferenceService : Service() {
                     tokens = tokensFile.absolutePath,
                     numThreads = 2,
                     provider = "cpu",
+                    modelType = "zipformer2",
                 ),
                 endpointConfig = EndpointConfig(),
                 enableEndpoint = false,
@@ -519,6 +463,7 @@ class SpeechInferenceService : Service() {
                 tokens = tokensFile.absolutePath,
                 numThreads = 2,
                 provider = "cpu",
+                modelType = "transducer",
                 modelingUnit = modelingUnit,
                 bpeVocab = bpeVocabFile?.absolutePath.orEmpty(),
             )
@@ -552,6 +497,7 @@ class SpeechInferenceService : Service() {
                     tokens = tokensFile.absolutePath,
                     numThreads = 2,
                     provider = "cpu",
+                    modelType = "transducer",
                 ),
                 decodingMethod = "greedy_search",
             ),
@@ -660,7 +606,7 @@ class SpeechInferenceService : Service() {
         if (vad == null) return false
         return when (mode) {
             SpeechEngineMode.XASR_STREAMING -> onlineRecognizer != null
-            SpeechEngineMode.SENSEVOICE, SpeechEngineMode.XASR, SpeechEngineMode.DOLPHIN -> offlineRecognizer != null
+            SpeechEngineMode.SENSEVOICE, SpeechEngineMode.XASR -> offlineRecognizer != null
             SpeechEngineMode.TWO_PASS -> onlineRecognizer != null && offlineRecognizer != null
             SpeechEngineMode.ONLINE_API -> false
         }
@@ -673,21 +619,17 @@ class SpeechInferenceService : Service() {
     private fun releaseAllModelsLocked() {
         runCatching { onlineRecognizer?.release() }
         runCatching { offlineRecognizer?.release() }
-        runCatching { punctuation?.release() }
         runCatching { denoiser?.release() }
         runCatching { vad?.release() }
         onlineRecognizer = null
         offlineRecognizer = null
         offlineIsXasr = false
-        offlineIsDolphin = false
-        punctuation = null
         denoiser = null
         vad = null
         loadedRoot = null
         loadedOnlineKey = ""
         loadedOfflineKey = ""
         loadedDenoiserKey = ""
-        loadedPunctuationKey = ""
     }
 
     /**
@@ -763,8 +705,6 @@ class SpeechInferenceService : Service() {
             }
             val recognizer = synchronized(engineLock) { offlineRecognizer } ?: return ""
             val isXasr = offlineIsXasr
-            val isDolphin = offlineIsDolphin
-            val punct = synchronized(engineLock) { punctuation }
             // X-ASR int8 在 < 1440 样本时会 Conv 维度异常，垫零到至少 4000 样本 (0.25s)
             val inputSamples = if (isXasr && samples.size < XASR_MIN_SAMPLES) {
                 samples.copyOf(XASR_MIN_SAMPLES)
@@ -776,17 +716,14 @@ class SpeechInferenceService : Service() {
                 offStream.acceptWaveform(inputSamples, SAMPLE_RATE)
                 recognizer.decode(offStream)
                 val result = recognizer.getResult(offStream)
-                var cleaned = if (isXasr) {
+                val cleaned = if (isXasr) {
                     SpeechTextClean.cleanStreaming(result.text)
                 } else {
                     SpeechTextClean.cleanSenseVoice(result.text, result.lang, keepPunctuation = true)
                 }
-                if (isDolphin && punct != null && cleaned.isNotEmpty()) {
-                    cleaned = runCatching { punct.addPunctuation(cleaned) }.getOrDefault(cleaned)
-                }
                 Log.i(
                     TAG,
-                    "offline(${if (isXasr) "xasr" else if (isDolphin) "dolphin" else "sensevoice"}) samples=${samples.size} rms=$rms " +
+                    "offline(${if (isXasr) "xasr" else "sensevoice"}) samples=${samples.size} rms=$rms " +
                         "lang=${result.lang} event=${result.event} raw='${result.text}' clean='$cleaned'",
                 )
                 cleaned
@@ -889,7 +826,13 @@ class SpeechInferenceService : Service() {
 
                 is WorkerCmd.LoadAndStart -> {
                     if (activeSessionId.get() != cmd.sessionId) continue
-                    val ok = ensureLoaded(cmd.mode, cmd.rootPath, cmd.hotwordsPath, cmd.denoiseEnabled, reuseLoaded = true)
+                    val ok = ensureLoaded(
+                        cmd.mode,
+                        cmd.rootPath,
+                        cmd.hotwordsPath,
+                        cmd.denoiseEnabled,
+                        reuseLoaded = true,
+                    )
                     if (!ok) {
                         if (activeSessionId.get() == cmd.sessionId) {
                             val cb = currentCallback
@@ -914,8 +857,7 @@ class SpeechInferenceService : Service() {
                     if (activeSessionId.get() != cmd.sessionId || sessionId != cmd.sessionId) continue
                     val mode = currentSessionMode
                     val offlineOnly = mode == SpeechEngineMode.SENSEVOICE ||
-                        mode == SpeechEngineMode.XASR ||
-                        mode == SpeechEngineMode.DOLPHIN
+                        mode == SpeechEngineMode.XASR
                     val procSamples = synchronized(engineLock) { denoiser }
                         ?.let { d -> runCatching { d.run(cmd.samples, SAMPLE_RATE).samples }.getOrNull() }
                         ?: cmd.samples
@@ -927,8 +869,7 @@ class SpeechInferenceService : Service() {
                     if (sessionId != sid) continue
                     val mode = currentSessionMode
                     val offlineOnly = mode == SpeechEngineMode.SENSEVOICE ||
-                        mode == SpeechEngineMode.XASR ||
-                        mode == SpeechEngineMode.DOLPHIN
+                        mode == SpeechEngineMode.XASR
                     val cb = currentCallback
                     val flushedDenoiser = synchronized(engineLock) { denoiser }
                         ?.let { d -> runCatching { d.flush().samples }.getOrNull() }

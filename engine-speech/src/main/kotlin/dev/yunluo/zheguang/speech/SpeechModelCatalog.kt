@@ -20,11 +20,6 @@ enum class SpeechEngineMode(val code: String, val label: String, val summary: St
         label = "SenseVoice",
         summary = "支持中英粤日韩并自带标点，停顿或松手出字（约 228 MB）",
     ),
-    DOLPHIN(
-        code = "dolphin",
-        label = "Dolphin 多方言",
-        summary = "支持 22 种中国方言与多语识别，停顿或松手出字（约 250 MB）",
-    ),
     TWO_PASS(
         code = "two_pass",
         label = "双模型精校",
@@ -70,19 +65,12 @@ object SpeechModelCatalog {
     const val MODEL_SENSEVOICE = "sensevoice-multilingual-int8"
     const val MODEL_XASR = "xasr-zh-en-punct-int8"
     const val MODEL_XASR_STREAMING = "xasr-streaming-zh-en-punct-int8"
-    const val MODEL_DOLPHIN = "dolphin-small-ctc-multi-lang-int8"
-    const val MODEL_PUNCTUATION = "punct-ct-transformer-zh-en-int8"
     const val MODEL_DPDFNET2 = "denoise-dpdfnet2"
 
     private const val CYIME_RELEASE = "https://github.com/Cyletix/CyIME/releases/download/models/"
     private const val CYIME_MODELSCOPE = "https://www.modelscope.cn/models/Cyletix/cyime-model/resolve/master/"
     private const val SHERPA_ASR_RELEASE = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/"
-    private const val SHERPA_PUNCT_RELEASE = "https://github.com/k2-fsa/sherpa-onnx/releases/download/punctuation-models/"
     private const val SHERPA_ENHANCE_RELEASE = "https://github.com/k2-fsa/sherpa-onnx/releases/download/speech-enhancement-models/"
-    private const val DOLPHIN_MODELSCOPE =
-        "https://www.modelscope.cn/models/csukuangfj/sherpa-onnx-dolphin-small-ctc-multi-lang-int8-2025-04-02/resolve/master/"
-    private const val DOLPHIN_HF_MIRROR =
-        "https://hf-mirror.com/csukuangfj/sherpa-onnx-dolphin-small-ctc-multi-lang-int8-2025-04-02/resolve/main/"
 
     private fun githubWithMirrors(url: String): List<String> = listOf(
         "https://gh-proxy.com/$url",
@@ -157,46 +145,6 @@ object SpeechModelCatalog {
         ),
     )
 
-    val dolphin = SpeechModelSpec(
-        id = MODEL_DOLPHIN,
-        name = "Dolphin 多方言",
-        description = "支持 22 种中国方言与多语识别，CTC 推理快（可配合标点模型）",
-        sizeLabel = "250 MB",
-        files = listOf(
-            SpeechModelFile(
-                fileName = "model.int8.onnx",
-                urls = listOf(
-                    DOLPHIN_MODELSCOPE + "model.int8.onnx",
-                    DOLPHIN_HF_MIRROR + "model.int8.onnx",
-                ),
-                sha256 = "",
-                expectedBytes = 0L,
-            ),
-            SpeechModelFile(
-                fileName = "tokens.txt",
-                urls = listOf(
-                    DOLPHIN_MODELSCOPE + "tokens.txt",
-                    DOLPHIN_HF_MIRROR + "tokens.txt",
-                ),
-                sha256 = "",
-                expectedBytes = 0L,
-            ),
-        ),
-    )
-
-    val punctuation = SpeechModelSpec(
-        id = MODEL_PUNCTUATION,
-        name = "中英标点模型",
-        description = "可选标点恢复（CT-Transformer），为 Dolphin 等无标点模型自动加标点",
-        sizeLabel = "62 MB",
-        archiveUrls = githubWithMirrors(
-            SHERPA_PUNCT_RELEASE + "sherpa-onnx-punct-ct-transformer-zh-en-vocab272727-2024-04-12-int8.tar.bz2",
-        ),
-        files = listOf(
-            SpeechModelFile("model.int8.onnx", emptyList(), "", 0L),
-        ),
-    )
-
     val dpdfnet2 = SpeechModelSpec(
         id = MODEL_DPDFNET2,
         name = "DPDFNet 2",
@@ -212,7 +160,7 @@ object SpeechModelCatalog {
         ),
     )
 
-    val all: List<SpeechModelSpec> = listOf(xasrStreaming, xasr, senseVoice, dolphin, punctuation, dpdfnet2)
+    val all: List<SpeechModelSpec> = listOf(xasrStreaming, xasr, senseVoice, dpdfnet2)
 
     fun find(id: String): SpeechModelSpec? = all.firstOrNull { it.id == id }
 
@@ -245,15 +193,13 @@ object SpeechModelCatalog {
         val hasXasrStreaming = isModelReady(context, MODEL_XASR_STREAMING)
         val hasSense = isModelReady(context, MODEL_SENSEVOICE)
         val hasXasr = isModelReady(context, MODEL_XASR)
-        val hasDolphin = isModelReady(context, MODEL_DOLPHIN)
-        val hasOffline = hasXasr || hasSense || hasDolphin
+        val hasOffline = hasXasr || hasSense
         return when (preferred) {
             SpeechEngineMode.ONLINE_API -> null
             SpeechEngineMode.XASR_STREAMING -> when {
                 hasXasrStreaming -> SpeechEngineMode.XASR_STREAMING
                 hasXasr -> SpeechEngineMode.XASR
                 hasSense -> SpeechEngineMode.SENSEVOICE
-                hasDolphin -> SpeechEngineMode.DOLPHIN
                 else -> null
             }
 
@@ -261,22 +207,12 @@ object SpeechModelCatalog {
                 hasSense -> SpeechEngineMode.SENSEVOICE
                 hasXasrStreaming -> SpeechEngineMode.XASR_STREAMING
                 hasXasr -> SpeechEngineMode.XASR
-                hasDolphin -> SpeechEngineMode.DOLPHIN
                 else -> null
             }
 
             SpeechEngineMode.XASR -> when {
                 hasXasr -> SpeechEngineMode.XASR
                 hasXasrStreaming -> SpeechEngineMode.XASR_STREAMING
-                hasSense -> SpeechEngineMode.SENSEVOICE
-                hasDolphin -> SpeechEngineMode.DOLPHIN
-                else -> null
-            }
-
-            SpeechEngineMode.DOLPHIN -> when {
-                hasDolphin -> SpeechEngineMode.DOLPHIN
-                hasXasrStreaming -> SpeechEngineMode.XASR_STREAMING
-                hasXasr -> SpeechEngineMode.XASR
                 hasSense -> SpeechEngineMode.SENSEVOICE
                 else -> null
             }
@@ -286,7 +222,6 @@ object SpeechModelCatalog {
                 hasXasrStreaming -> SpeechEngineMode.XASR_STREAMING
                 hasXasr -> SpeechEngineMode.XASR
                 hasSense -> SpeechEngineMode.SENSEVOICE
-                hasDolphin -> SpeechEngineMode.DOLPHIN
                 else -> null
             }
         }

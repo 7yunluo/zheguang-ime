@@ -404,8 +404,7 @@ internal fun VoicePage(
         }
         val hasOfflineModel = remember(modelRevision) {
             SpeechModelCatalog.isModelReady(context, SpeechModelCatalog.MODEL_XASR) ||
-                SpeechModelCatalog.isModelReady(context, SpeechModelCatalog.MODEL_SENSEVOICE) ||
-                SpeechModelCatalog.isModelReady(context, SpeechModelCatalog.MODEL_DOLPHIN)
+                SpeechModelCatalog.isModelReady(context, SpeechModelCatalog.MODEL_SENSEVOICE)
         }
         val hasDpdf = remember(modelRevision) {
             SpeechModelCatalog.isModelReady(context, SpeechModelCatalog.MODEL_DPDFNET2)
@@ -424,7 +423,6 @@ internal fun VoicePage(
                         title = spec.name,
                         summary = when {
                             isDownloading -> downloadStatus.ifEmpty { "正在准备下载…" }
-                            spec.id == SpeechModelCatalog.MODEL_PUNCTUATION && ready -> "${spec.sizeLabel} · 已下载（无标点模型自动生效）"
                             modelMode == null && ready -> "${spec.sizeLabel} · 已下载（降噪自动生效）"
                             isSelected -> "${spec.sizeLabel} · 当前使用"
                             ready -> "${spec.sizeLabel} · 已下载，点击切换使用"
@@ -723,7 +721,6 @@ private fun modelEngineModeOf(modelId: String): SpeechEngineMode? = when (modelI
     SpeechModelCatalog.MODEL_XASR_STREAMING -> SpeechEngineMode.XASR_STREAMING
     SpeechModelCatalog.MODEL_XASR -> SpeechEngineMode.XASR
     SpeechModelCatalog.MODEL_SENSEVOICE -> SpeechEngineMode.SENSEVOICE
-    SpeechModelCatalog.MODEL_DOLPHIN -> SpeechEngineMode.DOLPHIN
     else -> null
 }
 
