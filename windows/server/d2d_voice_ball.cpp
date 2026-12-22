@@ -19,6 +19,14 @@ constexpr UINT_PTR kTimerVoiceHoldId = 101;
 constexpr UINT_PTR kTimerVoiceAnimId = 102;
 constexpr UINT kVoiceBallHoldMs = 250;
 constexpr UINT kVoiceAnimIntervalMs = 33;
+constexpr uint32_t kMaxVisibleDraftLines = 4;
+constexpr float kDraftLineHeightDip = 21.0f;
+constexpr float kDraftBaselineDip = 16.5f;
+constexpr float kDraftMaxCapsuleWidthDip = 420.0f;
+constexpr float kDraftMinCapsuleWidthDip = 300.0f;
+constexpr float kDraftHorizontalPadDip = 14.0f;
+constexpr float kDraftHeaderHeightDip = 38.0f;
+constexpr float kDraftBottomPadDip = 10.0f;
 
 D2D1_COLOR_F argbToD2d(uint32_t argb) {
   const float a = static_cast<float>((argb >> 24) & 0xFFu) / 255.0f;
@@ -91,6 +99,9 @@ void D2dVoiceBallWindow::hide() {
   view_.draftTextUTF8.clear();
   view_.hintTextUTF8.clear();
   view_.rms = 0.0f;
+  releaseDraftLayout();
+  draftScrollY_ = 0.0f;
+  draftScrollTarget_ = 0.0f;
   const bool wasCaptured = ballHoldArmed_ || ballHoldActive_;
   ballHoldArmed_ = false;
   ballHoldActive_ = false;
@@ -184,12 +195,11 @@ bool D2dVoiceBallWindow::ensureResources() {
             DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
             13.0f * dpiScale, L"zh-CN", textFmt_.GetAddressOf()))) {
       textFmt_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
-      textFmt_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-      textFmt_->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-      DWRITE_TRIMMING trim{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
-      Microsoft::WRL::ComPtr<IDWriteInlineObject> ellipsis;
-      dwriteFactory_->CreateEllipsisTrimmingSign(textFmt_.Get(), ellipsis.GetAddressOf());
-      textFmt_->SetTrimming(&trim, ellipsis.Get());
+      textFmt_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+      textFmt_->SetWordWrapping(DWRITE_WORD_WRAPPING_EMERGENCY_BREAK);
+      textFmt_->SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM,
+                               kDraftLineHeightDip * dpiScale,
+                               kDraftBaselineDip * dpiScale);
     }
   }
   if (!smallFmt_) {
@@ -318,14 +328,83 @@ POINT D2dVoiceBallWindow::computeWindowPos(const RECT& anchor, int w, int h) con
   return POINT{std::clamp(x, minX, maxX), std::clamp(y, minY, maxY)};
 }
 
-void D2dVoiceBallWindow::computeLayout() {
+void D2dVoiceBallWindow::releaseDraftLayout() {
+  draftLayout_.Reset();
+  draftLayoutText_.clear();
+  draftLayoutMaxWidth_ = 0.0f;
+  draftLayoutDpi_ = 0;
+  draftContentHeight_ = 0.0f;
+  draftViewportHeight_ = 0.0f;
+  draftLineCount_ = 0;
+}
+
+void D2dVoiceBallWindow::rebuildDraftLayoutIfNeeded(float maxBoxWidthPx,
+                                                    float lineHeightPx,
+                                                    float /*baselinePx*/) {
+  if (view_.draftTextUTF8.empty() || !dwriteFactory_ || !textFmt_ || maxBoxWidthPx <= 1.0f) {
+    releaseDraftLayout();
+    draftScrollY_ = 0.0f;
+    draftScrollTarget_ = 0.0f;
+    return;
+  }
+  const bool sameLayout =
+      draftLayout_ != nullptr &&
+      draftLayoutText_ == view_.draftTextUTF8 &&
+      draftLayoutDpi_ == dpi_ &&
+      std::fabs(draftLayoutMaxWidth_ - maxBoxWidthPx) < 0.5f;
+  if (sameLayout) {
+    return;
+  }
+
+  const bool textReset =
+      draftLayoutText_.empty() ||
+      (view_.draftTextUTF8.size() < draftLayoutText_.size() &&
+       draftLayoutText_.rfind(view_.draftTextUTF8, 0) != 0);
+
+  const std::wstring wDraft = utf8ToWide(view_.draftTextUTF8);
+  Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
+  if (FAILED(dwriteFactory_->CreateTextLayout(
+          wDraft.c_str(), static_cast<UINT32>(wDraft.size()), textFmt_.Get(),
+          maxBoxWidthPx, 8192.0f, layout.GetAddressOf())) ||
+      !layout) {
+    releaseDraftLayout();
+    return;
+  }
+
+  DWRITE_TEXT_METRICS metrics{};
+  if (FAILED(layout->GetMetrics(&metrics))) {
+    releaseDraftLayout();
+    return;
+  }
+
+  draftLayout_ = std::move(layout);
+  draftLayoutText_ = view_.draftTextUTF8;
+  draftLayoutMaxWidth_ = maxBoxWidthPx;
+  draftLayoutDpi_ = dpi_;
+  draftLineCount_ = std::max<uint32_t>(1u, metrics.lineCount);
+  draftContentHeight_ = std::max(lineHeightPx, std::ceil(metrics.height));
+  const float maxViewportH = static_cast<float>(kMaxVisibleDraftLines) * lineHeightPx;
+  draftViewportHeight_ = std::clamp(draftContentHeight_, lineHeightPx, maxViewportH);
+  draftScrollTarget_ = std::max(0.0f, draftContentHeight_ - draftViewportHeight_);
+  if (textReset || draftScrollTarget_ <= 0.5f) {
+    draftScrollY_ = draftScrollTarget_;
+  } else if (draftScrollY_ > draftScrollTarget_) {
+    draftScrollY_ = draftScrollTarget_;
+  }
+}
+
+void D2dVoiceBallWindow::computeLayout(int maxWorkWidthPx) {
   const float s = static_cast<float>(dpi_ > 0 ? dpi_ : 96u) / 96.0f;
   const float pad = 4.0f * s;  // shadow/border margin
   finishRect_ = {};
   cancelRect_ = {};
   exitRect_ = {};
+  draftRect_ = {};
 
   if (view_.mode == VoiceBallMode::IdleBall) {
+    releaseDraftLayout();
+    draftScrollY_ = 0.0f;
+    draftScrollTarget_ = 0.0f;
     const float ball = 38.0f * s;
     const float extra = 8.0f * s;  // room for hover exit badge on top-right
     widthPx_ = static_cast<int>(std::ceil(ball + pad * 2.0f + extra));
@@ -342,17 +421,64 @@ void D2dVoiceBallWindow::computeLayout() {
   const bool showCancelOnly = (view_.mode == VoiceBallMode::Loading);
   float w = 232.0f * s;
   if (showToggleBtns) w = 256.0f * s;
-  if (hasDraft) w = std::max(w, 300.0f * s);
   if (view_.mode == VoiceBallMode::ErrorNotice) w = 286.0f * s;
-  const float h = (hasDraft ? 62.0f : 42.0f) * s;
+
+  float h = 42.0f * s;
+  if (hasDraft) {
+    const float minW = std::max(w, kDraftMinCapsuleWidthDip * s);
+    const float workCapW =
+        (maxWorkWidthPx > 0)
+            ? std::max(minW, static_cast<float>(maxWorkWidthPx) - pad * 2.0f - 16.0f * s)
+            : (kDraftMaxCapsuleWidthDip * s);
+    const float maxW = std::min(kDraftMaxCapsuleWidthDip * s, workCapW);
+    const float padX = kDraftHorizontalPadDip * s;
+
+    // Expand width smoothly toward maxW before wrapping onto multiple lines.
+    float desiredW = minW;
+    if (dwriteFactory_ && textFmt_) {
+      const std::wstring wDraft = utf8ToWide(view_.draftTextUTF8);
+      Microsoft::WRL::ComPtr<IDWriteTextLayout> probe;
+      if (SUCCEEDED(dwriteFactory_->CreateTextLayout(
+              wDraft.c_str(), static_cast<UINT32>(wDraft.size()), textFmt_.Get(),
+              4096.0f, 4096.0f, probe.GetAddressOf())) &&
+          probe) {
+        DWRITE_TEXT_METRICS pm{};
+        if (SUCCEEDED(probe->GetMetrics(&pm))) {
+          desiredW = std::clamp(std::ceil(pm.widthIncludingTrailingWhitespace) + padX * 2.0f + 4.0f * s,
+                                minW, maxW);
+        }
+      }
+    }
+    w = desiredW;
+
+    const float lineH = kDraftLineHeightDip * s;
+    const float baseline = kDraftBaselineDip * s;
+    const float boxW = std::max(32.0f * s, w - padX * 2.0f);
+    rebuildDraftLayoutIfNeeded(boxW, lineH, baseline);
+    const float viewportH = (draftViewportHeight_ > 0.0f) ? draftViewportHeight_ : lineH;
+    h = kDraftHeaderHeightDip * s + viewportH + kDraftBottomPadDip * s;
+  } else {
+    releaseDraftLayout();
+    draftScrollY_ = 0.0f;
+    draftScrollTarget_ = 0.0f;
+  }
 
   widthPx_ = static_cast<int>(std::ceil(w + pad * 2.0f));
   heightPx_ = static_cast<int>(std::ceil(h + pad * 2.0f));
   bodyRect_ = RectF{pad, pad, pad + w, pad + h};
+  if (hasDraft) {
+    const float padX = kDraftHorizontalPadDip * s;
+    draftRect_ = RectF{
+        bodyRect_.left + padX,
+        bodyRect_.top + kDraftHeaderHeightDip * s,
+        bodyRect_.right - padX,
+        bodyRect_.bottom - kDraftBottomPadDip * s,
+    };
+  }
 
   const float btnSz = 26.0f * s;
   const float btnGap = 6.0f * s;
-  const float rowCy = hasDraft ? (bodyRect_.top + 21.0f * s)
+  const float rowCy = hasDraft ? (bodyRect_.top + 20.0f * s)
                                : ((bodyRect_.top + bodyRect_.bottom) * 0.5f);
   if (showToggleBtns) {
     const float cx2 = bodyRect_.right - 10.0f * s - btnSz;
@@ -514,7 +640,9 @@ bool D2dVoiceBallWindow::drawScene() {
   const bool isDanger =
       (view_.mode == VoiceBallMode::ErrorNotice) ||
       (view_.mode == VoiceBallMode::ListeningPtt && dragCancelHot_);
-  const float capRadius = std::min((bodyRect_.bottom - bodyRect_.top) * 0.5f, 18.0f * s);
+  const bool hasDraft = !view_.draftTextUTF8.empty();
+  const float capRadius = std::min((bodyRect_.bottom - bodyRect_.top) * 0.5f,
+                                   (hasDraft ? 14.0f : 18.0f) * s);
   const D2D1_ROUNDED_RECT capRr = D2D1::RoundedRect(
       D2D1::RectF(bodyRect_.left, bodyRect_.top, bodyRect_.right, bodyRect_.bottom),
       capRadius, capRadius);
@@ -527,14 +655,14 @@ bool D2dVoiceBallWindow::drawScene() {
                         capRadius, capRadius),
       brush_.Get());
 
-  brush_->SetColor(argbToD2d(isDanger ? dangerBg : bg));
+  const uint32_t cardBg = isDanger ? dangerBg : bg;
+  brush_->SetColor(argbToD2d(cardBg));
   dcTarget_->FillRoundedRectangle(capRr, brush_.Get());
 
   brush_->SetColor(argbToD2d(isDanger ? dangerFg : zg::ColorMath::withAlpha(accent, 0x88)));
   dcTarget_->DrawRoundedRectangle(capRr, brush_.Get(), 1.2f * s);
 
-  const bool hasDraft = !view_.draftTextUTF8.empty();
-  const float topRowCy = hasDraft ? (bodyRect_.top + 21.0f * s)
+  const float topRowCy = hasDraft ? (bodyRect_.top + 20.0f * s)
                                   : ((bodyRect_.top + bodyRect_.bottom) * 0.5f);
 
   // Pulsing status mic dot on the left
@@ -600,14 +728,63 @@ bool D2dVoiceBallWindow::drawScene() {
                         brush_.Get());
   }
 
-  // Optional streaming draft line on bottom row (when embedPreedit is off or uiLess)
-  if (hasDraft && textFmt_ != nullptr) {
-    const std::wstring wDraft = utf8ToWide(view_.draftTextUTF8);
+  // Multi-line auto-expanding & smoothly bottom-scrolling draft area
+  if (hasDraft && draftLayout_ != nullptr && draftRect_.bottom > draftRect_.top) {
+    // Subtle hairline separator between status header and multi-line transcript area
+    brush_->SetColor(argbToD2d(zg::ColorMath::withAlpha(border, 0x55)));
+    const float sepY = draftRect_.top - 4.0f * s;
+    dcTarget_->DrawLine(D2D1::Point2F(bodyRect_.left + 12.0f * s, sepY),
+                        D2D1::Point2F(bodyRect_.right - 12.0f * s, sepY),
+                        brush_.Get(), 0.75f * s);
+
+    const D2D1_RECT_F clipRc = D2D1::RectF(
+        draftRect_.left, draftRect_.top, draftRect_.right, draftRect_.bottom);
+    dcTarget_->PushAxisAlignedClip(clipRc, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
     brush_->SetColor(argbToD2d(fg));
-    dcTarget_->DrawText(wDraft.c_str(), static_cast<UINT32>(wDraft.size()), textFmt_.Get(),
-                        D2D1::RectF(bodyRect_.left + 14.0f * s, bodyRect_.top + 36.0f * s,
-                                    bodyRect_.right - 14.0f * s, bodyRect_.bottom - 6.0f * s),
-                        brush_.Get());
+    dcTarget_->DrawTextLayout(
+        D2D1::Point2F(draftRect_.left, draftRect_.top - draftScrollY_),
+        draftLayout_.Get(), brush_.Get(), D2D1_DRAW_TEXT_OPTIONS_NONE);
+
+    // Subtle top fade-out mask when earlier lines have scrolled above the viewport
+    if (draftScrollY_ > 1.0f) {
+      const float fadeH = std::min(12.0f * s, (draftRect_.bottom - draftRect_.top) * 0.25f);
+      const D2D1_GRADIENT_STOP stops[2] = {
+          {0.0f, argbToD2d(cardBg)},
+          {1.0f, argbToD2d(zg::ColorMath::withAlpha(cardBg, 0x00))},
+      };
+      Microsoft::WRL::ComPtr<ID2D1GradientStopCollection> stopColl;
+      Microsoft::WRL::ComPtr<ID2D1LinearGradientBrush> fadeBrush;
+      if (SUCCEEDED(dcTarget_->CreateGradientStopCollection(stops, 2, stopColl.GetAddressOf())) &&
+          SUCCEEDED(dcTarget_->CreateLinearGradientBrush(
+              D2D1::LinearGradientBrushProperties(
+                  D2D1::Point2F(draftRect_.left, draftRect_.top),
+                  D2D1::Point2F(draftRect_.left, draftRect_.top + fadeH)),
+              stopColl.Get(), fadeBrush.GetAddressOf()))) {
+        dcTarget_->FillRectangle(
+            D2D1::RectF(draftRect_.left, draftRect_.top, draftRect_.right, draftRect_.top + fadeH),
+            fadeBrush.Get());
+      }
+    }
+    dcTarget_->PopAxisAlignedClip();
+
+    // Minimalist scroll indicator thumb on the right margin when content overflows viewport
+    if (draftContentHeight_ > draftViewportHeight_ + 1.0f) {
+      const float trackTop = draftRect_.top + 2.0f * s;
+      const float trackBot = draftRect_.bottom - 2.0f * s;
+      const float trackH = std::max(8.0f * s, trackBot - trackTop);
+      const float ratio = std::clamp(draftViewportHeight_ / draftContentHeight_, 0.18f, 1.0f);
+      const float thumbH = std::max(10.0f * s, trackH * ratio);
+      const float maxScroll = std::max(1.0f, draftContentHeight_ - draftViewportHeight_);
+      const float progress = std::clamp(draftScrollY_ / maxScroll, 0.0f, 1.0f);
+      const float thumbY = trackTop + (trackH - thumbH) * progress;
+      const float thumbW = 2.4f * s;
+      const float thumbX = bodyRect_.right - 6.0f * s;
+      brush_->SetColor(argbToD2d(zg::ColorMath::withAlpha(muted, 0x70)));
+      dcTarget_->FillRoundedRectangle(
+          D2D1::RoundedRect(D2D1::RectF(thumbX, thumbY, thumbX + thumbW, thumbY + thumbH),
+                            thumbW * 0.5f, thumbW * 0.5f),
+          brush_.Get());
+    }
   }
 
   // Action buttons (Finish ✓ & Cancel ✕)
@@ -651,14 +828,21 @@ void D2dVoiceBallWindow::paint() {
   HMONITOR mon = MonitorFromRect(&anchor, MONITOR_DEFAULTTONEAREST);
   UINT dx = 96;
   UINT dy = 96;
+  int workWidthPx = GetSystemMetrics(SM_CXSCREEN);
+  MONITORINFO mi{};
+  mi.cbSize = sizeof(mi);
+  if (mon != nullptr && GetMonitorInfoW(mon, &mi)) {
+    workWidthPx = static_cast<int>(mi.rcWork.right - mi.rcWork.left);
+  }
   if (mon != nullptr && SUCCEEDED(GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &dx, &dy)) &&
       dx > 0 && dx != dpi_) {
     dpi_ = dx;
     textFmt_.Reset();
     smallFmt_.Reset();
+    releaseDraftLayout();
   }
   if (!ensureResources()) return;
-  computeLayout();
+  computeLayout(workWidthPx);
   if (!ensureDibSize(widthPx_, heightPx_)) return;
 
   const POINT pos = computeWindowPos(anchor, widthPx_, heightPx_);
@@ -714,6 +898,7 @@ LRESULT D2dVoiceBallWindow::handleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM
         dpi_ = nextDpi;
         textFmt_.Reset();
         smallFmt_.Reset();
+        releaseDraftLayout();
         if (visible_) paint();
       }
       return 0;
@@ -737,6 +922,13 @@ LRESULT D2dVoiceBallWindow::handleMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM
           const float wave = 0.5f + 0.5f * std::sin(pulsePhase_ * 1.4f + static_cast<float>(i) * 0.85f);
           const float target = 0.16f + kWeights[i] * (0.14f * wave + 0.72f * rms * (0.65f + 0.35f * wave));
           waveBars_[i] = waveBars_[i] * 0.55f + target * 0.45f;
+        }
+        // Smoothly glide scroll offset toward the latest bottom line.
+        const float scrollDelta = draftScrollTarget_ - draftScrollY_;
+        if (std::fabs(scrollDelta) > 0.4f) {
+          draftScrollY_ += scrollDelta * 0.38f;
+        } else {
+          draftScrollY_ = draftScrollTarget_;
         }
         if (visible_) {
           paint();

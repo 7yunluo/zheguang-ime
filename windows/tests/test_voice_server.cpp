@@ -22,6 +22,7 @@
 #include "core/settings.h"
 #include "core/shortcut.h"
 #include "d2d_status_bar.h"
+#include "d2d_voice_ball.h"
 #include "ipc_protocol.h"
 #include "server_engine.h"
 #include "speech_bridge.h"
@@ -215,6 +216,72 @@ void testStatusBarMicButton() {
     }
     ZG_CHECK(foundVoice);
   }
+}
+
+void testVoiceBallMultilineAndScroll() {
+  struct DummyBallActions final : public zg::server::IVoiceBallActions {
+    void onVoiceBallPressDown() override {}
+    void onVoiceBallShortClick() override {}
+    void onVoiceBallHoldStart() override {}
+    void onVoiceBallHoldRelease(bool) override {}
+    void onVoiceBallFinishClick() override {}
+    void onVoiceBallCancelClick() override {}
+    void onVoiceBallExitModeClick() override {}
+    void onVoiceBallOpenSettingsClick() override {}
+  };
+
+  DummyBallActions actions;
+  zg::server::D2dVoiceBallWindow ball(actions, GetModuleHandleW(nullptr));
+  zg::server::VoiceBallView v;
+  v.mode = zg::server::VoiceBallMode::ListeningPtt;
+  v.hasValidCaret = true;
+  v.caret = {100, 100, 102, 124};
+
+  // 1. Empty draft -> compact single-row capsule
+  ball.present(v);
+  const int hCompact = ball.heightPxForTest();
+  const int wCompact = ball.widthPxForTest();
+  ZG_CHECK(hCompact > 0 && wCompact > 0);
+  ZG_CHECK(ball.draftLineCountForTest() == 0);
+  ZG_CHECK(ball.draftScrollTargetForTest() == 0.0f);
+
+  // 2. Short 1-line draft
+  v.draftTextUTF8 = "今天天气真好";
+  ball.present(v);
+  const int hOneLine = ball.heightPxForTest();
+  ZG_CHECK(hOneLine > hCompact);
+  ZG_CHECK(ball.draftLineCountForTest() == 1);
+  ZG_CHECK(ball.draftScrollTargetForTest() == 0.0f);
+
+  // 3. Medium multi-line draft (2..3 lines) -> expands both width and height cleanly
+  v.draftTextUTF8 =
+      "明天上午十点半我们开个会，讨论一下二零二六年第三季度的产品规划和语音输入法准确率优化方案。";
+  ball.present(v);
+  const int hTwoPlus = ball.heightPxForTest();
+  const int wExpanded = ball.widthPxForTest();
+  ZG_CHECK(wExpanded > wCompact);
+  ZG_CHECK(hTwoPlus > hOneLine);
+  ZG_CHECK(ball.draftLineCountForTest() >= 2);
+
+  // 4. Very long draft (> 4 lines) -> caps viewport height at 4 lines and enables continuous scroll
+  v.draftTextUTF8 =
+      "这是一段非常非常长的实时流式语音预识别测试文本，用来验证悬浮语音胶囊在用户连续说话超过四行之后，"
+      "能够自动扩展宽度、自动换到下一行，并且在内容超出四行可视高度上限时自动连续向下滚动到最新识别出的文字，"
+      "绝不会像以前那样被单行省略号直接截断而看不到后面说的内容。";
+  ball.present(v);
+  const int hCapped = ball.heightPxForTest();
+  ZG_CHECK(hCapped >= hTwoPlus);
+  ZG_CHECK(ball.draftLineCountForTest() > 4);
+  ZG_CHECK(ball.draftScrollTargetForTest() > 10.0f);
+
+  // Adding even more text keeps height capped while advancing scroll target monotonically
+  const float scrollBefore = ball.draftScrollTargetForTest();
+  v.draftTextUTF8 += "继续补充更多语音内容确认滚动目标持续推进，始终展示最新说出的每一句话。";
+  ball.present(v);
+  ZG_CHECK(ball.heightPxForTest() == hCapped);
+  ZG_CHECK(ball.draftScrollTargetForTest() > scrollBefore);
+
+  ball.hide();
 }
 
 void testServerVoiceStateMachine() {
@@ -489,6 +556,7 @@ void testServerVoiceStateMachine() {
 int main() {
   testWireAndJsonCodecs();
   testStatusBarMicButton();
+  testVoiceBallMultilineAndScroll();
   testServerVoiceStateMachine();
   if (g_failures == 0) {
     std::printf("OK: Windows voice state machine, IPC & UI tests passed\n");

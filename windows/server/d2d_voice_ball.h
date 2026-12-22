@@ -45,6 +45,12 @@ class D2dVoiceBallWindow final : public IVoiceBallPresenter {
 
   bool isVisible() const { return visible_; }
 
+  // Deterministic layout metrics inspection for unit tests.
+  int widthPxForTest() const { return widthPx_; }
+  int heightPxForTest() const { return heightPx_; }
+  uint32_t draftLineCountForTest() const { return draftLineCount_; }
+  float draftScrollTargetForTest() const { return draftScrollTarget_; }
+
  private:
   enum class HitPart {
     None,
@@ -65,7 +71,9 @@ class D2dVoiceBallWindow final : public IVoiceBallPresenter {
 
   bool resolveAnchorRect(RECT& outRect) const;
   POINT computeWindowPos(const RECT& anchor, int w, int h) const;
-  void computeLayout();
+  void computeLayout(int maxWorkWidthPx);
+  void rebuildDraftLayoutIfNeeded(float maxBoxWidthPx, float lineHeightPx, float baselinePx);
+  void releaseDraftLayout();
   HitPart hitTest(float x, float y) const;
   void paint();
   bool drawScene();
@@ -102,9 +110,21 @@ class D2dVoiceBallWindow final : public IVoiceBallPresenter {
 
   // Layout rects in DIP/physical pixel coordinates of current surface
   RectF bodyRect_{};
+  RectF draftRect_{};
   RectF finishRect_{};
   RectF cancelRect_{};
   RectF exitRect_{};
+
+  // Cached multi-line DirectWrite draft layout & smooth vertical scroll state
+  Microsoft::WRL::ComPtr<IDWriteTextLayout> draftLayout_;
+  std::string draftLayoutText_;
+  float draftLayoutMaxWidth_ = 0.0f;
+  UINT draftLayoutDpi_ = 0;
+  float draftContentHeight_ = 0.0f;
+  float draftViewportHeight_ = 0.0f;
+  uint32_t draftLineCount_ = 0;
+  float draftScrollY_ = 0.0f;
+  float draftScrollTarget_ = 0.0f;
 
   // Smooth waveform animation bars
   std::array<float, 7> waveBars_{0.18f, 0.25f, 0.35f, 0.42f, 0.35f, 0.25f, 0.18f};
