@@ -99,6 +99,7 @@ class SpeechInferenceService : Service() {
             modelRootDir: String?,
             hotwordsPath: String?,
             denoiseEnabled: Boolean,
+            punctuationMode: String?,
         ): Boolean {
             val mode = SpeechEngineMode.of(modeCode)
             val root = modelRootDir ?: return false
@@ -115,6 +116,7 @@ class SpeechInferenceService : Service() {
             languageHint: String?,
             hotwordsPath: String?,
             denoiseEnabled: Boolean,
+            punctuationMode: String?,
             callback: ISpeechCallback?,
         ): Boolean {
             cancelIdleRelease()

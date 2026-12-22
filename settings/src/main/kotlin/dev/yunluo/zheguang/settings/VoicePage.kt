@@ -36,6 +36,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import dev.yunluo.zheguang.core.OnlineAsrModelTemplates
 import dev.yunluo.zheguang.core.OnlineAsrPreset
 import dev.yunluo.zheguang.core.OnlineAsrRequestFormat
+import dev.yunluo.zheguang.core.SpeechPunctuationMode
 import dev.yunluo.zheguang.core.VoiceCorrectionRules
 import dev.yunluo.zheguang.speech.OnlineAsrClient
 import dev.yunluo.zheguang.speech.OnlineAsrConfig
@@ -204,6 +205,19 @@ internal fun VoicePage(
             summary = if (ruleCount > 0) "已配置 $ruleCount 条替换规则" else "填写「错词 -> 正词」，优先替换人名/专有词",
             startAction = { SettingIcon(MiuixIcons.Edit) },
             onClick = { showRulesDialog = true },
+        )
+        GroupDivider()
+        val punctModes = SpeechPunctuationMode.entries
+        val selectedPunctMode = SpeechPunctuationMode.fromKey(state.voicePunctuationMode)
+        OverlayDropdownPreference(
+            items = punctModes.map { it.label },
+            selectedIndex = punctModes.indexOf(selectedPunctMode).coerceAtLeast(0),
+            title = "语音标点",
+            summary = selectedPunctMode.summary,
+            startAction = { SettingIcon(MiuixIcons.Tune) },
+            onSelectedIndexChange = { idx ->
+                model.setVoicePunctuationMode(punctModes[idx].key)
+            },
         )
     }
 

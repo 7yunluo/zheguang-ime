@@ -71,6 +71,7 @@ internal data class SettingsUiState(
     val voiceEngineMode: String,
     val voiceOfflineEngineMode: String,
     val voiceDenoiseEnabled: Boolean,
+    val voicePunctuationMode: String,
     val voiceCorrectionRules: String,
     val voiceOnlineProvider: String,
     val voiceOnlineApiKey: String,
@@ -329,6 +330,7 @@ internal class SettingsModel(context: Context) {
         voiceEngineMode = ZgSettings.voiceEngineMode(appContext),
         voiceOfflineEngineMode = ZgSettings.voiceOfflineEngineMode(appContext),
         voiceDenoiseEnabled = ZgSettings.voiceDenoiseEnabled(appContext),
+        voicePunctuationMode = ZgSettings.voicePunctuationMode(appContext),
         voiceCorrectionRules = ZgSettings.voiceCorrectionRules(appContext),
         voiceOnlineProvider = ZgSettings.voiceOnlineProvider(appContext),
         voiceOnlineApiKey = ZgSettings.voiceOnlineApiKey(appContext),
@@ -1020,6 +1022,12 @@ internal class SettingsModel(context: Context) {
     fun setVoiceDenoiseEnabled(value: Boolean) {
         state = state.copy(voiceDenoiseEnabled = value)
         ZgSettings.setVoiceDenoiseEnabled(appContext, value)
+    }
+
+    fun setVoicePunctuationMode(value: String) {
+        val normalized = dev.yunluo.zheguang.core.SpeechPunctuationMode.fromKey(value).key
+        state = state.copy(voicePunctuationMode = normalized)
+        ZgSettings.setVoicePunctuationMode(appContext, normalized)
     }
 
     fun setVoiceCorrectionRules(value: String) {

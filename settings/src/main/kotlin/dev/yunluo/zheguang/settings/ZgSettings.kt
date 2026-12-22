@@ -131,6 +131,12 @@ object ZgSettingsKeys {
     /** 送入离线语音引擎与 VAD 前先做实时降噪增强（GTCRN / DPDFNet）。 */
     const val VOICE_DENOISE_ENABLED = "voice_denoise_enabled"
 
+    /** 语音标点处理模式（auto / omit_trailing / omit_all / space）。 */
+    const val VOICE_PUNCTUATION_MODE = "voice_punctuation_mode"
+
+    /** 旧版布尔标点键，用于读取兼容与回写同步。 */
+    const val VOICE_KEEP_PUNCTUATION = "voice_keep_punctuation"
+
     /** 用户自定义语音纠错词表（每行 `错词 -> 正词`）。 */
     const val VOICE_CORRECTION_RULES = "voice_correction_rules"
 
@@ -778,6 +784,7 @@ object ZgSettings {
     const val DEFAULT_VOICE_SPACE_LONG_PRESS = false
     const val DEFAULT_VOICE_ENGINE_MODE = "xasr_streaming"
     const val DEFAULT_VOICE_DENOISE_ENABLED = true
+    val DEFAULT_VOICE_PUNCTUATION_MODE = dev.yunluo.zheguang.core.SpeechPunctuationMode.DEFAULT.key
     const val DEFAULT_VOICE_CORRECTION_RULES = ""
     val DEFAULT_VOICE_ONLINE_PROVIDER = dev.yunluo.zheguang.core.OnlineAsrPreset.DEFAULT.id
     val DEFAULT_VOICE_ONLINE_URL = dev.yunluo.zheguang.core.OnlineAsrPreset.DEFAULT.defaultUrl
@@ -1882,6 +1889,25 @@ object ZgSettings {
 
     fun setVoiceDenoiseEnabled(context: Context, value: Boolean) =
         putBoolean(context, ZgSettingsKeys.VOICE_DENOISE_ENABLED, value)
+
+    fun voicePunctuationMode(context: Context): String {
+        val raw = getString(context, ZgSettingsKeys.VOICE_PUNCTUATION_MODE, "")
+        if (raw.isNotBlank()) {
+            return dev.yunluo.zheguang.core.SpeechPunctuationMode.fromKey(raw).key
+        }
+        val sp = prefs(context)
+        if (sp.contains(ZgSettingsKeys.VOICE_KEEP_PUNCTUATION)) {
+            val keep = sp.getBoolean(ZgSettingsKeys.VOICE_KEEP_PUNCTUATION, true)
+            return dev.yunluo.zheguang.core.SpeechPunctuationMode.fromLegacyKeepPunctuation(keep).key
+        }
+        return DEFAULT_VOICE_PUNCTUATION_MODE
+    }
+
+    fun setVoicePunctuationMode(context: Context, value: String) {
+        val mode = dev.yunluo.zheguang.core.SpeechPunctuationMode.fromKey(value)
+        putString(context, ZgSettingsKeys.VOICE_PUNCTUATION_MODE, mode.key)
+        putBoolean(context, ZgSettingsKeys.VOICE_KEEP_PUNCTUATION, mode.legacyKeepPunctuation)
+    }
 
     fun voiceCorrectionRules(context: Context): String =
         getString(context, ZgSettingsKeys.VOICE_CORRECTION_RULES, DEFAULT_VOICE_CORRECTION_RULES)

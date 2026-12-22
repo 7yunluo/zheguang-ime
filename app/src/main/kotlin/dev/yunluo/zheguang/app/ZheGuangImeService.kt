@@ -222,6 +222,7 @@ import dev.yunluo.zheguang.imeview.NavigationBarInsets
 import dev.yunluo.zheguang.imeview.VoicePadView
 import dev.yunluo.zheguang.imeview.VoiceStatusBannerView
 import dev.yunluo.zheguang.imeview.adaptedToWallpaper
+import dev.yunluo.zheguang.core.SpeechPunctuationMode
 import dev.yunluo.zheguang.speech.SpeechEngineClient
 import dev.yunluo.zheguang.speech.SpeechEngineMode
 import dev.yunluo.zheguang.speech.SpeechModelCatalog
@@ -4609,12 +4610,13 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         if (mode == SpeechEngineMode.ONLINE_API) return
         if (SpeechModelCatalog.resolveRunnableMode(this, mode) == null) return
         val denoiseEnabled = ZgSettings.voiceDenoiseEnabled(this)
+        val punctuationMode = SpeechPunctuationMode.fromKey(ZgSettings.voicePunctuationMode(this))
         val existingHotwords = fastHotwordsPath()
-        SpeechEngineClient.warmup(this, mode, existingHotwords, denoiseEnabled)
+        SpeechEngineClient.warmup(this, mode, existingHotwords, denoiseEnabled, punctuationMode)
         scope.launch(Dispatchers.IO) {
             val hotwords = prepareVoiceHotwordsPath()
             if (hotwords != existingHotwords && hotwords.isNotEmpty()) {
-                SpeechEngineClient.warmup(this@ZheGuangImeService, mode, hotwords, denoiseEnabled)
+                SpeechEngineClient.warmup(this@ZheGuangImeService, mode, hotwords, denoiseEnabled, punctuationMode)
             }
         }
     }
@@ -4676,13 +4678,23 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             null
         }
 
+        val punctuationMode = SpeechPunctuationMode.fromKey(ZgSettings.voicePunctuationMode(this))
+
         SpeechEngineClient.startListening(
             context = this,
             preferredMode = mode,
             languageHint = langHint,
             hotwordsPath = hotwordsPath,
             denoiseEnabled = ZgSettings.voiceDenoiseEnabled(this),
+            punctuationMode = punctuationMode,
             onlineConfig = onlineConfig,
+            textCorrector = { raw ->
+                val corrected = cachedVoiceCorrector.apply(raw)
+                if (raw.isNotEmpty() && corrected != raw) {
+                    Log.i("ZgSpeech", "voice corrected: '$raw' -> '$corrected'")
+                }
+                corrected
+            },
             listener = object : SpeechEngineClient.Listener {
                 override fun onStateChanged(state: SpeechEngineClient.State) {
                     if (voiceSessionSource == VoiceSessionSource.VOICE_PAD && ::voicePad.isInitialized) {
@@ -4716,24 +4728,19 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
                 }
 
                 override fun onPartial(text: String) {
-                    val corrected = cachedVoiceCorrector.apply(text)
                     val ic = targetInputConnection()
                     if (ic != null) {
-                        streamingVoiceText.update(ic, corrected)
+                        streamingVoiceText.update(ic, text)
                     }
                     if (voiceSessionSource == VoiceSessionSource.SPACE_HOLD && ::voiceBanner.isInitialized) {
-                        voiceBanner.updateState("正在聆听 · 上滑取消", preview = corrected)
+                        voiceBanner.updateState("正在聆听 · 上滑取消", preview = text)
                     }
                 }
 
                 override fun onFinal(text: String) {
-                    val corrected = if (text.isNotEmpty()) cachedVoiceCorrector.apply(text) else ""
-                    if (text.isNotEmpty() && corrected != text) {
-                        Log.i("ZgSpeech", "voice corrected: '$text' -> '$corrected'")
-                    }
                     val ic = targetInputConnection()
-                    if (ic != null && corrected.isNotEmpty()) {
-                        streamingVoiceText.update(ic, corrected)
+                    if (ic != null && text.isNotEmpty()) {
+                        streamingVoiceText.update(ic, text)
                     }
                     endVoiceUi()
                 }

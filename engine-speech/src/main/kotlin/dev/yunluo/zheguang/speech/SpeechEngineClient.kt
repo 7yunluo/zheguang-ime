@@ -15,6 +15,8 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.SystemClock
+import dev.yunluo.zheguang.core.SpeechPunctuationMode
+import dev.yunluo.zheguang.core.SpeechTextClean
 import dev.yunluo.zheguang.core.WavEncoder
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
@@ -93,6 +95,12 @@ object SpeechEngineClient {
     private var activeOnlineLanguageHint = "auto"
 
     @Volatile
+    private var activePunctuationMode: SpeechPunctuationMode = SpeechPunctuationMode.DEFAULT
+
+    @Volatile
+    private var activeTextCorrector: ((String) -> String)? = null
+
+    @Volatile
     private var onlineBuffer: ByteArrayOutputStream? = null
 
     @Volatile
@@ -106,11 +114,21 @@ object SpeechEngineClient {
     private val finishTimeoutRunnable = Runnable {
         val sid = activeSessionId
         if (sid != -1L && currentState == State.FINISHING) {
-            val fallback = lastPartialText
+            val fallback = formatOutputText(lastPartialText, activeTextCorrector, activePunctuationMode)
             val listener = activeListener
             clearSession()
             listener?.onFinal(fallback)
         }
+    }
+
+    private fun formatOutputText(
+        raw: String,
+        corrector: ((String) -> String)?,
+        punctuationMode: SpeechPunctuationMode,
+    ): String {
+        if (raw.isEmpty()) return ""
+        val corrected = corrector?.invoke(raw) ?: raw
+        return SpeechTextClean.applyVoicePunctuation(corrected, punctuationMode)
     }
 
     fun isActive(): Boolean = currentState != State.IDLE
@@ -135,6 +153,7 @@ object SpeechEngineClient {
         preferredMode: SpeechEngineMode,
         hotwordsPath: String = "",
         denoiseEnabled: Boolean = true,
+        punctuationMode: SpeechPunctuationMode = SpeechPunctuationMode.DEFAULT,
     ) {
         if (preferredMode == SpeechEngineMode.ONLINE_API) return
         val app = context.applicationContext
@@ -152,7 +171,7 @@ object SpeechEngineClient {
         lastWarmupKey = key
         Thread {
             val service = connect(app, CONNECT_TIMEOUT_MS) ?: return@Thread
-            runCatching { service.prepare(mode.code, root, hotwordsPath, denoiseEnabled) }
+            runCatching { service.prepare(mode.code, root, hotwordsPath, denoiseEnabled, punctuationMode.key) }
                 .onFailure { if (lastWarmupKey == key) lastWarmupKey = "" }
         }.apply {
             name = "zg-asr-warmup"
@@ -185,7 +204,9 @@ object SpeechEngineClient {
         languageHint: String = "auto",
         hotwordsPath: String = "",
         denoiseEnabled: Boolean = true,
+        punctuationMode: SpeechPunctuationMode = SpeechPunctuationMode.DEFAULT,
         onlineConfig: OnlineAsrConfig? = null,
+        textCorrector: ((String) -> String)? = null,
         listener: Listener,
     ) {
         val app = context.applicationContext
@@ -203,6 +224,8 @@ object SpeechEngineClient {
             lastPartialText = ""
             activeOnlineConfig = onlineConfig
             activeOnlineLanguageHint = languageHint
+            activePunctuationMode = punctuationMode
+            activeTextCorrector = textCorrector
             val pcmBuf = ByteArrayOutputStream(SAMPLE_RATE * 2 * 4)
             onlineBuffer = pcmBuf
 
@@ -242,6 +265,8 @@ object SpeechEngineClient {
         activeSessionId = sid
         activeListener = listener
         lastPartialText = ""
+        activePunctuationMode = punctuationMode
+        activeTextCorrector = textCorrector
 
         val adoptedPre = preStartThread
         preStartThread = null
@@ -279,22 +304,24 @@ object SpeechEngineClient {
                 override fun onPartial(sessionId: Long, text: String?) {
                     if (activeSessionId != sessionId || text.isNullOrEmpty()) return
                     lastPartialText = text
+                    val formatted = formatOutputText(text, textCorrector, punctuationMode)
                     mainHandler.post {
-                        if (activeSessionId == sessionId) listener.onPartial(text)
+                        if (activeSessionId == sessionId) listener.onPartial(formatted)
                     }
                 }
 
                 override fun onSegmentFinal(sessionId: Long, text: String?) {
                     if (activeSessionId != sessionId || text.isNullOrEmpty()) return
                     lastPartialText = text
+                    val formatted = formatOutputText(text, textCorrector, punctuationMode)
                     mainHandler.post {
-                        if (activeSessionId == sessionId) listener.onPartial(text)
+                        if (activeSessionId == sessionId) listener.onPartial(formatted)
                     }
                 }
 
                 override fun onFinal(sessionId: Long, text: String?) {
                     if (activeSessionId != sessionId) return
-                    val finalText = text.orEmpty()
+                    val finalText = formatOutputText(text.orEmpty(), textCorrector, punctuationMode)
                     mainHandler.post {
                         if (activeSessionId != sessionId) return@post
                         clearSession()
@@ -315,7 +342,16 @@ object SpeechEngineClient {
             }
 
             val started = runCatching {
-                service.startSession(sid, runnableMode.code, rootPath, languageHint, hotwordsPath, denoiseEnabled, callback)
+                service.startSession(
+                    sid,
+                    runnableMode.code,
+                    rootPath,
+                    languageHint,
+                    hotwordsPath,
+                    denoiseEnabled,
+                    punctuationMode.key,
+                    callback,
+                )
             }.getOrDefault(false)
 
             if (!started) {
@@ -359,6 +395,8 @@ object SpeechEngineClient {
         if (onlineConfig != null) {
             val pcmBuf = onlineBuffer
             val langHint = activeOnlineLanguageHint
+            val punctMode = activePunctuationMode
+            val corrector = activeTextCorrector
             val listener = activeListener
             val cancelFlag = AtomicBoolean(false)
             onlineCancelFlag = cancelFlag
@@ -386,8 +424,11 @@ object SpeechEngineClient {
                 mainHandler.post {
                     if (activeSessionId != sid || cancelFlag.get()) return@post
                     clearSession()
-                    res.onSuccess { text -> listener?.onFinal(text) }
-                        .onFailure { err -> listener?.onError(err.message ?: "在线语音识别失败") }
+                    res.onSuccess { text ->
+                        listener?.onFinal(formatOutputText(text, corrector, punctMode))
+                    }.onFailure { err ->
+                        listener?.onError(err.message ?: "在线语音识别失败")
+                    }
                 }
             }.apply {
                 name = "zg-asr-online"
@@ -404,7 +445,7 @@ object SpeechEngineClient {
 
         val service = remote
         if (service == null) {
-            val fallback = lastPartialText
+            val fallback = formatOutputText(lastPartialText, activeTextCorrector, activePunctuationMode)
             val listener = activeListener
             clearSession()
             listener?.onFinal(fallback)
@@ -417,7 +458,7 @@ object SpeechEngineClient {
             if (!finished) {
                 mainHandler.post {
                     if (activeSessionId == sid) {
-                        val fallback = lastPartialText
+                        val fallback = formatOutputText(lastPartialText, activeTextCorrector, activePunctuationMode)
                         val listener = activeListener
                         clearSession()
                         listener?.onFinal(fallback)
@@ -478,6 +519,8 @@ object SpeechEngineClient {
         lastPartialText = ""
         activeOnlineConfig = null
         activeOnlineLanguageHint = "auto"
+        activePunctuationMode = SpeechPunctuationMode.DEFAULT
+        activeTextCorrector = null
         onlineBuffer = null
         onlineCancelFlag = null
         onlineConnection = null
