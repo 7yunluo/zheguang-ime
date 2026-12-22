@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 7yunluo
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -821,6 +822,209 @@ void testIpcPunctuationResolution() {
   std::filesystem::remove_all(tmpHome, ec);
 }
 
+void testTypingHistoryAndUserDictVoiceBoost() {
+  using namespace zg::speech;
+
+  const auto home = makeTempDir("history_boost");
+  const auto ud = home / "data" / "userdict";
+  const auto dicts = ud / "dicts";
+  std::filesystem::create_directories(dicts);
+
+  const int64_t nowSec = std::chrono::duration_cast<std::chrono::seconds>(
+                             std::chrono::system_clock::now().time_since_epoch())
+                             .count();
+
+  // 1. Append-only learned.txt deduplication + learned_recent.tsv recency boost + decomposable
+  //    filler filtering + english_learned.tsv interleaving + X-ASR BPE English hotwords.
+  zg::writeFile(zg::pathToUtf8(ud / "user_words.txt"),
+                "盐糯\tyan nuo\t2\n");
+  zg::writeFile(zg::pathToUtf8(ud / "learned.txt"),
+                "旧高频\tjiu gao pin\t20\n"
+                "流式\tliu shi\t10\n"
+                "流式\tliu shi\t34\n"
+                "康复新液\tkang fu xin ye\t1\n"
+                "我之前\two zhi qian\t50\n"
+                "问题不大\twen ti bu da\t40\n"
+                "可以呀\tke yi ya\t35\n"
+                "晢珖\tzhe guang\t131\n"
+                "折光\tzhe guang\t6\n");
+  zg::writeFile(zg::pathToUtf8(ud / "learned_recent.tsv"),
+                "康复新液\t" + std::to_string(nowSec - 60) + "\n"
+                "晢珖\t" + std::to_string(nowSec - 120) + "\n");
+  zg::writeFile(zg::pathToUtf8(dicts / "rime_user.txt"),
+                "折光\tzhe guang\t1\n"
+                "面捕\tmian bu\t53\n");
+  zg::writeFile(zg::pathToUtf8(ud / "dicts.tsv"),
+                "rime_user\tRime\t1\t0\tuser\n");
+  zg::writeFile(zg::pathToUtf8(ud / "english_learned.tsv"),
+                "what\t25\n"
+                "refine\t6\n"
+                "Windows\t32\n"
+                "and\t10\n"
+                "GPT\t18\n"
+                "msime\t5\n");
+
+  const auto isStd = [](std::string_view w) {
+    return w == "之前" || w == "问题" || w == "不大" || w == "可以" || w == "折光" || w == "历史" ||
+           w == "理事" || w == "玻璃" || w == "输入法";
+  };
+
+  CHECK(isDecomposableCommonHanPhrase("我之前", isStd));
+  CHECK(isDecomposableCommonHanPhrase("问题不大", isStd));
+  CHECK(isDecomposableCommonHanPhrase("可以呀", isStd));
+  CHECK(!isDecomposableCommonHanPhrase("康复新液", isStd));
+  CHECK(!isDecomposableCommonHanPhrase("晢珖", isStd));
+
+  const std::string hwPath = buildHotwordsFromHome(zg::pathToUtf8(home), 200, isStd);
+  CHECK(!hwPath.empty());
+  const std::string hwText = zg::readFile(hwPath);
+  // Manual word first; recently typed 晢珖 and count=1 recent 康复新液 included and ranked ahead of stale 旧高频;
+  // decomposable fillers (我之前/问题不大/可以呀) & standard word (折光) skipped;
+  // tech English words (Windows/GPT/refine/msime) included while English stopwords (what/and) skipped.
+  CHECK(hwText.find("盐糯\n") == 0);
+  CHECK(hwText.find("晢珖\n") != std::string::npos);
+  CHECK(hwText.find("康复新液\n") != std::string::npos);
+  CHECK(hwText.find("晢珖\n") < hwText.find("旧高频\n"));
+  CHECK(hwText.find("康复新液\n") < hwText.find("旧高频\n"));
+  CHECK(hwText.find("我之前\n") == std::string::npos);
+  CHECK(hwText.find("问题不大\n") == std::string::npos);
+  CHECK(hwText.find("可以呀\n") == std::string::npos);
+  CHECK(hwText.find("折光\n") == std::string::npos);
+  CHECK(hwText.find("Windows\n") != std::string::npos);
+  CHECK(hwText.find("GPT\n") != std::string::npos);
+  CHECK(hwText.find("refine\n") != std::string::npos);
+  CHECK(hwText.find("msime\n") != std::string::npos);
+  CHECK(hwText.find("what\n") == std::string::npos);
+  CHECK(hwText.find("and\n") == std::string::npos);
+
+  // Qwen3 compact top-16 hotwords includes both top Han AND top English words.
+  const std::string qwenHw = prepareQwen3Hotwords(hwPath);
+  CHECK(qwenHw.find("盐糯") != std::string::npos);
+  CHECK(qwenHw.find("晢珖") != std::string::npos);
+  CHECK(qwenHw.find("Windows") != std::string::npos);
+
+  // Bilingual X-ASR BPE tokens.txt accepts both spaced Han and encodable ASCII English hotwords.
+  const auto bpeDir = home / "models" / "xasr_bilingual";
+  std::filesystem::create_directories(bpeDir);
+  const std::string bpeTok = zg::pathToUtf8(bpeDir / "tokens.txt");
+  std::string tokContent =
+      "<blk> 0\n"
+      "<sos/eos> 1\n"
+      "\xE2\x96\x81 2\n"
+      "\xE2\x96\x81盐 3\n"
+      "\xE2\x96\x81糯 4\n";
+  int tid = 10;
+  for (char c = 'a'; c <= 'z'; ++c) {
+    tokContent += c;
+    tokContent += " " + std::to_string(tid++) + "\n";
+  }
+  for (char c = 'A'; c <= 'Z'; ++c) {
+    tokContent += c;
+    tokContent += " " + std::to_string(tid++) + "\n";
+  }
+  zg::writeFile(bpeTok, tokContent);
+  std::string unit;
+  const std::string transHw = prepareTransducerHotwords(bpeTok, hwPath, unit, 200);
+  CHECK_EQ_STR("bpe", unit);
+  CHECK(transHw.find("盐 糯\n") != std::string::npos);
+  CHECK(transHw.find("Windows\n") != std::string::npos);
+  CHECK(transHw.find("GPT\n") != std::string::npos);
+
+  // 2. VoiceDictCorrector: high-confidence non-standard learned word overrides standard homophone
+  //    even without manual user_words.txt and even if bulk dict/learned also had low-count 折光,
+  //    while respecting contextual static associations (玻璃 + 折光 stays 玻璃折光) and never letting
+  //    a frequent standard word (历史) overwrite another standard word (理事).
+  auto lex = std::make_shared<VoiceDictLexicon>();
+  lex->addPinyin("用", "yong");
+  lex->addPinyin("折", "zhe");
+  lex->addPinyin("光", "guang");
+  lex->addPinyin("哲", "zhe");
+  lex->addPinyin("输", "shu");
+  lex->addPinyin("入", "ru");
+  lex->addPinyin("法", "fa");
+  lex->addPinyin("玻", "bo");
+  lex->addPinyin("璃", "li");
+  lex->addPinyin("理", "li");
+  lex->addPinyin("事", "shi");
+  lex->addPinyin("会", "hui");
+  lex->addPinyin("联", "lian");
+  lex->addPinyin("系", "xi");
+  lex->addPinyin("找", "zhao");
+  lex->addPinyin("章", "zhang");
+  lex->addPinyin("伟", "wei");
+  lex->addPinyin("面", "mian");
+  lex->addPinyin("捕", "bu");
+  lex->addPinyin("棉", "mian");
+  lex->addPinyin("布", "bu");
+  lex->addPinyin("的", "de");
+  lex->addPinyin("有", "you");
+  lex->addPinyin("利", "li");
+  lex->addPinyin("明", "ming");
+  lex->addPinyin("就", "jiu");
+  lex->addPinyin("是", "shi");
+  lex->addPinyin("折光", "zhe guang", 3000);
+  lex->addPinyin("有利", "you li", 6611);
+  lex->addPinyin("有理", "you li", 1220);
+  lex->addPinyin("明明", "ming ming", 12311);
+  lex->addPinyin("棉布", "mian bu", 355);
+  lex->addStandardWord("输入法");
+  lex->addStandardWord("玻璃");
+  lex->addStandardWord("历史");
+  lex->addStandardWord("理事");
+  lex->addStandardWord("理事会");
+  lex->addStandardWord("联系");
+  lex->addAssociation("玻璃", "折光");
+
+  auto pairs = std::make_shared<VoicePersonalWordPairs>();
+  pairs->addPair("联系", "张微", 5);
+  pairs->addPair("找", "张伟", 5);
+  pairs->addPair("的", "面捕", 3);
+
+  auto dict = VoiceDictCorrector::build(
+      {
+          {"晢珖", "zhe guang", VoiceDictCorrector::kPriorityLearned, 131, 8.8, true},
+          {"折光", "zhe guang", VoiceDictCorrector::kPriorityLearned, 6, 1.9, true},
+          {"由里", "you li", VoiceDictCorrector::kPriorityLearned, 60, 7.2, true},
+          {"鸣鸣", "ming ming", VoiceDictCorrector::kPriorityLearned, 25, 6.8, true},
+          {"历史", "li shi", VoiceDictCorrector::kPriorityLearned, 200, 9.2, true},
+          {"张伟", "zhang wei", VoiceDictCorrector::kPriorityLearned, 10, 2.4, true},
+          {"张微", "zhang wei", VoiceDictCorrector::kPriorityLearned, 10, 2.4, true},
+          {"面捕", "mian bu", VoiceDictCorrector::kPriorityLearned, 4, 1.6, true},
+      },
+      defaultVoiceFuzzyIds(), {}, lex, pairs);
+
+  // Dominant non-standard personal term (count>=100) fixes mid-weight standard homophone (weight=3000).
+  CHECK_EQ_STR("用晢珖输入法", dict.correct("用折光输入法"));
+  // Static association protects standard word in its natural phrase!
+  CHECK_EQ_STR("玻璃折光", dict.correct("玻璃折光"));
+  // Everyday high-frequency standard words (weight>3500) and mid-weight words without count>=100 stay untouched!
+  CHECK_EQ_STR("明明就是", dict.correct("明明就是"));
+  CHECK_EQ_STR("有利", dict.correct("有利"));
+  CHECK_EQ_STR("有理", dict.correct("有理"));
+  // Standard word never overwrites another standard word regardless of count.
+  CHECK_EQ_STR("理事会", dict.correct("理事会"));
+  // Multi-candidate DP + personal word_pairs_zh.tsv disambiguates same-pinyin homophones by context!
+  CHECK_EQ_STR("联系张微", dict.correct("联系章伟"));
+  CHECK_EQ_STR("找张伟", dict.correct("找章伟"));
+  // Low-count (4) non-standard learned word overrides standard homophone ONLY when paired in word_pairs_zh!
+  CHECK_EQ_STR("的面捕", dict.correct("的棉布"));
+  CHECK_EQ_STR("用棉布", dict.correct("用棉布"));
+
+  // 3. English preferred-casing restoration from english_learned.tsv + explicit rules precedence.
+  zg::writeFile(zg::pathToUtf8(home / "data" / "voice_correction_rules.txt"),
+                "windows -> Win11\n");
+  VoiceCorrector vc(
+      dict,
+      VoiceCorrectionRules::parse("msime -> MSIME\n"),
+      false,
+      {{"windows", "Windows"}, {"gpt", "GPT"}});
+  CHECK_EQ_STR("我在 Windows 上用 GPT 和 MSIME，看 windows.exe 和 example.com",
+               vc.apply("我在 windows 上用 gpt 和 msime，看 windows.exe 和 example.com"));
+
+  std::error_code ec;
+  std::filesystem::remove_all(home, ec);
+}
+
 }  // namespace
 
 int main() {
@@ -834,6 +1038,7 @@ int main() {
   testHotwordsAndBpe();
   testModelResolution();
   testIpcPunctuationResolution();
+  testTypingHistoryAndUserDictVoiceBoost();
 
   if (gFailures > 0) {
     std::fprintf(stderr, "FAILED: %d check(s) failed\n", gFailures);

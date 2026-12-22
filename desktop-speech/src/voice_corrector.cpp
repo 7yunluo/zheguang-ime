@@ -8,9 +8,11 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <mutex>
 #include <optional>
 #include <sstream>
 
+#include "core/english_learned.h"
 #include "core/fuzzy.h"
 #include "core/han_variant.h"
 #include "core/paths.h"
@@ -24,10 +26,12 @@ namespace {
 constexpr size_t kMinWordLen = 2;
 constexpr size_t kMaxWordLen = 6;
 constexpr size_t kMaxStandardWordLen = 6;
+constexpr size_t kMaxCandidatesPerKey = 4;
 constexpr float kWordStep = 4.0f;
 constexpr float kProtectedBonus = 2.0f;
 constexpr float kAssocBonus = 1.5f;
 constexpr float kManualVsStandardBonus = 0.5f;
+constexpr float kLearnedVsStandardBonus = 0.25f;
 
 uint32_t nextCp(std::string_view s, size_t &i) {
   const unsigned char b0 = static_cast<unsigned char>(s[i]);
@@ -181,13 +185,116 @@ std::string joinSpace(const std::vector<std::string> &parts) {
   return out;
 }
 
-VoiceDictCorrector::Target betterTarget(const VoiceDictCorrector::Target *existing,
-                                        const VoiceDictCorrector::Target &candidate) {
-  if (!existing) return candidate;
-  if (candidate.priority != existing->priority) {
-    return (candidate.priority > existing->priority) ? candidate : *existing;
+bool targetBetter(const VoiceDictCorrector::Target &a,
+                  const VoiceDictCorrector::Target &b) {
+  if (a.priority != b.priority) return a.priority > b.priority;
+  if (std::fabs(a.personalScore - b.personalScore) > 1e-9) {
+    return a.personalScore > b.personalScore;
   }
-  return (candidate.count > existing->count) ? candidate : *existing;
+  return a.count > b.count;
+}
+
+void insertCandidate(std::vector<VoiceDictCorrector::Target> &list,
+                     const VoiceDictCorrector::Target &cand) {
+  for (auto &existing : list) {
+    if (existing.word == cand.word) {
+      if (targetBetter(cand, existing)) {
+        existing = cand;
+      }
+      std::sort(list.begin(), list.end(), targetBetter);
+      return;
+    }
+  }
+  list.push_back(cand);
+  std::sort(list.begin(), list.end(), targetBetter);
+  if (list.size() > kMaxCandidatesPerKey) {
+    list.resize(kMaxCandidatesPerKey);
+  }
+}
+
+bool containsCoreFunctionChar(std::string_view utf8) {
+  static const std::unordered_set<std::string> kCoreFunc = {
+      "的", "了", "是", "不", "我", "你", "他", "她", "它",
+      "在", "有", "这", "那", "就", "也", "都", "要", "会",
+      "能", "吗", "呢", "吧", "啊", "呀", "个", "和", "跟",
+  };
+  for (const auto &ch : zg::utf8Split(std::string(utf8))) {
+    if (kCoreFunc.find(ch) != kCoreFunc.end()) return true;
+  }
+  return false;
+}
+
+std::string lexiconFileStamp(const std::string &path) {
+  if (path.empty()) return "-";
+  std::error_code ec;
+  const auto p = zg::utf8Path(path);
+  if (!std::filesystem::is_regular_file(p, ec)) return "-";
+  const auto sz = std::filesystem::file_size(p, ec);
+  const auto mt = std::filesystem::last_write_time(p, ec).time_since_epoch().count();
+  return path + ":" + std::to_string(sz) + "@" + std::to_string(mt);
+}
+
+bool isAsciiLetterByte(unsigned char c) {
+  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+}
+
+bool isAsciiAlphaNumByte(unsigned char c) {
+  return isAsciiLetterByte(c) || (c >= '0' && c <= '9');
+}
+
+bool isIdentifierJoinerByte(unsigned char c) {
+  return c == '_' || c == '-' || c == '/' || c == '\\' || c == '@' || c == ':';
+}
+
+std::string toAsciiLowerSv(std::string_view sv) {
+  std::string out;
+  out.reserve(sv.size());
+  for (unsigned char c : sv) {
+    out.push_back((c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : static_cast<char>(c));
+  }
+  return out;
+}
+
+bool hasUpperByte(std::string_view sv) {
+  for (unsigned char c : sv) {
+    if (c >= 'A' && c <= 'Z') return true;
+  }
+  return false;
+}
+
+bool isGenericEnglishCaseWord(const std::string &lower) {
+  static const std::unordered_set<std::string> kSkip = {
+      "the", "and", "for", "that", "this", "with", "what", "from", "have", "are",
+      "was", "were", "you", "your", "not", "but", "can", "all", "one", "two",
+      "out", "has", "had", "his", "her", "its", "our", "who", "how", "why",
+      "when", "where", "will", "would", "could", "should", "just", "like", "about",
+      "into", "over", "after", "more", "some", "very", "only", "then", "than",
+      "them", "they", "their", "there", "these", "those", "here", "been", "being",
+      "does", "did", "doing", "yes", "yeah", "okay", "ok", "now", "new", "no",
+  };
+  return kSkip.find(lower) != kSkip.end();
+}
+
+std::unordered_map<std::string, std::string> loadEnglishCaseMap(const std::string &path) {
+  std::unordered_map<std::string, std::string> out;
+  const std::string raw = zg::readFile(path);
+  if (raw.empty()) return out;
+  const auto entries = zg::EnglishLearned::parse(raw);
+  std::unordered_map<std::string, std::pair<std::string, int>> best;
+  for (const auto &e : entries) {
+    if (e.word.size() < 2 || e.word.size() > 32) continue;
+    const std::string lower = toAsciiLowerSv(e.word);
+    auto it = best.find(lower);
+    if (it == best.end() || e.count > it->second.second) {
+      best[lower] = {e.word, e.count};
+    }
+  }
+  for (auto &[lower, val] : best) {
+    if (val.second >= 3 && hasUpperByte(val.first) && !isGenericEnglishCaseWord(lower)) {
+      out.emplace(lower, std::move(val.first));
+    }
+  }
+  return out;
 }
 
 uint32_t parseUint32Prefix(std::string_view sv) {
@@ -504,6 +611,11 @@ bool VoiceDictLexicon::isStandardWord(std::string_view word) const {
          standardWords_.find(key) != standardWords_.end();
 }
 
+uint32_t VoiceDictLexicon::wordWeight(std::string_view word) const {
+  const auto it = wordPinyin_.find(std::string(word));
+  return it == wordPinyin_.end() ? 0u : it->second.second;
+}
+
 bool VoiceDictLexicon::hasAssociation(std::string_view prev, std::string_view next) const {
   const auto it = assocPairs_.find(std::string(prev));
   if (it == assocPairs_.end()) return false;
@@ -608,6 +720,80 @@ std::shared_ptr<VoiceDictLexicon> VoiceDictLexicon::loadFromFiles(
   return lex;
 }
 
+std::shared_ptr<const VoiceDictLexicon> VoiceDictLexicon::loadCachedFromFiles(
+    const std::string &dictYamlPath,
+    const std::string &pinyinLexiconPath,
+    const std::string &assocZhPath) {
+  const std::string key = lexiconFileStamp(dictYamlPath) + "|" +
+                          lexiconFileStamp(pinyinLexiconPath) + "|" +
+                          lexiconFileStamp(assocZhPath);
+  static std::mutex cacheMu;
+  static std::string cachedKey;
+  static std::shared_ptr<const VoiceDictLexicon> cachedLex;
+  {
+    std::lock_guard<std::mutex> lock(cacheMu);
+    if (cachedLex && cachedKey == key) {
+      return cachedLex;
+    }
+  }
+  auto loaded = loadFromFiles(dictYamlPath, pinyinLexiconPath, assocZhPath);
+  {
+    std::lock_guard<std::mutex> lock(cacheMu);
+    cachedKey = key;
+    cachedLex = loaded;
+  }
+  return loaded;
+}
+
+// ---- VoicePersonalWordPairs ----
+
+void VoicePersonalWordPairs::addPair(std::string_view prev, std::string_view next, int count) {
+  const std::string_view p = trimSv(prev);
+  const std::string_view n = trimSv(next);
+  if (p.empty() || n.empty() || p == n || count <= 0) return;
+  pairs_[std::string(p)][std::string(n)] += count;
+}
+
+int VoicePersonalWordPairs::countOf(std::string_view prev, std::string_view next) const {
+  if (prev.empty() || next.empty() || pairs_.empty()) return 0;
+  const auto it = pairs_.find(std::string(prev));
+  if (it == pairs_.end()) return 0;
+  const auto nit = it->second.find(std::string(next));
+  return nit == it->second.end() ? 0 : nit->second;
+}
+
+std::shared_ptr<VoicePersonalWordPairs> VoicePersonalWordPairs::loadFromFile(
+    const std::string &path) {
+  auto out = std::make_shared<VoicePersonalWordPairs>();
+  if (path.empty()) return out;
+  std::error_code ec;
+  if (!std::filesystem::is_regular_file(zg::utf8Path(path), ec)) return out;
+  const std::string data = zg::readTextFile(path);
+  if (data.empty()) return out;
+
+  size_t pos = 0;
+  const size_t n = data.size();
+  while (pos < n) {
+    size_t end = data.find('\n', pos);
+    if (end == std::string::npos) end = n;
+    std::string_view line(data.data() + pos, end - pos);
+    pos = end + 1;
+    if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+    if (line.empty() || line.front() == '#') continue;
+    const size_t t1 = line.find('\t');
+    if (t1 == std::string_view::npos) continue;
+    const size_t t2 = line.find('\t', t1 + 1);
+    if (t2 == std::string_view::npos) continue;
+    const std::string_view prev = trimSv(line.substr(0, t1));
+    const std::string_view next = trimSv(line.substr(t1 + 1, t2 - t1 - 1));
+    if (prev.empty() || next.empty() || prev == next) continue;
+    const uint32_t cnt = parseUint32Prefix(trimSv(line.substr(t2 + 1)));
+    if (cnt == 0u) continue;
+    out->addPair(prev, next, static_cast<int>(std::min<uint32_t>(cnt, 10000000u)));
+  }
+  return out;
+}
+
 // ---- ContactNameExtractor ----
 
 namespace contact_name_extractor {
@@ -696,13 +882,15 @@ VoiceDictCorrector VoiceDictCorrector::build(
     const std::vector<Target> &targets,
     const std::set<std::string> &fuzzyIds,
     const std::unordered_set<std::string> &protectedWords,
-    std::shared_ptr<const VoiceDictLexicon> lexicon) {
+    std::shared_ptr<const VoiceDictLexicon> lexicon,
+    std::shared_ptr<const VoicePersonalWordPairs> personalPairs) {
   VoiceDictCorrector out;
   if (targets.empty()) return out;
 
   out.fuzzyIds_ = zg::normalizeFuzzyIds(fuzzyIds);
   out.protectedWords_ = protectedWords;
   out.lexicon_ = std::move(lexicon);
+  out.personalPairs_ = std::move(personalPairs);
   out.maxWordLength_ = kMinWordLen;
 
   for (const Target &raw : targets) {
@@ -720,19 +908,26 @@ VoiceDictCorrector VoiceDictCorrector::build(
 
     out.maxWordLength_ = std::max(out.maxWordLength_, cps.size());
     const std::string word(wordView);
-    auto pit = out.wordPriority_.find(word);
-    if (pit == out.wordPriority_.end() || raw.priority > pit->second) {
-      out.wordPriority_[word] = raw.priority;
-    }
+    const double effScore =
+        (raw.personalScore > 0.0)
+            ? raw.personalScore
+            : std::log1p(static_cast<double>(std::max(0, raw.count)));
+
+    auto &stat = out.wordStats_[word];
+    stat.maxPriority = std::max(stat.maxPriority, raw.priority);
+    stat.maxCount = std::max(stat.maxCount, raw.count);
+    stat.maxPersonalScore = std::max(stat.maxPersonalScore, effScore);
+    stat.fromLearned = stat.fromLearned || raw.fromLearned;
 
     Target clean;
     clean.word = word;
     clean.pinyin = joinSpace(syls);
     clean.priority = raw.priority;
     clean.count = raw.count;
+    clean.personalScore = effScore;
+    clean.fromLearned = raw.fromLearned;
 
-    auto eit = out.exactIndex_.find(clean.pinyin);
-    out.exactIndex_[clean.pinyin] = betterTarget(eit == out.exactIndex_.end() ? nullptr : &eit->second, clean);
+    insertCandidate(out.exactIndex_[clean.pinyin], clean);
 
     if (!out.fuzzyIds_.empty()) {
       std::vector<std::string> fSyls;
@@ -741,8 +936,7 @@ VoiceDictCorrector VoiceDictCorrector::build(
         fSyls.push_back(normalizeFuzzySyllable(syl, out.fuzzyIds_));
       }
       const std::string fKey = joinSpace(fSyls);
-      auto fit = out.fuzzyIndex_.find(fKey);
-      out.fuzzyIndex_[fKey] = betterTarget(fit == out.fuzzyIndex_.end() ? nullptr : &fit->second, clean);
+      insertCandidate(out.fuzzyIndex_[fKey], clean);
     }
   }
 
@@ -755,6 +949,46 @@ bool VoiceDictCorrector::isStandardWord(const std::string &word) const {
 
 bool VoiceDictCorrector::hasAssociation(const std::string &prev, const std::string &next) const {
   return lexicon_ && lexicon_->hasAssociation(prev, next);
+}
+
+int VoiceDictCorrector::personalAssocCount(const std::string &prev,
+                                           const std::string &next) const {
+  if (!personalPairs_ || prev.empty() || next.empty()) return 0;
+  const int exact = personalPairs_->countOf(prev, next);
+  if (exact > 0) return exact;
+  // WordPairs also records 2-char trailing suffixes for multi-char prefixes.
+  const auto prevCps = toCodepoints(prev);
+  if (prevCps.size() >= 3) {
+    const std::string suffix2 = sliceUtf8(prevCps, prevCps.size() - 2, 2);
+    return personalPairs_->countOf(suffix2, next);
+  }
+  return 0;
+}
+
+float VoiceDictCorrector::associationBonus(const std::string &prev,
+                                           const std::string &next) const {
+  if (prev.empty() || next.empty()) return 0.0f;
+  const float staticB = hasAssociation(prev, next) ? kAssocBonus : 0.0f;
+  float personalB = 0.0f;
+  if (personalPairs_) {
+    const int exact = personalPairs_->countOf(prev, next);
+    if (exact > 0) {
+      personalB = std::min(3.5f, 1.8f + 0.65f * std::log1p(static_cast<float>(exact)));
+    } else {
+      const auto prevCps = toCodepoints(prev);
+      if (prevCps.size() >= 3) {
+        const std::string suffix2 = sliceUtf8(prevCps, prevCps.size() - 2, 2);
+        const int sufCnt = personalPairs_->countOf(suffix2, next);
+        if (sufCnt > 0) {
+          personalB = std::min(3.0f, 1.5f + 0.55f * std::log1p(static_cast<float>(sufCnt)));
+        }
+      }
+    }
+  }
+  if (personalB > 0.0f && staticB > 0.0f) {
+    return std::min(3.8f, personalB + 0.3f);
+  }
+  return std::max(staticB, personalB);
 }
 
 std::vector<std::string> VoiceDictCorrector::runSyllables(
@@ -777,31 +1011,100 @@ std::optional<float> VoiceDictCorrector::replacementScore(
     const std::string &slice,
     size_t sliceLen,
     const Target &target,
-    bool fuzzy) const {
+    bool fuzzy,
+    const std::string &prevToken) const {
   if (slice == target.word) return std::nullopt;
-  const auto pit = wordPriority_.find(slice);
-  if (pit != wordPriority_.end() && pit->second >= target.priority) return std::nullopt;
   if (protectedWords_.find(slice) != protectedWords_.end()) return std::nullopt;
+
+  const bool targetIsStd = isStandardWord(target.word);
+  const int targetPairCnt = !prevToken.empty() ? personalAssocCount(prevToken, target.word) : 0;
+  const int slicePairCnt = !prevToken.empty() ? personalAssocCount(prevToken, slice) : 0;
+  const bool strongPersonalContext = (targetPairCnt >= 1 && slicePairCnt == 0 && target.count >= 3);
+
+  const auto sit = wordStats_.find(slice);
+  if (sit != wordStats_.end()) {
+    if (sit->second.maxPriority > target.priority) return std::nullopt;
+    if (sit->second.maxPriority == target.priority) {
+      if (sit->second.maxPriority >= kPriorityManual) return std::nullopt;
+      // Same bulk tier (learned/imported): only let a non-standard personal word beat a
+      // homophone already seen in history when it is overwhelmingly dominant or context-paired.
+      const bool dominantPersonal =
+          !fuzzy && !targetIsStd &&
+          (target.count >= 10 && target.count >= sit->second.maxCount * 4);
+      const bool contextPersonal = !fuzzy && !targetIsStd && strongPersonalContext;
+      if (!dominantPersonal && !contextPersonal) return std::nullopt;
+    }
+  }
 
   const float base = kWordStep * static_cast<float>(sliceLen - 1);
   if (isStandardWord(slice)) {
-    if (fuzzy || target.priority != kPriorityManual) return std::nullopt;
-    return base + kManualVsStandardBonus;
+    if (fuzzy) return std::nullopt;
+    if (target.priority >= kPriorityManual) {
+      const float tierBonus = (target.priority >= kPriorityContact) ? 0.25f : 0.0f;
+      return base + kManualVsStandardBonus + tierBonus;
+    }
+    const uint32_t sliceWeight = lexicon_ ? lexicon_->wordWeight(slice) : 0u;
+    const uint32_t targetWeight = lexicon_ ? lexicon_->wordWeight(target.word) : 0u;
+    // Context-confirmed personal bigram override (word_pairs_zh.tsv) works for non-standard
+    // or rare-lexicon personal words when the user has directly paired prevToken -> target.
+    const bool allowContextTarget = !targetIsStd || (targetWeight > 0u && targetWeight < 1000u);
+    if (allowContextTarget && strongPersonalContext &&
+        (sliceWeight <= 3500u || (targetPairCnt >= 2 && target.count >= 5))) {
+      return base - 0.5f;
+    }
+    // Unconditional exact-pinyin override of a standard word by a learned personal term:
+    // - Everyday high-frequency standard words (weight > 3500, e.g. 明明/有利/有力/历史) are
+    //   never blindly overridden without direct personal bigram context.
+    // - Mid-weight standard words (1000 < weight <= 3500, e.g. 折光/面部) require an
+    //   overwhelmingly dominant non-standard personal term (count >= 100).
+    // - Rare/low-weight standard words (weight <= 1000, e.g. 棉布/猜透) allow high-frequency
+    //   or recent frequent non-standard personal terms.
+    if (!targetIsStd &&
+        !isDecomposableCommonHanPhrase(
+            target.word, [this](std::string_view w) { return lexicon_ && lexicon_->isStandardWord(w); })) {
+      if (sliceWeight <= 1000u) {
+        const bool highFreqOrRecent =
+            (target.count >= 15) ||
+            (target.fromLearned && target.count >= 5 && target.personalScore >= 5.5);
+        if (highFreqOrRecent) {
+          return base + kLearnedVsStandardBonus;
+        }
+      } else if (sliceWeight <= 3500u && target.count >= 100) {
+        return base + kLearnedVsStandardBonus;
+      }
+    }
+    return std::nullopt;
   }
 
   if (fuzzy) {
-    if (target.priority < kPriorityImported) return std::nullopt;
-    const float penalty = (target.priority >= kPriorityManual) ? 2.0f : 2.5f;
-    return base - penalty;
+    if (target.priority >= kPriorityManual) {
+      return base - (target.priority >= kPriorityContact ? 1.5f : 2.0f);
+    }
+    if (target.priority >= kPriorityImported) {
+      return base - 2.5f;
+    }
+    // Learned-tier fuzzy correction only for strong non-standard personal terms on
+    // non-standard ASR output that does not contain core Chinese function characters.
+    const bool strongLearned =
+        !targetIsStd && !containsCoreFunctionChar(slice) &&
+        ((sliceLen >= 3 && target.count >= 5) || target.count >= 15 ||
+         (target.fromLearned && target.count >= 5 && target.personalScore >= 5.5));
+    if (!strongLearned) return std::nullopt;
+    return base - 2.5f;
   }
 
   float penalty = 2.0f;
-  if (target.priority >= kPriorityManual) {
+  if (target.priority >= kPriorityContact) {
+    penalty = 0.5f;
+  } else if (target.priority >= kPriorityManual) {
     penalty = 1.0f;
   } else if (target.priority >= kPriorityImported) {
     penalty = 1.5f;
+  } else if (target.count >= 10 || target.personalScore >= 5.0) {
+    penalty = 1.55f;
   }
-  return base - penalty;
+  const float tieBreak = std::min(0.35f, 0.06f * static_cast<float>(target.personalScore));
+  return base - penalty + tieBreak;
 }
 
 std::string VoiceDictCorrector::correctHanRun(const std::vector<uint32_t> &runCps) const {
@@ -833,7 +1136,7 @@ std::string VoiceDictCorrector::correctHanRun(const std::vector<uint32_t> &runCp
 
     // 1. Keep single character.
     const std::string chStr = sliceUtf8(runCps, i, 1);
-    const float charAssoc = (i > 0 && hasAssociation(prevToken, chStr)) ? kAssocBonus : 0.0f;
+    const float charAssoc = (i > 0) ? associationBonus(prevToken, chStr) : 0.0f;
     relax(i, i + 1, chStr, charAssoc, false);
 
     // 2. Keep intact standard word or protected word.
@@ -845,11 +1148,11 @@ std::string VoiceDictCorrector::correctHanRun(const std::vector<uint32_t> &runCp
       if (!inStd && !inProt) continue;
       const float base = kWordStep * static_cast<float>(len - 1);
       const float protBonus = inProt ? kProtectedBonus : 0.0f;
-      const float assoc = (i > 0 && hasAssociation(prevToken, slice)) ? kAssocBonus : 0.0f;
+      const float assoc = (i > 0) ? associationBonus(prevToken, slice) : 0.0f;
       relax(i, i + len, slice, base + protBonus + assoc, false);
     }
 
-    // 3. Exact or fuzzy homophone replacement from user dictionary.
+    // 3. Exact or fuzzy homophone replacement from user dictionary & typing history.
     const size_t maxTargetLen = std::min(maxWordLength_, n - i);
     for (size_t len = maxTargetLen; len >= 2; --len) {
       bool allKnown = true;
@@ -876,24 +1179,24 @@ std::string VoiceDictCorrector::correctHanRun(const std::vector<uint32_t> &runCp
 
       const auto eit = exactIndex_.find(exactKey);
       if (eit != exactIndex_.end()) {
-        const auto bonus = replacementScore(slice, len, eit->second, false);
-        if (bonus.has_value()) {
-          const float assoc = (i > 0 && hasAssociation(prevToken, eit->second.word))
-                                  ? kAssocBonus
-                                  : 0.0f;
-          relax(i, i + len, eit->second.word, *bonus + assoc, true);
+        for (const Target &cand : eit->second) {
+          const auto bonus = replacementScore(slice, len, cand, false, prevToken);
+          if (bonus.has_value()) {
+            const float assoc = (i > 0) ? associationBonus(prevToken, cand.word) : 0.0f;
+            relax(i, i + len, cand.word, *bonus + assoc, true);
+          }
         }
       }
 
       if (!fuzzyIds_.empty()) {
         const auto fit = fuzzyIndex_.find(fuzzyKey);
         if (fit != fuzzyIndex_.end()) {
-          const auto bonus = replacementScore(slice, len, fit->second, true);
-          if (bonus.has_value()) {
-            const float assoc = (i > 0 && hasAssociation(prevToken, fit->second.word))
-                                    ? kAssocBonus
-                                    : 0.0f;
-            relax(i, i + len, fit->second.word, *bonus + assoc, true);
+          for (const Target &cand : fit->second) {
+            const auto bonus = replacementScore(slice, len, cand, true, prevToken);
+            if (bonus.has_value()) {
+              const float assoc = (i > 0) ? associationBonus(prevToken, cand.word) : 0.0f;
+              relax(i, i + len, cand.word, *bonus + assoc, true);
+            }
           }
         }
       }
@@ -959,10 +1262,12 @@ std::string VoiceDictCorrector::correct(std::string_view text) const {
 
 VoiceCorrector::VoiceCorrector(VoiceDictCorrector dictCorrector,
                                VoiceCorrectionRules rules,
-                               bool traditional)
+                               bool traditional,
+                               std::unordered_map<std::string, std::string> englishCaseMap)
     : dictCorrector_(std::move(dictCorrector)),
       rules_(std::move(rules)),
-      traditional_(traditional) {}
+      traditional_(traditional),
+      englishCaseMap_(std::move(englishCaseMap)) {}
 
 VoiceCorrector VoiceCorrector::loadFromHome(const std::string &homeDir,
                                             const zg::Settings &settings,
@@ -990,16 +1295,21 @@ VoiceCorrector VoiceCorrector::loadFromHome(const std::string &homeDir,
       zg::systemDataDir() + "/assoc_zh.tsv.gz",
   });
 
-  auto lexicon = VoiceDictLexicon::loadFromFiles(dictYaml, pyLex, assocZh);
+  auto lexicon = VoiceDictLexicon::loadCachedFromFiles(dictYaml, pyLex, assocZh);
+  auto personalPairs = VoicePersonalWordPairs::loadFromFile(
+      baseHome + "/data/userdict/word_pairs_zh.tsv");
 
   std::vector<VoiceDictCorrector::Target> targets;
   const auto entries = collectUserDictEntries(baseHome);
+  targets.reserve(entries.size());
   for (const auto &entry : entries) {
     VoiceDictCorrector::Target t;
     t.word = entry.word;
     t.pinyin = entry.pinyin;
     t.priority = entry.priority;
     t.count = entry.count;
+    t.personalScore = entry.personalScore;
+    t.fromLearned = entry.fromLearned;
     targets.push_back(std::move(t));
   }
 
@@ -1007,14 +1317,69 @@ VoiceCorrector VoiceCorrector::loadFromHome(const std::string &homeDir,
       settings.fuzzyEnabled ? zg::normalizeFuzzyIds(settings.fuzzyRules)
                             : defaultVoiceFuzzyIds();
 
-  auto dictCorrector = VoiceDictCorrector::build(targets, fuzzyIds, {}, lexicon);
+  auto dictCorrector = VoiceDictCorrector::build(
+      targets, fuzzyIds, {}, lexicon, personalPairs);
   auto rules = VoiceCorrectionRules::loadFromFile(baseHome + "/data/voice_correction_rules.txt");
-  return VoiceCorrector(std::move(dictCorrector), std::move(rules), traditional);
+  auto englishCaseMap = loadEnglishCaseMap(baseHome + "/data/userdict/english_learned.tsv");
+  return VoiceCorrector(
+      std::move(dictCorrector), std::move(rules), traditional, std::move(englishCaseMap));
+}
+
+std::string VoiceCorrector::applyEnglishCasing(std::string_view text) const {
+  if (englishCaseMap_.empty() || text.size() < 2) return std::string(text);
+  std::string out;
+  bool modified = false;
+  size_t copied = 0;
+  size_t i = 0;
+  const size_t n = text.size();
+  while (i < n) {
+    if (!isAsciiLetterByte(static_cast<unsigned char>(text[i]))) {
+      ++i;
+      continue;
+    }
+    size_t end = i + 1;
+    while (end < n && isAsciiLetterByte(static_cast<unsigned char>(text[end]))) ++end;
+    const size_t len = end - i;
+    bool validBoundary = (len >= 2);
+    if (validBoundary && i > 0) {
+      const unsigned char prev = static_cast<unsigned char>(text[i - 1]);
+      if (isAsciiAlphaNumByte(prev) || isIdentifierJoinerByte(prev) ||
+          (prev == '.' && i >= 2 && isAsciiAlphaNumByte(static_cast<unsigned char>(text[i - 2])))) {
+        validBoundary = false;
+      }
+    }
+    if (validBoundary && end < n) {
+      const unsigned char next = static_cast<unsigned char>(text[end]);
+      if (isAsciiAlphaNumByte(next) || isIdentifierJoinerByte(next) ||
+          (next == '.' && end + 1 < n && isAsciiAlphaNumByte(static_cast<unsigned char>(text[end + 1])))) {
+        validBoundary = false;
+      }
+    }
+    if (validBoundary) {
+      const std::string_view token = text.substr(i, len);
+      const std::string lower = toAsciiLowerSv(token);
+      const auto it = englishCaseMap_.find(lower);
+      if (it != englishCaseMap_.end() && token != it->second) {
+        if (!modified) {
+          out.reserve(n + 8);
+          modified = true;
+        }
+        out.append(text.data() + copied, i - copied);
+        out += it->second;
+        copied = end;
+      }
+    }
+    i = end;
+  }
+  if (!modified) return std::string(text);
+  out.append(text.data() + copied, n - copied);
+  return out;
 }
 
 std::string VoiceCorrector::apply(std::string_view text) const {
   if (text.empty()) return {};
   std::string out = dictCorrector_.correct(text);
+  out = applyEnglishCasing(out);
   out = rules_.apply(out);
   if (traditional_ && zg::HanVariant::instance().loaded()) {
     out = zg::HanVariant::instance().toTraditional(out);

@@ -101,6 +101,20 @@ std::string fileStamp(const std::string &path) {
   return path + ":" + std::to_string(sz) + ":" + std::to_string(mt);
 }
 
+std::string manualDictStamp(const std::string &baseHome) {
+  return fileStamp(baseHome + "/data/voice_correction_rules.txt") + "|" +
+         fileStamp(baseHome + "/data/userdict/user_words.txt") + "|" +
+         fileStamp(baseHome + "/data/quick_phrases.txt");
+}
+
+std::string historyDictStamp(const std::string &baseHome) {
+  return fileStamp(baseHome + "/data/userdict/learned.txt") + "|" +
+         fileStamp(baseHome + "/data/userdict/learned_recent.tsv") + "|" +
+         fileStamp(baseHome + "/data/userdict/word_pairs_zh.tsv") + "|" +
+         fileStamp(baseHome + "/data/userdict/english_learned.tsv") + "|" +
+         fileStamp(baseHome + "/data/userdict/dicts.tsv");
+}
+
 std::string normalizeProvider(const std::string &raw) {
   if (raw.empty()) return "cpu";
   std::string out = raw;
@@ -598,6 +612,9 @@ void SherpaEngine::releaseAllModelsLocked() {
   loadedOfflineFlavor_.clear();
   loadedResolvedMode_.clear();
   loadedCorrectorKey_.clear();
+  loadedManualStamp_.clear();
+  lastDictRefreshMs_ = 0;
+  pendingQwenHotwordsReload_ = false;
   hotwordsInputStamp_.clear();
   activeHotwordsPath_.clear();
   activeQwenHotwords_.clear();
@@ -896,43 +913,64 @@ bool SherpaEngine::ensureLoadedLocked(const SpeechSessionOptions &opts,
 
   // Refresh VoiceCorrector first so its standard-word lexicon can filter common stop words
   // out of bulk learned/imported dicts when building ASR hotwords.
+  // Static base dictionaries & imported user dicts are cached in memory, so refreshing on
+  // typing history changes is lightweight and never reloads ONNX models on kStart.
+  const std::string manualStamp = manualDictStamp(baseHome);
+  const std::string histStamp = historyDictStamp(baseHome);
+  const std::string combinedDictStamp = manualStamp + "|" + histStamp;
   const std::string correctorKey =
-      baseHome + "|" + fileStamp(baseHome + "/data/voice_correction_rules.txt") +
-      "|" + fileStamp(baseHome + "/data/userdict/user_words.txt") +
-      "|" + (opts.traditional ? "T" : "F");
-  if (!reuseLoaded || loadedCorrectorKey_.empty()) {
+      baseHome + "|" + combinedDictStamp + "|" + (opts.traditional ? "T" : "F");
+  const int64_t nowMs = steadyNowMs();
+  const bool manualChanged = (manualStamp != loadedManualStamp_);
+  const bool historyStale =
+      (correctorKey != loadedCorrectorKey_) &&
+      (!reuseLoaded || manualChanged || lastDictRefreshMs_ == 0 ||
+       (nowMs - lastDictRefreshMs_) >= 10000);
+  if (loadedCorrectorKey_.empty() || historyStale) {
     if (correctorKey != loadedCorrectorKey_) {
       const zg::Settings settings = zg::Settings::load();
       corrector_ = VoiceCorrector::loadFromHome(
           baseHome, settings, opts.traditional, opts.hasTraditionalOverride);
       loadedCorrectorKey_ = correctorKey;
+      loadedManualStamp_ = manualStamp;
+      lastDictRefreshMs_ = nowMs;
     }
   } else if (opts.hasTraditionalOverride) {
     corrector_.setTraditional(opts.traditional);
   }
 
-  // Hotwords update on warmup or when inputs actually changed (never re-parse MBs of userdict on every key press).
+  // Hotwords update on warmup, manual edits, or throttled typing-history updates.
+  // Transducer hotwords apply per-stream (zero model reload); Qwen3-ASR hotword reloads are
+  // deferred to idle background refresh so pressing the voice hotkey never stalls.
   std::string hotwordsPath;
   if (opts.hotwordsEnabled) {
-    const std::string hwInputStamp =
-        fileStamp(baseHome + "/data/userdict/user_words.txt") + "|" +
-        fileStamp(baseHome + "/data/quick_phrases.txt") + "|" +
-        fileStamp(baseHome + "/data/userdict/learned.txt") + "|" +
-        fileStamp(baseHome + "/data/userdict/dicts.tsv");
-    if (!activeHotwordsPath_.empty() &&
-        (reuseLoaded || hwInputStamp == hotwordsInputStamp_)) {
+    const bool shouldRebuildHotwords =
+        activeHotwordsPath_.empty() ||
+        (combinedDictStamp != hotwordsInputStamp_ &&
+         (!reuseLoaded || manualChanged || historyStale));
+    if (!shouldRebuildHotwords) {
       hotwordsPath = activeHotwordsPath_;
     } else {
       hotwordsPath = buildHotwordsFromHome(
           baseHome, 200,
           [this](std::string_view w) { return corrector_.isStandardWord(w); });
-      hotwordsInputStamp_ = hwInputStamp;
+      hotwordsInputStamp_ = combinedDictStamp;
       activeHotwordsPath_ = hotwordsPath;
-      activeQwenHotwords_.clear();
+      if (!reuseLoaded) {
+        activeQwenHotwords_.clear();
+        pendingQwenHotwordsReload_ = false;
+      } else if (!hotwordsPath.empty() && !activeQwenHotwords_.empty()) {
+        const std::string freshQwen = prepareQwen3Hotwords(hotwordsPath);
+        if (freshQwen != activeQwenHotwords_) {
+          pendingQwenHotwordsReload_ = true;
+        }
+      }
     }
   }
   const std::string hwStamp = opts.hotwordsEnabled ? fileStamp(hotwordsPath) : std::string{};
-  const bool onlineEnableEndpoint = layout.useOnline && !layout.useOffline;
+  // Enable native endpointing for both pure streaming and two-pass live preview so long
+  // recordings keep updating smoothly without reloading when switching between the two modes.
+  const bool onlineEnableEndpoint = layout.useOnline;
 
   // Transducer recognizers receive hotwords per-stream, so only endpointing & beam mode
   // belong in the recognizer key (editing userdict never forces a transducer reload).
@@ -1020,6 +1058,7 @@ bool SherpaEngine::ensureLoadedLocked(const SpeechSessionOptions &opts,
       desiredOfflineKey == loadedOfflineKey_ &&
       desiredDenoiserKey == loadedDenoiserKey_ &&
       modelsReady) {
+    lastLoadedOpts_ = opts;
     loadedPunctMode_ = punctMode;
     outResolvedMode = layout.resolvedMode;
     return true;
@@ -1090,6 +1129,7 @@ bool SherpaEngine::ensureLoadedLocked(const SpeechSessionOptions &opts,
     loadedOfflineKey_ = desiredOfflineKey;
   }
 
+  lastLoadedOpts_ = opts;
   loadedRoot_ = rootPath;
   loadedProvider_ = provider;
   loadedThreadsOverride_ = opts.threadsOverride;
@@ -1097,6 +1137,77 @@ bool SherpaEngine::ensureLoadedLocked(const SpeechSessionOptions &opts,
   loadedPunctMode_ = punctMode;
   outResolvedMode = layout.resolvedMode;
   return true;
+}
+
+void SherpaEngine::refreshIdlePersonalDictsLocked(int64_t idleMs) {
+  if (loadedRoot_.empty()) return;
+  const SpeechSessionOptions &opts = lastLoadedOpts_;
+  const std::string baseHome = opts.homeDir.empty() ? zg::homeDir() : opts.homeDir;
+  const std::string manualStamp = manualDictStamp(baseHome);
+  const std::string histStamp = historyDictStamp(baseHome);
+  const std::string combinedDictStamp = manualStamp + "|" + histStamp;
+  const std::string correctorKey =
+      baseHome + "|" + combinedDictStamp + "|" + (opts.traditional ? "T" : "F");
+
+  const bool dictChanged = (correctorKey != loadedCorrectorKey_);
+  const bool hwChanged = opts.hotwordsEnabled && (combinedDictStamp != hotwordsInputStamp_);
+  const bool qwenReadyToReload =
+      pendingQwenHotwordsReload_ && idleMs >= 60000 &&
+      loadedOfflineFlavor_ == "qwen3_asr" && handles_->offline != nullptr;
+  if (!dictChanged && !hwChanged && !qwenReadyToReload) return;
+
+  if (dictChanged) {
+    const zg::Settings settings = zg::Settings::load();
+    corrector_ = VoiceCorrector::loadFromHome(
+        baseHome, settings, opts.traditional, opts.hasTraditionalOverride);
+    loadedCorrectorKey_ = correctorKey;
+    loadedManualStamp_ = manualStamp;
+    lastDictRefreshMs_ = steadyNowMs();
+  }
+
+  namespace fs = std::filesystem;
+  const fs::path root = zg::utf8Path(loadedRoot_);
+  if (hwChanged) {
+    activeHotwordsPath_ = buildHotwordsFromHome(
+        baseHome, 200,
+        [this](std::string_view w) { return corrector_.isStandardWord(w); });
+    hotwordsInputStamp_ = combinedDictStamp;
+    const std::string hwStamp = fileStamp(activeHotwordsPath_);
+    if (handles_->online && !activeHotwordsPath_.empty() && onlineHotwordsSource_ != hwStamp) {
+      std::string unit;
+      onlineHotwords_ = prepareTransducerHotwords(
+          zg::pathToUtf8(root / kDirXasrStreaming / "tokens.txt"), activeHotwordsPath_, unit, 200);
+      onlineHotwordsSource_ = hwStamp;
+    }
+    if (loadedOfflineFlavor_ == "xasr" && handles_->offline &&
+        !activeHotwordsPath_.empty() && offlineHotwordsSource_ != hwStamp) {
+      std::string unit;
+      offlineHotwords_ = prepareTransducerHotwords(
+          zg::pathToUtf8(root / kDirXasr / "tokens.txt"), activeHotwordsPath_, unit, 200);
+      offlineHotwordsSource_ = hwStamp;
+    }
+    if (loadedOfflineFlavor_ == "qwen3_asr" && !activeHotwordsPath_.empty()) {
+      const std::string freshQwen = prepareQwen3Hotwords(activeHotwordsPath_);
+      if (freshQwen != activeQwenHotwords_) {
+        pendingQwenHotwordsReload_ = true;
+      }
+    }
+  }
+
+  if (pendingQwenHotwordsReload_ && idleMs >= 60000 &&
+      loadedOfflineFlavor_ == "qwen3_asr" && handles_->offline != nullptr &&
+      opts.hotwordsEnabled && !activeHotwordsPath_.empty()) {
+    const std::string freshQwen = prepareQwen3Hotwords(activeHotwordsPath_);
+    pendingQwenHotwordsReload_ = false;
+    if (freshQwen != activeQwenHotwords_) {
+      const int thr = recommendedThreads("qwen3_asr", loadedThreadsOverride_);
+      if (auto reloaded = createQwen3WithFallback(root / kDirQwen3Asr, freshQwen, loadedProvider_, thr)) {
+        handles_->offline = std::move(reloaded);
+        activeQwenHotwords_ = freshQwen;
+        loadedOfflineKey_ = "qwen3_asr:" + freshQwen;
+      }
+    }
+  }
 }
 
 const SherpaOnnxOnlineStream *SherpaEngine::createOnlineStreamLocked(
@@ -1177,6 +1288,7 @@ void SherpaEngine::workerLoop() {
   std::string committedPrefix;      // Committed segments (pure xasr_streaming only)
   std::string onlinePreviewPrefix;  // Uncommitted multi-endpoint preview prefix (two_pass only)
   std::string lastDraftSent;
+  int64_t lastIdleDictCheckMs = steadyNowMs();
 
   auto resetState = [&](int64_t newSid) {
     onlineStream.reset();
@@ -1407,15 +1519,19 @@ void SherpaEngine::workerLoop() {
     }
 
     if (!hasCmd) {
+      const int64_t now = steadyNowMs();
+      const int64_t idle = now - lastActivityMs_.load(std::memory_order_acquire);
       const int64_t idleLimitMs = idleUnloadMs_.load(std::memory_order_acquire);
-      if (idleLimitMs > 0 && activeSessionId_.load(std::memory_order_acquire) == -1 &&
-          currentSid == -1) {
-        const int64_t idle = steadyNowMs() - lastActivityMs_.load(std::memory_order_acquire);
-        if (idle >= idleLimitMs) {
+      if (activeSessionId_.load(std::memory_order_acquire) == -1 && currentSid == -1) {
+        if (idleLimitMs > 0 && idle >= idleLimitMs) {
           std::lock_guard<std::mutex> lock(engineMutex_);
           if (handles_->online || handles_->offline || handles_->vad || handles_->denoiser) {
             releaseAllModelsLocked();
           }
+        } else if (now - lastIdleDictCheckMs >= 20000) {
+          lastIdleDictCheckMs = now;
+          std::lock_guard<std::mutex> lock(engineMutex_);
+          refreshIdlePersonalDictsLocked(idle);
         }
       }
       continue;

@@ -189,6 +189,7 @@ class SherpaEngine {
                           bool reuseLoaded,
                           std::string &outResolvedMode,
                           std::string &outError);
+  void refreshIdlePersonalDictsLocked(int64_t idleMs);
 
   std::string postProcessText(const std::string &rawText,
                               const std::string &langTag,
@@ -201,6 +202,7 @@ class SherpaEngine {
 
   std::mutex engineMutex_;
   VoiceCorrector corrector_;
+  SpeechSessionOptions lastLoadedOpts_;
   std::string loadedRoot_;
   std::string loadedOnlineKey_;
   std::string loadedOfflineKey_;
@@ -213,6 +215,9 @@ class SherpaEngine {
   std::string loadedOfflineFlavor_;
   std::string loadedResolvedMode_;
   std::string loadedCorrectorKey_;
+  std::string loadedManualStamp_;
+  int64_t lastDictRefreshMs_ = 0;
+  bool pendingQwenHotwordsReload_ = false;
   std::string hotwordsInputStamp_;
   std::string activeHotwordsPath_;
   std::string activeQwenHotwords_;

@@ -4,21 +4,35 @@
 #include "hotwords_loader.h"
 
 #include <algorithm>
+#include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <set>
+#include <unordered_map>
 #include <unordered_set>
 
+#include "core/english_learned.h"
 #include "core/paths.h"
 #include "core/quick_phrases.h"
 #include "core/text.h"
+#include "core/user_words.h"
 
 namespace zg::speech {
 namespace {
 
 constexpr const char *kSpPrefix = "\xE2\x96\x81";  // U+2581 '▁'
+constexpr int64_t kRecentIncludeWindowSec = 14LL * 24 * 3600;
+constexpr int64_t kRecentMaxAgeSec = 90LL * 24 * 3600;
+
+int64_t unixNowSec() {
+  return std::chrono::duration_cast<std::chrono::seconds>(
+             std::chrono::system_clock::now().time_since_epoch())
+      .count();
+}
 
 bool isWsByte(unsigned char c) {
   return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f' || c == '\v';
@@ -42,6 +56,78 @@ bool isValidHotwordHan(std::string_view word, std::vector<std::string> *outChars
   return true;
 }
 
+bool isSingleRepeatedAsciiChar(std::string_view sv) {
+  if (sv.size() < 2) return false;
+  const unsigned char first = static_cast<unsigned char>(sv[0]);
+  const unsigned char firstLow =
+      (first >= 'A' && first <= 'Z') ? static_cast<unsigned char>(first - 'A' + 'a') : first;
+  for (size_t i = 1; i < sv.size(); ++i) {
+    const unsigned char c = static_cast<unsigned char>(sv[i]);
+    const unsigned char cLow =
+        (c >= 'A' && c <= 'Z') ? static_cast<unsigned char>(c - 'A' + 'a') : c;
+    if (cLow != firstLow) return false;
+  }
+  return true;
+}
+
+bool isValidHotwordAscii(std::string_view word) {
+  if (word.size() < 2 || word.size() > 24) return false;
+  for (unsigned char c : word) {
+    if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'))) return false;
+  }
+  return true;
+}
+
+std::string toAsciiLowerStr(std::string_view sv) {
+  std::string out;
+  out.reserve(sv.size());
+  for (unsigned char c : sv) {
+    if (c >= 'A' && c <= 'Z') {
+      out.push_back(static_cast<char>(c - 'A' + 'a'));
+    } else {
+      out.push_back(static_cast<char>(c));
+    }
+  }
+  return out;
+}
+
+bool hasAnyAsciiUpper(std::string_view sv) {
+  for (unsigned char c : sv) {
+    if (c >= 'A' && c <= 'Z') return true;
+  }
+  return false;
+}
+
+bool isCommonEnglishStopword(const std::string &lower) {
+  static const std::unordered_set<std::string> kStop = {
+      "the", "and", "for", "that", "this", "with", "what", "from", "have", "are",
+      "was", "were", "you", "your", "not", "but", "can", "all", "one", "two",
+      "out", "has", "had", "his", "her", "its", "our", "who", "how", "why",
+      "when", "where", "will", "would", "could", "should", "just", "like", "about",
+      "into", "over", "after", "more", "some", "very", "only", "then", "than",
+      "them", "they", "their", "there", "these", "those", "here", "been", "being",
+      "does", "did", "doing", "yes", "yeah", "okay", "ok", "now", "new", "see",
+      "get", "got", "make", "know", "take", "good", "time", "well", "also", "back",
+      "even", "want", "give", "most", "really", "still", "much", "many", "such",
+      "each", "other", "which", "any", "too", "let", "say", "way", "use", "used",
+      "to", "of", "in", "it", "is", "be", "as", "at", "so", "we", "he", "by",
+      "or", "on", "do", "if", "me", "my", "up", "an", "go", "no", "us", "am",
+  };
+  return kStop.find(lower) != kStop.end();
+}
+
+bool isCommonHanFunctionChar(std::string_view ch) {
+  static const std::unordered_set<std::string> kFunc = {
+      "我", "你", "他", "她", "它", "咱", "这", "那", "谁",
+      "的", "了", "着", "过", "是", "在", "有", "不", "没",
+      "也", "都", "很", "太", "就", "还", "要", "会", "能",
+      "把", "被", "给", "让", "和", "跟", "与", "或",
+      "吗", "呢", "吧", "啊", "呀", "哦", "嘛", "啦", "哈",
+      "上", "中", "下", "里", "来", "去", "好", "个",
+  };
+  return kFunc.find(std::string(ch)) != kFunc.end();
+}
+
 int parsePositiveInt(std::string_view sv, int fallback) {
   sv = trimSv(sv);
   if (sv.empty()) return fallback;
@@ -58,12 +144,70 @@ int parsePositiveInt(std::string_view sv, int fallback) {
   return (any && val > 0) ? val : fallback;
 }
 
+int64_t parsePositiveInt64(std::string_view sv) {
+  sv = trimSv(sv);
+  int64_t val = 0;
+  bool any = false;
+  for (unsigned char c : sv) {
+    if (c >= '0' && c <= '9') {
+      any = true;
+      if (val < 900000000000000000LL) val = val * 10 + (c - '0');
+    } else {
+      break;
+    }
+  }
+  return (any && val > 0) ? val : 0;
+}
+
+std::unordered_map<std::string, int64_t> loadLearnedRecentMap(
+    const std::filesystem::path &file, int64_t nowSec) {
+  std::unordered_map<std::string, int64_t> out;
+  std::ifstream in(file, std::ios::binary);
+  if (!in) return out;
+  std::string line;
+  while (std::getline(in, line)) {
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    const std::string_view trimmed = trimSv(line);
+    if (trimmed.empty() || trimmed.front() == '#') continue;
+    const size_t tab = trimmed.find('\t');
+    if (tab == std::string_view::npos || tab == 0 || tab + 1 >= trimmed.size()) continue;
+    const std::string_view word = trimSv(trimmed.substr(0, tab));
+    if (word.empty()) continue;
+    const int64_t ts = parsePositiveInt64(trimmed.substr(tab + 1));
+    if (ts <= 0) continue;
+    if (nowSec > 0 && nowSec - ts > kRecentMaxAgeSec) continue;
+    const std::string key(word);
+    auto it = out.find(key);
+    if (it == out.end() || ts > it->second) {
+      out[key] = ts;
+    }
+  }
+  return out;
+}
+
+double computePersonalScore(int count, int64_t lastUsedSec, int64_t nowSec) {
+  // Clamp slight future clock skew to age = 0 so recent entries still get full warmth.
+  const int64_t effectiveNow =
+      (lastUsedSec > 0 && nowSec > 0 && lastUsedSec > nowSec && lastUsedSec - nowSec <= 3600)
+          ? lastUsedSec
+          : nowSec;
+  return zg::UserWords::personalScoreOf(count, lastUsedSec, effectiveNow);
+}
+
 void readUserDictTabFile(const std::filesystem::path &file,
                          int priority,
                          int minCount,
+                         bool fromLearned,
+                         const std::unordered_map<std::string, int64_t> *recentMap,
+                         int64_t nowSec,
                          std::vector<CollectedUserWord> &out) {
   std::ifstream in(file, std::ios::binary);
   if (!in) return;
+
+  // Deduplicate append-only rows (learned.txt appends updated count rows) by (word, pinyin) -> max count.
+  std::vector<CollectedUserWord> local;
+  std::unordered_map<std::string, size_t> indexByKey;
+  std::string keyBuf;
   std::string line;
   while (std::getline(in, line)) {
     if (!line.empty() && line.back() == '\r') line.pop_back();
@@ -84,17 +228,47 @@ void readUserDictTabFile(const std::filesystem::path &file,
         count = parsePositiveInt(trimmed.substr(t2 + 1), 1);
       }
     }
-    if (count < minCount) continue;
+    keyBuf.clear();
+    keyBuf.append(word.data(), word.size());
+    keyBuf.push_back('\t');
+    keyBuf.append(pinyin.data(), pinyin.size());
+    const auto found = indexByKey.find(keyBuf);
+    if (found != indexByKey.end()) {
+      if (count > local[found->second].count) {
+        local[found->second].count = count;
+      }
+      continue;
+    }
     CollectedUserWord item;
     item.word = std::string(word);
     item.pinyin = std::string(pinyin);
     item.priority = priority;
     item.count = count;
+    item.fromLearned = fromLearned;
+    indexByKey.emplace(keyBuf, local.size());
+    local.push_back(std::move(item));
+  }
+
+  for (auto &item : local) {
+    int64_t ts = 0;
+    if (recentMap) {
+      const auto rit = recentMap->find(item.word);
+      if (rit != recentMap->end()) ts = rit->second;
+    }
+    const bool recentlyUsed =
+        (ts > 0 && nowSec > 0 && (nowSec - ts <= kRecentIncludeWindowSec));
+    if (item.count < minCount && !(fromLearned && recentlyUsed && item.count >= 1)) {
+      continue;
+    }
+    item.lastUsedSec = ts;
+    item.personalScore = computePersonalScore(item.count, ts, nowSec);
     out.push_back(std::move(item));
   }
 }
 
 void readQuickPhraseFile(const std::filesystem::path &file,
+                         const std::unordered_map<std::string, int64_t> *recentMap,
+                         int64_t nowSec,
                          std::vector<CollectedUserWord> &out) {
   const std::string raw = zg::readFile(zg::pathToUtf8(file));
   if (raw.empty()) return;
@@ -106,12 +280,19 @@ void readQuickPhraseFile(const std::filesystem::path &file,
       item.word = std::string(content);
       item.priority = 2;
       item.count = 1;
+      if (recentMap) {
+        const auto rit = recentMap->find(item.word);
+        if (rit != recentMap->end()) item.lastUsedSec = rit->second;
+      }
+      item.personalScore = computePersonalScore(item.count, item.lastUsedSec, nowSec);
       out.push_back(std::move(item));
     }
   }
 }
 
 void readRimeQuickPhraseTable(const std::filesystem::path &file,
+                              const std::unordered_map<std::string, int64_t> *recentMap,
+                              int64_t nowSec,
                               std::vector<CollectedUserWord> &out) {
   std::ifstream in(file, std::ios::binary);
   if (!in) return;
@@ -128,8 +309,21 @@ void readRimeQuickPhraseTable(const std::filesystem::path &file,
     item.word = std::string(word);
     item.priority = 2;
     item.count = 1;
+    if (recentMap) {
+      const auto rit = recentMap->find(item.word);
+      if (rit != recentMap->end()) item.lastUsedSec = rit->second;
+    }
+    item.personalScore = computePersonalScore(item.count, item.lastUsedSec, nowSec);
     out.push_back(std::move(item));
   }
+}
+
+std::string pathFileStamp(const std::filesystem::path &p) {
+  std::error_code ec;
+  if (!std::filesystem::is_regular_file(p, ec)) return "-";
+  const auto sz = std::filesystem::file_size(p, ec);
+  const auto mt = std::filesystem::last_write_time(p, ec).time_since_epoch().count();
+  return std::to_string(sz) + "@" + std::to_string(mt);
 }
 
 std::vector<std::filesystem::path> importedUserDictFiles(const std::filesystem::path &root) {
@@ -163,6 +357,42 @@ std::vector<std::filesystem::path> importedUserDictFiles(const std::filesystem::
     std::sort(files.begin(), files.end());
   }
   return files;
+}
+
+std::vector<CollectedUserWord> loadImportedUserDictEntriesCached(
+    const std::filesystem::path &userdictRoot) {
+  const auto files = importedUserDictFiles(userdictRoot);
+  if (files.empty()) return {};
+
+  std::string stamp = zg::pathToUtf8(userdictRoot) + "|" + pathFileStamp(userdictRoot / "dicts.tsv");
+  for (const auto &f : files) {
+    stamp += "|";
+    stamp += zg::pathToUtf8(f.filename());
+    stamp += ":";
+    stamp += pathFileStamp(f);
+  }
+
+  static std::mutex cacheMu;
+  static std::string cachedStamp;
+  static std::vector<CollectedUserWord> cachedEntries;
+  {
+    std::lock_guard<std::mutex> lock(cacheMu);
+    if (cachedStamp == stamp) {
+      return cachedEntries;
+    }
+  }
+
+  std::vector<CollectedUserWord> parsed;
+  for (const auto &f : files) {
+    readUserDictTabFile(f, /*priority=*/1, /*minCount=*/1, /*fromLearned=*/false, nullptr, 0, parsed);
+  }
+
+  {
+    std::lock_guard<std::mutex> lock(cacheMu);
+    cachedStamp = stamp;
+    cachedEntries = parsed;
+  }
+  return parsed;
 }
 
 std::unordered_set<std::string> loadValidTokens(const std::string &tokensPath) {
@@ -200,33 +430,86 @@ bool cjkSpelledAsWordsFromSet(const std::unordered_set<std::string> &tokens) {
   return spelled;
 }
 
-void sortTierByCountDesc(std::vector<CollectedUserWord> &vec, size_t startIdx) {
+bool canEncodeBpeAsciiWord(std::string_view word, const std::unordered_set<std::string> &tokens) {
+  if (!isValidHotwordAscii(word) || tokens.empty()) return false;
+  // SentencePiece prepends '▁' (3 UTF-8 bytes) to word-initial ASCII tokens.
+  std::string piece;
+  piece.reserve(3 + word.size());
+  piece.append(kSpPrefix, 3);
+  piece.append(word.data(), word.size());
+  const size_t n = piece.size();
+  std::vector<bool> dp(n + 1, false);
+  dp[0] = true;
+  for (size_t i = 0; i < n; ++i) {
+    if (!dp[i]) continue;
+    // Step by valid UTF-8 byte boundary (offset 0 has 3-byte '▁'; remaining bytes are 1-byte ASCII).
+    const size_t minStep = (i == 0) ? 3 : 1;
+    for (size_t len = minStep; i + len <= n; ++len) {
+      if (tokens.find(piece.substr(i, len)) != tokens.end()) {
+        dp[i + len] = true;
+      }
+    }
+  }
+  return dp[n];
+}
+
+void sortTierByScoreDesc(std::vector<CollectedUserWord> &vec, size_t startIdx) {
   if (startIdx >= vec.size()) return;
   std::stable_sort(vec.begin() + static_cast<ptrdiff_t>(startIdx), vec.end(),
                    [](const CollectedUserWord &a, const CollectedUserWord &b) {
+                     if (std::fabs(a.personalScore - b.personalScore) > 1e-9) {
+                       return a.personalScore > b.personalScore;
+                     }
                      return a.count > b.count;
                    });
 }
 
 }  // namespace
 
+bool isDecomposableCommonHanPhrase(
+    std::string_view word,
+    const std::function<bool(std::string_view)> &isStandardWord) {
+  if (!isStandardWord || word.empty()) return false;
+  const auto chars = zg::utf8Split(std::string(word));
+  const size_t n = chars.size();
+  if (n < 3 || n > 6) return false;
+  std::vector<bool> dp(n + 1, false);
+  dp[0] = true;
+  for (size_t i = 0; i < n; ++i) {
+    if (!dp[i]) continue;
+    if (isCommonHanFunctionChar(chars[i])) {
+      dp[i + 1] = true;
+    }
+    std::string sub = chars[i];
+    for (size_t j = i + 1; j < n; ++j) {
+      sub += chars[j];
+      if (isStandardWord(sub)) {
+        dp[j + 1] = true;
+      }
+    }
+  }
+  return dp[n];
+}
+
 std::vector<CollectedUserWord> collectUserDictEntries(const std::string &homeDir) {
   namespace fs = std::filesystem;
   const fs::path home = zg::utf8Path(homeDir.empty() ? zg::homeDir() : homeDir);
   const fs::path userdictRoot = home / "data" / "userdict";
+  const int64_t nowSec = unixNowSec();
+  const auto recentMap = loadLearnedRecentMap(userdictRoot / "learned_recent.tsv", nowSec);
 
   std::vector<CollectedUserWord> result;
   std::error_code ec;
 
-  // 1. Manual user words (highest priority = 3), highest frequency first.
+  // 1. Manual user words (highest priority = 3), frequency + recency descending.
   const size_t manualStart = result.size();
-  readUserDictTabFile(userdictRoot / "user_words.txt", 3, 1, result);
+  readUserDictTabFile(userdictRoot / "user_words.txt", 3, 1, false, &recentMap, nowSec, result);
   for (size_t i = manualStart; i < result.size(); ++i) result[i].explicitCustom = true;
-  sortTierByCountDesc(result, manualStart);
+  sortTierByScoreDesc(result, manualStart);
 
-  // 2. Quick phrases (priority = 2).
+  // 2. Quick phrases (priority = 2, explicitly user-authored).
   const size_t qpStart = result.size();
-  readQuickPhraseFile(home / "data" / "quick_phrases.txt", result);
+  readQuickPhraseFile(home / "data" / "quick_phrases.txt", &recentMap, nowSec, result);
   const fs::path userDir = home / "user";
   if (fs::is_directory(userDir, ec)) {
     std::vector<fs::path> qpFiles;
@@ -238,25 +521,86 @@ std::vector<CollectedUserWord> collectUserDictEntries(const std::string &homeDir
       }
     }
     std::sort(qpFiles.begin(), qpFiles.end());
-    for (const auto &f : qpFiles) readRimeQuickPhraseTable(f, result);
+    for (const auto &f : qpFiles) readRimeQuickPhraseTable(f, &recentMap, nowSec, result);
   }
   for (size_t i = qpStart; i < result.size(); ++i) result[i].explicitCustom = true;
 
-  // 3. High-frequency learned words (count >= 3, priority = 1), sorted by frequency descending
-  // so alphabetical file order never floods hotwords with "a..." words.
+  // 3. Learned typing history (count >= 3, or count >= 1 within 14-day recent window),
+  // ranked by UserWords::personalScoreOf(count, lastUsedSec, nowSec) descending.
   const size_t learnedStart = result.size();
-  readUserDictTabFile(userdictRoot / "learned.txt", 1, 3, result);
-  sortTierByCountDesc(result, learnedStart);
+  readUserDictTabFile(userdictRoot / "learned.txt", 1, 3, true, &recentMap, nowSec, result);
+  sortTierByScoreDesc(result, learnedStart);
 
-  // 4. Imported user dicts (priority = 2 for corrector, ordered after learned for hotword cap),
-  // sorted by frequency descending.
+  // 4. Imported user dicts (same bulk priority = 1 as learned so huge imported userdbs
+  // never outrank or block the user's own typing history), ranked by frequency + recency.
   const size_t importedStart = result.size();
-  for (const auto &f : importedUserDictFiles(userdictRoot)) {
-    readUserDictTabFile(f, 2, 1, result);
+  auto imported = loadImportedUserDictEntriesCached(userdictRoot);
+  for (auto &item : imported) {
+    const auto rit = recentMap.find(item.word);
+    if (rit != recentMap.end()) {
+      item.lastUsedSec = rit->second;
+    }
+    item.personalScore = computePersonalScore(item.count, item.lastUsedSec, nowSec);
+    result.push_back(std::move(item));
   }
-  sortTierByCountDesc(result, importedStart);
+  sortTierByScoreDesc(result, importedStart);
 
   return result;
+}
+
+std::vector<CollectedEnglishWord> collectLearnedEnglishWords(const std::string &homeDir) {
+  namespace fs = std::filesystem;
+  const fs::path home = zg::utf8Path(homeDir.empty() ? zg::homeDir() : homeDir);
+  const fs::path file = home / "data" / "userdict" / "english_learned.tsv";
+  const std::string raw = zg::readFile(zg::pathToUtf8(file));
+  if (raw.empty()) return {};
+
+  const auto parsed = zg::EnglishLearned::parse(raw);
+  if (parsed.empty()) return {};
+
+  // english_learned.tsv stores entries in most-recently-used order (index 0 = latest).
+  // Deduplicate case-insensitively keeping the highest-count (then most-recent) casing.
+  std::unordered_map<std::string, CollectedEnglishWord> bestByLower;
+  for (size_t i = 0; i < parsed.size(); ++i) {
+    const auto &e = parsed[i];
+    if (!isValidHotwordAscii(e.word)) continue;
+    const std::string lower = toAsciiLowerStr(e.word);
+    if (isCommonEnglishStopword(lower)) continue;
+    const bool distinctiveCase = hasAnyAsciiUpper(e.word);
+    // Skip 2-letter all-lowercase noise (e.g. "xx", "ha") and repeated-char placeholders ("xxx"),
+    // while keeping uppercase acronyms ("AI", "PR", "UI", "VR").
+    if (e.word.size() == 2 && !distinctiveCase) continue;
+    if (isSingleRepeatedAsciiChar(e.word) && !distinctiveCase) continue;
+    if (e.count < 2 && !(i < 15 && distinctiveCase && e.word.size() >= 3)) continue;
+
+    const double recency = 2.5 * std::exp(-static_cast<double>(i) / 25.0);
+    const double caseBonus = distinctiveCase ? 0.6 : 0.0;
+    const double score = std::log1p(static_cast<double>(e.count)) + recency + caseBonus;
+
+    auto it = bestByLower.find(lower);
+    if (it == bestByLower.end()) {
+      bestByLower.emplace(lower, CollectedEnglishWord{e.word, e.count, i, score});
+    } else if (e.count > it->second.count ||
+               (e.count == it->second.count && i < it->second.recentRank)) {
+      it->second.word = e.word;
+      it->second.count = e.count;
+      it->second.recentRank = std::min(it->second.recentRank, i);
+      it->second.score = std::max(it->second.score, score);
+    }
+  }
+
+  std::vector<CollectedEnglishWord> out;
+  out.reserve(bestByLower.size());
+  for (auto &kv : bestByLower) {
+    out.push_back(std::move(kv.second));
+  }
+  std::stable_sort(out.begin(), out.end(),
+                   [](const CollectedEnglishWord &a, const CollectedEnglishWord &b) {
+                     if (std::fabs(a.score - b.score) > 1e-9) return a.score > b.score;
+                     if (a.count != b.count) return a.count > b.count;
+                     return a.recentRank < b.recentRank;
+                   });
+  return out;
 }
 
 std::string buildHotwordsFromHome(
@@ -266,19 +610,61 @@ std::string buildHotwordsFromHome(
   if (maxWords == 0) return {};
   const std::string baseHome = homeDir.empty() ? zg::homeDir() : homeDir;
   const auto entries = collectUserDictEntries(baseHome);
-  if (entries.empty()) return {};
+  const auto engEntries = collectLearnedEnglishWords(baseHome);
+  if (entries.empty() && engEntries.empty()) return {};
 
-  std::vector<std::string> words;
-  words.reserve(std::min(entries.size(), maxWords));
+  std::vector<std::string> hanWords;
+  hanWords.reserve(std::min(entries.size(), maxWords));
   std::unordered_set<std::string> seen;
   for (const auto &e : entries) {
-    if (!e.explicitCustom && isStandardWord && isStandardWord(e.word)) {
-      continue;
+    if (!e.explicitCustom && isStandardWord) {
+      if (isStandardWord(e.word) || isDecomposableCommonHanPhrase(e.word, isStandardWord)) {
+        continue;
+      }
     }
     if (!seen.insert(e.word).second) continue;
-    words.push_back(e.word);
-    if (words.size() >= maxWords) break;
+    hanWords.push_back(e.word);
+    if (hanWords.size() >= maxWords) break;
   }
+
+  std::vector<std::string> engWords;
+  const size_t maxEnglish =
+      hanWords.empty() ? maxWords : (maxWords >= 8 ? std::min<size_t>(24, maxWords / 4) : 0);
+  engWords.reserve(std::min(engEntries.size(), maxEnglish));
+  for (const auto &e : engEntries) {
+    if (engWords.size() >= maxEnglish) break;
+    if (seen.insert(e.word).second) {
+      engWords.push_back(e.word);
+    }
+  }
+
+  // Interleave top English terms right after the top 9 Han hotwords so Qwen3-ASR's compact
+  // top-12 prompt gets both top Chinese personal terms and top English tech/domain terms,
+  // while X-ASR's 200-word list keeps up to 176 Han + 24 English words.
+  std::vector<std::string> words;
+  words.reserve(std::min(maxWords, hanWords.size() + engWords.size()));
+  const size_t headHan = std::min<size_t>(9, hanWords.size());
+  const size_t headEng = std::min<size_t>(3, engWords.size());
+  const size_t tailEngBudget = std::min(engWords.size() - headEng,
+                                        maxWords > headHan + headEng ? maxWords - headHan - headEng : 0);
+  const size_t maxTotalHan = (maxWords > headEng + tailEngBudget) ? (maxWords - headEng - tailEngBudget) : 0;
+
+  for (size_t i = 0; i < headHan && words.size() < maxWords; ++i) {
+    words.push_back(hanWords[i]);
+  }
+  for (size_t i = 0; i < headEng && words.size() < maxWords; ++i) {
+    words.push_back(engWords[i]);
+  }
+  for (size_t i = headHan; i < hanWords.size() && i < maxTotalHan && words.size() < maxWords; ++i) {
+    words.push_back(hanWords[i]);
+  }
+  for (size_t i = headEng; i < engWords.size() && words.size() < maxWords; ++i) {
+    words.push_back(engWords[i]);
+  }
+  for (size_t i = std::max(headHan, maxTotalHan); i < hanWords.size() && words.size() < maxWords; ++i) {
+    words.push_back(hanWords[i]);
+  }
+
   if (words.empty()) return {};
 
   std::string content;
@@ -392,32 +778,37 @@ std::string prepareTransducerHotwords(const std::string &tokensPath,
   size_t kept = 0;
   while (kept < maxWords && std::getline(in, line)) {
     const std::string_view word = trimSv(line);
-    if (!isValidHotwordHan(word, &chars)) continue;
-    bool usable = true;
-    for (const auto &ch : chars) {
+    if (isValidHotwordHan(word, &chars)) {
+      bool usable = true;
+      for (const auto &ch : chars) {
+        if (spacedCjk) {
+          if (validTokens.find(std::string(kSpPrefix) + ch) == validTokens.end()) {
+            usable = false;
+            break;
+          }
+        } else {
+          if (validTokens.find(ch) == validTokens.end()) {
+            usable = false;
+            break;
+          }
+        }
+      }
+      if (!usable) continue;
       if (spacedCjk) {
-        if (validTokens.find(std::string(kSpPrefix) + ch) == validTokens.end()) {
-          usable = false;
-          break;
+        for (size_t i = 0; i < chars.size(); ++i) {
+          if (i > 0) joined.push_back(' ');
+          joined += chars[i];
         }
       } else {
-        if (validTokens.find(ch) == validTokens.end()) {
-          usable = false;
-          break;
-        }
+        joined.append(word);
       }
-    }
-    if (!usable) continue;
-    if (spacedCjk) {
-      for (size_t i = 0; i < chars.size(); ++i) {
-        if (i > 0) joined.push_back(' ');
-        joined += chars[i];
-      }
-    } else {
+      joined.push_back('\n');
+      ++kept;
+    } else if (spacedCjk && canEncodeBpeAsciiWord(word, validTokens)) {
       joined.append(word);
+      joined.push_back('\n');
+      ++kept;
     }
-    joined.push_back('\n');
-    ++kept;
   }
   return joined;
 }

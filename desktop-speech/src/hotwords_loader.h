@@ -5,6 +5,7 @@
 #define ZG_SPEECH_HOTWORDS_LOADER_H_
 
 #include <cstddef>
+#include <cstdint>
 #include <functional>
 #include <string>
 #include <string_view>
@@ -16,25 +17,56 @@ namespace zg::speech {
 struct CollectedUserWord {
   std::string word;
   std::string pinyin;
-  /** 3 = manual user_words.txt, 2 = quick phrase or imported user dict, 1 = learned (count >= 3). */
+  /** 3 = manual user_words.txt, 2 = quick phrase, 1 = learned / imported user dict. */
   int priority = 1;
   int count = 1;
+  /** Unix timestamp (seconds) from learned_recent.tsv when available; 0 if unknown. */
+  int64_t lastUsedSec = 0;
+  /** Unified frequency + recency score (UserWords::personalScoreOf). */
+  double personalScore = 0.0;
   /** True for explicitly user-authored entries (user_words.txt & quick phrases); false for bulk learned/imported dicts. */
   bool explicitCustom = false;
+  /** True for entries coming from learned.txt (actual typing history in Zheguang). */
+  bool fromLearned = false;
+};
+
+/** Personal English word collected from <home>/data/userdict/english_learned.tsv. */
+struct CollectedEnglishWord {
+  std::string word;
+  int count = 1;
+  size_t recentRank = 0;
+  double score = 0.0;
 };
 
 /**
- * Collect 2..6 Han user words from <home>/data/userdict/{user_words.txt, learned.txt, dicts/*.txt}
- * and quick phrases (<home>/data/quick_phrases.txt, <home>/user/quick_phrase_*.txt).
+ * Collect 2..6 Han user words from <home>/data/userdict/{user_words.txt, learned.txt,
+ * learned_recent.tsv, dicts/*.txt} and quick phrases (<home>/data/quick_phrases.txt,
+ * <home>/user/quick_phrase_*.txt). Deduplicates append-only learned rows by max count and
+ * scores entries with log-frequency + 14-day recency decay.
  */
 std::vector<CollectedUserWord> collectUserDictEntries(const std::string &homeDir);
 
 /**
- * Deduplicate in priority order (manual > quick phrases > learned count>=3 > imported,
- * each tier sorted by frequency descending), filter to 2..6 pure Han chars, optionally
- * skip common base-lexicon words from bulk learned/imported dicts via isStandardWord,
- * cap at maxWords (default 200), and write <home>/data/speech_hotwords.txt (only rewriting
- * when content changes). Returns the path to speech_hotwords.txt (empty if no hotwords).
+ * Collect high-signal English words (excluding common stopwords) from
+ * <home>/data/userdict/english_learned.tsv, ranked by frequency + recency.
+ */
+std::vector<CollectedEnglishWord> collectLearnedEnglishWords(const std::string &homeDir);
+
+/**
+ * Return true if a 3..6 Han phrase can be completely segmented into standard words and
+ * common Chinese function/particle chars (e.g. "我之前", "问题不大", "可以呀").
+ */
+bool isDecomposableCommonHanPhrase(
+    std::string_view word,
+    const std::function<bool(std::string_view)> &isStandardWord);
+
+/**
+ * Deduplicate in priority order (manual > quick phrases > learned > imported,
+ * each tier ranked by frequency + recency descending), filter bulk learned/imported dicts
+ * to non-standard / non-decomposable custom terms via isStandardWord, interleave top learned
+ * English terms when present, cap at maxWords (default 200), and write
+ * <home>/data/speech_hotwords.txt (only rewriting when content changes).
+ * Returns the path to speech_hotwords.txt (empty if no hotwords).
  */
 std::string buildHotwordsFromHome(
     const std::string &homeDir,
@@ -74,12 +106,12 @@ std::string prepareTokenizedHotwords(const std::string &tokensPath,
 
 /**
  * Build compact comma-separated UTF-8 hotword string for Qwen3-ASR.
- * Kept tightly bounded (default 16 words / 120 bytes, < 50 tokens) so the prompt head stays
- * well below Qwen3-ASR's 64-token warning threshold and 512-token max_total_len budget.
+ * Kept tightly bounded (default 12 words / 96 bytes, ~35 tokens) so the prompt head stays
+ * well below Qwen3-ASR's warning threshold and preserves KV budget for long utterances.
  */
 std::string prepareQwen3Hotwords(const std::string &rawHotwordsPath,
-                                 size_t maxWords = 16,
-                                 size_t maxBytes = 120);
+                                 size_t maxWords = 12,
+                                 size_t maxBytes = 96);
 
 }  // namespace zg::speech
 

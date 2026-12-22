@@ -3674,6 +3674,9 @@ void ServerEngine::startVoiceRecognition(VoiceState targetState,
   }
   popup_->hide();
 
+  if (zg::WordPairs::instance().hasPendingFlush()) {
+    zg::WordPairs::instance().flush(/*force=*/true);
+  }
   speechBridge_->setIdleTimeoutSec(settings_.voiceKeepModelResident ? 0 : 300);
   speechBridge_->start(buildSpeechStartConfig(voiceSpeechSessionId_));
   syncVoiceTickTimer();
