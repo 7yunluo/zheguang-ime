@@ -46,3 +46,6 @@ nul
 
 /windows/build-x64/
 /windows/build-x86/
+
+# 本地规划与参考文档
+/docs/
