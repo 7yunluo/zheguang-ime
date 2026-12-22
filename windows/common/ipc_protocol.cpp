@@ -240,14 +240,27 @@ bool decodeHelloRequest(const uint8_t* data, size_t len, HelloRequest& out) {
 
 std::vector<uint8_t> encodeHelloResponse(const HelloResponse& resp) {
   std::vector<uint8_t> out;
-  out.reserve(8);
+  out.reserve(11);
   writeU64(out, resp.sessionId);
+  writeU16(out, resp.voiceHoldVk);
+  writeU8(out, resp.voiceFlags);
   return out;
 }
 
 bool decodeHelloResponse(const uint8_t* data, size_t len, HelloResponse& out) {
   Reader r(data, len);
-  return r.readU64(out.sessionId);
+  if (!r.readU64(out.sessionId)) return false;
+  if (r.remaining() >= 2) {
+    if (!r.readU16(out.voiceHoldVk)) return false;
+  } else {
+    out.voiceHoldVk = 0;
+  }
+  if (r.remaining() >= 1) {
+    if (!r.readU8(out.voiceFlags)) return false;
+  } else {
+    out.voiceFlags = 0;
+  }
+  return true;
 }
 
 std::vector<uint8_t> encodeKeyEvent(const WireKeyEvent& ev) {

@@ -51,6 +51,20 @@ WPARAM resolveTapModifierVk(WPARAM wParam, LPARAM lParam) {
   return 0;
 }
 
+WPARAM resolveVoiceKeyVk(WPARAM wParam, LPARAM lParam) {
+  const WPARAM tapVk = resolveTapModifierVk(wParam, lParam);
+  if (tapVk != 0) {
+    return tapVk;
+  }
+  if (wParam == VK_LMENU || wParam == VK_RMENU) {
+    return wParam;
+  }
+  if (wParam == VK_MENU) {
+    return ((lParam & 0x01000000L) != 0) ? VK_RMENU : VK_LMENU;
+  }
+  return wParam;
+}
+
 uint16_t collectModifierFlags(bool isKeyUp, BYTE (&keyState)[256]) {
   if (!GetKeyboardState(keyState)) {
     for (int i = 0; i < 256; ++i) keyState[i] = 0;
@@ -117,6 +131,7 @@ IFACEMETHODIMP TextService::OnSetFocus(BOOL fForeground) {
   tapModVk_ = 0;
   tapModAborted_ = false;
   if (!fForeground) {
+    unadviseVoiceEditSink();
     unadviseLayoutSink();
     lastFocusedDim_ = nullptr;
     hasKeyActivitySinceReset_ = false;
@@ -176,18 +191,32 @@ HRESULT TextService::handleTestKey(ITfContext* pic, WPARAM wParam, LPARAM lParam
 
   const WPARAM tapVk = resolveTapModifierVk(wParam, lParam);
   const bool isTapMod = (tapVk != 0);
-  if (isKeyUp && !isTapMod) {
+  const WPARAM resolvedVoiceVk = resolveVoiceKeyVk(wParam, lParam);
+  const bool isVoiceHoldKey =
+      (voiceHoldVk_ != 0 && static_cast<uint16_t>(resolvedVoiceVk) == voiceHoldVk_);
+  const bool isKeyRepeat = (!isKeyUp && (lParam & 0x40000000L) != 0);
+
+  if (isKeyUp && !isTapMod && !isVoiceHoldKey) {
     return S_OK;
   }
-  if (isOtherModifierKeyOnly(wParam)) {
+  if (isOtherModifierKeyOnly(wParam) && !isVoiceHoldKey) {
     if (!isKeyUp) {
       tapModAborted_ = true;
     }
     return S_OK;
   }
+  if (isVoiceHoldKey && isKeyUp && !ipc_.isConnected()) {
+    return S_OK;
+  }
 
   BYTE keyState[256]{};
   uint16_t mods = collectModifierFlags(isKeyUp, keyState);
+  if (isKeyRepeat) {
+    mods |= zg::ipc::kModKeyRepeat;
+  }
+  if (isVoiceHoldKey) {
+    mods |= zg::ipc::kModVoiceKey;
+  }
   const bool shift = (mods & zg::ipc::kModShift) != 0;
   const bool ctrl = (mods & zg::ipc::kModCtrl) != 0;
   const bool alt = (mods & zg::ipc::kModAlt) != 0;
@@ -212,58 +241,69 @@ HRESULT TextService::handleTestKey(ITfContext* pic, WPARAM wParam, LPARAM lParam
       } else if (tapModVk_ != tapVk) {
         tapModAborted_ = true;
       }
-      return S_OK;
+      if (!isVoiceHoldKey) {
+        return S_OK;
+      }
+    } else {
+      const bool sameFamily =
+          (tapModVk_ != 0) &&
+          (isTapShift ? isShiftVirtualKey(tapModVk_) : isCtrlVirtualKey(tapModVk_));
+      const bool sideMatches =
+          sameFamily &&
+          (tapModVk_ == tapVk ||
+           tapModVk_ == (isTapShift ? VK_SHIFT : VK_CONTROL) ||
+           tapVk == (isTapShift ? VK_SHIFT : VK_CONTROL));
+      const bool soloTap = sideMatches && !tapModAborted_ && !otherMods &&
+                           (GetTickCount64() - tapModPressedAtMs_) <= 500;
+      recordedTapVk =
+          (tapVk != VK_SHIFT && tapVk != VK_CONTROL) ? tapVk : tapModVk_;
+      tapModVk_ = 0;
+      tapModAborted_ = false;
+      if (soloTap) {
+        isSoloTapEvent = true;
+        mods |= isTapShift ? zg::ipc::kModShiftTap : zg::ipc::kModCtrlTap;
+      } else if (!isVoiceHoldKey) {
+        return S_OK;
+      }
     }
-    const bool sameFamily =
-        (tapModVk_ != 0) &&
-        (isTapShift ? isShiftVirtualKey(tapModVk_) : isCtrlVirtualKey(tapModVk_));
-    const bool sideMatches =
-        sameFamily &&
-        (tapModVk_ == tapVk ||
-         tapModVk_ == (isTapShift ? VK_SHIFT : VK_CONTROL) ||
-         tapVk == (isTapShift ? VK_SHIFT : VK_CONTROL));
-    const bool soloTap = sideMatches && !tapModAborted_ && !otherMods &&
-                         (GetTickCount64() - tapModPressedAtMs_) <= 500;
-    recordedTapVk =
-        (tapVk != VK_SHIFT && tapVk != VK_CONTROL) ? tapVk : tapModVk_;
-    tapModVk_ = 0;
-    tapModAborted_ = false;
-    if (!soloTap) {
-      return S_OK;
-    }
-    isSoloTapEvent = true;
-    mods |= isTapShift ? zg::ipc::kModShiftTap : zg::ipc::kModCtrlTap;
   } else if (!isKeyUp) {
     tapModAborted_ = true;
   }
 
   // Modifier combinations only need to be checked when the server is already connected
   // (e.g. for ascii_mode_shortcut, traditional_shortcut, Ctrl+Delete/1..9, Ctrl+Backspace demote);
-  // never stall or read surrounding text.
-  if (!isSoloTapEvent && hasShortcutMod && (isKeyUp || isTapMod || !ipc_.isConnected())) {
+  // never stall or read surrounding text. Voice hold key always passes through so hold-to-talk works.
+  if (!isSoloTapEvent && !isVoiceHoldKey && hasShortcutMod &&
+      (isKeyUp || isTapMod || !ipc_.isConnected())) {
     return S_OK;
   }
 
-  const uint16_t wireVk = isSoloTapEvent ? static_cast<uint16_t>(recordedTapVk)
-                                         : static_cast<uint16_t>(wParam);
+  const uint16_t wireVk = isVoiceHoldKey
+                              ? static_cast<uint16_t>(resolvedVoiceVk)
+                              : (isSoloTapEvent ? static_cast<uint16_t>(recordedTapVk)
+                                                : static_cast<uint16_t>(wParam));
   zg::ipc::WireKeyEvent ev;
   ev.vkCode = wireVk;
   ev.mods = mods;
-  if (!isTapMod && !hasShortcutMod && !isKeyUp) {
+  if (!isTapMod && !hasShortcutMod && !isKeyUp && !isVoiceHoldKey) {
+    ev.charCode = translateAsciiChar(wParam, lParam, keyState);
+  } else if (isVoiceHoldKey && !isKeyUp && !isTapMod && !hasShortcutMod) {
     ev.charCode = translateAsciiChar(wParam, lParam, keyState);
   } else {
     ev.charCode = 0;
   }
 
   bool readExactCaret = false;
-  if (!isKeyUp && !isTapMod && !hasShortcutMod) {
+  const bool needCaretForVoicePress = (isVoiceHoldKey && !isKeyUp && !isKeyRepeat);
+  if ((!isKeyUp && !isTapMod && !hasShortcutMod) || needCaretForVoicePress) {
     // Only ASCII punctuation needs surrounding text (decimal dot, ellipsis, closing-pair skip).
     const bool needSurrounding =
-        (ev.charCode >= 0x21 && ev.charCode <= 0x7E &&
-         !((ev.charCode >= 'a' && ev.charCode <= 'z') ||
-           (ev.charCode >= 'A' && ev.charCode <= 'Z') ||
-           (ev.charCode >= '0' && ev.charCode <= '9'))) ||
-        (ev.charCode == 0 && isFallbackPunctVk(wParam, shift));
+        !needCaretForVoicePress &&
+        ((ev.charCode >= 0x21 && ev.charCode <= 0x7E &&
+          !((ev.charCode >= 'a' && ev.charCode <= 'z') ||
+            (ev.charCode >= 'A' && ev.charCode <= 'Z') ||
+            (ev.charCode >= '0' && ev.charCode <= '9'))) ||
+         (ev.charCode == 0 && isFallbackPunctVk(wParam, shift)));
     ReadContextSession::Result ctxInfo;
     auto* readSession =
         new (std::nothrow) ReadContextSession(this, pic, &ctxInfo, needSurrounding);
@@ -291,6 +331,7 @@ HRESULT TextService::handleTestKey(ITfContext* pic, WPARAM wParam, LPARAM lParam
   if (!ipc_.sendKeyEvent(ev, resp)) {
     return S_OK;
   }
+  syncVoiceConfigFromHello();
   focusSentActive_ = true;
   hasKeyActivitySinceReset_ = true;
   popupVisible_ = (resp.showPopup != 0);

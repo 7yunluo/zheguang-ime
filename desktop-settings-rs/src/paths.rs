@@ -397,6 +397,14 @@ pub fn guess_models_dir() -> PathBuf {
     home_dir().join("guess").join("models")
 }
 
+pub fn speech_models_dir() -> PathBuf {
+    home_dir().join("models").join("speech")
+}
+
+pub fn voice_correction_rules_path() -> PathBuf {
+    home_dir().join("data").join("voice_correction_rules.txt")
+}
+
 pub fn self_exe_dir() -> PathBuf {
     env::current_exe()
         .ok()

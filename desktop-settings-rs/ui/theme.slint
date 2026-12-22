@@ -154,6 +154,29 @@ export struct InstalledSkinItem {
     thumb: image,
 }
 
+export struct MicDeviceItem {
+    label: string,
+    value: string,
+    selected: bool,
+}
+
+export struct VoiceModelItem {
+    id: string,
+    name: string,
+    badge: string,
+    description: string,
+    size-label: string,
+    status-text: string,
+    error-text: string,
+    installed: bool,
+    partial: bool,
+    downloading: bool,
+    extracting: bool,
+    deleting: bool,
+    progress-ratio: float,
+    in-use: bool,
+}
+
 export global Theme {
     in-out property <bool> dark: false;
 

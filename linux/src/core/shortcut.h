@@ -41,6 +41,15 @@ std::string normalizeDeleteCandidateShortcut(const std::string &raw);
 /** 规范化中英切换快捷键（支持 Shift/Shift_L/Shift_R/Ctrl/Ctrl_L/Ctrl_R、自定义组合键、none）。 */
 std::string normalizeAsciiModeShortcut(const std::string &raw);
 
+/** 规范化长按语音按键（支持 Alt_R/Alt_L/Ctrl_R/Ctrl_L/Shift_R/Shift_L、F1-F12、CapsLock/Insert/Pause、Space/Grave 等单键或 none）。 */
+std::string normalizeVoiceHoldKey(const std::string &raw);
+
+/** 是否为修饰键类长按语音按键（Alt/Ctrl/Shift 左/右）。 */
+bool isVoiceHoldModifierKey(const std::string &spec);
+
+/** 将规范化的长按语音按键映射到 Win32 Virtual-Key 码；关闭或不支持返回 0。 */
+uint16_t voiceHoldKeyToWinVk(const std::string &spec);
+
 /** 是否为单按修饰键预设（Shift / Shift_L / Shift_R / Ctrl / Ctrl_L / Ctrl_R）。 */
 bool isSoloModifierShortcut(const std::string &spec);
 

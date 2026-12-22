@@ -35,6 +35,7 @@ void IpcClient::disconnect() {
     pipe_ = INVALID_HANDLE_VALUE;
   }
   sessionId_ = 0;
+  helloVoiceConfigPending_ = false;
 }
 
 bool IpcClient::sendHello(DWORD timeoutMs) {
@@ -67,6 +68,9 @@ bool IpcClient::sendHello(DWORD timeoutMs) {
     return false;
   }
   sessionId_ = resp.sessionId;
+  helloVoiceHoldVk_ = resp.voiceHoldVk;
+  helloVoiceFlags_ = resp.voiceFlags;
+  helloVoiceConfigPending_ = true;
   return true;
 }
 

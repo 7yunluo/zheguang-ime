@@ -266,7 +266,8 @@ std::vector<DWORD> findTargetProcessPids() {
       if (_wcsicmp(pe.szExeFile, L"ZheGuangServer.exe") == 0 ||
           _wcsicmp(pe.szExeFile, L"ZheGuangClipboard.exe") == 0 ||
           _wcsicmp(pe.szExeFile, L"ZheGuangSettings.exe") == 0 ||
-          _wcsicmp(pe.szExeFile, L"zheguang-sync.exe") == 0) {
+          _wcsicmp(pe.szExeFile, L"zheguang-sync.exe") == 0 ||
+          _wcsicmp(pe.szExeFile, L"zheguang-speech.exe") == 0) {
         pids.push_back(pe.th32ProcessID);
       }
     } while (Process32NextW(snap, &pe));

@@ -7,7 +7,7 @@ use crate::fuzzy::{normalize_fuzzy_ids, ordered_fuzzy_csv};
 use crate::paths::{read_text_file, write_file_atomically};
 use crate::shortcut::{
     normalize_ascii_mode_shortcut, normalize_delete_candidate_shortcut,
-    normalize_paging_shortcut_list, normalize_shortcut,
+    normalize_paging_shortcut_list, normalize_shortcut, normalize_voice_hold_key,
 };
 use crate::skin_settings::{
     format_optional_argb, normalize_number_format, normalize_orientation, normalize_show_controls,
@@ -65,6 +65,107 @@ pub fn normalize_grammar_model_id(raw: &str) -> &'static str {
     }
 }
 
+pub fn normalize_voice_engine_mode(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "xasr_streaming" => "xasr_streaming",
+        "qwen3_asr" => "qwen3_asr",
+        "two_pass" => "two_pass",
+        "xasr" => "xasr",
+        "sensevoice" => "sensevoice",
+        "online_api" => "online_api",
+        _ => "xasr_streaming",
+    }
+}
+
+pub fn normalize_voice_offline_engine_mode(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "qwen3_asr" => "qwen3_asr",
+        "xasr" => "xasr",
+        "sensevoice" => "sensevoice",
+        _ => "",
+    }
+}
+
+pub fn normalize_voice_provider(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "cpu" => "cpu",
+        "directml" => "directml",
+        "cuda" => "cuda",
+        "openvino" => "openvino",
+        "qnn" => "qnn",
+        "coreml" => "coreml",
+        _ => "cpu",
+    }
+}
+
+pub fn normalize_voice_online_format(raw: &str) -> &'static str {
+    if raw.trim().eq_ignore_ascii_case("json") {
+        "json"
+    } else {
+        "multipart"
+    }
+}
+
+pub fn normalize_voice_punctuation_mode(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "auto" => "auto",
+        "omit_trailing" => "omit_trailing",
+        "omit_all" => "omit_all",
+        "space" => "space",
+        _ => "auto",
+    }
+}
+
+pub fn voice_punctuation_legacy_keep(mode: &str) -> bool {
+    let normalized = normalize_voice_punctuation_mode(mode);
+    normalized != "space" && normalized != "omit_all"
+}
+
+pub fn clamp_voice_hold_threshold_ms(value: i32) -> i32 {
+    if value <= 0 {
+        300
+    } else {
+        value.clamp(200, 600)
+    }
+}
+
+fn escape_conf_line(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for ch in raw.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => {}
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn unescape_conf_line(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            match chars.peek() {
+                Some('n') => {
+                    chars.next();
+                    out.push('\n');
+                    continue;
+                }
+                Some('\\') => {
+                    chars.next();
+                    out.push('\\');
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        out.push(ch);
+    }
+    out
+}
+
 pub fn is_default_cli_placeholder(path: &str) -> bool {
     let p = path.trim();
     p.is_empty() || p == "zheguang-cli" || p == "zheguang-cli.exe"
@@ -117,6 +218,29 @@ pub struct CoreInputSettings {
     pub show_tray_icon: bool,
     pub update_channel: String,
     pub update_auto_check: bool,
+    pub voice_enabled: bool,
+    pub voice_engine_mode: String,
+    pub voice_offline_engine_mode: String,
+    pub voice_provider: String,
+    pub voice_hold_key: String,
+    pub voice_hold_threshold_ms: i32,
+    pub voice_mode_shortcut: String,
+    pub voice_show_statusbar_mic: bool,
+    pub voice_mic_device: String,
+    pub voice_denoise_enabled: bool,
+    pub voice_hotwords_enabled: bool,
+    pub voice_keep_model_resident: bool,
+    pub voice_punctuation_mode: String,
+    pub voice_model_revision: i64,
+    pub voice_online_provider: String,
+    pub voice_online_api_key: String,
+    pub voice_online_url: String,
+    pub voice_online_model: String,
+    pub voice_online_format: String,
+    pub voice_online_json_body: String,
+    pub voice_online_response_path: String,
+    pub voice_online_prompt: String,
+    pub voice_online_verified_sig: String,
 }
 
 impl Default for CoreInputSettings {
@@ -167,6 +291,29 @@ impl Default for CoreInputSettings {
             show_tray_icon: true,
             update_channel: "beta".into(),
             update_auto_check: true,
+            voice_enabled: true,
+            voice_engine_mode: "xasr_streaming".into(),
+            voice_offline_engine_mode: String::new(),
+            voice_provider: "cpu".into(),
+            voice_hold_key: "Alt_R".into(),
+            voice_hold_threshold_ms: 300,
+            voice_mode_shortcut: "none".into(),
+            voice_show_statusbar_mic: true,
+            voice_mic_device: String::new(),
+            voice_denoise_enabled: false,
+            voice_hotwords_enabled: true,
+            voice_keep_model_resident: true,
+            voice_punctuation_mode: "auto".into(),
+            voice_model_revision: 0,
+            voice_online_provider: "openai".into(),
+            voice_online_api_key: String::new(),
+            voice_online_url: "https://api.openai.com/v1/audio/transcriptions".into(),
+            voice_online_model: "gpt-4o-mini-transcribe".into(),
+            voice_online_format: "multipart".into(),
+            voice_online_json_body: String::new(),
+            voice_online_response_path: "text".into(),
+            voice_online_prompt: String::new(),
+            voice_online_verified_sig: String::new(),
         }
     }
 }
@@ -389,6 +536,30 @@ fn is_core_settings_key(key: &str) -> bool {
             | "show_tray_icon"
             | "update_channel"
             | "update_auto_check"
+            | "voice_enabled"
+            | "voice_engine_mode"
+            | "voice_offline_engine_mode"
+            | "voice_provider"
+            | "voice_hold_key"
+            | "voice_hold_threshold_ms"
+            | "voice_mode_shortcut"
+            | "voice_show_statusbar_mic"
+            | "voice_mic_device"
+            | "voice_denoise_enabled"
+            | "voice_hotwords_enabled"
+            | "voice_keep_model_resident"
+            | "voice_punctuation_mode"
+            | "voice_keep_punctuation"
+            | "voice_model_revision"
+            | "voice_online_provider"
+            | "voice_online_api_key"
+            | "voice_online_url"
+            | "voice_online_model"
+            | "voice_online_format"
+            | "voice_online_json_body"
+            | "voice_online_response_path"
+            | "voice_online_prompt"
+            | "voice_online_verified_sig"
             | "skin_mode"
             | "skin_preset"
             | "skin_seed"
@@ -450,6 +621,8 @@ pub fn parse_app_settings_content(content: &str) -> AppSettingsState {
     if content.is_empty() {
         return state;
     }
+    let mut has_voice_punctuation_mode = false;
+    let mut legacy_voice_keep_punctuation: Option<bool> = None;
     for raw_line in content.split('\n') {
         let text = raw_line.strip_suffix('\r').unwrap_or(raw_line).trim();
         if text.is_empty() || text.starts_with('#') {
@@ -618,6 +791,87 @@ pub fn parse_app_settings_content(content: &str) -> AppSettingsState {
                 state.core.update_auto_check =
                     parse_bool_loose(value, state.core.update_auto_check)
             }
+            "voice_enabled" => {
+                state.core.voice_enabled = parse_bool_loose(value, state.core.voice_enabled)
+            }
+            "voice_engine_mode" => {
+                state.core.voice_engine_mode = normalize_voice_engine_mode(value).to_string();
+            }
+            "voice_offline_engine_mode" => {
+                state.core.voice_offline_engine_mode =
+                    normalize_voice_offline_engine_mode(value).to_string();
+            }
+            "voice_provider" => {
+                state.core.voice_provider = normalize_voice_provider(value).to_string();
+            }
+            "voice_hold_key" => {
+                state.core.voice_hold_key = normalize_voice_hold_key(value);
+            }
+            "voice_hold_threshold_ms" => {
+                state.core.voice_hold_threshold_ms =
+                    clamp_voice_hold_threshold_ms(value.parse().unwrap_or(300));
+            }
+            "voice_mode_shortcut" => {
+                state.core.voice_mode_shortcut = normalize_shortcut(value);
+            }
+            "voice_show_statusbar_mic" => {
+                state.core.voice_show_statusbar_mic =
+                    parse_bool_loose(value, state.core.voice_show_statusbar_mic)
+            }
+            "voice_mic_device" => {
+                state.core.voice_mic_device = value.to_string();
+            }
+            "voice_denoise_enabled" => {
+                state.core.voice_denoise_enabled =
+                    parse_bool_loose(value, state.core.voice_denoise_enabled)
+            }
+            "voice_hotwords_enabled" => {
+                state.core.voice_hotwords_enabled =
+                    parse_bool_loose(value, state.core.voice_hotwords_enabled)
+            }
+            "voice_keep_model_resident" => {
+                state.core.voice_keep_model_resident =
+                    parse_bool_loose(value, state.core.voice_keep_model_resident)
+            }
+            "voice_punctuation_mode" => {
+                state.core.voice_punctuation_mode =
+                    normalize_voice_punctuation_mode(value).to_string();
+                has_voice_punctuation_mode = true;
+            }
+            "voice_keep_punctuation" => {
+                legacy_voice_keep_punctuation = Some(parse_bool_loose(value, true));
+            }
+            "voice_model_revision" => {
+                state.core.voice_model_revision = value.parse().unwrap_or(0);
+            }
+            "voice_online_provider" => {
+                let p = value.trim().to_ascii_lowercase();
+                state.core.voice_online_provider = if p.is_empty() { "openai".into() } else { p };
+            }
+            "voice_online_api_key" => {
+                state.core.voice_online_api_key = value.to_string();
+            }
+            "voice_online_url" => {
+                state.core.voice_online_url = value.to_string();
+            }
+            "voice_online_model" => {
+                state.core.voice_online_model = value.to_string();
+            }
+            "voice_online_format" => {
+                state.core.voice_online_format = normalize_voice_online_format(value).to_string();
+            }
+            "voice_online_json_body" => {
+                state.core.voice_online_json_body = unescape_conf_line(value);
+            }
+            "voice_online_response_path" => {
+                state.core.voice_online_response_path = value.to_string();
+            }
+            "voice_online_prompt" => {
+                state.core.voice_online_prompt = unescape_conf_line(value);
+            }
+            "voice_online_verified_sig" => {
+                state.core.voice_online_verified_sig = value.to_string();
+            }
             _ if !is_core_settings_key(&key.to_ascii_lowercase()) => {
                 if let Some(entry) = state.extras.iter_mut().find(|(ek, _)| ek == key) {
                     entry.1 = value.to_string();
@@ -626,6 +880,11 @@ pub fn parse_app_settings_content(content: &str) -> AppSettingsState {
                 }
             }
             _ => {}
+        }
+    }
+    if !has_voice_punctuation_mode {
+        if let Some(keep) = legacy_voice_keep_punctuation {
+            state.core.voice_punctuation_mode = if keep { "auto" } else { "space" }.to_string();
         }
     }
     state
@@ -771,6 +1030,98 @@ pub fn serialize_app_settings(input: &AppSettingsState) -> String {
         "update_auto_check={}\n",
         bool_str(state.core.update_auto_check)
     ));
+    out.push_str(&format!("voice_enabled={}\n", bool_str(state.core.voice_enabled)));
+    out.push_str(&format!(
+        "voice_engine_mode={}\n",
+        normalize_voice_engine_mode(&state.core.voice_engine_mode)
+    ));
+    let offline_mode = normalize_voice_offline_engine_mode(&state.core.voice_offline_engine_mode);
+    if !offline_mode.is_empty() {
+        out.push_str(&format!("voice_offline_engine_mode={offline_mode}\n"));
+    }
+    out.push_str(&format!(
+        "voice_provider={}\n",
+        normalize_voice_provider(&state.core.voice_provider)
+    ));
+    out.push_str(&format!(
+        "voice_hold_key={}\n",
+        normalize_voice_hold_key(&state.core.voice_hold_key)
+    ));
+    out.push_str(&format!(
+        "voice_hold_threshold_ms={}\n",
+        clamp_voice_hold_threshold_ms(state.core.voice_hold_threshold_ms)
+    ));
+    out.push_str(&format!(
+        "voice_mode_shortcut={}\n",
+        normalize_shortcut(&state.core.voice_mode_shortcut)
+    ));
+    out.push_str(&format!(
+        "voice_show_statusbar_mic={}\n",
+        bool_str(state.core.voice_show_statusbar_mic)
+    ));
+    if !state.core.voice_mic_device.trim().is_empty() {
+        out.push_str(&format!("voice_mic_device={}\n", state.core.voice_mic_device.trim()));
+    }
+    out.push_str(&format!(
+        "voice_denoise_enabled={}\n",
+        bool_str(state.core.voice_denoise_enabled)
+    ));
+    out.push_str(&format!(
+        "voice_hotwords_enabled={}\n",
+        bool_str(state.core.voice_hotwords_enabled)
+    ));
+    out.push_str(&format!(
+        "voice_keep_model_resident={}\n",
+        bool_str(state.core.voice_keep_model_resident)
+    ));
+    let punct_mode = normalize_voice_punctuation_mode(&state.core.voice_punctuation_mode);
+    out.push_str(&format!("voice_punctuation_mode={punct_mode}\n"));
+    out.push_str(&format!(
+        "voice_keep_punctuation={}\n",
+        bool_str(voice_punctuation_legacy_keep(punct_mode))
+    ));
+    out.push_str(&format!(
+        "voice_model_revision={}\n",
+        state.core.voice_model_revision
+    ));
+    let online_provider = state.core.voice_online_provider.trim().to_ascii_lowercase();
+    out.push_str(&format!(
+        "voice_online_provider={}\n",
+        if online_provider.is_empty() { "openai" } else { &online_provider }
+    ));
+    if !state.core.voice_online_api_key.is_empty() {
+        out.push_str(&format!("voice_online_api_key={}\n", state.core.voice_online_api_key));
+    }
+    out.push_str(&format!("voice_online_url={}\n", state.core.voice_online_url));
+    if !state.core.voice_online_model.is_empty() {
+        out.push_str(&format!("voice_online_model={}\n", state.core.voice_online_model));
+    }
+    out.push_str(&format!(
+        "voice_online_format={}\n",
+        normalize_voice_online_format(&state.core.voice_online_format)
+    ));
+    if !state.core.voice_online_json_body.is_empty() {
+        out.push_str(&format!(
+            "voice_online_json_body={}\n",
+            escape_conf_line(&state.core.voice_online_json_body)
+        ));
+    }
+    out.push_str(&format!(
+        "voice_online_response_path={}\n",
+        state.core.voice_online_response_path
+    ));
+    if !state.core.voice_online_prompt.is_empty() {
+        out.push_str(&format!(
+            "voice_online_prompt={}\n",
+            escape_conf_line(&state.core.voice_online_prompt)
+        ));
+    }
+    if !state.core.voice_online_verified_sig.is_empty() {
+        out.push_str(&format!(
+            "voice_online_verified_sig={}\n",
+            state.core.voice_online_verified_sig
+        ));
+    }
     out.push_str(&format!("skin_mode={}\n", normalize_skin_mode(&state.skin.mode)));
     out.push_str(&format!(
         "skin_preset={}\n",
@@ -1607,5 +1958,128 @@ custom_plugin_flag=hello_world\n";
         assert_eq!(clamped.core.clipboard_history_limit, 1000);
         assert_eq!(clamp_clipboard_history_limit(5), 20);
         assert_eq!(clamp_clipboard_history_limit(0), 100);
+    }
+
+    #[test]
+    fn voice_settings_defaults_roundtrip_and_escaping() {
+        let def = AppSettingsState::default();
+        assert!(def.core.voice_enabled);
+        assert_eq!(def.core.voice_engine_mode, "xasr_streaming");
+        assert_eq!(def.core.voice_offline_engine_mode, "");
+        assert_eq!(def.core.voice_provider, "cpu");
+        assert_eq!(def.core.voice_hold_key, "Alt_R");
+        assert_eq!(def.core.voice_hold_threshold_ms, 300);
+        assert_eq!(def.core.voice_mode_shortcut, "none");
+        assert!(def.core.voice_show_statusbar_mic);
+        assert_eq!(def.core.voice_mic_device, "");
+        assert!(!def.core.voice_denoise_enabled);
+        assert!(def.core.voice_hotwords_enabled);
+        assert!(def.core.voice_keep_model_resident);
+        assert_eq!(def.core.voice_punctuation_mode, "auto");
+        assert_eq!(def.core.voice_model_revision, 0);
+        assert_eq!(def.core.voice_online_provider, "openai");
+        assert_eq!(def.core.voice_online_url, "https://api.openai.com/v1/audio/transcriptions");
+        assert_eq!(def.core.voice_online_model, "gpt-4o-mini-transcribe");
+        assert_eq!(def.core.voice_online_format, "multipart");
+        assert_eq!(def.core.voice_online_response_path, "text");
+
+        let mut st = AppSettingsState::default();
+        st.core.voice_enabled = false;
+        st.core.voice_engine_mode = "two_pass".into();
+        st.core.voice_offline_engine_mode = "qwen3_asr".into();
+        st.core.voice_provider = "directml".into();
+        st.core.voice_hold_key = "Ctrl_R".into();
+        st.core.voice_hold_threshold_ms = 450;
+        st.core.voice_mode_shortcut = "ctrl+alt+m".into();
+        st.core.voice_show_statusbar_mic = false;
+        st.core.voice_mic_device = "USB Mic (Realtek)".into();
+        st.core.voice_denoise_enabled = true;
+        st.core.voice_hotwords_enabled = false;
+        st.core.voice_keep_model_resident = false;
+        st.core.voice_punctuation_mode = "omit_all".into();
+        st.core.voice_model_revision = 12;
+        st.core.voice_online_provider = "DASHSCOPE".into();
+        st.core.voice_online_api_key = "sk-test-123".into();
+        st.core.voice_online_url = "".into();
+        st.core.voice_online_model = "qwen3-asr-flash".into();
+        st.core.voice_online_format = "json".into();
+        st.core.voice_online_json_body = "{\n  \"path\": \"a\\\\b\",\n  \"model\": \"{{model}}\"\n}".into();
+        st.core.voice_online_response_path = "".into();
+        st.core.voice_online_prompt = "第一行\n第二行\\结束".into();
+        st.core.voice_online_verified_sig = "deadbeefcafebabe01234567".into();
+
+        let serialized = serialize_app_settings(&st);
+        assert!(serialized.contains("voice_punctuation_mode=omit_all\n"));
+        assert!(serialized.contains("voice_keep_punctuation=false\n"));
+        assert!(serialized.contains("voice_online_json_body={\\n  \"path\": \"a\\\\\\\\b\",\\n  \"model\": \"{{model}}\"\\n}\n"));
+        assert!(serialized.contains("voice_online_prompt=第一行\\n第二行\\\\结束\n"));
+        assert!(serialized.contains("voice_mode_shortcut=Ctrl+Alt+M\n"));
+        assert!(serialized.contains("voice_online_provider=dashscope\n"));
+
+        let parsed = parse_app_settings_content(&serialized);
+        assert!(!parsed.core.voice_enabled);
+        assert_eq!(parsed.core.voice_engine_mode, "two_pass");
+        assert_eq!(parsed.core.voice_offline_engine_mode, "qwen3_asr");
+        assert_eq!(parsed.core.voice_provider, "directml");
+        assert_eq!(parsed.core.voice_hold_key, "Ctrl_R");
+        assert_eq!(parsed.core.voice_hold_threshold_ms, 450);
+        assert_eq!(parsed.core.voice_mode_shortcut, "Ctrl+Alt+M");
+        assert!(!parsed.core.voice_show_statusbar_mic);
+        assert_eq!(parsed.core.voice_mic_device, "USB Mic (Realtek)");
+        assert!(parsed.core.voice_denoise_enabled);
+        assert!(!parsed.core.voice_hotwords_enabled);
+        assert!(!parsed.core.voice_keep_model_resident);
+        assert_eq!(parsed.core.voice_punctuation_mode, "omit_all");
+        assert_eq!(parsed.core.voice_model_revision, 12);
+        assert_eq!(parsed.core.voice_online_provider, "dashscope");
+        assert_eq!(parsed.core.voice_online_api_key, "sk-test-123");
+        assert_eq!(parsed.core.voice_online_url, "");
+        assert_eq!(parsed.core.voice_online_model, "qwen3-asr-flash");
+        assert_eq!(parsed.core.voice_online_format, "json");
+        assert_eq!(parsed.core.voice_online_json_body, st.core.voice_online_json_body);
+        assert_eq!(parsed.core.voice_online_response_path, "");
+        assert_eq!(parsed.core.voice_online_prompt, st.core.voice_online_prompt);
+        assert_eq!(parsed.core.voice_online_verified_sig, "deadbeefcafebabe01234567");
+        assert!(parsed.extras.is_empty());
+
+        let retired = parse_app_settings_content(
+            "voice_engine_mode=dolphin\nvoice_offline_engine_mode=dolphin\n",
+        );
+        assert_eq!(retired.core.voice_engine_mode, "xasr_streaming");
+        assert_eq!(retired.core.voice_offline_engine_mode, "");
+
+        let clamped = parse_app_settings_content(
+            "voice_engine_mode=bad\nvoice_offline_engine_mode=xasr_streaming\nvoice_provider=metal\nvoice_hold_threshold_ms=900\nvoice_online_format=xml\nvoice_punctuation_mode=invalid\n",
+        );
+        assert_eq!(clamped.core.voice_engine_mode, "xasr_streaming");
+        assert_eq!(clamped.core.voice_offline_engine_mode, "");
+        assert_eq!(clamped.core.voice_provider, "cpu");
+        assert_eq!(clamped.core.voice_hold_threshold_ms, 600);
+        assert_eq!(clamped.core.voice_online_format, "multipart");
+        assert_eq!(clamped.core.voice_punctuation_mode, "auto");
+        assert_eq!(clamp_voice_hold_threshold_ms(100), 200);
+
+        // Legacy voice_keep_punctuation compatibility & precedence
+        let legacy_false = parse_app_settings_content("voice_keep_punctuation=false\n");
+        assert_eq!(legacy_false.core.voice_punctuation_mode, "space");
+        assert!(legacy_false.extras.is_empty());
+
+        let legacy_true = parse_app_settings_content("voice_keep_punctuation=true\n");
+        assert_eq!(legacy_true.core.voice_punctuation_mode, "auto");
+        assert!(legacy_true.extras.is_empty());
+
+        let new_wins_after = parse_app_settings_content(
+            "voice_keep_punctuation=false\nvoice_punctuation_mode=omit_trailing\n",
+        );
+        assert_eq!(new_wins_after.core.voice_punctuation_mode, "omit_trailing");
+        assert!(new_wins_after.extras.is_empty());
+
+        let new_wins_before = parse_app_settings_content(
+            "voice_punctuation_mode=omit_trailing\nvoice_keep_punctuation=false\n",
+        );
+        assert_eq!(new_wins_before.core.voice_punctuation_mode, "omit_trailing");
+        assert!(new_wins_before.extras.is_empty());
+        assert!(serialize_app_settings(&new_wins_before).contains("voice_keep_punctuation=true\n"));
+        assert_eq!(clamp_voice_hold_threshold_ms(0), 300);
     }
 }

@@ -306,7 +306,15 @@ bool needsStartupDeploy(const std::string& sharedDir,
 
 ServerEngine::ServerEngine()
     : popup_(std::make_unique<NullPopupPresenter>()),
-      syncBridge_(std::make_unique<NullSyncBridge>()) {}
+      syncBridge_(std::make_unique<NullSyncBridge>()),
+      speechBridge_(std::make_unique<NullSpeechBridge>()),
+      voiceBall_(std::make_unique<NullVoiceBallPresenter>()) {
+#ifdef _WIN32
+  asyncKeyDownCheck_ = [](uint16_t vk) -> bool {
+    return (GetAsyncKeyState(static_cast<int>(vk)) & 0x8000) != 0;
+  };
+#endif
+}
 
 ServerEngine::~ServerEngine() { shutdown(); }
 
@@ -426,6 +434,26 @@ void ServerEngine::setSyncBridge(std::unique_ptr<ISyncBridge> syncBridge) {
   syncBridge_ = syncBridge ? std::move(syncBridge) : std::make_unique<NullSyncBridge>();
 }
 
+void ServerEngine::setSpeechBridge(std::unique_ptr<ISpeechBridge> speechBridge) {
+  speechBridge_ = speechBridge ? std::move(speechBridge) : std::make_unique<NullSpeechBridge>();
+}
+
+void ServerEngine::setVoiceBallPresenter(std::unique_ptr<IVoiceBallPresenter> presenter) {
+  voiceBall_ = presenter ? std::move(presenter) : std::make_unique<NullVoiceBallPresenter>();
+}
+
+void ServerEngine::setOpenVoiceSettingsCallback(std::function<void()> cb) {
+  openVoiceSettingsCb_ = std::move(cb);
+}
+
+void ServerEngine::setVoiceTickWakeCallback(std::function<void(bool active)> cb) {
+  voiceTickWakeCb_ = std::move(cb);
+}
+
+void ServerEngine::setAsyncKeyDownCheckForTest(std::function<bool(uint16_t)> fn) {
+  asyncKeyDownCheck_ = std::move(fn);
+}
+
 void ServerEngine::setStatusBarCallbacks(std::function<void(const TrayMenuState&)> onState,
                                          std::function<void()> onSkin) {
   statusBarStateCb_ = std::move(onState);
@@ -507,6 +535,9 @@ bool ServerEngine::initialize(bool deferStartupWork) {
   if (deferStartupWork) {
     lastTablesMs_ = zg::newestChangeMs(zg::rimeTablePaths());
     lastActivityMs_ = 0;
+    serverStartedMs_ = zg::monotonicMs();
+    voiceStartupWarmupDone_ = false;
+    speechBridge_->setIdleTimeoutSec(settings_.voiceKeepModelResident ? 0 : 300);
     initialized_ = true;
     deployRunning_.store(true);
     deployThread_ = std::thread([this, dDir, sDir, uDir, targetSchema, targetTrad,
@@ -573,6 +604,9 @@ bool ServerEngine::initialize(bool deferStartupWork) {
 
   lastTablesMs_ = zg::newestChangeMs(zg::rimeTablePaths());
   lastActivityMs_ = 0;
+  serverStartedMs_ = zg::monotonicMs();
+  voiceStartupWarmupDone_ = false;
+  speechBridge_->setIdleTimeoutSec(settings_.voiceKeepModelResident ? 0 : 300);
   initialized_ = true;
   return true;
 }
@@ -593,6 +627,9 @@ void ServerEngine::shutdown() {
     });
     destroyProbeSession();
     flushStats();
+    cancelVoiceListening(/*clearError=*/true);
+    voiceBall_->hide();
+    speechBridge_->onShutdown();
     popup_->hide();
     syncBridge_->onShutdown();
     initialized_ = false;
@@ -731,9 +768,26 @@ void ServerEngine::maybeReloadSettings(bool forceContentCheck) {
   }
   if (diff.skinChanged) {
     popup_->onSkinSettingsChanged();
+    voiceBall_->onSkinSettingsChanged();
     if (statusBarSkinCb_) {
       statusBarSkinCb_();
     }
+  }
+  if (diff.voiceConfigChanged) {
+    if (!settings_.voiceEnabled) {
+      voiceModeActive_ = false;
+      if (voiceState_ != VoiceState::Idle) {
+        cancelVoiceListening(/*clearError=*/true);
+      }
+    }
+    if (diff.voiceModelRevisionChanged) {
+      speechBridge_->unloadModels();
+    }
+    if (diff.voiceModelSettingsChanged) {
+      syncVoiceModelResidency(/*triggerWarmup=*/true);
+    }
+    broadcastVoiceConfigToClients();
+    updateVoiceBallPresentation();
   }
   if (diff.trayIconChanged && trayVisibilityCb_) {
     trayVisibilityCb_(configWatcher_.showTrayIcon());
@@ -942,6 +996,9 @@ std::string ServerEngine::composingDisplay(const SessionState& s,
 }
 
 std::string ServerEngine::currentPreedit(const SessionState& s) const {
+  if (!s.voicePreeditUTF8.empty() && settings_.embedPreedit && !s.uiLess) {
+    return s.voicePreeditUTF8;
+  }
   if (!useInlinePreedit(s)) {
     return {};
   }
@@ -2010,6 +2067,7 @@ void ServerEngine::onIdleTick() {
   if (!initialized_) {
     return;
   }
+  onVoiceTick();
   onGuessReady();
   if (!deployRunning_.load() &&
       (deployThread_.joinable() || warmedProbeSession_.load() != 0)) {
@@ -2053,6 +2111,15 @@ void ServerEngine::onIdleTick() {
     launchBackgroundDeploy(fullCheck, resetRuntime);
   }
 
+  // 语音模型常驻模式：服务启动完成 1.5 s 后在后台静默预热本地 ASR 模型（不开麦克风），
+  // 让首次按住语音键也能零等待即刻进入识别。
+  if (!voiceStartupWarmupDone_ && !deployRunning_.load() && !composing &&
+      voiceState_ == VoiceState::Idle &&
+      (serverStartedMs_ == 0 || now - serverStartedMs_ >= 1500)) {
+    voiceStartupWarmupDone_ = true;
+    syncVoiceModelResidency(/*triggerWarmup=*/true);
+  }
+
   // 大型外置语言模型：空闲满 15s 后主动裁剪工作集，把干净映射页移入 Standby List
   auto& rime = zg::RimeEngine::instance();
   if (rime.externalGrammarActive() && !idleGrammarTrimmed_ && !deployRunning_.load() &&
@@ -2064,6 +2131,7 @@ void ServerEngine::onIdleTick() {
 
 void ServerEngine::onSkinSettingChange() {
   popup_->onSkinSettingsChanged();
+  voiceBall_->onSkinSettingsChanged();
   if (statusBarSkinCb_) {
     statusBarSkinCb_();
   }
@@ -2090,6 +2158,12 @@ void ServerEngine::onConnectionDisconnected(uint64_t connectionId) {
       zg::WordPairs::instance().clearActiveContext();
       popup_->hide();
     }
+    if (voiceTargetClientSessionId_ == sid && voiceState_ != VoiceState::Idle) {
+      cancelVoiceListening(/*clearError=*/true);
+    }
+  }
+  if (activeCleared) {
+    updateVoiceBallPresentation();
   }
   if (activeCleared || lastPublishedImeActive_ != hasFocusedSession()) {
     publishTrayMenuState();
@@ -2171,6 +2245,9 @@ void ServerEngine::publishTrayMenuState() {
   st.traditional = settings_.traditional;
   st.emoji = settings_.emoji;
   st.fullShape = settings_.fullShape;
+  st.voiceEnabled = settings_.voiceEnabled;
+  st.voiceShowStatusBarMic = settings_.voiceShowStatusBarMic;
+  st.voiceModeActive = voiceModeActive_;
   {
     std::lock_guard<std::mutex> lock(trayStateMutex_);
     trayState_ = st;
@@ -2406,6 +2483,8 @@ std::vector<uint8_t> ServerEngine::handleRequest(uint64_t connectionId,
       }
       HelloResponse resp;
       resp.sessionId = s.sessionId;
+      resp.voiceHoldVk = effectiveVoiceHoldVk();
+      resp.voiceFlags = currentVoiceHelloFlags();
       return encodeFrame(OP_HELLO, kFlagNone, s.sessionId, encodeHelloResponse(resp));
     }
 
@@ -2426,7 +2505,11 @@ std::vector<uint8_t> ServerEngine::handleRequest(uint64_t connectionId,
         zg::WordPairs::instance().clearActiveContext();
         popup_->hide();
       }
+      if (voiceTargetClientSessionId_ == hdr.sessionId && voiceState_ != VoiceState::Idle) {
+        cancelVoiceListening(/*clearError=*/true);
+      }
       sessions_.remove(hdr.sessionId);
+      updateVoiceBallPresentation();
       if (activeSessionId_ == 0 || lastPublishedImeActive_ != hasFocusedSession()) {
         publishTrayMenuState();
       }
@@ -2484,6 +2567,7 @@ std::vector<uint8_t> ServerEngine::handleRequest(uint64_t connectionId,
         if (activeSessionId_ == s->sessionId) {
           popup_->hide();
         }
+        updateVoiceBallPresentation();
         if (lastPublishedImeActive_ != hasFocusedSession()) {
           publishTrayMenuState();
         }
@@ -2500,6 +2584,7 @@ std::vector<uint8_t> ServerEngine::handleRequest(uint64_t connectionId,
         maybeReloadSettings(false);
         if (!wasFocused) {
           s->smartPunct.reset();
+          voiceBallHiddenWhileTyping_ = false;
         }
         activeSessionId_ = s->sessionId;
         // Prewarm immediately when the user switches to / focuses an input box so
@@ -2529,6 +2614,7 @@ std::vector<uint8_t> ServerEngine::handleRequest(uint64_t connectionId,
         } else if (!s->uiLess) {
           popup_->warmupForCaret(req.caret);
         }
+        updateVoiceBallPresentation();
       }
       return encodeFrame(OP_FOCUS, kFlagNone, s->sessionId, encodeFocusResponse({1}));
     }
@@ -2713,6 +2799,151 @@ std::vector<uint8_t> ServerEngine::handleRequest(uint64_t connectionId,
         publishTrayMenuState();
         resp.eaten = 1;
       };
+
+      // 0. Voice input hold-key & active listening state machine
+      const uint16_t holdVk = effectiveVoiceHoldVk();
+      const bool matchesHoldVk = (holdVk != 0 && tk.vkCode == holdVk);
+      if (voiceState_ == VoiceState::ArmingKey) {
+        if (tk.isKeyUp && tk.vkCode == voiceArmingVk_) {
+          const int64_t heldMs = zg::monotonicMs() - voiceArmingStartMs_;
+          const bool wasEatenDown = voiceArmingEatenDown_;
+          const char shortCommit = voiceArmingShortCommitChar_;
+          const uint16_t releasedVk = voiceArmingVk_;
+          speechBridge_->cancel(voiceSpeechSessionId_);
+          voiceState_ = VoiceState::Idle;
+          voiceSpeechSessionId_ = 0;
+          voiceArmingVk_ = 0;
+          voiceArmingEatenDown_ = false;
+          voiceArmingShortCommitChar_ = 0;
+          syncVoiceTickTimer();
+          broadcastVoiceConfigToClients();
+          updateVoiceBallPresentation();
+
+          if (zg::matchesSoloModifierTapWinVk(settings_.asciiModeShortcut, releasedVk) &&
+              (tk.isShiftTap || tk.isCtrlTap || heldMs <= 500)) {
+            bool showPopup = false;
+            std::string preedit;
+            performAsciiToggle(showPopup, preedit);
+            fillFlags(showPopup, preedit);
+            return encodeFrame(OP_KEY_EVENT, kFlagNone, s->sessionId, encodeKeyEventResponse(resp));
+          }
+          if (wasEatenDown) {
+            resp.eaten = 1;
+            if (shortCommit != 0) {
+              resp.commitTextUTF8.assign(1, shortCommit);
+            }
+          }
+          fillFlags(hasPopupContent(*s), currentPreedit(*s));
+          return encodeFrame(OP_KEY_EVENT, kFlagNone, s->sessionId, encodeKeyEventResponse(resp));
+        }
+        if (!tk.isKeyUp && tk.vkCode == voiceArmingVk_) {
+          if (zg::monotonicMs() - voiceArmingStartMs_ >= settings_.voiceHoldThresholdMs) {
+            startVoiceRecognition(VoiceState::ListeningPtt, /*fromKeyboardHold=*/true, s->sessionId);
+          }
+          resp.eaten = 1;
+          fillFlags(hasPopupContent(*s), currentPreedit(*s));
+          return encodeFrame(OP_KEY_EVENT, kFlagNone, s->sessionId, encodeKeyEventResponse(resp));
+        }
+        if (!tk.isKeyUp) {
+          // Another key was pressed during arming -> abort voice arming and let combo proceed.
+          speechBridge_->cancel(voiceSpeechSessionId_);
+          voiceState_ = VoiceState::Idle;
+          voiceSpeechSessionId_ = 0;
+          voiceArmingVk_ = 0;
+          voiceArmingEatenDown_ = false;
+          voiceArmingShortCommitChar_ = 0;
+          syncVoiceTickTimer();
+          broadcastVoiceConfigToClients();
+          updateVoiceBallPresentation();
+        }
+      } else if (voiceState_ == VoiceState::ListeningPtt) {
+        if (voiceTriggeredByKeyboard_ && tk.vkCode == voiceActiveHoldVk_) {
+          resp.eaten = 1;
+          if (tk.isKeyUp) {
+            finishVoiceListening();
+          }
+          fillFlags(hasPopupContent(*s), currentPreedit(*s));
+          return encodeFrame(OP_KEY_EVENT, kFlagNone, s->sessionId, encodeKeyEventResponse(resp));
+        }
+        if (!tk.isKeyUp && tk.kind == zg::KeyKind::Escape) {
+          cancelVoiceListening(/*clearError=*/true);
+          resp.eaten = 1;
+          fillFlags(hasPopupContent(*s), currentPreedit(*s));
+          return encodeFrame(OP_KEY_EVENT, kFlagNone, s->sessionId, encodeKeyEventResponse(resp));
+        }
+      } else if (voiceState_ == VoiceState::ListeningToggle) {
+        if (!tk.isKeyUp && tk.kind == zg::KeyKind::Enter) {
+          finishVoiceListening();
+          resp.eaten = 1;
+          fillFlags(hasPopupContent(*s), currentPreedit(*s));
+          return encodeFrame(OP_KEY_EVENT, kFlagNone, s->sessionId, encodeKeyEventResponse(resp));
+        }
+        if (!tk.isKeyUp && tk.kind == zg::KeyKind::Escape) {
+          cancelVoiceListening(/*clearError=*/true);
+          resp.eaten = 1;
+          fillFlags(hasPopupContent(*s), currentPreedit(*s));
+          return encodeFrame(OP_KEY_EVENT, kFlagNone, s->sessionId, encodeKeyEventResponse(resp));
+        }
+      } else if (voiceState_ == VoiceState::Finishing) {
+        if (!tk.isKeyUp && tk.kind == zg::KeyKind::Escape) {
+          cancelVoiceListening(/*clearError=*/true);
+          resp.eaten = 1;
+          fillFlags(hasPopupContent(*s), currentPreedit(*s));
+          return encodeFrame(OP_KEY_EVENT, kFlagNone, s->sessionId, encodeKeyEventResponse(resp));
+        }
+      } else if (voiceState_ == VoiceState::Idle && matchesHoldVk && !tk.isKeyUp && !tk.isKeyRepeat) {
+        const bool isAltHold = (holdVk == VK_RMENU || holdVk == VK_LMENU);
+        const bool isCtrlHold = (holdVk == VK_RCONTROL || holdVk == VK_LCONTROL);
+        const bool isShiftHold = (holdVk == VK_RSHIFT || holdVk == VK_LSHIFT);
+        const bool noOtherMods =
+            isAltHold ? (!tk.ctrl && !tk.shift && !tk.super)
+                      : (isCtrlHold ? (!tk.alt && !tk.shift && !tk.super)
+                                    : (isShiftHold ? (!tk.ctrl && !tk.alt && !tk.super)
+                                                   : (!tk.ctrl && !tk.alt && !tk.shift && !tk.super)));
+        const bool isRegularPrintable = (ev.charCode >= 0x20u && ev.charCode <= 0x7Eu);
+        const bool currentlyComposing =
+            !s->englishWord.empty() || !rime.input(s->rimeSession).empty() || !s->literals.empty();
+        if (noOtherMods && (!isRegularPrintable || !currentlyComposing)) {
+          voiceSpeechSessionId_ = ++nextVoiceSpeechSessionId_;
+          voiceTargetClientSessionId_ = s->sessionId;
+          voiceArmingVk_ = holdVk;
+          voiceArmingStartMs_ = zg::monotonicMs();
+          voiceStateSinceMs_ = voiceArmingStartMs_;
+          voiceState_ = VoiceState::ArmingKey;
+          voiceArmingEatenDown_ = !(isCtrlHold || isShiftHold);
+          voiceArmingShortCommitChar_ =
+              (voiceArmingEatenDown_ && isRegularPrintable)
+                  ? static_cast<char>(ev.charCode)
+                  : '\0';
+          speechBridge_->prewarm(voiceSpeechSessionId_, settings_.voiceMicDevice);
+          syncVoiceTickTimer();
+          if (voiceArmingEatenDown_) {
+            resp.eaten = 1;
+          }
+          fillFlags(hasPopupContent(*s), currentPreedit(*s));
+          return encodeFrame(OP_KEY_EVENT, kFlagNone, s->sessionId, encodeKeyEventResponse(resp));
+        }
+      }
+
+      // Voice mode shortcut (in-app TSF shortcut check)
+      if (settings_.voiceEnabled && !tk.isKeyUp && !tk.isKeyRepeat &&
+          zg::matchesShortcutWinVk(settings_.voiceModeShortcut, tk.ctrl, tk.alt,
+                                   tk.shift, tk.super, tk.vkCode)) {
+        toggleVoiceMode();
+        resp.eaten = 1;
+        fillFlags(hasPopupContent(*s), currentPreedit(*s));
+        return encodeFrame(OP_KEY_EVENT, kFlagNone, s->sessionId, encodeKeyEventResponse(resp));
+      }
+
+      // B-plan: hide idle voice ball while normal keyboard typing is underway
+      if (voiceModeActive_ && voiceState_ == VoiceState::Idle && !voiceBallHiddenWhileTyping_ &&
+          !tk.isKeyUp && !tk.isKeyRepeat && !tk.isVoiceKey && !tk.ctrl && !tk.alt && !tk.super &&
+          (tk.kind == zg::KeyKind::Letter || tk.kind == zg::KeyKind::Digit ||
+           tk.kind == zg::KeyKind::Space || tk.kind == zg::KeyKind::Punctuation ||
+           tk.kind == zg::KeyKind::Backspace)) {
+        voiceBallHiddenWhileTyping_ = true;
+        updateVoiceBallPresentation();
+      }
 
       // 1. Solo modifier tap (synthetic ShiftTap/CtrlTap flag OR Shift/Ctrl key-up <= 500ms)
       if (tk.isShiftTap || tk.isCtrlTap ||
@@ -3213,6 +3444,528 @@ std::vector<uint8_t> ServerEngine::handleRequest(uint64_t connectionId,
 
     default:
       return {};  // Unknown opcode -> close malformed client connection
+  }
+}
+
+uint16_t ServerEngine::effectiveVoiceHoldVk() const {
+  if (!settings_.voiceEnabled) {
+    return 0u;
+  }
+  return zg::voiceHoldKeyToWinVk(settings_.voiceHoldKey);
+}
+
+uint8_t ServerEngine::currentVoiceHelloFlags() const {
+  const bool trackCaret =
+      settings_.voiceEnabled &&
+      (voiceModeActive_ || voiceState_ == VoiceState::ListeningPtt ||
+       voiceState_ == VoiceState::ListeningToggle || voiceState_ == VoiceState::Finishing);
+  const bool listening =
+      voiceState_ == VoiceState::ArmingKey || voiceState_ == VoiceState::ListeningPtt ||
+      voiceState_ == VoiceState::ListeningToggle;
+  uint8_t flags = 0;
+  if (trackCaret) flags |= zg::ipc::kVoiceFlagTrackCaret;
+  if (listening) flags |= zg::ipc::kVoiceFlagListening;
+  return flags;
+}
+
+void ServerEngine::sendVoiceConfigToSession(const SessionState& s) {
+  const uint8_t flags = currentVoiceHelloFlags();
+  const uint32_t packed = zg::ipc::packVoiceNotifyLParam(
+      effectiveVoiceHoldVk(),
+      (flags & zg::ipc::kVoiceFlagTrackCaret) != 0,
+      (flags & zg::ipc::kVoiceFlagListening) != 0);
+  notifyClient(s, zg::ipc::kNotifyVoiceConfig, packed);
+}
+
+void ServerEngine::broadcastVoiceConfigToClients() {
+  sessions_.forEach([this](const SessionState& s) { sendVoiceConfigToSession(s); });
+}
+
+bool ServerEngine::needsFastVoiceTick() const {
+  return voiceState_ != VoiceState::Idle || voiceErrorUntilMs_ > 0;
+}
+
+void ServerEngine::syncVoiceTickTimer() {
+  const bool want = needsFastVoiceTick();
+  if (want != voiceFastTickEnabled_) {
+    voiceFastTickEnabled_ = want;
+    if (voiceTickWakeCb_) {
+      voiceTickWakeCb_(want);
+    }
+  }
+}
+
+void ServerEngine::updateVoiceBallPresentation() {
+  if (!voiceBall_) return;
+
+  const SessionState* active = sessions_.find(
+      voiceTargetClientSessionId_ != 0 && voiceState_ != VoiceState::Idle
+          ? voiceTargetClientSessionId_
+          : activeSessionId_);
+  const bool hasFocused = (active != nullptr && active->focused);
+
+  VoiceBallView view;
+  if (active != nullptr) {
+    view.caret = active->caretRect;
+    view.hasValidCaret = (active->caretRect.left != 0 || active->caretRect.top != 0 ||
+                          active->caretRect.right != 0 || active->caretRect.bottom != 0);
+    view.suppressIdleBall = active->clientPopup || active->uiLess;
+  }
+  view.rms = voiceLastRms_;
+  const bool showDraftInCapsule =
+      !voiceDraftText_.empty() &&
+      (!settings_.embedPreedit || active == nullptr || active->uiLess);
+  if (showDraftInCapsule) {
+    view.draftTextUTF8 = voiceDraftText_;
+  }
+
+  if (voiceState_ == VoiceState::ListeningPtt) {
+    view.mode = voiceModelLoading_ ? VoiceBallMode::Loading : VoiceBallMode::ListeningPtt;
+    view.hintTextUTF8 = voiceModelLoading_
+                            ? "加载模型中…"
+                            : (voiceTriggeredByKeyboard_ ? "松手完成 · Esc 取消" : "松手完成 · 移出取消");
+  } else if (voiceState_ == VoiceState::ListeningToggle) {
+    view.mode = voiceModelLoading_ ? VoiceBallMode::Loading : VoiceBallMode::ListeningToggle;
+    view.hintTextUTF8 = voiceModelLoading_ ? "加载模型中…" : "点击完成 · Esc 取消";
+  } else if (voiceState_ == VoiceState::Finishing) {
+    view.mode = VoiceBallMode::Finishing;
+    view.hintTextUTF8 = "识别精校中…";
+  } else if (voiceErrorUntilMs_ > 0 && !voiceErrorText_.empty()) {
+    view.mode = VoiceBallMode::ErrorNotice;
+    view.hintTextUTF8 = voiceErrorText_;
+  } else if (settings_.voiceEnabled && voiceModeActive_ && !voiceBallHiddenWhileTyping_ &&
+             hasFocused && !view.suppressIdleBall) {
+    view.mode = VoiceBallMode::IdleBall;
+  } else {
+    view.mode = VoiceBallMode::Hidden;
+  }
+
+  if (view.mode == VoiceBallMode::Hidden) {
+    voiceBall_->hide();
+  } else {
+    voiceBall_->present(view);
+  }
+}
+
+void ServerEngine::showVoiceErrorNotice(const std::string& message) {
+  voiceErrorText_ = message.empty() ? "语音识别出错，请检查语音设置" : message;
+  voiceErrorUntilMs_ = zg::monotonicMs() + 3500;
+  syncVoiceTickTimer();
+  updateVoiceBallPresentation();
+}
+
+void ServerEngine::clearVoicePreeditOnTarget() {
+  if (SessionState* s = sessions_.find(voiceTargetClientSessionId_)) {
+    if (!s->voicePreeditUTF8.empty()) {
+      s->voicePreeditUTF8.clear();
+      notifyClient(*s, zg::ipc::kNotifyPendingCommit, 0);
+    }
+  }
+  voiceDraftText_.clear();
+}
+
+void ServerEngine::commitVoiceTextToTarget(const std::string& text, bool clearPreedit) {
+  SessionState* s = sessions_.find(voiceTargetClientSessionId_);
+  if (s == nullptr) {
+    s = sessions_.find(activeSessionId_);
+  }
+  if (s == nullptr) {
+    if (clearPreedit) voiceDraftText_.clear();
+    return;
+  }
+  bool changed = false;
+  if (clearPreedit) {
+    if (!s->voicePreeditUTF8.empty()) {
+      s->voicePreeditUTF8.clear();
+      changed = true;
+    }
+    voiceDraftText_.clear();
+  }
+  if (!text.empty()) {
+    s->pendingCommits.push_back(text);
+    recordCommit(text, /*asWord=*/false);
+    changed = true;
+  }
+  if (changed) {
+    notifyClient(*s, zg::ipc::kNotifyPendingCommit, 0);
+  }
+}
+
+SpeechStartConfig ServerEngine::buildSpeechStartConfig(uint64_t sessionId) const {
+  SpeechStartConfig cfg;
+  cfg.sessionId = sessionId;
+  cfg.mode = settings_.voiceEngineMode;
+  cfg.offlineMode = settings_.voiceOfflineEngineMode;
+  cfg.provider = settings_.voiceProvider;
+  cfg.device = settings_.voiceMicDevice;
+  cfg.denoise = settings_.voiceDenoiseEnabled;
+  cfg.punctuationMode = settings_.voicePunctuationMode;
+  cfg.keepPunctuation = settings_.voiceKeepPunctuation;
+  cfg.traditional = settings_.traditional;
+  cfg.hotwordsEnabled = settings_.voiceHotwordsEnabled;
+  cfg.correctionRules = zg::readFile(zg::voiceCorrectionRulesFilePath());
+  cfg.onlineProvider = settings_.voiceOnlineProvider;
+  cfg.onlineApiKey = settings_.voiceOnlineApiKey;
+  cfg.onlineUrl = settings_.voiceOnlineUrl;
+  cfg.onlineModel = settings_.voiceOnlineModel;
+  cfg.onlineFormat = settings_.voiceOnlineFormat;
+  cfg.onlineJsonBody = settings_.voiceOnlineJsonBody;
+  cfg.onlineResponsePath = settings_.voiceOnlineResponsePath;
+  cfg.onlinePrompt = settings_.voiceOnlinePrompt;
+  return cfg;
+}
+
+void ServerEngine::syncVoiceModelResidency(bool triggerWarmup) {
+  if (!settings_.voiceEnabled) {
+    speechBridge_->setIdleTimeoutSec(300);
+    speechBridge_->unloadModels();
+    return;
+  }
+  if (settings_.voiceKeepModelResident) {
+    if (triggerWarmup && settings_.voiceEngineMode != "online_api") {
+      speechBridge_->warmupModels(buildSpeechStartConfig(0), /*idleTimeoutSec=*/0);
+    } else {
+      speechBridge_->setIdleTimeoutSec(0);
+    }
+  } else {
+    speechBridge_->setIdleTimeoutSec(300);
+  }
+}
+
+void ServerEngine::startVoiceRecognition(VoiceState targetState,
+                                         bool fromKeyboardHold,
+                                         uint64_t targetSessionId) {
+  if (!settings_.voiceEnabled) {
+    return;
+  }
+  voiceErrorUntilMs_ = 0;
+  voiceErrorText_.clear();
+  voiceBallHiddenWhileTyping_ = false;
+  voiceTriggeredByKeyboard_ = fromKeyboardHold;
+  voiceActiveHoldVk_ = fromKeyboardHold ? voiceArmingVk_ : 0;
+  voiceArmingVk_ = 0;
+  voiceArmingEatenDown_ = false;
+  voiceArmingShortCommitChar_ = 0;
+  voiceTargetClientSessionId_ =
+      targetSessionId != 0 ? targetSessionId : activeSessionId_;
+  if (voiceSpeechSessionId_ == 0) {
+    voiceSpeechSessionId_ = ++nextVoiceSpeechSessionId_;
+  }
+  voiceState_ = targetState;
+  voiceModelLoading_ = true;
+  voiceLastRms_ = 0.0f;
+  voiceDraftText_.clear();
+  voiceCommittedAnySegment_ = false;
+  voiceStateSinceMs_ = zg::monotonicMs();
+  voiceLastKeyGuardCheckMs_ = voiceStateSinceMs_;
+
+  // Hide candidate popup if any, and clear pending pinyin composition cleanly
+  if (SessionState* s = sessions_.find(voiceTargetClientSessionId_)) {
+    if (!s->englishWord.empty() ||
+        (s->rimeSession != 0 && !zg::RimeEngine::instance().input(s->rimeSession).empty()) ||
+        !s->literals.empty()) {
+      std::string committed = commitComposing(*s);
+      clearCompositionState(*s);
+      if (!committed.empty()) {
+        s->pendingCommits.push_back(std::move(committed));
+        notifyClient(*s, zg::ipc::kNotifyPendingCommit, 0);
+      }
+    }
+  }
+  popup_->hide();
+
+  speechBridge_->setIdleTimeoutSec(settings_.voiceKeepModelResident ? 0 : 300);
+  speechBridge_->start(buildSpeechStartConfig(voiceSpeechSessionId_));
+  syncVoiceTickTimer();
+  broadcastVoiceConfigToClients();
+  updateVoiceBallPresentation();
+}
+
+void ServerEngine::finishVoiceListening() {
+  if (voiceState_ != VoiceState::ListeningPtt &&
+      voiceState_ != VoiceState::ListeningToggle) {
+    return;
+  }
+  voiceState_ = VoiceState::Finishing;
+  voiceModelLoading_ = false;
+  voiceActiveHoldVk_ = 0;
+  voiceTriggeredByKeyboard_ = false;
+  voiceStateSinceMs_ = zg::monotonicMs();
+  speechBridge_->stop(voiceSpeechSessionId_);
+  syncVoiceTickTimer();
+  broadcastVoiceConfigToClients();
+  updateVoiceBallPresentation();
+}
+
+void ServerEngine::cancelVoiceListening(bool clearError) {
+  const uint64_t sid = voiceSpeechSessionId_;
+  const bool wasBusy = (voiceState_ != VoiceState::Idle);
+  voiceState_ = VoiceState::Idle;
+  voiceModelLoading_ = false;
+  voiceTriggeredByKeyboard_ = false;
+  voiceArmingVk_ = 0;
+  voiceActiveHoldVk_ = 0;
+  voiceArmingEatenDown_ = false;
+  voiceArmingShortCommitChar_ = 0;
+  voiceLastRms_ = 0.0f;
+  voiceSpeechSessionId_ = 0;
+  voiceCommittedAnySegment_ = false;
+  if (clearError) {
+    voiceErrorUntilMs_ = 0;
+    voiceErrorText_.clear();
+  }
+  clearVoicePreeditOnTarget();
+  if (wasBusy && sid != 0) {
+    speechBridge_->cancel(sid);
+  }
+  syncVoiceTickTimer();
+  broadcastVoiceConfigToClients();
+  updateVoiceBallPresentation();
+}
+
+void ServerEngine::toggleVoiceMode() {
+  setVoiceModeActive(!voiceModeActive_);
+}
+
+void ServerEngine::setVoiceModeActive(bool active) {
+  if (!settings_.voiceEnabled) {
+    active = false;
+  }
+  if (voiceModeActive_ == active && !voiceBallHiddenWhileTyping_) {
+    return;
+  }
+  voiceModeActive_ = active;
+  voiceBallHiddenWhileTyping_ = false;
+  if (!active && voiceState_ != VoiceState::Idle) {
+    cancelVoiceListening(/*clearError=*/true);
+  }
+  publishTrayMenuState();
+  broadcastVoiceConfigToClients();
+  updateVoiceBallPresentation();
+}
+
+void ServerEngine::onVoiceTick() {
+  const int64_t now = zg::monotonicMs();
+  if (voiceErrorUntilMs_ > 0 && now >= voiceErrorUntilMs_) {
+    voiceErrorUntilMs_ = 0;
+    voiceErrorText_.clear();
+    syncVoiceTickTimer();
+    updateVoiceBallPresentation();
+  }
+
+  if (voiceState_ == VoiceState::ArmingKey) {
+    if (asyncKeyDownCheck_ && voiceArmingVk_ != 0 &&
+        (now - voiceArmingStartMs_) >= 60 &&
+        !asyncKeyDownCheck_(voiceArmingVk_)) {
+      // Physical key already released (missed KeyUp) -> abort arming cleanly.
+      speechBridge_->cancel(voiceSpeechSessionId_);
+      voiceState_ = VoiceState::Idle;
+      voiceArmingVk_ = 0;
+      voiceArmingEatenDown_ = false;
+      voiceArmingShortCommitChar_ = 0;
+      voiceSpeechSessionId_ = 0;
+      syncVoiceTickTimer();
+      broadcastVoiceConfigToClients();
+      updateVoiceBallPresentation();
+      return;
+    }
+    if ((now - voiceArmingStartMs_) >= settings_.voiceHoldThresholdMs) {
+      startVoiceRecognition(VoiceState::ListeningPtt, /*fromKeyboardHold=*/true,
+                            voiceTargetClientSessionId_);
+    }
+    return;
+  }
+
+  if (voiceState_ == VoiceState::ListeningPtt && voiceTriggeredByKeyboard_ &&
+      voiceActiveHoldVk_ != 0 && asyncKeyDownCheck_) {
+    if ((now - voiceLastKeyGuardCheckMs_) >= 100) {
+      voiceLastKeyGuardCheckMs_ = now;
+      if (!asyncKeyDownCheck_(voiceActiveHoldVk_)) {
+        // Anti-stuck KeyUp fallback: key was released while focus moved / UAC popped up.
+        finishVoiceListening();
+      }
+    }
+    return;
+  }
+
+  if (voiceState_ == VoiceState::Finishing) {
+    // Allow up to 25 s for slow CPU offline refiners (e.g. Qwen3-ASR on an 18 s utterance).
+    if ((now - voiceStateSinceMs_) >= 25000) {
+      const uint64_t timedOutSid = voiceSpeechSessionId_;
+      std::string fallback = voiceDraftText_;
+      if (voiceCommittedAnySegment_ && !fallback.empty() &&
+          settings_.voicePunctuationMode == "space" && fallback.front() != ' ') {
+        fallback.insert(fallback.begin(), ' ');
+      }
+      voiceState_ = VoiceState::Idle;
+      voiceSpeechSessionId_ = 0;
+      voiceLastRms_ = 0.0f;
+      voiceCommittedAnySegment_ = false;
+      if (timedOutSid != 0) {
+        speechBridge_->cancel(timedOutSid);
+      }
+      commitVoiceTextToTarget(fallback, /*clearPreedit=*/true);
+      syncVoiceTickTimer();
+      broadcastVoiceConfigToClients();
+      updateVoiceBallPresentation();
+    }
+  }
+}
+
+void ServerEngine::onSpeechEvent(const SpeechEvent& ev) {
+  if (ev.sessionId != 0 && voiceSpeechSessionId_ != 0 &&
+      ev.sessionId != voiceSpeechSessionId_) {
+    return;
+  }
+  switch (ev.kind) {
+    case SpeechEventKind::Ready:
+      voiceModelLoading_ = false;
+      updateVoiceBallPresentation();
+      break;
+    case SpeechEventKind::State:
+      if (ev.text == "loading") {
+        voiceModelLoading_ = true;
+      } else if (ev.text == "listening") {
+        voiceModelLoading_ = false;
+      }
+      updateVoiceBallPresentation();
+      break;
+    case SpeechEventKind::Amplitude:
+      if (voiceState_ == VoiceState::ListeningPtt ||
+          voiceState_ == VoiceState::ListeningToggle) {
+        voiceLastRms_ = ev.rms;
+        updateVoiceBallPresentation();
+      }
+      break;
+    case SpeechEventKind::Partial:
+      if (voiceState_ == VoiceState::ListeningPtt ||
+          voiceState_ == VoiceState::ListeningToggle ||
+          voiceState_ == VoiceState::Finishing) {
+        voiceModelLoading_ = false;
+        voiceDraftText_ = ev.text;
+        if (SessionState* s = sessions_.find(voiceTargetClientSessionId_)) {
+          if (settings_.embedPreedit && !s->uiLess) {
+            if (s->voicePreeditUTF8 != ev.text) {
+              s->voicePreeditUTF8 = ev.text;
+              notifyClient(*s, zg::ipc::kNotifyPendingCommit, 0);
+            }
+          }
+        }
+        updateVoiceBallPresentation();
+      }
+      break;
+    case SpeechEventKind::SegmentFinal:
+      if (voiceState_ != VoiceState::Idle) {
+        if (!ev.text.empty()) {
+          voiceCommittedAnySegment_ = true;
+        }
+        commitVoiceTextToTarget(ev.text, /*clearPreedit=*/true);
+        updateVoiceBallPresentation();
+      }
+      break;
+    case SpeechEventKind::Final:
+      if (voiceState_ != VoiceState::Idle) {
+        voiceState_ = VoiceState::Idle;
+        voiceModelLoading_ = false;
+        voiceTriggeredByKeyboard_ = false;
+        voiceActiveHoldVk_ = 0;
+        voiceLastRms_ = 0.0f;
+        voiceSpeechSessionId_ = 0;
+        voiceCommittedAnySegment_ = false;
+        commitVoiceTextToTarget(ev.text, /*clearPreedit=*/true);
+        syncVoiceTickTimer();
+        broadcastVoiceConfigToClients();
+        updateVoiceBallPresentation();
+      }
+      break;
+    case SpeechEventKind::Cancelled:
+      if (voiceState_ != VoiceState::Idle) {
+        voiceState_ = VoiceState::Idle;
+        voiceModelLoading_ = false;
+        voiceTriggeredByKeyboard_ = false;
+        voiceActiveHoldVk_ = 0;
+        voiceLastRms_ = 0.0f;
+        voiceSpeechSessionId_ = 0;
+        voiceCommittedAnySegment_ = false;
+        clearVoicePreeditOnTarget();
+        syncVoiceTickTimer();
+        broadcastVoiceConfigToClients();
+        updateVoiceBallPresentation();
+      }
+      break;
+    case SpeechEventKind::Error:
+      voiceState_ = VoiceState::Idle;
+      voiceModelLoading_ = false;
+      voiceTriggeredByKeyboard_ = false;
+      voiceActiveHoldVk_ = 0;
+      voiceLastRms_ = 0.0f;
+      voiceSpeechSessionId_ = 0;
+      voiceCommittedAnySegment_ = false;
+      clearVoicePreeditOnTarget();
+      broadcastVoiceConfigToClients();
+      showVoiceErrorNotice(ev.text);
+      break;
+  }
+}
+
+void ServerEngine::onVoiceBallPressDown() {
+  if (!settings_.voiceEnabled || voiceState_ != VoiceState::Idle) return;
+  voiceSpeechSessionId_ = ++nextVoiceSpeechSessionId_;
+  voiceTargetClientSessionId_ = activeSessionId_;
+  speechBridge_->prewarm(voiceSpeechSessionId_, settings_.voiceMicDevice);
+}
+
+void ServerEngine::onVoiceBallPressCancelled() {
+  if (voiceState_ == VoiceState::Idle && voiceSpeechSessionId_ != 0) {
+    const uint64_t sid = voiceSpeechSessionId_;
+    voiceSpeechSessionId_ = 0;
+    speechBridge_->cancel(sid);
+  }
+}
+
+void ServerEngine::onVoiceBallShortClick() {
+  if (!settings_.voiceEnabled) return;
+  if (voiceState_ == VoiceState::Idle) {
+    startVoiceRecognition(VoiceState::ListeningToggle, /*fromKeyboardHold=*/false,
+                          activeSessionId_);
+  } else if (voiceState_ == VoiceState::ListeningToggle) {
+    finishVoiceListening();
+  }
+}
+
+void ServerEngine::onVoiceBallHoldStart() {
+  if (!settings_.voiceEnabled || voiceState_ != VoiceState::Idle) return;
+  startVoiceRecognition(VoiceState::ListeningPtt, /*fromKeyboardHold=*/false,
+                        activeSessionId_);
+}
+
+void ServerEngine::onVoiceBallHoldRelease(bool cancelled) {
+  if (voiceState_ != VoiceState::ListeningPtt) return;
+  if (cancelled) {
+    cancelVoiceListening(/*clearError=*/true);
+  } else {
+    finishVoiceListening();
+  }
+}
+
+void ServerEngine::onVoiceBallFinishClick() {
+  finishVoiceListening();
+}
+
+void ServerEngine::onVoiceBallCancelClick() {
+  cancelVoiceListening(/*clearError=*/true);
+}
+
+void ServerEngine::onVoiceBallExitModeClick() {
+  setVoiceModeActive(false);
+}
+
+void ServerEngine::onVoiceBallOpenSettingsClick() {
+  voiceErrorUntilMs_ = 0;
+  voiceErrorText_.clear();
+  updateVoiceBallPresentation();
+  if (openVoiceSettingsCb_) {
+    openVoiceSettingsCb_();
   }
 }
 

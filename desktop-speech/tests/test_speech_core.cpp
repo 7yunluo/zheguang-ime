@@ -1,0 +1,811 @@
+// SPDX-FileCopyrightText: 2026 7yunluo
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <string>
+#include <vector>
+
+#include "audio_capture.h"
+#include "core/paths.h"
+#include "hotwords_loader.h"
+#include "ipc_server.h"
+#include "json_util.h"
+#include "online_asr.h"
+#include "sherpa_engine.h"
+#include "speech_text_clean.h"
+#include "voice_corrector.h"
+
+namespace {
+
+int gFailures = 0;
+
+void check(bool cond, const char *expr, int line) {
+  if (!cond) {
+    std::fprintf(stderr, "FAIL line %d: %s\n", line, expr);
+    ++gFailures;
+  }
+}
+
+void checkEqStr(const std::string &expected, const std::string &actual, const char *label, int line) {
+  if (expected != actual) {
+    std::fprintf(stderr, "FAIL line %d (%s): expected [%s], got [%s]\n",
+                 line, label, expected.c_str(), actual.c_str());
+    ++gFailures;
+  }
+}
+
+#define CHECK(expr) check((expr), #expr, __LINE__)
+#define CHECK_EQ_STR(exp, act) checkEqStr((exp), (act), #act, __LINE__)
+
+std::filesystem::path makeTempDir(const std::string &tag) {
+  const auto p = std::filesystem::temp_directory_path() / ("zg_speech_test_" + tag);
+  std::error_code ec;
+  std::filesystem::remove_all(p, ec);
+  std::filesystem::create_directories(p, ec);
+  return p;
+}
+
+void testJsonUtil() {
+  using namespace zg::speech;
+
+  const auto parsed = parseJson(R"({"text":"\u5f00\u653e\u65f6\u95f4","emoji":"\uD83D\uDE00","arr":[1,2.5,true,null]})");
+  CHECK(parsed.has_value());
+  CHECK(parsed->isObject());
+  CHECK_EQ_STR("开放时间", parsed->find("text")->asString());
+  CHECK_EQ_STR("\xF0\x9F\x98\x80", parsed->find("emoji")->asString());
+  CHECK(parsed->find("arr")->at(0)->asInt() == 1);
+  CHECK(std::fabs(parsed->find("arr")->at(1)->asDouble() - 2.5) < 1e-9);
+  CHECK(parsed->find("arr")->at(2)->asBool() == true);
+  CHECK(parsed->find("arr")->at(3)->isNull());
+
+  // Max depth > 64 must fail.
+  std::string deep;
+  for (int i = 0; i < 70; ++i) deep.push_back('[');
+  for (int i = 0; i < 70; ++i) deep.push_back(']');
+  CHECK(!parseJson(deep).has_value());
+
+  // Trailing garbage, lone surrogate, leading zero must fail.
+  const std::string loneSurrogate = std::string("\"\\u") + "D800\"";
+  CHECK(!parseJson(R"({"a":1} extra)").has_value());
+  CHECK(!parseJson(loneSurrogate).has_value());
+  CHECK(!parseJson("[01]").has_value());
+
+  // Roundtrip stringify.
+  const std::string roundtrip = jsonStringify(*parsed);
+  const auto reparsed = parseJson(roundtrip);
+  CHECK(reparsed.has_value());
+  CHECK_EQ_STR("开放时间", reparsed->find("text")->asString());
+
+  // JsonPath parser tests.
+  const auto toks = parseJsonPath("choices[0].message.content");
+  CHECK(toks.size() == 4);
+  CHECK(!toks[0].isIndex && toks[0].key == "choices");
+  CHECK(toks[1].isIndex && toks[1].index == 0);
+  CHECK(!toks[2].isIndex && toks[2].key == "message");
+  CHECK(!toks[3].isIndex && toks[3].key == "content");
+
+  const auto quoted = parseJsonPath(R"(a["b-c"]['d'][2])");
+  CHECK(quoted.size() == 4);
+  CHECK(quoted[0].key == "a");
+  CHECK(quoted[1].key == "b-c");
+  CHECK(quoted[2].key == "d");
+  CHECK(quoted[3].isIndex && quoted[3].index == 2);
+
+  // Unclosed bracket fallback.
+  const auto unclosed = parseJsonPath("root[abc");
+  CHECK(unclosed.size() == 2);
+  CHECK(unclosed[0].key == "root");
+  CHECK(unclosed[1].key == "[abc");
+}
+
+void testSpeechTextClean() {
+  using namespace zg::speech;
+
+  CHECK_EQ_STR("", cleanSenseVoice("<|nospeech|>", "<|nospeech|>"));
+  CHECK_EQ_STR("", cleanSenseVoice("hello <|NOSPEECH|> world", ""));
+  CHECK_EQ_STR("今天天气不错！",
+               cleanSenseVoice("<|zh|><|NEUTRAL|><|Speech|><|withitn|>今 天 天 气 不 错 ！"));
+  CHECK_EQ_STR("hello world 你好世界",
+               cleanStreaming("hello world 你 好 世 界"));
+  CHECK_EQ_STR("我买了2个 iPhone 16",
+               cleanStreaming("我 买 了 2 个 iPhone 16"));
+  CHECK_EQ_STR("价格是3.14和1,000元 谢谢",
+               normalizeCjkSpacing("价 格 是 3.14 和 1,000 元， 谢 谢！", false));
+  CHECK_EQ_STR("价格是3.14和1,000元谢谢",
+               normalizeCjkSpacing("价 格 是 3.14 和 1,000 元， 谢 谢！", SpeechPunctuationMode::OmitAll));
+  CHECK_EQ_STR("价格是3.14和1,000元，谢谢",
+               normalizeCjkSpacing("价 格 是 3.14 和 1,000 元， 谢 谢！", SpeechPunctuationMode::OmitTrailing));
+  CHECK_EQ_STR("你好，世界！",
+               normalizeCjkSpacing("你 好 ， 世 界 ！", true));
+
+  // SpeechPunctuationMode parse & applySpeechPunctuation 1:1 parity with SpeechTextCleanTest.kt.
+  CHECK(parseSpeechPunctuationMode("") == SpeechPunctuationMode::Auto);
+  CHECK(parseSpeechPunctuationMode("auto") == SpeechPunctuationMode::Auto);
+  CHECK(parseSpeechPunctuationMode(" OMIT_TRAILING ") == SpeechPunctuationMode::OmitTrailing);
+  CHECK(parseSpeechPunctuationMode("omit_all") == SpeechPunctuationMode::OmitAll);
+  CHECK(parseSpeechPunctuationMode("space") == SpeechPunctuationMode::Space);
+  CHECK(parseSpeechPunctuationMode("unknown") == SpeechPunctuationMode::Auto);
+  CHECK_EQ_STR("auto", std::string(speechPunctuationModeKey(SpeechPunctuationMode::Auto)));
+  CHECK_EQ_STR("omit_trailing", std::string(speechPunctuationModeKey(SpeechPunctuationMode::OmitTrailing)));
+  CHECK_EQ_STR("omit_all", std::string(speechPunctuationModeKey(SpeechPunctuationMode::OmitAll)));
+  CHECK_EQ_STR("space", std::string(speechPunctuationModeKey(SpeechPunctuationMode::Space)));
+
+  CHECK_EQ_STR("你好，世界！", applySpeechPunctuation("你好，世界！", SpeechPunctuationMode::Auto));
+  CHECK_EQ_STR("你好，世界", applySpeechPunctuation("你好，世界！", SpeechPunctuationMode::OmitTrailing));
+  CHECK_EQ_STR("你好", applySpeechPunctuation("你好？！  ", SpeechPunctuationMode::OmitTrailing));
+  CHECK_EQ_STR("Hello, world", applySpeechPunctuation("Hello, world! ", SpeechPunctuationMode::OmitTrailing));
+  CHECK_EQ_STR("价格是3.14", applySpeechPunctuation("价格是3.14。", SpeechPunctuationMode::OmitTrailing));
+  CHECK_EQ_STR("你好", applySpeechPunctuation("你好，。？！；：、", SpeechPunctuationMode::OmitTrailing));
+
+  CHECK_EQ_STR("你好世界", applySpeechPunctuation("你好，世界！", SpeechPunctuationMode::OmitAll));
+  CHECK_EQ_STR("Hello world How are you",
+               applySpeechPunctuation("Hello, world! How are you?", SpeechPunctuationMode::OmitAll));
+  CHECK_EQ_STR("价格是3.14和1,000元谢谢",
+               applySpeechPunctuation("价格是3.14和1,000元，谢谢！", SpeechPunctuationMode::OmitAll));
+  CHECK_EQ_STR("花了$.99和.25美元",
+               applySpeechPunctuation("花了$.99和.25美元。", SpeechPunctuationMode::OmitAll));
+  CHECK_EQ_STR("你好测试", applySpeechPunctuation("“你好”（测试）", SpeechPunctuationMode::OmitAll));
+
+  CHECK_EQ_STR("你好 世界", applySpeechPunctuation("你好，世界！", SpeechPunctuationMode::Space));
+  CHECK_EQ_STR("你好", applySpeechPunctuation("你好？！", SpeechPunctuationMode::Space));
+  CHECK_EQ_STR("Hello world How are you",
+               applySpeechPunctuation("Hello, world! How are you?", SpeechPunctuationMode::Space));
+  CHECK_EQ_STR("价格是3.14和1,000元 谢谢",
+               applySpeechPunctuation("价格是3.14和1,000元，谢谢！", SpeechPunctuationMode::Space));
+  CHECK_EQ_STR("花了$.99和.25美元",
+               applySpeechPunctuation("花了$.99和.25美元。", SpeechPunctuationMode::Space));
+  CHECK_EQ_STR("你好 测试", applySpeechPunctuation("“你好”（测试）", SpeechPunctuationMode::Space));
+
+  for (auto m : {SpeechPunctuationMode::Auto, SpeechPunctuationMode::OmitTrailing,
+                 SpeechPunctuationMode::OmitAll, SpeechPunctuationMode::Space}) {
+    CHECK_EQ_STR("", applySpeechPunctuation("", m));
+  }
+  CHECK_EQ_STR("", applySpeechPunctuation("，。？！", SpeechPunctuationMode::OmitTrailing));
+  CHECK_EQ_STR("", applySpeechPunctuation("，。？！", SpeechPunctuationMode::OmitAll));
+  CHECK_EQ_STR("", applySpeechPunctuation("，。？！", SpeechPunctuationMode::Space));
+  CHECK_EQ_STR("", applySpeechPunctuation("   ", SpeechPunctuationMode::OmitTrailing));
+  CHECK_EQ_STR("", applySpeechPunctuation("   ", SpeechPunctuationMode::OmitAll));
+  CHECK_EQ_STR("", applySpeechPunctuation("   ", SpeechPunctuationMode::Space));
+
+  CHECK_EQ_STR("hello world", joinSpeechText("hello", "world"));
+  CHECK_EQ_STR("你好世界", joinSpeechText("你好", "世界"));
+  CHECK_EQ_STR("你好 世界", joinSpeechText("你好", "世界", SpeechPunctuationMode::Space));
+  CHECK_EQ_STR("hello, world", joinSpeechText("hello,", "world"));
+  CHECK_EQ_STR("你好world", joinSpeechText("你好", "world"));
+
+  // MSIME tidy_local_transcript behaviors: initialisms, half-width CJK punct, English sentence spacing, numeric punct protection.
+  CHECK_EQ_STR("提一个 PR", normalizeCjkSpacing("提 一 个 P R", true));
+  CHECK_EQ_STR("提一个PR", normalizeCjkSpacing("提一个P R", true));
+  CHECK_EQ_STR("今天是星期三。", normalizeCjkSpacing("今天是星期三.", true));
+  CHECK_EQ_STR("真的吗？", normalizeCjkSpacing("真的吗?", true));
+  CHECK_EQ_STR("太棒了！", normalizeCjkSpacing("太棒了!", true));
+  CHECK_EQ_STR("好的，收到。", normalizeCjkSpacing("好的, 收到.", true));
+  CHECK_EQ_STR("花了$.99和.25美元。", normalizeCjkSpacing("花了$.99和.25美元.", true));
+  CHECK_EQ_STR("monday. Today", normalizeCjkSpacing("monday.Today", true));
+  CHECK_EQ_STR("10:30开会", applySpeechPunctuation("10:30开会。", SpeechPunctuationMode::OmitAll));
+  CHECK_EQ_STR("访问example.com下载v1.2",
+               applySpeechPunctuation("访问example.com，下载v1.2。", SpeechPunctuationMode::OmitAll));
+}
+
+void testChineseNumbersItn() {
+  using namespace zg::speech;
+
+  // Percentages (百分之百 idiom & approximations stay Chinese per MSIME voice::numbers)
+  CHECK_EQ_STR("今年增长了12.5%", normalizeChineseNumbers("今年增长了百分之十二点五"));
+  CHECK_EQ_STR("百分之百确定", normalizeChineseNumbers("百分之百确定"));
+  CHECK_EQ_STR("大约20%左右", normalizeChineseNumbers("大约百分之二十左右"));
+  CHECK_EQ_STR("涨幅百分之二十几", normalizeChineseNumbers("涨幅百分之二十几"));
+  CHECK_EQ_STR("百分之三点五十", normalizeChineseNumbers("百分之三点五十"));
+
+  // Years & decades
+  CHECK_EQ_STR("2026年第三季度", normalizeChineseNumbers("二零二六年第三季度"));
+  CHECK_EQ_STR("1998年出生", normalizeChineseNumbers("一九九八年出生"));
+  CHECK_EQ_STR("90年代初", normalizeChineseNumbers("九十年代初"));
+
+  // Dates & clock times (including weekday boundary guard)
+  CHECK_EQ_STR("3月15日", normalizeChineseNumbers("三月十五日"));
+  CHECK_EQ_STR("12月31号", normalizeChineseNumbers("十二月三十一号"));
+  CHECK_EQ_STR("明天上午10点半开会", normalizeChineseNumbers("明天上午十点半开会"));
+  CHECK_EQ_STR("下午3点15分", normalizeChineseNumbers("下午三点十五分"));
+  CHECK_EQ_STR("下周二10点半开会", normalizeChineseNumbers("下周二十点半开会"));
+  CHECK_EQ_STR("星期三9点05分到", normalizeChineseNumbers("星期三九点零五分到"));
+  CHECK_EQ_STR("星期三点菜", normalizeChineseNumbers("星期三点菜"));
+  CHECK_EQ_STR("星期三3点开会", normalizeChineseNumbers("星期三三点开会"));
+
+  // Decimals (leading 零 or unit-qualified), 3+ digit runs, place-value cardinals
+  CHECK_EQ_STR("重量0.5公斤", normalizeChineseNumbers("重量零点五公斤"));
+  CHECK_EQ_STR("售价9.9元", normalizeChineseNumbers("售价九点九元"));
+  CHECK_EQ_STR("营收3.5亿", normalizeChineseNumbers("营收三点五亿"));
+  CHECK_EQ_STR("编号12345", normalizeChineseNumbers("编号一二三四五"));
+  CHECK_EQ_STR("预算25000元", normalizeChineseNumbers("预算两万五千元"));
+  CHECK_EQ_STR("一共320个名额", normalizeChineseNumbers("一共三百二十个名额"));
+  CHECK_EQ_STR("一共有12个", normalizeChineseNumbers("一共有十二个"));
+  CHECK_EQ_STR("2000万", normalizeChineseNumbers("两千万"));
+
+  // Idioms, approximations, and pathological repeated 万/亿 must stay safe
+  CHECK_EQ_STR("一举两得", normalizeChineseNumbers("一举两得"));
+  CHECK_EQ_STR("三心二意", normalizeChineseNumbers("三心二意"));
+  CHECK_EQ_STR("十有八九", normalizeChineseNumbers("十有八九"));
+  CHECK_EQ_STR("三五个朋友", normalizeChineseNumbers("三五个朋友"));
+  CHECK_EQ_STR("两个人", normalizeChineseNumbers("两个人"));
+  const std::string repeatedWan = normalizeChineseNumbers("一万一万一万一万");
+  CHECK(!repeatedWan.empty());
+}
+
+void testLocalVadSegmentStart() {
+  using namespace zg::speech;
+
+  // 1. Quiet speech onset 1.0 s before vadStart is recovered + 0.30 s pre-roll.
+  constexpr size_t kTotal = 16000 * 5;  // 5 s
+  std::vector<float> audio(kTotal, 0.0005f);  // steady quiet noise floor (-66 dBFS)
+  // Soft onset from 2.0 s to 3.0 s (RMS 0.005 = 10x noise floor), loud speech from 3.0 s.
+  for (size_t i = 16000 * 2; i < 16000 * 3; ++i) audio[i] = 0.005f;
+  for (size_t i = 16000 * 3; i < kTotal; ++i) audio[i] = 0.2f;
+  const int64_t vadStart = 16000 * 3;
+  const int64_t begin1 = localVadSegmentStart(audio.data(), audio.size(), 0, vadStart, 0);
+  // Expect onset=32000, pre-roll=4800 -> 27200 (1.7 s).
+  CHECK(begin1 == 32000 - 4800);
+
+  // 2. Clamped to earliest (previous decodedEnd) so segments never overlap.
+  const int64_t beginClamped = localVadSegmentStart(audio.data(), audio.size(), 0, vadStart, 35000);
+  CHECK(beginClamped == 35000);
+
+  // 3. Gap > 0.25 s stops lookback before earlier burst.
+  std::vector<float> gapped(kTotal, 0.0005f);
+  for (size_t i = 16000 * 1; i < 16000 * 2; ++i) gapped[i] = 0.05f;  // earlier burst
+  // 0.5 s silence gap (2.0 s..2.5 s), then onset at 2.5 s..3.0 s.
+  for (size_t i = 40000; i < 48000; ++i) gapped[i] = 0.01f;
+  for (size_t i = 48000; i < kTotal; ++i) gapped[i] = 0.2f;
+  const int64_t beginGap = localVadSegmentStart(gapped.data(), gapped.size(), 0, 48000, 0);
+  // Expect onset=40000, pre-roll=4800 -> 35200 (did NOT jump across the 0.5 s gap to 16000).
+  CHECK(beginGap == 40000 - 4800);
+
+  // 4. Lookback capped at 3.0 s (48000 samples) even for continuous speech.
+  std::vector<float> continuous(16000 * 6, 0.05f);
+  for (size_t i = 0; i < 16000; ++i) continuous[i] = 0.0005f;  // establish noise floor
+  const int64_t beginCap = localVadSegmentStart(continuous.data(), continuous.size(), 0, 16000 * 5, 0);
+  CHECK(beginCap == 16000 * 5 - 48000);
+
+  // 5. Pure digital silence stays at vadStart - 0.30 s pre-roll (does not treat 0 as speech).
+  std::vector<float> silence(16000 * 2, 0.0f);
+  const int64_t beginSil = localVadSegmentStart(silence.data(), silence.size(), 0, 16000, 0);
+  CHECK(beginSil == 16000 - 4800);
+}
+
+void testVoiceCorrector() {
+  using namespace zg::speech;
+
+  const std::string resDir = ZG_TEST_CORE_RESOURCES_DIR;
+  auto lex = VoiceDictLexicon::loadFromFiles(
+      "",
+      resDir + "/pinyin_lexicon.tsv.gz",
+      resDir + "/assoc_zh.tsv.gz");
+  // Ensure required standard words and homophone char readings exist even if lexicon shrinks.
+  lex->addPinyin("章", "zhang");
+  lex->addPinyin("伟", "wei");
+  lex->addPinyin("陈", "chen");
+  lex->addPinyin("晓", "xiao");
+  lex->addPinyin("哲", "zhe");
+  lex->addPinyin("光", "guang");
+  lex->addPinyin("输", "shu");
+  lex->addPinyin("入", "ru");
+  lex->addPinyin("法", "fa");
+  lex->addPinyin("宁", "ning");
+  lex->addPinyin("名", "ming");
+  lex->addPinyin("成", "cheng");
+  lex->addPinyin("功", "gong");
+  lex->addPinyin("折", "zhe");
+  lex->addPinyin("这", "zhe");
+  lex->addPinyin("里", "li");
+  lex->addPinyin("是", "shi");
+  lex->addPinyin("语", "yu");
+  lex->addPinyin("音", "yin");
+  lex->addPinyin("测", "ce");
+  lex->addPinyin("试", "shi");
+  lex->addPinyin("今", "jin");
+  lex->addPinyin("天", "tian");
+  lex->addPinyin("历", "li");
+  lex->addPinyin("史", "shi");
+  lex->addPinyin("课", "ke");
+  lex->addPinyin("去", "qu");
+  lex->addPinyin("发", "fa");
+  lex->addStandardWord("这里");
+  lex->addStandardWord("输入法");
+  lex->addStandardWord("语音");
+  lex->addStandardWord("测试");
+  lex->addStandardWord("今天");
+  lex->addStandardWord("历史");
+  lex->addStandardWord("历史课");
+  lex->addStandardWord("天气");
+  lex->addStandardWord("真好");
+  lex->addStandardWord("成功");
+
+  // 1. Homophone person names & product terms without corrupting normal sentences.
+  auto dict1 = VoiceDictCorrector::build(
+      {
+          {"张伟", "zhang wei", VoiceDictCorrector::kPriorityManual, 1},
+          {"陈骁", "chen xiao", VoiceDictCorrector::kPriorityManual, 1},
+          {"遮光输入法", "zhe guang shu ru fa", VoiceDictCorrector::kPriorityImported, 1},
+      },
+      {}, {}, lex);
+  CHECK_EQ_STR("明天找张伟开会", dict1.correct("明天找章伟开会"));
+  CHECK_EQ_STR("请把文件发给陈骁，谢谢！", dict1.correct("请把文件发给陈晓，谢谢！"));
+  CHECK_EQ_STR("我在用遮光输入法打字", dict1.correct("我在用哲光输入法打字"));
+  CHECK_EQ_STR("今天天气真好", dict1.correct("今天天气真好"));
+
+  // 2. Fuzzy pinyin matching respecting protected words.
+  auto dict2 = VoiceDictCorrector::build(
+      {
+          {"陈功", "chen gong", VoiceDictCorrector::kPriorityManual, 1},
+          {"林敏", "lin min", VoiceDictCorrector::kPriorityManual, 1},
+      },
+      {"eng_en", "ing_in", "n_l"},
+      {"成功"},
+      lex);
+  CHECK_EQ_STR("联系林敏", dict2.correct("联系宁名"));
+  CHECK_EQ_STR("祝你成功", dict2.correct("祝你成功"));
+
+  // 3. Sentence fluency DP: never split intact standard words across boundaries.
+  auto dict3 = VoiceDictCorrector::build(
+      {
+          {"历史", "li shi", VoiceDictCorrector::kPriorityManual, 20},
+          {"发语音", "fa yu yin", VoiceDictCorrector::kPriorityManual, 10},
+          {"晢珖", "zhe guang", VoiceDictCorrector::kPriorityManual, 5},
+      },
+      defaultVoiceFuzzyIds(),
+      {},
+      lex);
+  CHECK_EQ_STR("这里是晢珖输入法语音测试", dict3.correct("这里是折光输入法语音测试"));
+  CHECK_EQ_STR("这里是语音输入测试", dict3.correct("这里是语音输入测试"));
+  CHECK_EQ_STR("今天历史课去发语音", dict3.correct("今天历史课去发语音"));
+
+  // 4. Explicit rules: separators, word boundary, no chaining, later line overwrites.
+  const auto rules = VoiceCorrectionRules::parse(
+      "# comment\n"
+      "陈效 -> 陈骁\n"
+      "cat = Cat\n"
+      "A → B\n"
+      "B\tC\n"
+      "foo old\n"
+      "foo new\n");
+  CHECK_EQ_STR("请找陈骁", rules.apply("请找陈效"));
+  CHECK_EQ_STR("Cat in category", rules.apply("cat in category"));
+  CHECK_EQ_STR("B and C", rules.apply("A and B"));
+  CHECK_EQ_STR("new", rules.apply("foo"));
+
+  // 5. ContactNameExtractor + priority tie-break.
+  const auto names = contact_name_extractor::extractChineseNames({
+      "张伟（公司同事）",
+      "01 李敏 - 产品",
+      "Alice 王芳 13800138000",
+      "张伟",
+      "Bob",
+      "李",
+      "某部门超级无敌长备注名字",
+  });
+  CHECK(names.size() == 3);
+  CHECK_EQ_STR("张伟", names[0]);
+  CHECK_EQ_STR("李敏", names[1]);
+  CHECK_EQ_STR("王芳", names[2]);
+
+  auto dictContact = VoiceDictCorrector::build(
+      {
+          {"张微", "zhang wei", VoiceDictCorrector::kPriorityManual, 10},
+          {"张伟", "", VoiceDictCorrector::kPriorityContact, 1},
+      },
+      {}, {}, lex);
+  CHECK_EQ_STR("找张伟开会", dictContact.correct("找章伟开会"));
+
+  // 6. VoiceCorrector composition.
+  VoiceCorrector combined(dict1, rules, false);
+  CHECK_EQ_STR("明天找张伟找陈骁", combined.apply("明天找章伟找陈效"));
+}
+
+void testOnlineAsrCore() {
+  using namespace zg::speech;
+
+  // SHA-256 NIST test vector.
+  CHECK_EQ_STR("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+               sha256Hex("abc"));
+
+  // Base64 RFC 4648 vectors.
+  const std::string src = "foobar";
+  CHECK_EQ_STR("Zm9vYmFy", base64Encode(reinterpret_cast<const uint8_t *>(src.data()), src.size()));
+  const std::string src2 = "foob";
+  CHECK_EQ_STR("Zm9vYg==", base64Encode(reinterpret_cast<const uint8_t *>(src2.data()), src2.size()));
+
+  // WAV header check.
+  std::vector<uint8_t> pcm(320);
+  for (size_t i = 0; i < pcm.size(); ++i) pcm[i] = static_cast<uint8_t>(i & 0xFFu);
+  const auto wav = encodeWavPcm16Mono(pcm.data(), pcm.size(), 16000);
+  CHECK(wav.size() == 44 + 320);
+  CHECK(std::string(wav.begin(), wav.begin() + 4) == "RIFF");
+  CHECK(std::string(wav.begin() + 8, wav.begin() + 12) == "WAVE");
+  CHECK(std::string(wav.begin() + 12, wav.begin() + 16) == "fmt ");
+  CHECK(std::string(wav.begin() + 36, wav.begin() + 40) == "data");
+
+  // Silence WAV duration check.
+  CHECK(silenceWav(500, 16000).size() == 44 + 16000);
+
+  // Embedded probeSpeechWav must be non-silent 16 kHz mono PCM16.
+  const auto probe = probeSpeechWav();
+  CHECK(probe.size() > 44 + 32000);
+  CHECK(std::string(probe.begin(), probe.begin() + 4) == "RIFF");
+  CHECK(std::string(probe.begin() + 8, probe.begin() + 12) == "WAVE");
+  const uint32_t channels = static_cast<uint32_t>(probe[22]) | (static_cast<uint32_t>(probe[23]) << 8);
+  const uint32_t sr = static_cast<uint32_t>(probe[24]) | (static_cast<uint32_t>(probe[25]) << 8) |
+                      (static_cast<uint32_t>(probe[26]) << 16) | (static_cast<uint32_t>(probe[27]) << 24);
+  const uint32_t bps = static_cast<uint32_t>(probe[34]) | (static_cast<uint32_t>(probe[35]) << 8);
+  CHECK(channels == 1);
+  CHECK(sr == 16000);
+  CHECK(bps == 16);
+  const size_t nSamples = (probe.size() - 44) / 2;
+  double sumSq = 0.0;
+  int peak = 0;
+  for (size_t i = 0; i < nSamples; ++i) {
+    const int16_t s = static_cast<int16_t>(
+        static_cast<uint16_t>(probe[44 + i * 2]) |
+        (static_cast<uint16_t>(probe[44 + i * 2 + 1]) << 8));
+    const double n = static_cast<double>(s) / 32768.0;
+    sumSq += n * n;
+    peak = std::max(peak, std::abs(static_cast<int>(s)));
+  }
+  CHECK(std::sqrt(sumSq / static_cast<double>(nSamples)) > 0.05);
+  CHECK(peak > 10000);
+
+  // Template rendering with JSON escaping.
+  const std::string rendered = renderOnlineAsrJsonBody(
+      R"({"model":"{{model}}","prompt":"{{prompt}}","audio":"{{audio_base64}}"})",
+      "qwen3-asr", "QUJD", "zh", "张伟\n\"测试\"");
+  const std::string expModel = R"("model":"qwen3-asr")";
+  const std::string expPrompt = R"("prompt":"张伟\n\"测试\"")";
+  const std::string expAudio = R"("audio":"QUJD")";
+  CHECK(rendered.find(expModel) != std::string::npos);
+  CHECK(rendered.find(expPrompt) != std::string::npos);
+  CHECK(rendered.find(expAudio) != std::string::npos);
+
+  // Empty speech HTTP 400 detection.
+  const std::string tokenPlanSilence =
+      R"({"sentence":{"text":"","words":[],"sentence_end":false},"text":"","request_id":"req-123"})";
+  CHECK(isEmptySpeechHttp400(400, tokenPlanSilence));
+  CHECK(!isEmptySpeechHttp400(401, tokenPlanSilence));
+  CHECK(isEmptySpeechHttp400(400, R"({"output":{"choices":[{"message":{"content":[]}}]},"request_id":"req-456"})"));
+  CHECK(!isEmptySpeechHttp400(400, R"({"code":"InvalidParameter","message":"Missing model"})"));
+  CHECK(!isEmptySpeechHttp400(400, R"({"error":{"message":"Invalid audio"}})"));
+  CHECK(!isEmptySpeechHttp400(400, R"({"text":"","error":{"message":"Bad"}})"));
+  CHECK(!isEmptySpeechHttp400(400, "{}"));
+
+  // Response text extraction.
+  std::string text;
+  std::string err;
+  CHECK(extractTextByPath(R"({"text":"\u5f00\u653e\u65f6\u95f4"})", "text", false, text, err));
+  CHECK_EQ_STR("开放时间", text);
+  CHECK(extractTextByPath(R"({"choices":[{"message":{"content":"开放时间"}}]})",
+                          "choices[0].message.content", false, text, err));
+  CHECK_EQ_STR("开放时间", text);
+  const std::string mm = R"({"output":{"choices":[{"message":{"content":[{"text":"开放"},{"text":"时间"}]}}]}})";
+  CHECK(extractTextByPath(mm, "output.choices[0].message.content[0].text", false, text, err));
+  CHECK_EQ_STR("开放", text);
+  CHECK(extractTextByPath(mm, "output.choices[0].message.content", false, text, err));
+  CHECK_EQ_STR("开放时间", text);
+  CHECK(!extractTextByPath(R"({"text":"ok"})", "choices[0].message.content", true, text, err));
+
+  // Error message masking & formatting.
+  CHECK_EQ_STR("Model not exist",
+               extractErrorMessage(R"({"code":"ModelNotExist","message":"Model not exist"})",
+                                   "sk-sp-secret123"));
+  CHECK_EQ_STR("接口地址或模型不存在（HTTP 404）：Model not exist",
+               formatHttpError(404, "Model not exist"));
+  CHECK_EQ_STR("invalid_api_key ***",
+               extractErrorMessage(R"({"error":"invalid_api_key sk-sp-secret123"})",
+                                   "sk-sp-secret123"));
+
+  // Presets & template matching.
+  const auto &tpPreset = findOnlineAsrPreset("qwen_token_plan");
+  CHECK_EQ_STR("qwen-audio-3.0-asr-flash", tpPreset.defaultModel);
+  CHECK_EQ_STR("text", tpPreset.defaultResponsePath);
+  const auto tpMatch = matchOnlineAsrTemplate("qwen-audio-3.0-asr-flash",
+                                              findOnlineAsrPreset("dashscope").defaultUrl);
+  CHECK(tpMatch.has_value());
+  CHECK(tpMatch->format == OnlineAsrRequestFormat::kJson);
+  CHECK(tpMatch->replacePresetDefaultUrl);
+  CHECK(tpMatch->isClearlyMismatched(OnlineAsrRequestFormat::kJson,
+                                     online_asr_bodies::kDashScopeCompatAsr,
+                                     "choices[0].message.content"));
+  CHECK(!tpMatch->isClearlyMismatched(
+      OnlineAsrRequestFormat::kJson,
+      R"({"model":"{{model}}","parameters":{"format":"wav","extra":true}})",
+      "text"));
+
+  const auto q3Compat = matchOnlineAsrTemplate("qwen3-asr-flash",
+                                               findOnlineAsrPreset("dashscope").defaultUrl);
+  CHECK(q3Compat.has_value() && q3Compat->responsePath == "choices[0].message.content");
+  const auto q3Mp = matchOnlineAsrTemplate(
+      "qwen3-asr-flash", "https://dashscope.aliyuncs.com/compatible-mode/v1/audio/transcriptions");
+  CHECK(q3Mp.has_value() && q3Mp->format == OnlineAsrRequestFormat::kMultipart);
+  const auto q3Nat = matchOnlineAsrTemplate(
+      "qwen3-asr-flash",
+      "https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation");
+  CHECK(q3Nat.has_value() && q3Nat->responsePath == "output.choices[0].message.content");
+  const auto pastedTp = matchOnlineAsrTemplate("qwen3-asr-flash", tpPreset.defaultUrl);
+  CHECK(pastedTp.has_value() && pastedTp->suggestedModel == "qwen-audio-3.0-asr-flash");
+  CHECK(matchOnlineAsrTemplate("whisper-large-v3-turbo", "")->format ==
+        OnlineAsrRequestFormat::kMultipart);
+  CHECK(matchOnlineAsrTemplate("gpt-4o-mini-audio-preview", "")->jsonBodyTemplate ==
+        online_asr_bodies::kOpenAiChatAudio);
+  CHECK(matchOnlineAsrTemplate(
+            "gemini-2.5-flash",
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent")
+            ->jsonBodyTemplate == online_asr_bodies::kGeminiGenerateContent);
+  CHECK(!matchOnlineAsrTemplate("my-private-asr-v1", "https://asr.internal.local/recognize").has_value());
+
+  // Config signature & validation.
+  OnlineAsrConfig cfg;
+  cfg.providerId = "openai";
+  cfg.url = "https://api.openai.com/v1/audio/transcriptions";
+  cfg.model = "gpt-4o-mini-transcribe";
+  CHECK(!cfg.isConfigured());  // missing API key
+  cfg.apiKey = "sk-test-123456";
+  CHECK(cfg.isConfigured());
+  CHECK(cfg.signature().size() == 24);
+}
+
+void testRingBufferAndRms() {
+  using namespace zg::speech;
+
+  PreStartRingBuffer ring(60);
+  for (int i = 0; i < 70; ++i) {
+    ring.push({static_cast<int16_t>(i)});
+  }
+  CHECK(ring.size() == 60);
+  const auto drained = ring.drain();
+  CHECK(drained.size() == 60);
+  CHECK(ring.size() == 0);
+  CHECK(drained.front()[0] == 10);
+  CHECK(drained.back()[0] == 69);
+
+  std::vector<int16_t> zeros(1600, 0);
+  CHECK(computeNormalizedRms(zeros.data(), zeros.size()) == 0.0f);
+  std::vector<int16_t> loud(1600, 32767);
+  CHECK(computeNormalizedRms(loud.data(), loud.size()) == 1.0f);
+}
+
+void testHotwordsAndBpe() {
+  using namespace zg::speech;
+
+  const auto home = makeTempDir("hotwords");
+  const auto ud = home / "data" / "userdict";
+  const auto dicts = ud / "dicts";
+  const auto user = home / "user";
+  std::filesystem::create_directories(dicts);
+  std::filesystem::create_directories(user);
+
+  zg::writeFile(zg::pathToUtf8(ud / "user_words.txt"),
+                "# comment\n"
+                "陈骁\tchen xiao\t1\n"
+                "单\tdan\t10\n"
+                "abc\tabc\t10\n"
+                "测试超长七个字词\tce\t10\n"
+                "晢珖\tzhe guang\t5\n");
+  zg::writeFile(zg::pathToUtf8(home / "data" / "quick_phrases.txt"),
+                "标签\t收到谢谢\n"
+                "重复\t晢珖\n");
+  zg::writeFile(zg::pathToUtf8(ud / "learned.txt"),
+                "低频\tdi pin\t2\n"
+                "中频学习\tzhong pin\t4\n"
+                "高频学习\tgao pin\t12\n");
+  zg::writeFile(zg::pathToUtf8(dicts / "imported.txt"),
+                "导入词\tdao ru ci\t1\n"
+                "热门导入\tre men\t8\n"
+                "陈骁\tchen xiao\t9\n");
+  zg::writeFile(zg::pathToUtf8(dicts / "skipme.txt"),
+                "系统词\txi tong ci\t9\n");
+  zg::writeFile(zg::pathToUtf8(ud / "dicts.tsv"),
+                "imported\tImported\t1\t0\tuser\n"
+                "skipme\tSkip\t1\t0\tsystem\n");
+
+  // Frequency-descending ranking within each tier: 晢珖(5) before 陈骁(1), 高频学习(12) before 中频学习(4), 热门导入(8) before 导入词(1).
+  const std::string hwPath = buildHotwordsFromHome(zg::pathToUtf8(home), 200);
+  CHECK(!hwPath.empty());
+  const std::string hwText = zg::readFile(hwPath);
+  CHECK_EQ_STR("晢珖\n陈骁\n收到谢谢\n高频学习\n中频学习\n热门导入\n导入词\n", hwText);
+
+  // Standard-word filter skips common base-lexicon words from learned/imported dicts while ALWAYS keeping manual user_words & quick phrases.
+  const std::string filteredPath = buildHotwordsFromHome(
+      zg::pathToUtf8(home), 200,
+      [](std::string_view w) { return w == "陈骁" || w == "高频学习" || w == "热门导入"; });
+  CHECK_EQ_STR("晢珖\n陈骁\n收到谢谢\n中频学习\n导入词\n", zg::readFile(filteredPath));
+  // Restore unfiltered hotwords file for subsequent assertions.
+  CHECK(!buildHotwordsFromHome(zg::pathToUtf8(home), 200).empty());
+
+  // 1. Mixed tokens.txt (has both ▁-prefixed and bare CJK): cjkSpelledAsWords() == false.
+  const auto modelDir = home / "models" / "xasr_mixed";
+  std::filesystem::create_directories(modelDir);
+  const std::string tokPath = zg::pathToUtf8(modelDir / "tokens.txt");
+  zg::writeFile(tokPath,
+                "<blk> 0\n"
+                "<sos/eos> 1\n"
+                "\xE2\x96\x81晢 2\n"
+                "珖 3\n"
+                "\xE2\x96\x81陈 4\n"
+                "\xE2\x96\x81骁 5\n");
+  CHECK(tokensUseSentencePiece(tokPath));
+  CHECK(!cjkSpelledAsWords(tokPath));
+
+  // Stale legacy <unk>\t0.0 bpe.vocab must be automatically regenerated with score 0.0 per piece.
+  zg::writeFile(zg::pathToUtf8(modelDir / "bpe.vocab"), "<unk>\t0.0\n\xE2\x96\x81晢\t-2.0\n");
+  const std::string bpeVocab = prepareBpeVocab(tokPath, zg::pathToUtf8(modelDir));
+  CHECK(!bpeVocab.empty());
+  const std::string bpeText = zg::readFile(bpeVocab);
+  CHECK(bpeText.find("<unk>\t") == std::string::npos);
+  CHECK(bpeText.find("<blk>\t0.0\n") == 0);
+  CHECK(bpeText.find("\xE2\x96\x81晢\t0.0\n") != std::string::npos);
+
+  const std::string bpeHw = prepareBpeHotwords(tokPath, hwPath);
+  CHECK(!bpeHw.empty());
+  CHECK_EQ_STR("晢珖 :1.8\n陈骁 :1.8\n", zg::readFile(bpeHw));
+
+  const std::string tokHw = prepareTokenizedHotwords(tokPath, hwPath);
+  CHECK(!tokHw.empty());
+  CHECK_EQ_STR("\xE2\x96\x81晢 珖 :1.8\n\xE2\x96\x81陈 \xE2\x96\x81骁 :1.8\n",
+               zg::readFile(tokHw));
+
+  // 2. X-ASR style tokens.txt (ALL CJK chars are ▁-prefixed): cjkSpelledAsWords() == true,
+  //    prepareTransducerHotwords sets modeling_unit="bpe", spaces every CJK char, and drops OOV words.
+  const auto xasrDir = home / "models" / "xasr_spelled";
+  std::filesystem::create_directories(xasrDir);
+  const std::string xasrTok = zg::pathToUtf8(xasrDir / "tokens.txt");
+  zg::writeFile(xasrTok,
+                "<blk> 0\n"
+                "<sos/eos> 1\n"
+                "\xE2\x96\x81陈 2\n"
+                "\xE2\x96\x81骁 3\n"
+                "\xE2\x96\x81收 4\n"
+                "\xE2\x96\x81到 5\n"
+                "\xE2\x96\x81谢 6\n");
+  CHECK(cjkSpelledAsWords(xasrTok));
+  std::string modelingUnit;
+  const std::string streamHw = prepareTransducerHotwords(xasrTok, hwPath, modelingUnit, 200);
+  CHECK_EQ_STR("bpe", modelingUnit);
+  // 晢珖 has OOV chars -> dropped cleanly; 陈骁 and 收到谢谢 are spaced per CJK char!
+  CHECK_EQ_STR("陈 骁\n收 到 谢 谢\n", streamHw);
+
+  CHECK_EQ_STR("晢珖,陈骁,收到谢谢", prepareQwen3Hotwords(hwPath, 3, 2048));
+  CHECK_EQ_STR("晢珖,陈骁", prepareQwen3Hotwords(hwPath, 10, 15));
+  // Default Qwen3 hotwords cap stays tightly bounded within 120 bytes (< 64 tokenizer tokens).
+  const std::string defQwenHw = prepareQwen3Hotwords(hwPath);
+  CHECK(!defQwenHw.empty() && defQwenHw.size() <= 120);
+
+  std::error_code ec;
+  std::filesystem::remove_all(home, ec);
+}
+
+void testModelResolution() {
+  using namespace zg::speech;
+
+  const auto root = makeTempDir("models");
+  auto touch = [](const std::filesystem::path &p) {
+    std::filesystem::create_directories(p.parent_path());
+    std::ofstream out(p, std::ios::binary);
+    out << "x";
+  };
+
+  touch(root / "xasr-streaming-zh-en-punct-int8" / "encoder.int8.onnx");
+  touch(root / "xasr-streaming-zh-en-punct-int8" / "decoder.onnx");
+  touch(root / "xasr-streaming-zh-en-punct-int8" / "joiner.int8.onnx");
+  touch(root / "xasr-streaming-zh-en-punct-int8" / "tokens.txt");
+
+  touch(root / "sensevoice-multilingual-int8" / "model.int8.onnx");
+  touch(root / "sensevoice-multilingual-int8" / "tokens.txt");
+
+  touch(root / "qwen3-asr-0.6B-int8" / "conv_frontend.onnx");
+  touch(root / "qwen3-asr-0.6B-int8" / "encoder.int8.onnx");
+  touch(root / "qwen3-asr-0.6B-int8" / "decoder.int8.onnx");
+  std::filesystem::create_directories(root / "qwen3-asr-0.6B-int8" / "tokenizer");
+
+  const std::string rootStr = zg::pathToUtf8(root);
+  const auto tpDefault = resolveRunnableMode(rootStr, "two_pass", "");
+  CHECK_EQ_STR("two_pass", tpDefault.resolvedMode);
+  CHECK(tpDefault.useOnline && tpDefault.useOffline);
+  CHECK_EQ_STR("qwen3_asr", tpDefault.offlineFlavor);
+
+  const auto tpSense = resolveRunnableMode(rootStr, "two_pass", "sensevoice");
+  CHECK_EQ_STR("two_pass", tpSense.resolvedMode);
+  CHECK_EQ_STR("sensevoice", tpSense.offlineFlavor);
+
+  // Even if a leftover retired dolphin directory exists on disk, it is ignored and falls back cleanly.
+  touch(root / "dolphin-small-ctc-multi-lang-int8" / "model.int8.onnx");
+  touch(root / "dolphin-small-ctc-multi-lang-int8" / "tokens.txt");
+  CHECK(!isModelInstalled(rootStr, "dolphin"));
+  const auto fallback = resolveRunnableMode(rootStr, "dolphin", "");
+  CHECK_EQ_STR("xasr_streaming", fallback.resolvedMode);
+
+  std::error_code ec;
+  std::filesystem::remove_all(root, ec);
+}
+
+void testIpcPunctuationResolution() {
+  using namespace zg::speech;
+
+  zg::Settings settings;
+  settings.voicePunctuationMode = "omit_trailing";
+  settings.voiceKeepPunctuation = true;
+
+  // 1. No punctuation keys in IPC command -> falls back to settings.voicePunctuationMode
+  const auto msgEmpty = parseJson(R"({"cmd":"start"})");
+  CHECK(msgEmpty.has_value());
+  CHECK(SpeechIpcSession::resolvePunctuationModeFromCommand(*msgEmpty, settings) ==
+        SpeechPunctuationMode::OmitTrailing);
+
+  // 2. Legacy keep_punctuation=false without punctuation_mode -> maps to Space
+  const auto msgLegacyFalse = parseJson(R"({"cmd":"start","keep_punctuation":false})");
+  CHECK(msgLegacyFalse.has_value());
+  CHECK(SpeechIpcSession::resolvePunctuationModeFromCommand(*msgLegacyFalse, settings) ==
+        SpeechPunctuationMode::Space);
+
+  // 3. Legacy keep_punctuation=true without punctuation_mode -> maps to Auto
+  const auto msgLegacyTrue = parseJson(R"({"cmd":"start","keep_punctuation":true})");
+  CHECK(msgLegacyTrue.has_value());
+  CHECK(SpeechIpcSession::resolvePunctuationModeFromCommand(*msgLegacyTrue, settings) ==
+        SpeechPunctuationMode::Auto);
+
+  // 4. New punctuation_mode takes precedence over keep_punctuation and settings
+  const auto msgNewWins = parseJson(
+      R"({"cmd":"start","punctuation_mode":"omit_all","keep_punctuation":true})");
+  CHECK(msgNewWins.has_value());
+  CHECK(SpeechIpcSession::resolvePunctuationModeFromCommand(*msgNewWins, settings) ==
+        SpeechPunctuationMode::OmitAll);
+
+  // 5. SpeechSessionOptions::effectivePunctuationMode legacy fallback
+  SpeechSessionOptions optsLegacy;
+  optsLegacy.keepPunctuation = false;
+  CHECK(optsLegacy.effectivePunctuationMode() == SpeechPunctuationMode::Space);
+  SpeechSessionOptions optsExplicit;
+  optsExplicit.punctuationMode = SpeechPunctuationMode::OmitAll;
+  optsExplicit.keepPunctuation = true;
+  CHECK(optsExplicit.effectivePunctuationMode() == SpeechPunctuationMode::OmitAll);
+
+  // 6. SpeechIpcSession dynamic idle timeout & model-only warmup (must NOT open mic)
+  const auto tmpHome = makeTempDir("ipc_resident");
+  std::vector<std::string> emitted;
+  SpeechIpcSession ipc(zg::pathToUtf8(tmpHome), 300000,
+                       [&](const std::string &line) { emitted.push_back(line); });
+  CHECK(ipc.idleTimeoutMs() == 300000);
+  CHECK(ipc.handleLine(R"({"cmd":"set_idle_timeout","idle_timeout_sec":0})"));
+  CHECK(ipc.idleTimeoutMs() == 0);
+  CHECK(ipc.handleLine(R"({"cmd":"warmup","mode":"online_api","idle_timeout_sec":0})"));
+  CHECK(!ipc.isBusy());
+  CHECK(ipc.handleLine(R"({"cmd":"set_idle_timeout","idle_timeout_sec":300})"));
+  CHECK(ipc.idleTimeoutMs() == 300000);
+  ipc.shutdown();
+  std::error_code ec;
+  std::filesystem::remove_all(tmpHome, ec);
+}
+
+}  // namespace
+
+int main() {
+  testJsonUtil();
+  testSpeechTextClean();
+  testChineseNumbersItn();
+  testLocalVadSegmentStart();
+  testVoiceCorrector();
+  testOnlineAsrCore();
+  testRingBufferAndRms();
+  testHotwordsAndBpe();
+  testModelResolution();
+  testIpcPunctuationResolution();
+
+  if (gFailures > 0) {
+    std::fprintf(stderr, "FAILED: %d check(s) failed\n", gFailures);
+    return 1;
+  }
+  std::printf("OK: all desktop-speech unit tests passed\n");
+  return 0;
+}

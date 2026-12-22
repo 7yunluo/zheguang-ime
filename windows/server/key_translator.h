@@ -24,6 +24,8 @@ struct TranslatedKey {
   bool isCtrlKey = false;
   bool isCtrlTap = false;
   bool isKeyUp = false;
+  bool isKeyRepeat = false;
+  bool isVoiceKey = false;
   bool shift = false;
   bool ctrl = false;
   bool alt = false;

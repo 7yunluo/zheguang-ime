@@ -162,6 +162,8 @@ constexpr UINT kCmdSbAppearance = 41005;
 constexpr UINT kCmdSbSettings = 41006;
 constexpr UINT kCmdSbHide = 41007;
 constexpr UINT kCmdSbClipboard = 41008;
+constexpr UINT kCmdSbToggleVoice = 41009;
+constexpr UINT kCmdSbVoiceSettings = 41010;
 
 D2D1_COLOR_F argbToD2d(uint32_t argb) {
   return D2D1::ColorF(
@@ -522,6 +524,9 @@ void D2dStatusBarWindow::applyFullscreenProbeResult(bool fs, uint32_t seq) {
   }
   if (fs != hiddenForFullscreen_) {
     hiddenForFullscreen_ = fs;
+    if (fullscreenChangedCb_) {
+      fullscreenChangedCb_(hiddenForFullscreen_);
+    }
     if (!shouldBeVisible()) {
       hide();
     } else {
@@ -1212,13 +1217,16 @@ void D2dStatusBarWindow::layoutButtons() {
     const char* label;
     bool active;
   };
-  const PillDef defs[5] = {
+  std::vector<PillDef> defs = {
       {"cn_en", uiState_.asciiMode ? "英" : "中", !uiState_.asciiMode},
       {"biaodian", uiState_.chinesePunct ? "，" : ",", uiState_.chinesePunct},
       {"fan_jian", uiState_.traditional ? "繁" : "简", uiState_.traditional},
       {"quan_ban", uiState_.fullShape ? "全" : "半", uiState_.fullShape},
-      {"skinmanager", "肤", false},
   };
+  if (uiState_.voiceShowMic) {
+    defs.push_back({"voice", "", uiState_.voiceModeActive});
+  }
+  defs.push_back({"skinmanager", "肤", false});
   float x = padH + gripW;
   for (const auto& d : defs) {
     buttons_.push_back(
@@ -1247,6 +1255,8 @@ void D2dStatusBarWindow::triggerButton(const std::string& role) {
     actions_.onStatusBarToggleTraditional();
   } else if (role == "quan_ban") {
     actions_.onStatusBarToggleFullShape();
+  } else if (role == "voice") {
+    actions_.onStatusBarToggleVoiceMode();
   } else if (role == "skinmanager") {
     actions_.onStatusBarOpenAppearance();
   } else if (role == "menu") {
@@ -1270,8 +1280,12 @@ void D2dStatusBarWindow::showContextMenu(int screenX, int screenY) {
               uiState_.traditional ? L"切换为简体" : L"切换为繁体");
   AppendMenuW(menu, MF_STRING, kCmdSbToggleFull,
               uiState_.fullShape ? L"切换为半角" : L"切换为全角");
+  AppendMenuW(menu, MF_STRING | (uiState_.voiceModeActive ? MF_CHECKED : MF_UNCHECKED),
+              kCmdSbToggleVoice,
+              uiState_.voiceModeActive ? L"关闭语音模式" : L"开启语音输入模式");
   AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
   AppendMenuW(menu, MF_STRING, kCmdSbClipboard, L"剪贴板历史...");
+  AppendMenuW(menu, MF_STRING, kCmdSbVoiceSettings, L"语音输入设置...");
   AppendMenuW(menu, MF_STRING, kCmdSbAppearance, L"外观与皮肤设置...");
   AppendMenuW(menu, MF_STRING, kCmdSbSettings, L"打开晢珖设置...");
   AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
@@ -1293,7 +1307,9 @@ void D2dStatusBarWindow::showContextMenu(int screenX, int screenY) {
     case kCmdSbTogglePunct: actions_.onStatusBarTogglePunct(); break;
     case kCmdSbToggleTrad: actions_.onStatusBarToggleTraditional(); break;
     case kCmdSbToggleFull: actions_.onStatusBarToggleFullShape(); break;
+    case kCmdSbToggleVoice: actions_.onStatusBarToggleVoiceMode(); break;
     case kCmdSbClipboard: actions_.onStatusBarOpenClipboard(prevFg); break;
+    case kCmdSbVoiceSettings: actions_.onStatusBarOpenVoiceSettings(); break;
     case kCmdSbAppearance: actions_.onStatusBarOpenAppearance(); break;
     case kCmdSbSettings: actions_.onStatusBarOpenSettings(); break;
     case kCmdSbHide: actions_.onStatusBarHide(); break;
@@ -1579,12 +1595,48 @@ bool D2dStatusBarWindow::drawScene() {
       }
       const uint32_t fg = (hot || b.active) ? skin_.tokens.candidateHighlight
                                             : skin_.tokens.candidateText;
-      const std::wstring wlabel = utf8ToWide(b.label);
-      if (!wlabel.empty() && textFmt_ != nullptr) {
+      if (b.role == "voice") {
+        const float btnCx = (b.rect.left + b.rect.right) * 0.5f;
+        const float btnCy = (b.rect.top + b.rect.bottom) * 0.5f;
+        const float sc = dpiScale * 0.85f;
         brush_->SetColor(argbToD2d(fg));
-        dcTarget_->DrawText(
-            wlabel.c_str(), static_cast<UINT32>(wlabel.size()), textFmt_.Get(),
-            D2D1::RectF(b.rect.left, b.rect.top, b.rect.right, b.rect.bottom), brush_.Get());
+        const float mw = 4.6f * sc;
+        const float mh = 7.6f * sc;
+        const float topY = btnCy - 5.6f * sc;
+        dcTarget_->FillRoundedRectangle(
+            D2D1::RoundedRect(D2D1::RectF(btnCx - mw * 0.5f, topY, btnCx + mw * 0.5f, topY + mh),
+                              mw * 0.5f, mw * 0.5f),
+            brush_.Get());
+        const float stroke = 1.45f * sc;
+        const float arcR = 4.5f * sc;
+        const float arcY = btnCy + 0.1f * sc;
+        Microsoft::WRL::ComPtr<ID2D1PathGeometry> micArc;
+        if (d2dFactory_ && SUCCEEDED(d2dFactory_->CreatePathGeometry(micArc.GetAddressOf()))) {
+          Microsoft::WRL::ComPtr<ID2D1GeometrySink> sink;
+          if (SUCCEEDED(micArc->Open(sink.GetAddressOf()))) {
+            sink->BeginFigure(D2D1::Point2F(btnCx - arcR, arcY), D2D1_FIGURE_BEGIN_HOLLOW);
+            sink->AddArc(D2D1::ArcSegment(
+                D2D1::Point2F(btnCx + arcR, arcY), D2D1::SizeF(arcR, arcR), 0.0f,
+                D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE, D2D1_ARC_SIZE_SMALL));
+            sink->EndFigure(D2D1_FIGURE_END_OPEN);
+            sink->Close();
+            dcTarget_->DrawGeometry(micArc.Get(), brush_.Get(), stroke);
+          }
+        }
+        const float stemTop = arcY + arcR;
+        const float stemBot = stemTop + 2.4f * sc;
+        dcTarget_->DrawLine(D2D1::Point2F(btnCx, stemTop), D2D1::Point2F(btnCx, stemBot),
+                            brush_.Get(), stroke);
+        dcTarget_->DrawLine(D2D1::Point2F(btnCx - 2.9f * sc, stemBot),
+                            D2D1::Point2F(btnCx + 2.9f * sc, stemBot), brush_.Get(), stroke);
+      } else {
+        const std::wstring wlabel = utf8ToWide(b.label);
+        if (!wlabel.empty() && textFmt_ != nullptr) {
+          brush_->SetColor(argbToD2d(fg));
+          dcTarget_->DrawText(
+              wlabel.c_str(), static_cast<UINT32>(wlabel.size()), textFmt_.Get(),
+              D2D1::RectF(b.rect.left, b.rect.top, b.rect.right, b.rect.bottom), brush_.Get());
+        }
       }
     }
   }

@@ -1,0 +1,1803 @@
+// SPDX-FileCopyrightText: 2026 7yunluo
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include "sherpa_engine.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
+#include "core/paths.h"
+#include "hotwords_loader.h"
+#include "sherpa-onnx/c-api/c-api.h"
+#include "speech_text_clean.h"
+
+namespace zg::speech {
+namespace {
+
+constexpr size_t kXasrStreamingTailSamples = 19200;     // 1.2 s (matching MSIME; avoids 480ms lookahead tail swallow)
+constexpr size_t kOfflineFlushTailPadSamples = 4000;    // 0.25 s tail silence pad on abrupt stop/flush
+constexpr size_t kXasrMinSamples = 4000;
+constexpr size_t kMinOfflineSamples = 1600;
+constexpr float kMinDigitalPeak = 0.0003f;              // ~ -70 dBFS digital-silence guard (no quiet-mic RMS block)
+constexpr int64_t kVadHistorySlackSamples = kSherpaSampleRate * 5;
+constexpr uint64_t kDpdfNet2ExpectedSize = 10249356ULL;
+constexpr size_t kMaxQueueItems = 1024;
+
+// Model subdirectory names matching SpeechModelCatalog.kt.
+constexpr const char *kDirXasrStreaming = "xasr-streaming-zh-en-punct-int8";
+constexpr const char *kDirQwen3Asr = "qwen3-asr-0.6B-int8";
+constexpr const char *kDirXasr = "xasr-zh-en-punct-int8";
+constexpr const char *kDirSenseVoice = "sensevoice-multilingual-int8";
+constexpr const char *kDirDpdfNet2 = "denoise-dpdfnet2";
+
+int64_t steadyNowMs() {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(
+             std::chrono::steady_clock::now().time_since_epoch())
+      .count();
+}
+
+bool isFile(const std::filesystem::path &p) {
+  std::error_code ec;
+  return std::filesystem::is_regular_file(p, ec) && std::filesystem::file_size(p, ec) > 0;
+}
+
+bool isDir(const std::filesystem::path &p) {
+  std::error_code ec;
+  return std::filesystem::is_directory(p, ec);
+}
+
+std::string executableDirPath() {
+#ifdef _WIN32
+  std::wstring buf(MAX_PATH, L'\0');
+  for (;;) {
+    const DWORD n = GetModuleFileNameW(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
+    if (n == 0) return {};
+    if (n < buf.size() - 1) {
+      buf.resize(n);
+      break;
+    }
+    buf.resize(buf.size() * 2);
+  }
+  return zg::pathToUtf8(std::filesystem::path(buf).parent_path());
+#else
+  return {};
+#endif
+}
+
+std::string findBaseModelFile(const std::string &modelRootDir, const char *filename) {
+  namespace fs = std::filesystem;
+  const fs::path root = zg::utf8Path(modelRootDir);
+  if (isFile(root / "common" / filename)) return zg::pathToUtf8(root / "common" / filename);
+  if (isFile(root / filename)) return zg::pathToUtf8(root / filename);
+  const std::string exeDir = executableDirPath();
+  if (!exeDir.empty()) {
+    const fs::path p = zg::utf8Path(exeDir) / "data" / "speech" / filename;
+    if (isFile(p)) return zg::pathToUtf8(p);
+  }
+  return {};
+}
+
+std::string fileStamp(const std::string &path) {
+  if (path.empty()) return {};
+  std::error_code ec;
+  const auto p = zg::utf8Path(path);
+  if (!std::filesystem::is_regular_file(p, ec)) return {};
+  const auto sz = std::filesystem::file_size(p, ec);
+  const auto mt = std::filesystem::last_write_time(p, ec).time_since_epoch().count();
+  return path + ":" + std::to_string(sz) + ":" + std::to_string(mt);
+}
+
+std::string normalizeProvider(const std::string &raw) {
+  if (raw.empty()) return "cpu";
+  std::string out = raw;
+  for (char &c : out) {
+    if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+  }
+  return out;
+}
+
+int recommendedThreads(const std::string &flavor, int overrideThreads) {
+  if (overrideThreads > 0) return std::clamp(overrideThreads, 1, 16);
+  const unsigned int hw = std::max(1u, std::thread::hardware_concurrency());
+  const int half = static_cast<int>(hw / 2u);
+  if (flavor == "qwen3_asr") {
+    return std::clamp(half, 2, 6);
+  }
+  return std::clamp(half, 1, 4);
+}
+
+float computePeakAbs(const std::vector<float> &samples) {
+  float peak = 0.0f;
+  for (float s : samples) {
+    const float a = std::fabs(s);
+    if (a > peak) peak = a;
+  }
+  return peak;
+}
+
+std::string senseVoiceLanguage(const std::string &rawHint) {
+  std::string lower = rawHint;
+  for (char &c : lower) {
+    if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+  }
+  if (lower.rfind("yue", 0) == 0 || lower == "zh-hk" || lower == "zh-mo") {
+    return "yue";
+  }
+  if (lower.rfind("ja", 0) == 0) {
+    return "ja";
+  }
+  if (lower.rfind("ko", 0) == 0) {
+    return "ko";
+  }
+  return "auto";
+}
+
+std::string firstNonEmpty(const std::string &a, const std::string &b) {
+  return !a.empty() ? a : b;
+}
+
+std::string findXasrDecoder(const std::filesystem::path &dir) {
+  if (isFile(dir / "decoder-epoch-99-avg-1.int8.onnx")) {
+    return zg::pathToUtf8(dir / "decoder-epoch-99-avg-1.int8.onnx");
+  }
+  if (isFile(dir / "decoder-epoch-99-avg-1.onnx")) {
+    return zg::pathToUtf8(dir / "decoder-epoch-99-avg-1.onnx");
+  }
+  return {};
+}
+
+// RAII deleters for sherpa-onnx C API handles.
+struct OnlineRecognizerDel {
+  void operator()(const SherpaOnnxOnlineRecognizer *p) const {
+    if (p) SherpaOnnxDestroyOnlineRecognizer(p);
+  }
+};
+struct OnlineStreamDel {
+  void operator()(const SherpaOnnxOnlineStream *p) const {
+    if (p) SherpaOnnxDestroyOnlineStream(p);
+  }
+};
+struct OnlineResultDel {
+  void operator()(const SherpaOnnxOnlineRecognizerResult *p) const {
+    if (p) SherpaOnnxDestroyOnlineRecognizerResult(p);
+  }
+};
+struct OfflineRecognizerDel {
+  void operator()(const SherpaOnnxOfflineRecognizer *p) const {
+    if (p) SherpaOnnxDestroyOfflineRecognizer(p);
+  }
+};
+struct OfflineStreamDel {
+  void operator()(const SherpaOnnxOfflineStream *p) const {
+    if (p) SherpaOnnxDestroyOfflineStream(p);
+  }
+};
+struct OfflineResultDel {
+  void operator()(const SherpaOnnxOfflineRecognizerResult *p) const {
+    if (p) SherpaOnnxDestroyOfflineRecognizerResult(p);
+  }
+};
+struct VadDel {
+  void operator()(const SherpaOnnxVoiceActivityDetector *p) const {
+    if (p) SherpaOnnxDestroyVoiceActivityDetector(p);
+  }
+};
+struct SpeechSegmentDel {
+  void operator()(const SherpaOnnxSpeechSegment *p) const {
+    if (p) SherpaOnnxDestroySpeechSegment(p);
+  }
+};
+struct OnlineDenoiserDel {
+  void operator()(const SherpaOnnxOnlineSpeechDenoiser *p) const {
+    if (p) SherpaOnnxDestroyOnlineSpeechDenoiser(p);
+  }
+};
+struct DenoisedAudioDel {
+  void operator()(const SherpaOnnxDenoisedAudio *p) const {
+    if (p) SherpaOnnxDestroyDenoisedAudio(p);
+  }
+};
+
+using OnlineRecognizerPtr = std::unique_ptr<const SherpaOnnxOnlineRecognizer, OnlineRecognizerDel>;
+using OnlineStreamPtr = std::unique_ptr<const SherpaOnnxOnlineStream, OnlineStreamDel>;
+using OfflineRecognizerPtr = std::unique_ptr<const SherpaOnnxOfflineRecognizer, OfflineRecognizerDel>;
+using OfflineStreamPtr = std::unique_ptr<const SherpaOnnxOfflineStream, OfflineStreamDel>;
+using VadPtr = std::unique_ptr<const SherpaOnnxVoiceActivityDetector, VadDel>;
+using OnlineDenoiserPtr = std::unique_ptr<const SherpaOnnxOnlineSpeechDenoiser, OnlineDenoiserDel>;
+
+std::string makeOfflineRefiner(const std::string &modelRootDir,
+                               const std::string &preferredOfflineMode) {
+  static const char *const kPriority[] = {"qwen3_asr", "xasr", "sensevoice"};
+  if (!preferredOfflineMode.empty() && preferredOfflineMode != "auto" &&
+      isModelInstalled(modelRootDir, preferredOfflineMode)) {
+    return preferredOfflineMode;
+  }
+  for (const char *cand : kPriority) {
+    if (isModelInstalled(modelRootDir, cand)) return cand;
+  }
+  return {};
+}
+
+}  // namespace
+
+struct SherpaEngine::Handles {
+  OnlineRecognizerPtr online;
+  OfflineRecognizerPtr offline;
+  VadPtr vad;
+  OnlineDenoiserPtr denoiser;
+};
+
+std::string sherpaVersionString() {
+  const char *v = SherpaOnnxGetVersionStr();
+  return v ? std::string(v) : std::string{};
+}
+
+int64_t localVadSegmentStart(const float *audio,
+                             size_t count,
+                             int64_t audioStart,
+                             int64_t vadStart,
+                             int64_t earliest) {
+  constexpr int64_t kOnsetFrame = kSherpaSampleRate / 100;       // 160 samples (10 ms)
+  constexpr int64_t kOnsetLookback = kSherpaSampleRate * 3;      // 48000 samples (3.0 s)
+  constexpr int64_t kOnsetGap = kSherpaSampleRate / 4;           // 4000 samples (0.25 s)
+  constexpr int64_t kOnsetPreRoll = kSherpaSampleRate * 3 / 10;  // 4800 samples (0.30 s)
+  constexpr float kOnsetRise = 4.0f;                             // +12 dB above noise floor
+  constexpr float kOnsetFloor = 1e-5f;                           // -100 dBFS floor
+
+  if (!audio || count == 0) return vadStart;
+  const int64_t audioEnd = audioStart + static_cast<int64_t>(count);
+  const int64_t lower = std::max({earliest, audioStart, vadStart - kOnsetLookback});
+  if (lower >= vadStart || vadStart > audioEnd) return vadStart;
+
+  auto frameRms = [&](int64_t at) -> float {
+    double energy = 0.0;
+    for (int64_t i = at; i < at + kOnsetFrame; ++i) {
+      const double sample = audio[static_cast<size_t>(i - audioStart)];
+      energy += sample * sample;
+    }
+    return static_cast<float>(std::sqrt(energy / static_cast<double>(kOnsetFrame)));
+  };
+
+  std::vector<float> levels;
+  levels.reserve(count / static_cast<size_t>(kOnsetFrame));
+  for (int64_t at = audioStart; at + kOnsetFrame <= audioEnd; at += kOnsetFrame) {
+    levels.push_back(frameRms(at));
+  }
+  float noiseFloor = kOnsetFloor;
+  if (!levels.empty()) {
+    const auto nth = levels.begin() + static_cast<std::ptrdiff_t>(levels.size() / 10);
+    std::nth_element(levels.begin(), nth, levels.end());
+    noiseFloor = std::max(noiseFloor, *nth);
+  }
+  const float speech = noiseFloor * kOnsetRise;
+  int64_t onset = vadStart;
+  int64_t gap = 0;
+  for (int64_t at = vadStart - kOnsetFrame; at >= lower; at -= kOnsetFrame) {
+    if (frameRms(at) > speech) {
+      onset = at;
+      gap = 0;
+    } else if ((gap += kOnsetFrame) > kOnsetGap) {
+      break;
+    }
+  }
+  return std::max(lower, onset - kOnsetPreRoll);
+}
+
+bool isModelInstalled(const std::string &modelRootDir, const std::string &modeId) {
+  namespace fs = std::filesystem;
+  const fs::path root = zg::utf8Path(modelRootDir);
+  if (modeId == "xasr_streaming") {
+    const fs::path d = root / kDirXasrStreaming;
+    return isFile(d / "encoder.int8.onnx") && isFile(d / "decoder.onnx") &&
+           isFile(d / "joiner.int8.onnx") && isFile(d / "tokens.txt");
+  }
+  if (modeId == "qwen3_asr") {
+    const fs::path d = root / kDirQwen3Asr;
+    return isFile(d / "conv_frontend.onnx") && isFile(d / "encoder.int8.onnx") &&
+           isFile(d / "decoder.int8.onnx") && isDir(d / "tokenizer");
+  }
+  if (modeId == "xasr") {
+    const fs::path d = root / kDirXasr;
+    return isFile(d / "encoder-epoch-99-avg-1.int8.onnx") && !findXasrDecoder(d).empty() &&
+           isFile(d / "joiner-epoch-99-avg-1.int8.onnx") && isFile(d / "tokens.txt");
+  }
+  if (modeId == "sensevoice") {
+    const fs::path d = root / kDirSenseVoice;
+    return isFile(d / "model.int8.onnx") && isFile(d / "tokens.txt");
+  }
+  return false;
+}
+
+ResolvedModelLayout resolveRunnableMode(const std::string &modelRootDir,
+                                        const std::string &requestedMode,
+                                        const std::string &preferredOfflineMode) {
+  ResolvedModelLayout out;
+  const bool hasStreaming = isModelInstalled(modelRootDir, "xasr_streaming");
+  const std::string offlineCand = makeOfflineRefiner(modelRootDir, preferredOfflineMode);
+
+  if (requestedMode == "online_api") {
+    out.resolvedMode = "online_api";
+    return out;
+  }
+
+  if (requestedMode == "two_pass") {
+    if (hasStreaming && !offlineCand.empty()) {
+      out.resolvedMode = "two_pass";
+      out.useOnline = true;
+      out.useOffline = true;
+      out.offlineFlavor = offlineCand;
+      return out;
+    }
+    if (hasStreaming) {
+      out.resolvedMode = "xasr_streaming";
+      out.useOnline = true;
+      return out;
+    }
+    if (!offlineCand.empty()) {
+      out.resolvedMode = offlineCand;
+      out.useOffline = true;
+      out.offlineFlavor = offlineCand;
+      return out;
+    }
+    return out;
+  }
+
+  if (requestedMode == "auto") {
+    if (hasStreaming && !offlineCand.empty()) {
+      out.resolvedMode = "two_pass";
+      out.useOnline = true;
+      out.useOffline = true;
+      out.offlineFlavor = offlineCand;
+      return out;
+    }
+    if (!offlineCand.empty()) {
+      out.resolvedMode = offlineCand;
+      out.useOffline = true;
+      out.offlineFlavor = offlineCand;
+      return out;
+    }
+    if (hasStreaming) {
+      out.resolvedMode = "xasr_streaming";
+      out.useOnline = true;
+      return out;
+    }
+    return out;
+  }
+
+  if (isModelInstalled(modelRootDir, requestedMode)) {
+    out.resolvedMode = requestedMode;
+    if (requestedMode == "xasr_streaming") {
+      out.useOnline = true;
+    } else {
+      out.useOffline = true;
+      out.offlineFlavor = requestedMode;
+    }
+    return out;
+  }
+
+  // Fallback priority order when requested model isn't installed.
+  static const char *const kFallbackOrder[] = {
+      "xasr_streaming", "qwen3_asr", "xasr", "sensevoice"};
+  for (const char *cand : kFallbackOrder) {
+    if (isModelInstalled(modelRootDir, cand)) {
+      out.resolvedMode = cand;
+      if (std::string(cand) == "xasr_streaming") {
+        out.useOnline = true;
+      } else {
+        out.useOffline = true;
+        out.offlineFlavor = cand;
+      }
+      return out;
+    }
+  }
+  return out;
+}
+
+SherpaEngine::SherpaEngine(int64_t idleUnloadMs)
+    : handles_(std::make_unique<Handles>()),
+      idleUnloadMs_(idleUnloadMs) {
+  lastActivityMs_.store(steadyNowMs(), std::memory_order_release);
+}
+
+SherpaEngine::~SherpaEngine() {
+  shutdown();
+}
+
+void SherpaEngine::ensureWorkerStarted() {
+  if (workerThread_.joinable()) return;
+  stopWorker_.store(false, std::memory_order_release);
+  workerThread_ = std::thread(&SherpaEngine::workerLoop, this);
+}
+
+void SherpaEngine::warmup(const SpeechSessionOptions &opts,
+                          std::function<void(bool ok, const std::string &modeOrErr)> done,
+                          bool reuseLoaded) {
+  lastActivityMs_.store(steadyNowMs(), std::memory_order_release);
+  std::lock_guard<std::mutex> lock(queueMutex_);
+  ensureWorkerStarted();
+  WorkerCmd cmd;
+  cmd.type = WorkerCmd::Type::kWarmup;
+  cmd.opts = opts;
+  cmd.warmupDone = std::move(done);
+  cmd.reuseLoaded = reuseLoaded;
+  if (queue_.size() >= kMaxQueueItems) queue_.pop_front();
+  queue_.push_back(std::move(cmd));
+  queueCv_.notify_one();
+}
+
+void SherpaEngine::setIdleUnloadMs(int64_t idleUnloadMs) {
+  idleUnloadMs_.store(idleUnloadMs > 0 ? idleUnloadMs : 0, std::memory_order_release);
+  lastActivityMs_.store(steadyNowMs(), std::memory_order_release);
+  queueCv_.notify_one();
+}
+
+bool SherpaEngine::startSession(int64_t sessionId,
+                                const SpeechSessionOptions &opts,
+                                SpeechCallbacks callbacks) {
+  lastActivityMs_.store(steadyNowMs(), std::memory_order_release);
+  std::lock_guard<std::mutex> lock(queueMutex_);
+  ensureWorkerStarted();
+  // Drop stale audio/commands when a new session begins.
+  queue_.clear();
+  activeSessionId_.store(sessionId, std::memory_order_release);
+  WorkerCmd cmd;
+  cmd.type = WorkerCmd::Type::kStart;
+  cmd.sessionId = sessionId;
+  cmd.opts = opts;
+  cmd.callbacks = std::move(callbacks);
+  queue_.push_back(std::move(cmd));
+  queueCv_.notify_one();
+  return true;
+}
+
+void SherpaEngine::feedPcm16(int64_t sessionId, const int16_t *samples, size_t count) {
+  if (!samples || count == 0) return;
+  if (activeSessionId_.load(std::memory_order_acquire) != sessionId) return;
+  lastActivityMs_.store(steadyNowMs(), std::memory_order_release);
+
+  std::vector<float> floats(count);
+  for (size_t i = 0; i < count; ++i) {
+    floats[i] = static_cast<float>(samples[i]) / 32768.0f;
+  }
+
+  std::lock_guard<std::mutex> lock(queueMutex_);
+  if (activeSessionId_.load(std::memory_order_acquire) != sessionId) return;
+  if (queue_.size() >= kMaxQueueItems) {
+    queue_.pop_front();
+  }
+  WorkerCmd cmd;
+  cmd.type = WorkerCmd::Type::kAudio;
+  cmd.sessionId = sessionId;
+  cmd.samples = std::move(floats);
+  queue_.push_back(std::move(cmd));
+  queueCv_.notify_one();
+}
+
+bool SherpaEngine::finishSession(int64_t sessionId) {
+  if (activeSessionId_.load(std::memory_order_acquire) != sessionId) return false;
+  lastActivityMs_.store(steadyNowMs(), std::memory_order_release);
+  std::lock_guard<std::mutex> lock(queueMutex_);
+  if (activeSessionId_.load(std::memory_order_acquire) != sessionId) return false;
+  WorkerCmd cmd;
+  cmd.type = WorkerCmd::Type::kFinish;
+  cmd.sessionId = sessionId;
+  queue_.push_back(std::move(cmd));
+  queueCv_.notify_one();
+  return true;
+}
+
+void SherpaEngine::cancelSession(int64_t sessionId) {
+  if (activeSessionId_.load(std::memory_order_acquire) == sessionId) {
+    activeSessionId_.store(-1, std::memory_order_release);
+  }
+  lastActivityMs_.store(steadyNowMs(), std::memory_order_release);
+  std::lock_guard<std::mutex> lock(queueMutex_);
+  queue_.clear();
+  WorkerCmd cmd;
+  cmd.type = WorkerCmd::Type::kCancel;
+  cmd.sessionId = sessionId;
+  queue_.push_back(std::move(cmd));
+  queueCv_.notify_one();
+}
+
+void SherpaEngine::unload() {
+  activeSessionId_.store(-1, std::memory_order_release);
+  {
+    std::lock_guard<std::mutex> lock(queueMutex_);
+    queue_.clear();
+    if (workerThread_.joinable()) {
+      WorkerCmd cmd;
+      cmd.type = WorkerCmd::Type::kUnload;
+      queue_.push_back(std::move(cmd));
+      queueCv_.notify_one();
+      return;
+    }
+  }
+  std::lock_guard<std::mutex> lock(engineMutex_);
+  releaseAllModelsLocked();
+}
+
+void SherpaEngine::shutdown() {
+  activeSessionId_.store(-1, std::memory_order_release);
+  {
+    std::lock_guard<std::mutex> lock(queueMutex_);
+    stopWorker_.store(true, std::memory_order_release);
+    queue_.clear();
+    queueCv_.notify_all();
+  }
+  if (workerThread_.joinable()) {
+    workerThread_.join();
+  }
+  std::lock_guard<std::mutex> lock(engineMutex_);
+  releaseAllModelsLocked();
+}
+
+void SherpaEngine::releaseAllModelsLocked() {
+  handles_->online.reset();
+  handles_->offline.reset();
+  handles_->denoiser.reset();
+  handles_->vad.reset();
+  loadedRoot_.clear();
+  loadedOnlineKey_.clear();
+  loadedOfflineKey_.clear();
+  loadedDenoiserKey_.clear();
+  loadedProvider_.clear();
+  loadedThreadsOverride_ = 0;
+  loadedVadMaxSpeechSec_ = 0.0f;
+  loadedOnlineNativeHotwords_ = false;
+  loadedOfflineNativeHotwords_ = false;
+  loadedOfflineFlavor_.clear();
+  loadedResolvedMode_.clear();
+  loadedCorrectorKey_.clear();
+  hotwordsInputStamp_.clear();
+  activeHotwordsPath_.clear();
+  activeQwenHotwords_.clear();
+  onlineHotwordsSource_.clear();
+  onlineHotwords_.clear();
+  offlineHotwordsSource_.clear();
+  offlineHotwords_.clear();
+}
+
+void SherpaEngine::resetSessionStateLocked(int64_t /*newSid*/) {
+  if (handles_->denoiser) SherpaOnnxOnlineSpeechDenoiserReset(handles_->denoiser.get());
+  if (handles_->vad) SherpaOnnxVoiceActivityDetectorReset(handles_->vad.get());
+}
+
+namespace {
+
+OnlineRecognizerPtr createStreamingXasrWithFallback(const std::filesystem::path &dir,
+                                                    bool enableEndpoint,
+                                                    bool enableHotwords,
+                                                    const std::string &provider,
+                                                    int threads,
+                                                    bool &outNativeHotwords) {
+  outNativeHotwords = false;
+  const std::string encoder = zg::pathToUtf8(dir / "encoder.int8.onnx");
+  const std::string decoder = zg::pathToUtf8(dir / "decoder.onnx");
+  const std::string joiner = zg::pathToUtf8(dir / "joiner.int8.onnx");
+  const std::string tokens = zg::pathToUtf8(dir / "tokens.txt");
+  const bool usesSp = tokensUseSentencePiece(tokens);
+  const bool spacedCjk = cjkSpelledAsWords(tokens);
+  const std::string bpeVocab =
+      (usesSp || spacedCjk) ? prepareBpeVocab(tokens, zg::pathToUtf8(dir)) : std::string{};
+  const std::string modelingUnit = spacedCjk ? "bpe" : (!bpeVocab.empty() ? "bpe" : "cjkchar");
+  const bool canUseNativeHw = enableHotwords && (!spacedCjk || !bpeVocab.empty());
+
+  auto tryCreate = [&](const std::string &prov, bool withHotwords) -> OnlineRecognizerPtr {
+    SherpaOnnxOnlineRecognizerConfig cfg{};
+    cfg.feat_config.sample_rate = kSherpaSampleRate;
+    cfg.feat_config.feature_dim = 80;
+    cfg.model_config.transducer.encoder = encoder.c_str();
+    cfg.model_config.transducer.decoder = decoder.c_str();
+    cfg.model_config.transducer.joiner = joiner.c_str();
+    cfg.model_config.tokens = tokens.c_str();
+    cfg.model_config.num_threads = threads;
+    cfg.model_config.provider = prov.c_str();
+    cfg.model_config.model_type = "zipformer2";
+    cfg.enable_endpoint = enableEndpoint ? 1 : 0;
+    cfg.rule1_min_trailing_silence = 2.4f;
+    cfg.rule2_min_trailing_silence = 1.0f;
+    cfg.rule3_min_utterance_length = 20.0f;
+
+    if (withHotwords) {
+      cfg.model_config.modeling_unit = modelingUnit.c_str();
+      if (!bpeVocab.empty()) cfg.model_config.bpe_vocab = bpeVocab.c_str();
+      cfg.decoding_method = "modified_beam_search";
+      cfg.max_active_paths = 4;
+      cfg.hotwords_score = 2.0f;
+    } else {
+      cfg.decoding_method = "greedy_search";
+    }
+    return OnlineRecognizerPtr(SherpaOnnxCreateOnlineRecognizer(&cfg));
+  };
+
+  auto attemptProvider = [&](const std::string &prov) -> OnlineRecognizerPtr {
+    if (canUseNativeHw) {
+      if (auto r = tryCreate(prov, true)) {
+        outNativeHotwords = true;
+        return r;
+      }
+      std::fprintf(stderr,
+                   "[zg-speech] X-ASR streaming modified_beam_search failed (provider=%s), retrying greedy_search\n",
+                   prov.c_str());
+    }
+    outNativeHotwords = false;
+    return tryCreate(prov, false);
+  };
+
+  if (auto r = attemptProvider(provider)) return r;
+  if (provider != "cpu") {
+    std::fprintf(stderr, "[zg-speech] X-ASR streaming provider=%s failed, falling back to cpu\n",
+                 provider.c_str());
+    return attemptProvider("cpu");
+  }
+  return nullptr;
+}
+
+OfflineRecognizerPtr createOfflineXasrWithFallback(const std::filesystem::path &dir,
+                                                   const std::string &provider,
+                                                   int threads,
+                                                   bool &outNativeHotwords) {
+  outNativeHotwords = false;
+  const std::string encoder = zg::pathToUtf8(dir / "encoder-epoch-99-avg-1.int8.onnx");
+  const std::string decoder = findXasrDecoder(dir);
+  const std::string joiner = zg::pathToUtf8(dir / "joiner-epoch-99-avg-1.int8.onnx");
+  const std::string tokens = zg::pathToUtf8(dir / "tokens.txt");
+  const bool usesSp = tokensUseSentencePiece(tokens);
+  const bool spacedCjk = cjkSpelledAsWords(tokens);
+  const std::string bpeVocab =
+      (usesSp || spacedCjk) ? prepareBpeVocab(tokens, zg::pathToUtf8(dir)) : std::string{};
+  const std::string modelingUnit = spacedCjk ? "bpe" : (!bpeVocab.empty() ? "bpe" : "cjkchar");
+  const bool canUseNativeHw = (!spacedCjk || !bpeVocab.empty());
+
+  auto tryCreate = [&](const std::string &prov, bool withBpe, bool beam) -> OfflineRecognizerPtr {
+    SherpaOnnxOfflineRecognizerConfig cfg{};
+    cfg.feat_config.sample_rate = kSherpaSampleRate;
+    cfg.feat_config.feature_dim = 80;
+    cfg.model_config.transducer.encoder = encoder.c_str();
+    cfg.model_config.transducer.decoder = decoder.c_str();
+    cfg.model_config.transducer.joiner = joiner.c_str();
+    cfg.model_config.tokens = tokens.c_str();
+    cfg.model_config.num_threads = threads;
+    cfg.model_config.provider = prov.c_str();
+    cfg.model_config.model_type = "transducer";
+
+    if (withBpe) {
+      cfg.model_config.modeling_unit = modelingUnit.c_str();
+      if (!bpeVocab.empty()) cfg.model_config.bpe_vocab = bpeVocab.c_str();
+    }
+    if (beam) {
+      // Offline encoder runs once per segment; wide beam (16) improves accuracy at negligible cost.
+      cfg.decoding_method = "modified_beam_search";
+      cfg.max_active_paths = 16;
+      cfg.hotwords_score = 2.0f;
+    } else {
+      cfg.decoding_method = "greedy_search";
+    }
+    return OfflineRecognizerPtr(SherpaOnnxCreateOfflineRecognizer(&cfg));
+  };
+
+  auto attemptProvider = [&](const std::string &prov) -> OfflineRecognizerPtr {
+    if (canUseNativeHw) {
+      if (auto r = tryCreate(prov, true, true)) {
+        outNativeHotwords = true;
+        return r;
+      }
+      std::fprintf(stderr,
+                   "[zg-speech] X-ASR offline bpe beam failed (provider=%s), retrying beam without bpe\n",
+                   prov.c_str());
+    }
+    outNativeHotwords = false;
+    if (auto r = tryCreate(prov, false, true)) return r;
+    return tryCreate(prov, false, false);
+  };
+
+  if (auto r = attemptProvider(provider)) return r;
+  if (provider != "cpu") {
+    std::fprintf(stderr, "[zg-speech] X-ASR offline provider=%s failed, falling back to cpu\n",
+                 provider.c_str());
+    return attemptProvider("cpu");
+  }
+  return nullptr;
+}
+
+OfflineRecognizerPtr createQwen3WithFallback(const std::filesystem::path &dir,
+                                             const std::string &hotwordsCsv,
+                                             const std::string &provider,
+                                             int threads) {
+  const std::string conv = zg::pathToUtf8(dir / "conv_frontend.onnx");
+  const std::string enc = zg::pathToUtf8(dir / "encoder.int8.onnx");
+  const std::string dec = zg::pathToUtf8(dir / "decoder.int8.onnx");
+  const std::string tok = zg::pathToUtf8(dir / "tokenizer");
+
+  auto tryCreate = [&](const std::string &prov) -> OfflineRecognizerPtr {
+    SherpaOnnxOfflineRecognizerConfig cfg{};
+    cfg.feat_config.sample_rate = kSherpaSampleRate;
+    cfg.feat_config.feature_dim = 80;
+    cfg.model_config.qwen3_asr.conv_frontend = conv.c_str();
+    cfg.model_config.qwen3_asr.encoder = enc.c_str();
+    cfg.model_config.qwen3_asr.decoder = dec.c_str();
+    cfg.model_config.qwen3_asr.tokenizer = tok.c_str();
+    cfg.model_config.qwen3_asr.max_total_len = 512;
+    cfg.model_config.qwen3_asr.max_new_tokens = 256;
+    cfg.model_config.qwen3_asr.temperature = 0.0f;
+    cfg.model_config.qwen3_asr.top_p = 1.0f;
+    cfg.model_config.qwen3_asr.seed = 0;
+    if (!hotwordsCsv.empty()) {
+      cfg.model_config.qwen3_asr.hotwords = hotwordsCsv.c_str();
+    }
+    cfg.model_config.num_threads = threads;
+    cfg.model_config.provider = prov.c_str();
+    cfg.decoding_method = "greedy_search";
+    return OfflineRecognizerPtr(SherpaOnnxCreateOfflineRecognizer(&cfg));
+  };
+
+  if (auto r = tryCreate(provider)) return r;
+  if (provider != "cpu") {
+    std::fprintf(stderr, "[zg-speech] Qwen3-ASR provider=%s failed, falling back to cpu\n",
+                 provider.c_str());
+    return tryCreate("cpu");
+  }
+  return nullptr;
+}
+
+OfflineRecognizerPtr createSenseVoiceWithFallback(const std::filesystem::path &dir,
+                                                  const std::string &language,
+                                                  const std::string &provider,
+                                                  int threads) {
+  const std::string model = zg::pathToUtf8(dir / "model.int8.onnx");
+  const std::string tokens = zg::pathToUtf8(dir / "tokens.txt");
+  const std::string lang = language.empty() ? std::string("auto") : language;
+
+  auto tryCreate = [&](const std::string &prov) -> OfflineRecognizerPtr {
+    SherpaOnnxOfflineRecognizerConfig cfg{};
+    cfg.feat_config.sample_rate = kSherpaSampleRate;
+    cfg.feat_config.feature_dim = 80;
+    cfg.model_config.sense_voice.model = model.c_str();
+    cfg.model_config.sense_voice.language = lang.c_str();
+    cfg.model_config.sense_voice.use_itn = 1;
+    cfg.model_config.tokens = tokens.c_str();
+    cfg.model_config.num_threads = threads;
+    cfg.model_config.provider = prov.c_str();
+    cfg.decoding_method = "greedy_search";
+    return OfflineRecognizerPtr(SherpaOnnxCreateOfflineRecognizer(&cfg));
+  };
+
+  if (auto r = tryCreate(provider)) return r;
+  if (provider != "cpu") {
+    std::fprintf(stderr, "[zg-speech] SenseVoice provider=%s failed, falling back to cpu\n",
+                 provider.c_str());
+    return tryCreate("cpu");
+  }
+  return nullptr;
+}
+
+OnlineDenoiserPtr loadDenoiser(const std::string &key,
+                               const std::string &dpdfPath,
+                               const std::string &gtcrnPath) {
+  if (key == "none") return nullptr;
+  SherpaOnnxOnlineSpeechDenoiserConfig cfg{};
+  cfg.model.num_threads = 1;
+  cfg.model.provider = "cpu";
+  if (key.rfind("dpdfnet2:", 0) == 0 && !dpdfPath.empty()) {
+    cfg.model.dpdfnet.model = dpdfPath.c_str();
+  } else if (!gtcrnPath.empty()) {
+    cfg.model.gtcrn.model = gtcrnPath.c_str();
+  } else {
+    return nullptr;
+  }
+  OnlineDenoiserPtr d(SherpaOnnxCreateOnlineSpeechDenoiser(&cfg));
+  if (!d) return nullptr;
+  if (SherpaOnnxOnlineSpeechDenoiserGetSampleRate(d.get()) != kSherpaSampleRate) {
+    std::fprintf(stderr, "[zg-speech] unexpected denoiser sample rate, disabling denoiser\n");
+    return nullptr;
+  }
+  return d;
+}
+
+VadPtr loadVad(const std::string &vadPath, float maxSpeechDurationSec) {
+  if (vadPath.empty()) return nullptr;
+  SherpaOnnxVadModelConfig cfg{};
+  cfg.silero_vad.model = vadPath.c_str();
+  cfg.silero_vad.threshold = 0.50f;
+  cfg.silero_vad.min_silence_duration = 0.50f;
+  cfg.silero_vad.min_speech_duration = 0.25f;
+  cfg.silero_vad.window_size = kVadWindowSamples;
+  cfg.silero_vad.max_speech_duration = maxSpeechDurationSec;
+  cfg.sample_rate = kSherpaSampleRate;
+  cfg.num_threads = 1;
+  cfg.provider = "cpu";
+  return VadPtr(SherpaOnnxCreateVoiceActivityDetector(&cfg, 60.0f));
+}
+
+}  // namespace
+
+bool SherpaEngine::ensureLoadedLocked(const SpeechSessionOptions &opts,
+                                      bool reuseLoaded,
+                                      std::string &outResolvedMode,
+                                      std::string &outError) {
+  outResolvedMode.clear();
+  outError.clear();
+
+  const std::string baseHome = opts.homeDir.empty() ? zg::homeDir() : opts.homeDir;
+  const std::string rootPath =
+      opts.modelRootDir.empty() ? (baseHome + "/models/speech") : opts.modelRootDir;
+  const std::string provider = normalizeProvider(opts.provider);
+
+  if (!loadedRoot_.empty() &&
+      (loadedRoot_ != rootPath || loadedProvider_ != provider ||
+       loadedThreadsOverride_ != opts.threadsOverride)) {
+    releaseAllModelsLocked();
+  }
+
+  const auto layout = resolveRunnableMode(rootPath, opts.mode, opts.offlineMode);
+  if (layout.resolvedMode.empty() || layout.resolvedMode == "online_api") {
+    outError = "未找到可用的离线语音模型，请先在设置中下载模型";
+    return false;
+  }
+
+  namespace fs = std::filesystem;
+  const fs::path root = zg::utf8Path(rootPath);
+  const std::string vadPath = findBaseModelFile(rootPath, "silero_vad.onnx");
+  const std::string gtcrnPath = findBaseModelFile(rootPath, "gtcrn_simple.onnx");
+  const fs::path dpdfPathObj = root / kDirDpdfNet2 / "dpdfnet2.onnx";
+  std::error_code ec;
+  const bool hasDpdf = isFile(dpdfPathObj) &&
+                       fs::file_size(dpdfPathObj, ec) == kDpdfNet2ExpectedSize;
+
+  // Refresh VoiceCorrector first so its standard-word lexicon can filter common stop words
+  // out of bulk learned/imported dicts when building ASR hotwords.
+  const std::string correctorKey =
+      baseHome + "|" + fileStamp(baseHome + "/data/voice_correction_rules.txt") +
+      "|" + fileStamp(baseHome + "/data/userdict/user_words.txt") +
+      "|" + (opts.traditional ? "T" : "F");
+  if (!reuseLoaded || loadedCorrectorKey_.empty()) {
+    if (correctorKey != loadedCorrectorKey_) {
+      const zg::Settings settings = zg::Settings::load();
+      corrector_ = VoiceCorrector::loadFromHome(
+          baseHome, settings, opts.traditional, opts.hasTraditionalOverride);
+      loadedCorrectorKey_ = correctorKey;
+    }
+  } else if (opts.hasTraditionalOverride) {
+    corrector_.setTraditional(opts.traditional);
+  }
+
+  // Hotwords update on warmup or when inputs actually changed (never re-parse MBs of userdict on every key press).
+  std::string hotwordsPath;
+  if (opts.hotwordsEnabled) {
+    const std::string hwInputStamp =
+        fileStamp(baseHome + "/data/userdict/user_words.txt") + "|" +
+        fileStamp(baseHome + "/data/quick_phrases.txt") + "|" +
+        fileStamp(baseHome + "/data/userdict/learned.txt") + "|" +
+        fileStamp(baseHome + "/data/userdict/dicts.tsv");
+    if (!activeHotwordsPath_.empty() &&
+        (reuseLoaded || hwInputStamp == hotwordsInputStamp_)) {
+      hotwordsPath = activeHotwordsPath_;
+    } else {
+      hotwordsPath = buildHotwordsFromHome(
+          baseHome, 200,
+          [this](std::string_view w) { return corrector_.isStandardWord(w); });
+      hotwordsInputStamp_ = hwInputStamp;
+      activeHotwordsPath_ = hotwordsPath;
+      activeQwenHotwords_.clear();
+    }
+  }
+  const std::string hwStamp = opts.hotwordsEnabled ? fileStamp(hotwordsPath) : std::string{};
+  const bool onlineEnableEndpoint = layout.useOnline && !layout.useOffline;
+
+  // Transducer recognizers receive hotwords per-stream, so only endpointing & beam mode
+  // belong in the recognizer key (editing userdict never forces a transducer reload).
+  const std::string desiredOnlineKey =
+      layout.useOnline
+          ? (std::string("xasr_stream_") + (onlineEnableEndpoint ? "ep1_" : "ep0_") +
+             (opts.hotwordsEnabled ? "hw1" : "hw0"))
+          : std::string{};
+
+  std::string qwenHotwordsCsv;
+  std::string senseVoiceLang;
+  std::string desiredOfflineKey;
+  if (layout.useOffline) {
+    if (layout.offlineFlavor == "qwen3_asr") {
+      if (opts.hotwordsEnabled && !hotwordsPath.empty()) {
+        if (!reuseLoaded || activeQwenHotwords_.empty()) {
+          activeQwenHotwords_ = prepareQwen3Hotwords(hotwordsPath);
+        }
+        qwenHotwordsCsv = activeQwenHotwords_;
+      }
+      desiredOfflineKey = "qwen3_asr:" + qwenHotwordsCsv;
+    } else if (layout.offlineFlavor == "xasr") {
+      desiredOfflineKey = "xasr";
+    } else if (layout.offlineFlavor == "sensevoice") {
+      senseVoiceLang = senseVoiceLanguage(opts.languageHint);
+      desiredOfflineKey = "sensevoice:" + senseVoiceLang;
+    } else {
+      desiredOfflineKey = layout.offlineFlavor;
+    }
+  }
+
+  const float desiredVadMaxSpeechSec =
+      layout.useOffline ? ((layout.offlineFlavor == "qwen3_asr") ? 18.0f : 28.0f) : 0.0f;
+
+  std::string desiredDenoiserKey = "none";
+  if (opts.denoiseEnabled) {
+    if (hasDpdf) {
+      desiredDenoiserKey = "dpdfnet2:" + std::to_string(kDpdfNet2ExpectedSize);
+    } else if (!gtcrnPath.empty()) {
+      desiredDenoiserKey = "gtcrn";
+    }
+  }
+
+  const SpeechPunctuationMode punctMode = opts.effectivePunctuationMode();
+
+  // Refresh per-stream transducer hotwords (fast string prep; never reloads recognizers).
+  if (layout.useOnline) {
+    if (opts.hotwordsEnabled && !hotwordsPath.empty()) {
+      if (onlineHotwordsSource_ != hwStamp) {
+        std::string unit;
+        onlineHotwords_ = prepareTransducerHotwords(
+            zg::pathToUtf8(root / kDirXasrStreaming / "tokens.txt"), hotwordsPath, unit, 200);
+        onlineHotwordsSource_ = hwStamp;
+      }
+    } else {
+      onlineHotwords_.clear();
+      onlineHotwordsSource_.clear();
+    }
+  }
+  if (layout.useOffline && layout.offlineFlavor == "xasr") {
+    if (opts.hotwordsEnabled && !hotwordsPath.empty()) {
+      if (offlineHotwordsSource_ != hwStamp) {
+        std::string unit;
+        offlineHotwords_ = prepareTransducerHotwords(
+            zg::pathToUtf8(root / kDirXasr / "tokens.txt"), hotwordsPath, unit, 200);
+        offlineHotwordsSource_ = hwStamp;
+      }
+    } else {
+      offlineHotwords_.clear();
+      offlineHotwordsSource_.clear();
+    }
+  }
+
+  const bool vadReady =
+      !layout.useOffline ||
+      (handles_->vad != nullptr && loadedVadMaxSpeechSec_ == desiredVadMaxSpeechSec);
+  const bool modelsReady =
+      vadReady &&
+      (!layout.useOnline || handles_->online != nullptr) &&
+      (!layout.useOffline || handles_->offline != nullptr);
+
+  if (loadedRoot_ == rootPath && loadedProvider_ == provider &&
+      loadedThreadsOverride_ == opts.threadsOverride &&
+      desiredOnlineKey == loadedOnlineKey_ &&
+      desiredOfflineKey == loadedOfflineKey_ &&
+      desiredDenoiserKey == loadedDenoiserKey_ &&
+      modelsReady) {
+    loadedPunctMode_ = punctMode;
+    outResolvedMode = layout.resolvedMode;
+    return true;
+  }
+
+  if (desiredDenoiserKey != loadedDenoiserKey_) {
+    handles_->denoiser = loadDenoiser(
+        desiredDenoiserKey, hasDpdf ? zg::pathToUtf8(dpdfPathObj) : std::string{}, gtcrnPath);
+    loadedDenoiserKey_ = desiredDenoiserKey;
+  }
+
+  if (layout.useOffline && (!handles_->vad || loadedVadMaxSpeechSec_ != desiredVadMaxSpeechSec)) {
+    handles_->vad.reset();
+    loadedVadMaxSpeechSec_ = 0.0f;
+    if (vadPath.empty()) {
+      outError = "缺少 Silero VAD 模型文件（silero_vad.onnx）";
+      releaseAllModelsLocked();
+      return false;
+    }
+    handles_->vad = loadVad(vadPath, desiredVadMaxSpeechSec);
+    if (!handles_->vad) {
+      outError = "初始化 Silero VAD 失败";
+      releaseAllModelsLocked();
+      return false;
+    }
+    loadedVadMaxSpeechSec_ = desiredVadMaxSpeechSec;
+  }
+
+  if (desiredOnlineKey != loadedOnlineKey_ || (layout.useOnline && !handles_->online)) {
+    handles_->online.reset();
+    loadedOnlineNativeHotwords_ = false;
+    if (layout.useOnline) {
+      handles_->online = createStreamingXasrWithFallback(
+          root / kDirXasrStreaming, onlineEnableEndpoint, opts.hotwordsEnabled, provider,
+          recommendedThreads("xasr_streaming", opts.threadsOverride),
+          loadedOnlineNativeHotwords_);
+      if (!handles_->online) {
+        outError = "加载 X-ASR 流式模型失败";
+        releaseAllModelsLocked();
+        return false;
+      }
+    }
+    loadedOnlineKey_ = desiredOnlineKey;
+  }
+
+  if (desiredOfflineKey != loadedOfflineKey_ || (layout.useOffline && !handles_->offline)) {
+    handles_->offline.reset();
+    loadedOfflineFlavor_.clear();
+    loadedOfflineNativeHotwords_ = false;
+    if (layout.useOffline) {
+      const int thr = recommendedThreads(layout.offlineFlavor, opts.threadsOverride);
+      if (layout.offlineFlavor == "qwen3_asr") {
+        handles_->offline = createQwen3WithFallback(root / kDirQwen3Asr, qwenHotwordsCsv, provider, thr);
+      } else if (layout.offlineFlavor == "xasr") {
+        handles_->offline = createOfflineXasrWithFallback(
+            root / kDirXasr, provider, thr, loadedOfflineNativeHotwords_);
+      } else if (layout.offlineFlavor == "sensevoice") {
+        handles_->offline = createSenseVoiceWithFallback(
+            root / kDirSenseVoice, senseVoiceLang, provider, thr);
+      }
+      if (!handles_->offline) {
+        outError = "加载离线语音模型失败：" + layout.offlineFlavor;
+        releaseAllModelsLocked();
+        return false;
+      }
+      loadedOfflineFlavor_ = layout.offlineFlavor;
+    }
+    loadedOfflineKey_ = desiredOfflineKey;
+  }
+
+  loadedRoot_ = rootPath;
+  loadedProvider_ = provider;
+  loadedThreadsOverride_ = opts.threadsOverride;
+  loadedResolvedMode_ = layout.resolvedMode;
+  loadedPunctMode_ = punctMode;
+  outResolvedMode = layout.resolvedMode;
+  return true;
+}
+
+const SherpaOnnxOnlineStream *SherpaEngine::createOnlineStreamLocked(
+    const SpeechSessionOptions &opts) const {
+  if (!handles_->online) return nullptr;
+  if (loadedOnlineNativeHotwords_ && opts.hotwordsEnabled && !onlineHotwords_.empty()) {
+    if (const auto *s = SherpaOnnxCreateOnlineStreamWithHotwords(
+            handles_->online.get(), onlineHotwords_.c_str())) {
+      return s;
+    }
+  }
+  return SherpaOnnxCreateOnlineStream(handles_->online.get());
+}
+
+std::string SherpaEngine::postProcessText(const std::string &rawText,
+                                          const std::string &langTag,
+                                          bool isStreamingOrXasrOrQwen,
+                                          const SpeechSessionOptions &opts) const {
+  if (rawText.empty()) return {};
+  const SpeechPunctuationMode punctMode = opts.effectivePunctuationMode();
+  std::string cleaned = isStreamingOrXasrOrQwen
+                            ? normalizeCjkSpacing(rawText, true)
+                            : cleanSenseVoice(rawText, langTag, true);
+  if (cleaned.empty()) return {};
+  if (isStreamingOrXasrOrQwen) {
+    cleaned = normalizeChineseNumbers(cleaned);
+  }
+  cleaned = corrector_.apply(cleaned);
+  return applySpeechPunctuation(cleaned, punctMode);
+}
+
+std::string SherpaEngine::decodeOfflineSegmentLocked(const std::vector<float> &samples,
+                                                     const SpeechSessionOptions &opts) {
+  if (!handles_->offline || samples.size() < kMinOfflineSamples) return {};
+  if (computePeakAbs(samples) < kMinDigitalPeak) return {};
+
+  const bool isXasr = (loadedOfflineFlavor_ == "xasr");
+  const bool isSenseVoice = (loadedOfflineFlavor_ == "sensevoice");
+
+  std::vector<float> padded;
+  const float *inputPtr = samples.data();
+  size_t inputLen = samples.size();
+  if (isXasr && samples.size() < kXasrMinSamples) {
+    padded.assign(kXasrMinSamples, 0.0f);
+    std::copy(samples.begin(), samples.end(), padded.begin());
+    inputPtr = padded.data();
+    inputLen = padded.size();
+  }
+
+  OfflineStreamPtr offStream;
+  if (isXasr && loadedOfflineNativeHotwords_ && opts.hotwordsEnabled && !offlineHotwords_.empty()) {
+    offStream.reset(SherpaOnnxCreateOfflineStreamWithHotwords(
+        handles_->offline.get(), offlineHotwords_.c_str()));
+  }
+  if (!offStream) {
+    offStream.reset(SherpaOnnxCreateOfflineStream(handles_->offline.get()));
+  }
+  if (!offStream) return {};
+  SherpaOnnxAcceptWaveformOffline(offStream.get(), kSherpaSampleRate, inputPtr,
+                                  static_cast<int32_t>(inputLen));
+  SherpaOnnxDecodeOfflineStream(handles_->offline.get(), offStream.get());
+  std::unique_ptr<const SherpaOnnxOfflineRecognizerResult, OfflineResultDel> result(
+      SherpaOnnxGetOfflineStreamResult(offStream.get()));
+  if (!result || !result->text) return {};
+
+  const std::string rawText = result->text;
+  const std::string lang = result->lang ? result->lang : "";
+  return postProcessText(rawText, lang, !isSenseVoice, opts);
+}
+
+void SherpaEngine::workerLoop() {
+  int64_t currentSid = -1;
+  SpeechSessionOptions currentOpts;
+  SpeechCallbacks currentCbs;
+  std::string currentMode;
+  OnlineStreamPtr onlineStream;
+  std::vector<float> vadResidual(kVadWindowSamples, 0.0f);
+  size_t vadResidualLen = 0;
+  std::vector<float> audioHistory;
+  int64_t historyStart = 0;
+  size_t historyLimit = static_cast<size_t>(28 * kSherpaSampleRate + kVadHistorySlackSamples);
+  int64_t decodedEnd = 0;
+  std::string committedPrefix;
+  std::string lastDraftSent;
+  bool segmentHasSpeech = false;
+
+  auto resetState = [&](int64_t newSid) {
+    onlineStream.reset();
+    vadResidualLen = 0;
+    audioHistory.clear();
+    historyStart = 0;
+    decodedEnd = 0;
+    committedPrefix.clear();
+    lastDraftSent.clear();
+    segmentHasSpeech = false;
+    currentSid = newSid;
+    std::lock_guard<std::mutex> lock(engineMutex_);
+    resetSessionStateLocked(newSid);
+    if (loadedVadMaxSpeechSec_ > 0.0f) {
+      historyLimit = static_cast<size_t>(loadedVadMaxSpeechSec_) * kSherpaSampleRate +
+                     static_cast<size_t>(kVadHistorySlackSamples);
+    }
+    if (newSid != -1 && (currentMode == "xasr_streaming" || currentMode == "two_pass") &&
+        handles_->online) {
+      onlineStream.reset(createOnlineStreamLocked(currentOpts));
+    }
+  };
+
+  auto rememberHistory = [&](const float *data, size_t count) {
+    if (!data || count == 0) return;
+    audioHistory.insert(audioHistory.end(), data, data + count);
+    if (audioHistory.size() > historyLimit + static_cast<size_t>(kSherpaSampleRate)) {
+      const size_t drop = audioHistory.size() - historyLimit;
+      audioHistory.erase(audioHistory.begin(),
+                         audioHistory.begin() + static_cast<std::ptrdiff_t>(drop));
+      historyStart += static_cast<int64_t>(drop);
+    }
+  };
+
+  auto buildVadSegmentWithOnset = [&](const SherpaOnnxSpeechSegment &seg,
+                                      bool padTailForFlush) -> std::vector<float> {
+    const int64_t segStart = seg.start;
+    const int64_t begin = localVadSegmentStart(
+        audioHistory.data(), audioHistory.size(), historyStart, segStart, decodedEnd);
+    decodedEnd = std::max(decodedEnd, segStart + static_cast<int64_t>(seg.n));
+    const int64_t histEnd = historyStart + static_cast<int64_t>(audioHistory.size());
+    const size_t preLen =
+        (begin < segStart && begin >= historyStart && segStart <= histEnd)
+            ? static_cast<size_t>(segStart - begin)
+            : 0;
+    const size_t tailPad = padTailForFlush ? kOfflineFlushTailPadSamples : 0;
+    std::vector<float> out;
+    out.reserve(preLen + static_cast<size_t>(seg.n) + tailPad);
+    if (preLen > 0) {
+      const auto off = static_cast<std::ptrdiff_t>(begin - historyStart);
+      out.insert(out.end(), audioHistory.begin() + off,
+                 audioHistory.begin() + off + static_cast<std::ptrdiff_t>(preLen));
+    }
+    out.insert(out.end(), seg.samples, seg.samples + seg.n);
+    if (tailPad > 0) {
+      out.insert(out.end(), tailPad, 0.0f);
+    }
+    return out;
+  };
+
+  auto decodeOnlineText = [&](bool flushTail) -> std::string {
+    std::lock_guard<std::mutex> lock(engineMutex_);
+    if (!handles_->online || !onlineStream) return {};
+    if (flushTail) {
+      std::vector<float> zeros(kXasrStreamingTailSamples, 0.0f);
+      SherpaOnnxOnlineStreamAcceptWaveform(onlineStream.get(), kSherpaSampleRate,
+                                           zeros.data(), static_cast<int32_t>(zeros.size()));
+      SherpaOnnxOnlineStreamInputFinished(onlineStream.get());
+      while (SherpaOnnxIsOnlineStreamReady(handles_->online.get(), onlineStream.get())) {
+        SherpaOnnxDecodeOnlineStream(handles_->online.get(), onlineStream.get());
+      }
+    }
+    std::unique_ptr<const SherpaOnnxOnlineRecognizerResult, OnlineResultDel> res(
+        SherpaOnnxGetOnlineStreamResult(handles_->online.get(), onlineStream.get()));
+    if (!res || !res->text) return {};
+    return postProcessText(res->text, "", true, currentOpts);
+  };
+
+  auto resyncTwoPassOnlineLocked = [&]() -> std::string {
+    if (!handles_->online || !onlineStream) return {};
+    SherpaOnnxOnlineStreamReset(handles_->online.get(), onlineStream.get());
+    const int64_t histEnd = historyStart + static_cast<int64_t>(audioHistory.size());
+    const int64_t replayFrom = std::max(decodedEnd, historyStart);
+    if (replayFrom < histEnd) {
+      const auto off = static_cast<size_t>(replayFrom - historyStart);
+      const size_t n = audioHistory.size() - off;
+      SherpaOnnxOnlineStreamAcceptWaveform(onlineStream.get(), kSherpaSampleRate,
+                                           audioHistory.data() + off, static_cast<int32_t>(n));
+    }
+    if (vadResidualLen > 0) {
+      SherpaOnnxOnlineStreamAcceptWaveform(onlineStream.get(), kSherpaSampleRate,
+                                           vadResidual.data(), static_cast<int32_t>(vadResidualLen));
+    }
+    while (SherpaOnnxIsOnlineStreamReady(handles_->online.get(), onlineStream.get())) {
+      SherpaOnnxDecodeOnlineStream(handles_->online.get(), onlineStream.get());
+    }
+    std::unique_ptr<const SherpaOnnxOnlineRecognizerResult, OnlineResultDel> res(
+        SherpaOnnxGetOnlineStreamResult(handles_->online.get(), onlineStream.get()));
+    if (!res || !res->text) return {};
+    return postProcessText(res->text, "", true, currentOpts);
+  };
+
+  auto processSamples = [&](const std::vector<float> &samples, int64_t sid) {
+    if (samples.empty()) return;
+    const SpeechPunctuationMode punctMode = currentOpts.effectivePunctuationMode();
+    const bool isTwoPass = (currentMode == "two_pass");
+    const bool isPureStreaming = (currentMode == "xasr_streaming");
+    const bool isOnline = (isPureStreaming || isTwoPass);
+
+    if (isPureStreaming) {
+      std::string live;
+      bool hitEndpoint = false;
+      {
+        std::lock_guard<std::mutex> lock(engineMutex_);
+        if (handles_->online && onlineStream) {
+          SherpaOnnxOnlineStreamAcceptWaveform(onlineStream.get(), kSherpaSampleRate,
+                                               samples.data(), static_cast<int32_t>(samples.size()));
+          while (SherpaOnnxIsOnlineStreamReady(handles_->online.get(), onlineStream.get())) {
+            SherpaOnnxDecodeOnlineStream(handles_->online.get(), onlineStream.get());
+          }
+          std::unique_ptr<const SherpaOnnxOnlineRecognizerResult, OnlineResultDel> res(
+              SherpaOnnxGetOnlineStreamResult(handles_->online.get(), onlineStream.get()));
+          if (res && res->text) {
+            live = postProcessText(res->text, "", true, currentOpts);
+          }
+          if (SherpaOnnxOnlineStreamIsEndpoint(handles_->online.get(), onlineStream.get())) {
+            hitEndpoint = true;
+            SherpaOnnxOnlineStreamReset(handles_->online.get(), onlineStream.get());
+          }
+        }
+      }
+      if (activeSessionId_.load(std::memory_order_acquire) != sid) return;
+      if (hitEndpoint) {
+        if (!live.empty()) {
+          const std::string nextCommitted = joinSpeechText(committedPrefix, live, punctMode);
+          const std::string segDelta = nextCommitted.substr(committedPrefix.size());
+          committedPrefix = nextCommitted;
+          lastDraftSent.clear();
+          if (currentCbs.onSegmentFinal) {
+            currentCbs.onSegmentFinal(sid, segDelta, committedPrefix);
+          }
+        } else {
+          lastDraftSent.clear();
+        }
+      } else if (!live.empty() && live != lastDraftSent) {
+        lastDraftSent = live;
+        const std::string full = joinSpeechText(committedPrefix, live, punctMode);
+        if (currentCbs.onPartial) currentCbs.onPartial(sid, live, full);
+      }
+      return;
+    }
+
+    if (isOnline) {
+      std::string live;
+      {
+        std::lock_guard<std::mutex> lock(engineMutex_);
+        if (handles_->online && onlineStream) {
+          SherpaOnnxOnlineStreamAcceptWaveform(onlineStream.get(), kSherpaSampleRate,
+                                               samples.data(), static_cast<int32_t>(samples.size()));
+          while (SherpaOnnxIsOnlineStreamReady(handles_->online.get(), onlineStream.get())) {
+            SherpaOnnxDecodeOnlineStream(handles_->online.get(), onlineStream.get());
+          }
+          std::unique_ptr<const SherpaOnnxOnlineRecognizerResult, OnlineResultDel> res(
+              SherpaOnnxGetOnlineStreamResult(handles_->online.get(), onlineStream.get()));
+          if (res && res->text) {
+            live = postProcessText(res->text, "", true, currentOpts);
+          }
+        }
+      }
+      if (!live.empty() && live != lastDraftSent &&
+          activeSessionId_.load(std::memory_order_acquire) == sid) {
+        lastDraftSent = live;
+        const std::string full = joinSpeechText(committedPrefix, live, punctMode);
+        if (currentCbs.onPartial) currentCbs.onPartial(sid, live, full);
+      }
+    }
+
+    // Feed Silero VAD in strict 512-sample windows and record exact history for onset lookback.
+    bool poppedAnySegment = false;
+    size_t offset = 0;
+    while (offset < samples.size()) {
+      const size_t need = static_cast<size_t>(kVadWindowSamples) - vadResidualLen;
+      const size_t take = std::min(need, samples.size() - offset);
+      std::copy_n(samples.data() + offset, take, vadResidual.data() + vadResidualLen);
+      vadResidualLen += take;
+      offset += take;
+      if (vadResidualLen == static_cast<size_t>(kVadWindowSamples)) {
+        rememberHistory(vadResidual.data(), static_cast<size_t>(kVadWindowSamples));
+        {
+          std::lock_guard<std::mutex> lock(engineMutex_);
+          if (handles_->vad) {
+            SherpaOnnxVoiceActivityDetectorAcceptWaveform(
+                handles_->vad.get(), vadResidual.data(), kVadWindowSamples);
+            if (SherpaOnnxVoiceActivityDetectorDetected(handles_->vad.get())) {
+              segmentHasSpeech = true;
+            }
+          }
+        }
+        vadResidualLen = 0;
+
+        for (;;) {
+          std::vector<float> segSamples;
+          {
+            std::lock_guard<std::mutex> lock(engineMutex_);
+            if (!handles_->vad || SherpaOnnxVoiceActivityDetectorEmpty(handles_->vad.get())) break;
+            std::unique_ptr<const SherpaOnnxSpeechSegment, SpeechSegmentDel> seg(
+                SherpaOnnxVoiceActivityDetectorFront(handles_->vad.get()));
+            SherpaOnnxVoiceActivityDetectorPop(handles_->vad.get());
+            if (seg && seg->samples && seg->n > 0) {
+              segSamples = buildVadSegmentWithOnset(*seg, /*padTailForFlush=*/false);
+            }
+            segmentHasSpeech = (SherpaOnnxVoiceActivityDetectorDetected(handles_->vad.get()) != 0);
+          }
+          poppedAnySegment = true;
+          if (activeSessionId_.load(std::memory_order_acquire) != sid) continue;
+          if (segSamples.empty()) continue;
+
+          std::string segText;
+          {
+            std::lock_guard<std::mutex> lock(engineMutex_);
+            segText = decodeOfflineSegmentLocked(segSamples, currentOpts);
+          }
+          if (!segText.empty()) {
+            const std::string nextCommitted = joinSpeechText(committedPrefix, segText, punctMode);
+            const std::string segDelta = nextCommitted.substr(committedPrefix.size());
+            committedPrefix = nextCommitted;
+            lastDraftSent.clear();
+            if (currentCbs.onSegmentFinal) {
+              currentCbs.onSegmentFinal(sid, segDelta, committedPrefix);
+            }
+          }
+        }
+      }
+    }
+
+    if (poppedAnySegment && isTwoPass &&
+        activeSessionId_.load(std::memory_order_acquire) == sid) {
+      std::string resyncedDraft;
+      {
+        std::lock_guard<std::mutex> lock(engineMutex_);
+        resyncedDraft = resyncTwoPassOnlineLocked();
+      }
+      lastDraftSent = resyncedDraft;
+      if (!resyncedDraft.empty() && currentCbs.onPartial) {
+        const std::string full = joinSpeechText(committedPrefix, resyncedDraft, punctMode);
+        currentCbs.onPartial(sid, resyncedDraft, full);
+      }
+    }
+  };
+
+  for (;;) {
+    WorkerCmd cmd;
+    bool hasCmd = false;
+    {
+      std::unique_lock<std::mutex> lock(queueMutex_);
+      queueCv_.wait_for(lock, std::chrono::milliseconds(500), [&]() {
+        return stopWorker_.load(std::memory_order_acquire) || !queue_.empty();
+      });
+      if (stopWorker_.load(std::memory_order_acquire)) break;
+      if (!queue_.empty()) {
+        cmd = std::move(queue_.front());
+        queue_.pop_front();
+        hasCmd = true;
+      }
+    }
+
+    if (!hasCmd) {
+      const int64_t idleLimitMs = idleUnloadMs_.load(std::memory_order_acquire);
+      if (idleLimitMs > 0 && activeSessionId_.load(std::memory_order_acquire) == -1 &&
+          currentSid == -1) {
+        const int64_t idle = steadyNowMs() - lastActivityMs_.load(std::memory_order_acquire);
+        if (idle >= idleLimitMs) {
+          std::lock_guard<std::mutex> lock(engineMutex_);
+          if (handles_->online || handles_->offline || handles_->vad || handles_->denoiser) {
+            releaseAllModelsLocked();
+          }
+        }
+      }
+      continue;
+    }
+
+    lastActivityMs_.store(steadyNowMs(), std::memory_order_release);
+
+    switch (cmd.type) {
+      case WorkerCmd::Type::kWarmup: {
+        if (activeSessionId_.load(std::memory_order_acquire) == -1) {
+          std::string resolved;
+          std::string err;
+          bool ok = false;
+          {
+            std::lock_guard<std::mutex> lock(engineMutex_);
+            ok = ensureLoadedLocked(cmd.opts, cmd.reuseLoaded, resolved, err);
+          }
+          if (cmd.warmupDone) cmd.warmupDone(ok, ok ? resolved : err);
+        }
+        break;
+      }
+
+      case WorkerCmd::Type::kStart: {
+        if (activeSessionId_.load(std::memory_order_acquire) != cmd.sessionId) break;
+        std::string resolved;
+        std::string err;
+        bool ok = false;
+        {
+          std::lock_guard<std::mutex> lock(engineMutex_);
+          ok = ensureLoadedLocked(cmd.opts, true, resolved, err);
+        }
+        if (!ok) {
+          if (activeSessionId_.load(std::memory_order_acquire) == cmd.sessionId) {
+            activeSessionId_.store(-1, std::memory_order_release);
+            if (cmd.callbacks.onError) {
+              cmd.callbacks.onError(cmd.sessionId, firstNonEmpty(err, "语音模型未下载或加载失败"));
+            }
+          }
+          currentCbs = {};
+          resetState(-1);
+        } else if (activeSessionId_.load(std::memory_order_acquire) == cmd.sessionId) {
+          currentOpts = cmd.opts;
+          currentCbs = std::move(cmd.callbacks);
+          currentMode = resolved;
+          resetState(cmd.sessionId);
+          if (currentCbs.onReady) currentCbs.onReady(cmd.sessionId, currentMode);
+        }
+        break;
+      }
+
+      case WorkerCmd::Type::kCancel: {
+        if (cmd.sessionId == currentSid) {
+          currentCbs = {};
+          resetState(-1);
+        }
+        break;
+      }
+
+      case WorkerCmd::Type::kUnload: {
+        currentCbs = {};
+        resetState(-1);
+        std::lock_guard<std::mutex> lock(engineMutex_);
+        releaseAllModelsLocked();
+        break;
+      }
+
+      case WorkerCmd::Type::kAudio: {
+        if (activeSessionId_.load(std::memory_order_acquire) != cmd.sessionId ||
+            currentSid != cmd.sessionId) {
+          break;
+        }
+        std::vector<float> proc;
+        bool denoised = false;
+        {
+          std::lock_guard<std::mutex> lock(engineMutex_);
+          if (handles_->denoiser && !cmd.samples.empty()) {
+            std::unique_ptr<const SherpaOnnxDenoisedAudio, DenoisedAudioDel> out(
+                SherpaOnnxOnlineSpeechDenoiserRun(
+                    handles_->denoiser.get(), cmd.samples.data(),
+                    static_cast<int32_t>(cmd.samples.size()), kSherpaSampleRate));
+            if (out && out->samples && out->n > 0) {
+              proc.assign(out->samples, out->samples + out->n);
+              denoised = true;
+            } else {
+              // Online denoiser may buffer before returning output.
+              denoised = true;
+            }
+          }
+        }
+        processSamples(denoised ? proc : cmd.samples, cmd.sessionId);
+        break;
+      }
+
+      case WorkerCmd::Type::kFinish: {
+        const int64_t sid = cmd.sessionId;
+        if (currentSid != sid) break;
+        const SpeechPunctuationMode punctMode = currentOpts.effectivePunctuationMode();
+        const bool isTwoPass = (currentMode == "two_pass");
+        const bool isPureStreaming = (currentMode == "xasr_streaming");
+
+        std::vector<float> flushedDenoiser;
+        {
+          std::lock_guard<std::mutex> lock(engineMutex_);
+          if (handles_->denoiser) {
+            std::unique_ptr<const SherpaOnnxDenoisedAudio, DenoisedAudioDel> out(
+                SherpaOnnxOnlineSpeechDenoiserFlush(handles_->denoiser.get()));
+            if (out && out->samples && out->n > 0) {
+              flushedDenoiser.assign(out->samples, out->samples + out->n);
+            }
+          }
+        }
+        if (!flushedDenoiser.empty()) {
+          processSamples(flushedDenoiser, sid);
+        }
+
+        std::string tailText;
+        if (isPureStreaming) {
+          tailText = decodeOnlineText(true);
+        } else {
+          // Pad remaining VAD window and flush.
+          if (vadResidualLen > 0) {
+            std::vector<float> padded(kVadWindowSamples, 0.0f);
+            std::copy_n(vadResidual.data(), vadResidualLen, padded.data());
+            rememberHistory(padded.data(), static_cast<size_t>(kVadWindowSamples));
+            std::lock_guard<std::mutex> lock(engineMutex_);
+            if (handles_->vad) {
+              SherpaOnnxVoiceActivityDetectorAcceptWaveform(
+                  handles_->vad.get(), padded.data(), kVadWindowSamples);
+              if (SherpaOnnxVoiceActivityDetectorDetected(handles_->vad.get())) {
+                segmentHasSpeech = true;
+              }
+            }
+            vadResidualLen = 0;
+          }
+          {
+            std::lock_guard<std::mutex> lock(engineMutex_);
+            if (handles_->vad) {
+              SherpaOnnxVoiceActivityDetectorFlush(handles_->vad.get());
+            }
+          }
+
+          bool consumedByVad = false;
+          for (;;) {
+            std::vector<float> segSamples;
+            {
+              std::lock_guard<std::mutex> lock(engineMutex_);
+              if (!handles_->vad || SherpaOnnxVoiceActivityDetectorEmpty(handles_->vad.get())) break;
+              consumedByVad = true;
+              std::unique_ptr<const SherpaOnnxSpeechSegment, SpeechSegmentDel> seg(
+                  SherpaOnnxVoiceActivityDetectorFront(handles_->vad.get()));
+              SherpaOnnxVoiceActivityDetectorPop(handles_->vad.get());
+              if (seg && seg->samples && seg->n > 0) {
+                segSamples = buildVadSegmentWithOnset(*seg, /*padTailForFlush=*/true);
+              }
+            }
+            if (!segSamples.empty()) {
+              std::lock_guard<std::mutex> lock(engineMutex_);
+              const std::string refined = decodeOfflineSegmentLocked(segSamples, currentOpts);
+              if (!refined.empty()) {
+                tailText = joinSpeechText(tailText, refined, punctMode);
+              }
+            }
+          }
+
+          if (!consumedByVad && segmentHasSpeech) {
+            const int64_t histEnd = historyStart + static_cast<int64_t>(audioHistory.size());
+            const int64_t remStart = std::max(decodedEnd, historyStart);
+            if (histEnd > remStart &&
+                static_cast<size_t>(histEnd - remStart) >= kMinOfflineSamples) {
+              const auto off = static_cast<std::ptrdiff_t>(remStart - historyStart);
+              std::vector<float> remBuf(audioHistory.begin() + off, audioHistory.end());
+              remBuf.insert(remBuf.end(), kOfflineFlushTailPadSamples, 0.0f);
+              std::lock_guard<std::mutex> lock(engineMutex_);
+              const std::string refined = decodeOfflineSegmentLocked(remBuf, currentOpts);
+              if (!refined.empty()) {
+                tailText = joinSpeechText(tailText, refined, punctMode);
+              }
+            }
+          }
+
+          // In two-pass mode, onlineStream is kept resynchronized to decodedEnd, so if the
+          // offline refiner produced no tail (e.g. very short or very quiet final phrase),
+          // fall back to online streaming with 1.2s tail flush without duplicating committedPrefix.
+          if (tailText.empty() && isTwoPass) {
+            tailText = decodeOnlineText(true);
+          }
+        }
+
+        const std::string fullText = joinSpeechText(committedPrefix, tailText, punctMode);
+        const std::string finalDelta = fullText.substr(committedPrefix.size());
+        if (activeSessionId_.load(std::memory_order_acquire) == sid) {
+          activeSessionId_.store(-1, std::memory_order_release);
+          auto cb = currentCbs.onFinal;
+          currentCbs = {};
+          if (cb) cb(sid, finalDelta, fullText);
+        } else {
+          currentCbs = {};
+        }
+        resetState(-1);
+        break;
+      }
+    }
+  }
+
+  currentCbs = {};
+  resetState(-1);
+}
+
+bool SherpaEngine::transcribeSamples(const std::vector<float> &samples,
+                                     const SpeechSessionOptions &opts,
+                                     std::string &outText,
+                                     std::string &outResolvedMode,
+                                     std::string &outError) {
+  outText.clear();
+  outResolvedMode.clear();
+  outError.clear();
+
+  if (samples.empty()) {
+    return true;
+  }
+
+  std::lock_guard<std::mutex> lock(engineMutex_);
+  if (!ensureLoadedLocked(opts, false, outResolvedMode, outError)) {
+    return false;
+  }
+  resetSessionStateLocked(-1);
+  const SpeechPunctuationMode punctMode = opts.effectivePunctuationMode();
+
+  std::vector<float> procSamples;
+  if (handles_->denoiser) {
+    SherpaOnnxOnlineSpeechDenoiserReset(handles_->denoiser.get());
+    constexpr size_t kStep = 800;
+    for (size_t off = 0; off < samples.size(); off += kStep) {
+      const size_t n = std::min(kStep, samples.size() - off);
+      std::unique_ptr<const SherpaOnnxDenoisedAudio, DenoisedAudioDel> out(
+          SherpaOnnxOnlineSpeechDenoiserRun(handles_->denoiser.get(), samples.data() + off,
+                                            static_cast<int32_t>(n), kSherpaSampleRate));
+      if (out && out->samples && out->n > 0) {
+        procSamples.insert(procSamples.end(), out->samples, out->samples + out->n);
+      }
+    }
+    std::unique_ptr<const SherpaOnnxDenoisedAudio, DenoisedAudioDel> fl(
+        SherpaOnnxOnlineSpeechDenoiserFlush(handles_->denoiser.get()));
+    if (fl && fl->samples && fl->n > 0) {
+      procSamples.insert(procSamples.end(), fl->samples, fl->samples + fl->n);
+    }
+  } else {
+    procSamples = samples;
+  }
+
+  auto decodeOnlineAll = [&]() -> std::string {
+    OnlineStreamPtr stream(createOnlineStreamLocked(opts));
+    if (!stream) return {};
+    std::string combined;
+    constexpr size_t kStep = 800;
+    for (size_t off = 0; off < procSamples.size(); off += kStep) {
+      const size_t n = std::min(kStep, procSamples.size() - off);
+      SherpaOnnxOnlineStreamAcceptWaveform(stream.get(), kSherpaSampleRate,
+                                           procSamples.data() + off, static_cast<int32_t>(n));
+      while (SherpaOnnxIsOnlineStreamReady(handles_->online.get(), stream.get())) {
+        SherpaOnnxDecodeOnlineStream(handles_->online.get(), stream.get());
+      }
+      if (outResolvedMode == "xasr_streaming" &&
+          SherpaOnnxOnlineStreamIsEndpoint(handles_->online.get(), stream.get())) {
+        std::unique_ptr<const SherpaOnnxOnlineRecognizerResult, OnlineResultDel> res(
+            SherpaOnnxGetOnlineStreamResult(handles_->online.get(), stream.get()));
+        if (res && res->text) {
+          const std::string seg = postProcessText(res->text, "", true, opts);
+          if (!seg.empty()) combined = joinSpeechText(combined, seg, punctMode);
+        }
+        SherpaOnnxOnlineStreamReset(handles_->online.get(), stream.get());
+      }
+    }
+    std::vector<float> zeros(kXasrStreamingTailSamples, 0.0f);
+    SherpaOnnxOnlineStreamAcceptWaveform(stream.get(), kSherpaSampleRate,
+                                         zeros.data(), static_cast<int32_t>(zeros.size()));
+    SherpaOnnxOnlineStreamInputFinished(stream.get());
+    while (SherpaOnnxIsOnlineStreamReady(handles_->online.get(), stream.get())) {
+      SherpaOnnxDecodeOnlineStream(handles_->online.get(), stream.get());
+    }
+    std::unique_ptr<const SherpaOnnxOnlineRecognizerResult, OnlineResultDel> res(
+        SherpaOnnxGetOnlineStreamResult(handles_->online.get(), stream.get()));
+    if (res && res->text) {
+      const std::string tail = postProcessText(res->text, "", true, opts);
+      if (!tail.empty()) combined = joinSpeechText(combined, tail, punctMode);
+    }
+    return combined;
+  };
+
+  if (outResolvedMode == "xasr_streaming") {
+    if (!handles_->online) {
+      outError = "流式识别模型未就绪";
+      return false;
+    }
+    outText = decodeOnlineAll();
+    return true;
+  }
+
+  // Offline or two-pass offline refiner via Silero VAD + onset lookback + whole-buffer fallback.
+  if (handles_->vad) {
+    SherpaOnnxVoiceActivityDetectorReset(handles_->vad.get());
+    std::vector<float> vadHistory;
+    vadHistory.reserve(procSamples.size() + kVadWindowSamples);
+    int64_t decodedEnd = 0;
+    bool anySeg = false;
+
+    auto drainVad = [&](bool padTailForFlush) {
+      while (!SherpaOnnxVoiceActivityDetectorEmpty(handles_->vad.get())) {
+        anySeg = true;
+        std::unique_ptr<const SherpaOnnxSpeechSegment, SpeechSegmentDel> seg(
+            SherpaOnnxVoiceActivityDetectorFront(handles_->vad.get()));
+        SherpaOnnxVoiceActivityDetectorPop(handles_->vad.get());
+        if (seg && seg->samples && seg->n > 0) {
+          const int64_t segStart = seg->start;
+          const int64_t begin = localVadSegmentStart(
+              vadHistory.data(), vadHistory.size(), 0, segStart, decodedEnd);
+          decodedEnd = std::max(decodedEnd, segStart + static_cast<int64_t>(seg->n));
+          const size_t preLen =
+              (begin < segStart && begin >= 0 &&
+               segStart <= static_cast<int64_t>(vadHistory.size()))
+                  ? static_cast<size_t>(segStart - begin)
+                  : 0;
+          const size_t tailPad = padTailForFlush ? kOfflineFlushTailPadSamples : 0;
+          std::vector<float> segBuf;
+          segBuf.reserve(preLen + static_cast<size_t>(seg->n) + tailPad);
+          if (preLen > 0) {
+            segBuf.insert(segBuf.end(), vadHistory.begin() + static_cast<std::ptrdiff_t>(begin),
+                          vadHistory.begin() + static_cast<std::ptrdiff_t>(segStart));
+          }
+          segBuf.insert(segBuf.end(), seg->samples, seg->samples + seg->n);
+          if (tailPad > 0) {
+            segBuf.insert(segBuf.end(), tailPad, 0.0f);
+          }
+          const std::string text = decodeOfflineSegmentLocked(segBuf, opts);
+          if (!text.empty()) outText = joinSpeechText(outText, text, punctMode);
+        }
+      }
+    };
+
+    size_t off = 0;
+    while (off < procSamples.size()) {
+      const size_t rem = procSamples.size() - off;
+      if (rem >= static_cast<size_t>(kVadWindowSamples)) {
+        vadHistory.insert(vadHistory.end(), procSamples.data() + off,
+                          procSamples.data() + off + kVadWindowSamples);
+        SherpaOnnxVoiceActivityDetectorAcceptWaveform(
+            handles_->vad.get(), procSamples.data() + off, kVadWindowSamples);
+        off += static_cast<size_t>(kVadWindowSamples);
+      } else {
+        std::vector<float> padded(kVadWindowSamples, 0.0f);
+        std::copy_n(procSamples.data() + off, rem, padded.data());
+        vadHistory.insert(vadHistory.end(), padded.begin(), padded.end());
+        SherpaOnnxVoiceActivityDetectorAcceptWaveform(
+            handles_->vad.get(), padded.data(), kVadWindowSamples);
+        off = procSamples.size();
+      }
+      drainVad(/*padTailForFlush=*/false);
+    }
+    SherpaOnnxVoiceActivityDetectorFlush(handles_->vad.get());
+    drainVad(/*padTailForFlush=*/true);
+
+    if (!anySeg) {
+      std::vector<float> fallbackBuf = procSamples;
+      fallbackBuf.insert(fallbackBuf.end(), kOfflineFlushTailPadSamples, 0.0f);
+      outText = decodeOfflineSegmentLocked(fallbackBuf, opts);
+    }
+    if (outText.empty() && outResolvedMode == "two_pass" && handles_->online) {
+      outText = decodeOnlineAll();
+    }
+  } else {
+    std::vector<float> fallbackBuf = procSamples;
+    fallbackBuf.insert(fallbackBuf.end(), kOfflineFlushTailPadSamples, 0.0f);
+    outText = decodeOfflineSegmentLocked(fallbackBuf, opts);
+  }
+  return true;
+}
+
+}  // namespace zg::speech

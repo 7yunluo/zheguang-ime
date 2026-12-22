@@ -170,6 +170,7 @@ TextService::TextService() {
 }
 
 TextService::~TextService() {
+  unadviseVoiceEditSink();
   unadviseLayoutSink();
   popupProxy_.destroy();
   uninitLangBar();
@@ -194,6 +195,8 @@ IFACEMETHODIMP TextService::QueryInterface(REFIID riid, void** ppvObj) {
     *ppvObj = static_cast<ITfCompositionSink*>(this);
   } else if (IsEqualIID(riid, IID_ITfTextLayoutSink)) {
     *ppvObj = static_cast<ITfTextLayoutSink*>(this);
+  } else if (IsEqualIID(riid, IID_ITfTextEditSink)) {
+    *ppvObj = static_cast<ITfTextEditSink*>(this);
   } else if (IsEqualIID(riid, IID_ITfCompartmentEventSink)) {
     *ppvObj = static_cast<ITfCompartmentEventSink*>(this);
   } else if (IsEqualIID(riid, IID_ITfDisplayAttributeProvider)) {
@@ -297,6 +300,12 @@ LRESULT CALLBACK TextService::notifyWndProc(HWND hwnd, UINT msg, WPARAM wp, LPAR
       if (nextAscii != self->asciiMode_) {
         self->syncAsciiState(nextAscii, /*updateCompartments=*/true);
       }
+    } else if (wp == zg::ipc::kNotifyVoiceConfig) {
+      const uint32_t packed = static_cast<uint32_t>(lp);
+      const uint16_t holdVk = static_cast<uint16_t>(packed & zg::ipc::kVoiceNotifyVkMask);
+      const bool trackCaret = (packed & zg::ipc::kVoiceNotifyTrackCaretBit) != 0;
+      const bool listening = (packed & zg::ipc::kVoiceNotifyListeningBit) != 0;
+      self->applyVoiceConfig(holdVk, trackCaret, listening);
     } else {
       self->handlePendingCommitNotification();
       if (self->clientPopup_) {
@@ -435,6 +444,7 @@ void TextService::unadviseSinks() {
     }
     threadMgrEventSinkCookie_ = TF_INVALID_COOKIE;
   }
+  unadviseVoiceEditSink();
   unadviseLayoutSink();
 }
 
@@ -472,6 +482,85 @@ void TextService::unadviseLayoutSink() {
     }
   }
   context->Release();
+}
+
+void TextService::adviseVoiceEditSink(ITfContext* context) {
+  if (!voiceTrackCaret_ || !context) return;
+  if (context == voiceEditSinkCtx_ && voiceEditSinkCookie_ != TF_INVALID_COOKIE) {
+    return;
+  }
+  unadviseVoiceEditSink();
+  ITfSource* src = nullptr;
+  if (SUCCEEDED(context->QueryInterface(IID_PPV_ARGS(&src))) && src) {
+    DWORD cookie = TF_INVALID_COOKIE;
+    if (SUCCEEDED(src->AdviseSink(IID_ITfTextEditSink,
+                                  static_cast<ITfTextEditSink*>(this), &cookie))) {
+      voiceEditSinkCtx_ = context;
+      voiceEditSinkCtx_->AddRef();
+      voiceEditSinkCookie_ = cookie;
+    }
+    src->Release();
+  }
+}
+
+void TextService::unadviseVoiceEditSink() {
+  ITfContext* context = voiceEditSinkCtx_;
+  const DWORD cookie = voiceEditSinkCookie_;
+  voiceEditSinkCtx_ = nullptr;
+  voiceEditSinkCookie_ = TF_INVALID_COOKIE;
+  if (!context) return;
+  if (cookie != TF_INVALID_COOKIE) {
+    ITfSource* src = nullptr;
+    if (SUCCEEDED(context->QueryInterface(IID_PPV_ARGS(&src))) && src) {
+      src->UnadviseSink(cookie);
+      src->Release();
+    }
+  }
+  context->Release();
+}
+
+void TextService::applyVoiceConfig(uint16_t holdVk, bool trackCaret, bool listening) {
+  const bool wasTracking = voiceTrackCaret_;
+  voiceHoldVk_ = holdVk;
+  voiceTrackCaret_ = trackCaret;
+  voiceListening_ = listening;
+  if (!trackCaret) {
+    unadviseVoiceEditSink();
+    return;
+  }
+  if (!wasTracking && threadMgr_ && ipc_.isConnected()) {
+    ITfDocumentMgr* focusDim = nullptr;
+    if (SUCCEEDED(threadMgr_->GetFocus(&focusDim)) && focusDim) {
+      ITfContext* topCtx = nullptr;
+      if (SUCCEEDED(focusDim->GetTop(&topCtx)) && topCtx) {
+        adviseLayoutSink(topCtx);
+        adviseVoiceEditSink(topCtx);
+        maybeRefreshVoiceCaret(topCtx, /*force=*/true);
+        topCtx->Release();
+      }
+      focusDim->Release();
+    }
+  }
+}
+
+void TextService::syncVoiceConfigFromHello() {
+  uint16_t holdVk = 0;
+  uint8_t flags = 0;
+  if (!ipc_.consumeHelloVoiceConfig(holdVk, flags)) return;
+  applyVoiceConfig(holdVk,
+                   (flags & zg::ipc::kVoiceFlagTrackCaret) != 0,
+                   (flags & zg::ipc::kVoiceFlagListening) != 0);
+}
+
+void TextService::maybeRefreshVoiceCaret(ITfContext* context, bool force) {
+  if (!voiceTrackCaret_ || !context || !ipc_.isConnected()) return;
+  const ULONGLONG now = GetTickCount64();
+  if (!force && lastVoiceCaretSentMs_ != 0 && (now - lastVoiceCaretSentMs_) < 80u) {
+    return;
+  }
+  if (refreshCaretPosition(context, /*requireExact=*/false)) {
+    lastVoiceCaretSentMs_ = now;
+  }
 }
 
 void TextService::scheduleSyntheticCaretMove(int32_t cursorBackSteps) {
@@ -813,6 +902,7 @@ void TextService::handleFocusDocument(ITfDocumentMgr* pdim) {
   const DialogFocus focus = dialogFocus();
   if (!pdim || focus == DialogFocus::Navigation || FAILED(pdim->GetTop(&topCtx)) ||
       !topCtx || isContextDisabled(topCtx)) {
+    unadviseVoiceEditSink();
     unadviseLayoutSink();
     contextDisabled_ = true;
     lastFocusedDim_ = nullptr;
@@ -837,6 +927,9 @@ void TextService::handleFocusDocument(ITfDocumentMgr* pdim) {
   ReadContextSession::Result ctxInfo;
   if (focus == DialogFocus::Outside) {
     adviseLayoutSink(topCtx);
+    if (voiceTrackCaret_) {
+      adviseVoiceEditSink(topCtx);
+    }
     auto* readSession =
         new (std::nothrow) ReadContextSession(this, topCtx, &ctxInfo, /*needSurrounding=*/false);
     if (readSession) {
@@ -853,6 +946,9 @@ void TextService::handleFocusDocument(ITfDocumentMgr* pdim) {
   lastKeyCaretExact_ = ctxInfo.exactCaret;
   lastSentCaret_ = ctxInfo.caret;
   focusSentActive_ = ipc_.sendFocus(true, ctxInfo.caret, clientPopup_);
+  if (focusSentActive_) {
+    syncVoiceConfigFromHello();
+  }
   if (clientPopup_ && (composition_ != nullptr || popupProxy_.isVisible())) {
     syncClientPopup();
   }
@@ -1098,9 +1194,20 @@ IFACEMETHODIMP TextService::OnCompositionTerminated(TfEditCookie /*ecWrite*/,
 
 IFACEMETHODIMP TextService::OnLayoutChange(ITfContext* pic, TfLayoutCode lCode,
                                            ITfContextView* /*pView*/) {
-  if ((lCode == TF_LC_CHANGE || lCode == TF_LC_CREATE) && pic && popupVisible_ &&
-      ipc_.isConnected()) {
-    refreshCaretPosition(pic, /*requireExact=*/true);
+  if ((lCode == TF_LC_CHANGE || lCode == TF_LC_CREATE) && pic && ipc_.isConnected()) {
+    if (popupVisible_) {
+      refreshCaretPosition(pic, /*requireExact=*/true);
+    } else if (voiceTrackCaret_) {
+      maybeRefreshVoiceCaret(pic, /*force=*/false);
+    }
+  }
+  return S_OK;
+}
+
+IFACEMETHODIMP TextService::OnEndEdit(ITfContext* pic, TfEditCookie /*ecReadOnly*/,
+                                      ITfEditRecord* /*pEditRecord*/) {
+  if (voiceTrackCaret_ && pic && ipc_.isConnected()) {
+    maybeRefreshVoiceCaret(pic, /*force=*/false);
   }
   return S_OK;
 }

@@ -30,6 +30,9 @@ struct ConfigDiff {
   bool embedPreeditChanged = false;
   bool skinChanged = false;
   bool trayIconChanged = false;
+  bool voiceConfigChanged = false;
+  bool voiceModelSettingsChanged = false;
+  bool voiceModelRevisionChanged = false;
 };
 
 class ConfigWatcher {

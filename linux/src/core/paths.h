@@ -46,6 +46,12 @@ std::string deviceIdFilePath();
 std::string typingStatsDir();
 /** 本地剪贴板历史文件：<home>/data/clipboard/history.json。 */
 std::string clipboardHistoryFilePath();
+/** 桌面端离线语音模型根目录：<home>/models/speech。 */
+std::string speechModelsDir();
+/** 用户自定义语音纠错规则文件：<home>/data/voice_correction_rules.txt。 */
+std::string voiceCorrectionRulesFilePath();
+/** 自动生成的语音热词表文件：<home>/data/speech_hotwords.txt。 */
+std::string speechHotwordsFilePath();
 
 /**
  * 保证 rime 的三张文本表存在（空表也要有表头）。

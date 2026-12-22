@@ -164,6 +164,26 @@ ConfigDiff ConfigWatcher::reloadIfChanged(zg::Settings& currentSettings, bool fo
   diff.embedPreeditChanged = (loaded.embedPreedit != previous.embedPreedit);
   diff.skinChanged = (newSkinSig != lastSkinSignature_);
   diff.trayIconChanged = (newShowTrayIcon != lastShowTrayIcon_);
+  diff.voiceModelRevisionChanged =
+      (loaded.voiceModelRevision != previous.voiceModelRevision);
+  diff.voiceModelSettingsChanged =
+      diff.voiceModelRevisionChanged ||
+      (loaded.voiceEnabled != previous.voiceEnabled) ||
+      (loaded.voiceKeepModelResident != previous.voiceKeepModelResident) ||
+      (loaded.voiceEngineMode != previous.voiceEngineMode) ||
+      (loaded.voiceOfflineEngineMode != previous.voiceOfflineEngineMode) ||
+      (loaded.voiceProvider != previous.voiceProvider) ||
+      (loaded.voiceDenoiseEnabled != previous.voiceDenoiseEnabled) ||
+      (loaded.voiceHotwordsEnabled != previous.voiceHotwordsEnabled);
+  diff.voiceConfigChanged =
+      diff.voiceModelSettingsChanged ||
+      (loaded.voiceHoldKey != previous.voiceHoldKey) ||
+      (loaded.voiceHoldThresholdMs != previous.voiceHoldThresholdMs) ||
+      (loaded.voiceModeShortcut != previous.voiceModeShortcut) ||
+      (loaded.voiceShowStatusBarMic != previous.voiceShowStatusBarMic) ||
+      (loaded.voiceMicDevice != previous.voiceMicDevice) ||
+      (loaded.voicePunctuationMode != previous.voicePunctuationMode) ||
+      (loaded.voiceKeepPunctuation != previous.voiceKeepPunctuation);
 
   currentSettings = loaded;
   lastStamp_ = stamp;

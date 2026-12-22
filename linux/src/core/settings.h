@@ -61,6 +61,31 @@ struct Settings {
   bool typingAnalysisEnabled = true;       // 记录输入分析（按键次数、热力图、改错）
   bool typingWordsEnabled = true;          // 记录输入词（词频与词云）
   std::string deviceName;                  // 用户自定义设备名（空串表示使用默认主板/OEM 型号名）
+  // 语音识别设置（桌面跨平台共用）
+  bool voiceEnabled = true;                                     // 语音输入总开关
+  std::string voiceEngineMode = "xasr_streaming";               // 引擎模式：xasr_streaming / qwen3_asr / two_pass / xasr / sensevoice / online_api
+  std::string voiceOfflineEngineMode;                           // 双模型精校首选离线模型（空=自动：qwen3_asr > xasr > sensevoice）
+  std::string voiceProvider = "cpu";                            // 推理后端（首期 cpu，预留 directml/cuda/openvino/qnn/coreml）
+  std::string voiceHoldKey = "Alt_R";                           // 长按语音按键（默认右 Alt，支持自定义改键或 none）
+  int voiceHoldThresholdMs = 300;                               // 长按判定阈值（200..600 ms）
+  std::string voiceModeShortcut = "none";                       // 切换语音模式（显示/隐藏光标悬浮球）快捷键
+  bool voiceShowStatusBarMic = true;                            // 桌面悬浮状态栏是否显示麦克风入口
+  std::string voiceMicDevice;                                   // 麦克风设备名（空=系统默认）
+  bool voiceDenoiseEnabled = false;                             // 启用前端语音降噪（GTCRN / DPDFNet2，默认关闭，嘈杂环境下可按需开启）
+  bool voiceHotwordsEnabled = true;                             // 启用用户词库/学习词/快捷短语热词加权
+  bool voiceKeepModelResident = true;                           // 语音模型常驻内存（启动后台预热、空闲不卸载）
+  std::string voicePunctuationMode = "auto";                    // 语音标点模式：auto / omit_trailing / omit_all / space
+  bool voiceKeepPunctuation = true;                             // 兼容旧版：保留语音识别标点（同步自 voicePunctuationMode）
+  int64_t voiceModelRevision = 0;                               // 语音模型/规则变更版本号（增删模型后递增，触发卸载与重载）
+  std::string voiceOnlineProvider = "openai";                   // 在线 API 预设 ID
+  std::string voiceOnlineApiKey;                                // 在线 API Key
+  std::string voiceOnlineUrl = "https://api.openai.com/v1/audio/transcriptions";
+  std::string voiceOnlineModel = "gpt-4o-mini-transcribe";
+  std::string voiceOnlineFormat = "multipart";                  // multipart / json
+  std::string voiceOnlineJsonBody;                              // 自定义 JSON Body 模板
+  std::string voiceOnlineResponsePath = "text";                 // 响应 JSON 文本路径
+  std::string voiceOnlinePrompt;                                // 在线转写提示词
+  std::string voiceOnlineVerifiedSig;                           // 最近测试通过的在线配置签名
   std::vector<std::pair<std::string, std::string>> extraEntries;  // 未知扩展键（如外观 skin_* / show_tray_icon）
 
   std::string extraValue(const std::string &key) const;
@@ -75,6 +100,9 @@ bool isValidSwitchBehavior(const std::string &value);
 
 /** 规范化纠错强度（never / careful / standard / eager，其余回落 careful）。 */
 std::string normalizeCorrectionStrength(const std::string &value);
+
+/** 规范化语音标点模式（auto / omit_trailing / omit_all / space，其余回落 auto）。 */
+std::string normalizeVoicePunctuationMode(const std::string &value);
 
 /** 读取当前电脑的默认主板型号或 OEM 设备型号名。 */
 std::string defaultHardwareDeviceName();

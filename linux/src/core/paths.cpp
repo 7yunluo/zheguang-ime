@@ -371,6 +371,18 @@ std::string clipboardHistoryFilePath() {
   return userDataDir() + kSep + "clipboard" + kSep + "history.json";
 }
 
+std::string speechModelsDir() {
+  return homeDir() + kSep + "models" + kSep + "speech";
+}
+
+std::string voiceCorrectionRulesFilePath() {
+  return userDataDir() + kSep + "voice_correction_rules.txt";
+}
+
+std::string speechHotwordsFilePath() {
+  return userDataDir() + kSep + "speech_hotwords.txt";
+}
+
 void ensureWordTables(const std::string &userDir) {
   if (userDir.empty() || !ensureDir(userDir)) {
     return;

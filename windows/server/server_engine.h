@@ -27,12 +27,14 @@
 #include "key_translator.h"
 #include "popup_presenter.h"
 #include "session_manager.h"
+#include "speech_bridge.h"
 #include "sync_bridge.h"
 #include "tray_icon.h"
+#include "voice_ball_presenter.h"
 
 namespace zg::server {
 
-class ServerEngine final : public IPopupActions {
+class ServerEngine final : public IPopupActions, public IVoiceBallActions {
  public:
   ServerEngine();
   ~ServerEngine() override;
@@ -42,6 +44,11 @@ class ServerEngine final : public IPopupActions {
 
   void setPopupPresenter(std::unique_ptr<IPopupPresenter> presenter);
   void setSyncBridge(std::unique_ptr<ISyncBridge> syncBridge);
+  void setSpeechBridge(std::unique_ptr<ISpeechBridge> speechBridge);
+  void setVoiceBallPresenter(std::unique_ptr<IVoiceBallPresenter> presenter);
+  void setOpenVoiceSettingsCallback(std::function<void()> cb);
+  void setVoiceTickWakeCallback(std::function<void(bool active)> cb);
+  void setAsyncKeyDownCheckForTest(std::function<bool(uint16_t)> fn);
   void setStatusBarCallbacks(std::function<void(const TrayMenuState&)> onState,
                              std::function<void()> onSkin);
   void setTrayVisibilityCallback(std::function<void(bool)> onTrayVisible);
@@ -66,6 +73,14 @@ class ServerEngine final : public IPopupActions {
 
   void onConnectionDisconnected(uint64_t connectionId);
   void onIdleTick();
+  void onVoiceTick();
+  void onSpeechEvent(const SpeechEvent& ev);
+  void toggleVoiceMode();
+  void setVoiceModeActive(bool active);
+  bool isVoiceModeActive() const { return voiceModeActive_; }
+  bool isVoiceBusy() const { return voiceState_ != VoiceState::Idle; }
+  bool needsFastVoiceTick() const;
+  uint16_t effectiveVoiceHoldVk() const;
   void onConfigFileChanged();
   void onSkinSettingChange();
   void onClipboardUpdate() { syncBridge_->onClipboardUpdate(); }
@@ -84,6 +99,17 @@ class ServerEngine final : public IPopupActions {
   void prevPageFromPopup(uint64_t sessionId) override;
   void nextPageFromPopup(uint64_t sessionId) override;
   void toggleAsciiModeFromPopup(uint64_t sessionId) override;
+
+  // IVoiceBallActions (UI thread)
+  void onVoiceBallPressDown() override;
+  void onVoiceBallPressCancelled() override;
+  void onVoiceBallShortClick() override;
+  void onVoiceBallHoldStart() override;
+  void onVoiceBallHoldRelease(bool cancelled) override;
+  void onVoiceBallFinishClick() override;
+  void onVoiceBallCancelClick() override;
+  void onVoiceBallExitModeClick() override;
+  void onVoiceBallOpenSettingsClick() override;
 
   bool composingAnywhere() const;
   bool isSessionComposing(uint64_t sessionId) const;
@@ -151,12 +177,36 @@ class ServerEngine final : public IPopupActions {
   void adoptWarmedProbeSession();
   static void warmRimeSession(int64_t session);
 
+  enum class VoiceState {
+    Idle,
+    ArmingKey,
+    ListeningPtt,
+    ListeningToggle,
+    Finishing,
+  };
+
+  SpeechStartConfig buildSpeechStartConfig(uint64_t sessionId) const;
+  void syncVoiceModelResidency(bool triggerWarmup);
+  void startVoiceRecognition(VoiceState targetState, bool fromKeyboardHold, uint64_t targetSessionId);
+  void finishVoiceListening();
+  void cancelVoiceListening(bool clearError = true);
+  void clearVoicePreeditOnTarget();
+  void commitVoiceTextToTarget(const std::string& text, bool clearPreedit);
+  void broadcastVoiceConfigToClients();
+  void sendVoiceConfigToSession(const SessionState& s);
+  uint8_t currentVoiceHelloFlags() const;
+  void updateVoiceBallPresentation();
+  void syncVoiceTickTimer();
+  void showVoiceErrorNotice(const std::string& message);
+
   static int64_t steadyNowMs();
   void updateDoublePinyinFlag();
   bool hasFocusedSession() const;
 
   std::unique_ptr<IPopupPresenter> popup_;
   std::unique_ptr<ISyncBridge> syncBridge_;
+  std::unique_ptr<ISpeechBridge> speechBridge_;
+  std::unique_ptr<IVoiceBallPresenter> voiceBall_;
   ConfigWatcher configWatcher_;
   zg::Settings settings_;
   zg::TypingStatsSession statsSession_;
@@ -194,6 +244,35 @@ class ServerEngine final : public IPopupActions {
   std::function<void(bool)> trayVisibilityCb_;
   std::function<void(uint64_t sessionId, uint32_t kind, uint32_t param)> clientNotifyCb_;
   std::function<void()> guessWakeCb_;
+  std::function<void()> openVoiceSettingsCb_;
+  std::function<void(bool)> voiceTickWakeCb_;
+  std::function<bool(uint16_t)> asyncKeyDownCheck_;
+
+  // Voice input state machine (UI thread only)
+  VoiceState voiceState_ = VoiceState::Idle;
+  bool voiceModeActive_ = false;
+  bool voiceBallHiddenWhileTyping_ = false;
+  bool voiceTriggeredByKeyboard_ = false;
+  bool voiceModelLoading_ = false;
+  uint64_t nextVoiceSpeechSessionId_ = 1;
+  uint64_t voiceSpeechSessionId_ = 0;
+  uint64_t voiceTargetClientSessionId_ = 0;
+  uint16_t voiceArmingVk_ = 0;
+  uint16_t voiceActiveHoldVk_ = 0;
+  bool voiceArmingEatenDown_ = false;
+  char voiceArmingShortCommitChar_ = 0;
+  int64_t voiceArmingStartMs_ = 0;
+  int64_t voiceStateSinceMs_ = 0;
+  int64_t voiceLastKeyGuardCheckMs_ = 0;
+  int64_t voiceErrorUntilMs_ = 0;
+  float voiceLastRms_ = 0.0f;
+  std::string voiceDraftText_;
+  std::string voiceErrorText_;
+  bool voiceCommittedAnySegment_ = false;
+  bool voiceFastTickEnabled_ = false;
+  bool voiceStartupWarmupDone_ = false;
+  int64_t serverStartedMs_ = 0;
+
   zg::SentenceGuessWorker guessWorker_;
   uint64_t configGeneration_ = 0;
   std::thread deployThread_;

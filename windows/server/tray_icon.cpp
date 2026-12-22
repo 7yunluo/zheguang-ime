@@ -356,10 +356,15 @@ void TrayIcon::showContextMenu(HWND hwnd) {
               st.emoji ? L"😄 → 💀" : L"💀 → 😄");
   AppendMenuW(menu, MF_STRING, kCmdToggleFullShape,
               st.fullShape ? L"全角 → 半角" : L"半角 → 全角");
+  if (st.voiceEnabled) {
+    AppendMenuW(menu, MF_STRING | (st.voiceModeActive ? MF_CHECKED : MF_UNCHECKED),
+                kCmdToggleVoiceMode, L"语音输入模式 (Voice)");
+  }
   AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
   AppendMenuW(menu, MF_STRING, kCmdClipboard, L"剪贴板历史 (Clipboard)");
   AppendMenuW(menu, MF_STRING, kCmdSettings, L"设置 (Settings)");
   SetMenuDefaultItem(menu, kCmdSettings, FALSE);
+  AppendMenuW(menu, MF_STRING, kCmdVoiceSettings, L"语音设置 (Voice Settings)");
   AppendMenuW(menu, MF_STRING, kCmdAppearance, L"外观与皮肤 (Appearance)");
   AppendMenuW(menu, MF_STRING, kCmdDeploy, L"重新部署 (Deploy)");
   AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);

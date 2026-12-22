@@ -9,7 +9,8 @@ param(
     [string]$BoostVersion = "1.92.0",
     [string]$SnappyVersion = "1.2.2",
     [string]$ZlibVersion = "1.3.1",
-    [string]$OrtVersion = "1.22.0"
+    [string]$OrtVersion = "1.22.0",
+    [string]$SherpaOnnxVersion = "1.13.8"
 )
 
 $ErrorActionPreference = "Stop"
@@ -27,8 +28,9 @@ $RequiredLibs = @(
 $AllCached = ($RequiredLibs | ForEach-Object { Test-Path "$Prefix\lib\$_" } | Where-Object { -not $_ }).Count -eq 0
 $HasRime = (Test-Path "$Prefix\lib\rime.lib") -or (Test-Path "$Prefix\lib\librime.lib")
 $HasOrt = (Test-Path "$Prefix\include\onnxruntime_c_api.h") -and (Test-Path "$Prefix\bin\onnxruntime.dll")
-if ($AllCached -and $HasRime -and $HasOrt) {
-    Write-Host "== Windows static /MT dependencies + ONNX Runtime already cached at $Prefix =="
+$HasSherpa = (Test-Path "$Prefix\include\sherpa-onnx\c-api\c-api.h") -and (Test-Path "$Prefix\lib\sherpa-onnx-c-api.lib") -and (Test-Path "$Prefix\bin\sherpa-onnx-c-api.dll")
+if ($AllCached -and $HasRime -and $HasOrt -and $HasSherpa) {
+    Write-Host "== Windows static /MT dependencies + ONNX Runtime + sherpa-onnx already cached at $Prefix =="
     exit 0
 }
 
@@ -49,7 +51,8 @@ function Invoke-Checked {
     }
 }
 
-# 1. Fetch sources
+# 1. Fetch sources & build static C++ deps (skipped if already cached)
+if (-not ($AllCached -and $HasRime)) {
 if (-not (Test-Path "$SrcDir\zlib")) {
     Write-Host "== Cloning zlib $ZlibVersion =="
     Invoke-Checked { git clone --depth 1 --branch "v$ZlibVersion" https://github.com/madler/zlib.git "$SrcDir\zlib" }
@@ -88,8 +91,12 @@ $PatchDir = Join-Path $RepoRoot "engine-native\patches"
 if (Test-Path $PatchDir) {
     Get-ChildItem -Path $PatchDir -Filter "*.patch" | Sort-Object Name | ForEach-Object {
         $patchFile = $_.FullName
-        git -C "$SrcDir\librime" apply --check $patchFile 2>$null
-        if ($LASTEXITCODE -eq 0) {
+        $prevEap = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        git -C "$SrcDir\librime" apply --check $patchFile 2>$null | Out-Null
+        $canApply = ($LASTEXITCODE -eq 0)
+        $ErrorActionPreference = $prevEap
+        if ($canApply) {
             Write-Host "== Applying patch $($_.Name) =="
             Invoke-Checked { git -C "$SrcDir\librime" apply $patchFile }
         }
@@ -217,6 +224,7 @@ if (-not ((Test-Path "$Prefix\lib\rime.lib") -or (Test-Path "$Prefix\lib\librime
         "-DENABLE_THREADING=ON"
     )
 }
+} # end if (-not ($AllCached -and $HasRime))
 
 if (-not ((Test-Path "$Prefix\include\onnxruntime_c_api.h") -and (Test-Path "$Prefix\bin\onnxruntime.dll"))) {
     $OrtArchive = "$SrcDir\onnxruntime-win-x64-$OrtVersion.zip"
@@ -234,4 +242,37 @@ if (-not ((Test-Path "$Prefix\include\onnxruntime_c_api.h") -and (Test-Path "$Pr
     Copy-Item -Path "$OrtExtract\lib\onnxruntime.dll" -Destination "$Prefix\bin\onnxruntime.dll" -Force
 }
 
-Write-Host "== Windows static /MT dependencies + ONNX Runtime ready at $Prefix =="
+if (-not ((Test-Path "$Prefix\include\sherpa-onnx\c-api\c-api.h") -and (Test-Path "$Prefix\lib\sherpa-onnx-c-api.lib") -and (Test-Path "$Prefix\bin\sherpa-onnx-c-api.dll"))) {
+    $SherpaArchiveName = "sherpa-onnx-v$SherpaOnnxVersion-win-x64-shared-MT-Release-no-tts-lib.tar.bz2"
+    $SherpaArchive = "$SrcDir\$SherpaArchiveName"
+    $SherpaExtract = "$SrcDir\sherpa-onnx-v$SherpaOnnxVersion-win-x64-shared-MT-Release-no-tts-lib"
+    $SherpaUrl = "https://github.com/k2-fsa/sherpa-onnx/releases/download/v$SherpaOnnxVersion/$SherpaArchiveName"
+    $SherpaHeaderUrl = "https://raw.githubusercontent.com/k2-fsa/sherpa-onnx/v$SherpaOnnxVersion/sherpa-onnx/c-api/c-api.h"
+    $SherpaHeaderCache = "$SrcDir\sherpa-onnx-c-api-v$SherpaOnnxVersion.h"
+    if (-not (Test-Path $SherpaArchive)) {
+        Write-Host "== Downloading sherpa-onnx $SherpaOnnxVersion (win-x64 /MT shared C API) =="
+        Invoke-Checked { curl.exe -fSL --retry 3 --retry-delay 5 --connect-timeout 30 --max-time 600 -o $SherpaArchive $SherpaUrl }
+    }
+    if (-not (Test-Path $SherpaHeaderCache)) {
+        Write-Host "== Downloading sherpa-onnx $SherpaOnnxVersion c-api.h =="
+        Invoke-Checked { curl.exe -fSL --retry 3 --retry-delay 5 --connect-timeout 30 --max-time 120 -o $SherpaHeaderCache $SherpaHeaderUrl }
+    }
+    if (-not (Test-Path "$SherpaExtract\lib\sherpa-onnx-c-api.dll")) {
+        Write-Host "== Extracting sherpa-onnx $SherpaOnnxVersion =="
+        Push-Location $SrcDir
+        try {
+            Invoke-Checked { tar -xjf $SherpaArchive }
+        } finally {
+            Pop-Location
+        }
+    }
+    New-Item -ItemType Directory -Force -Path "$Prefix\include\sherpa-onnx\c-api" | Out-Null
+    Copy-Item -Path $SherpaHeaderCache -Destination "$Prefix\include\sherpa-onnx\c-api\c-api.h" -Force
+    Copy-Item -Path "$SherpaExtract\lib\sherpa-onnx-c-api.lib" -Destination "$Prefix\lib\sherpa-onnx-c-api.lib" -Force
+    Copy-Item -Path "$SherpaExtract\lib\sherpa-onnx-c-api.dll" -Destination "$Prefix\bin\sherpa-onnx-c-api.dll" -Force
+    # Keep a single unified /MT onnxruntime.dll compatible with both ORT_API_VERSION 22 (sentence guess)
+    # and sherpa-onnx v1.13.8 (ORT_API_VERSION 28).
+    Copy-Item -Path "$SherpaExtract\lib\onnxruntime.dll" -Destination "$Prefix\bin\onnxruntime.dll" -Force
+}
+
+Write-Host "== Windows static /MT dependencies + ONNX Runtime + sherpa-onnx ready at $Prefix =="

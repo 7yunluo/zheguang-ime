@@ -107,6 +107,18 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 8 AND NOT ZG_TSF_ONLY)
   target_link_libraries(zg_core PUBLIC ZLIB::ZLIB shell32 ole32)
   zg_apply_msvc_flags(zg_core)
 
+  # Cross-platform out-of-process voice recognition core (zheguang-speech.exe + sherpa-onnx-c-api.dll)
+  set(ZG_SPEECH_BUILD_TESTS ${ZG_BUILD_TESTS} CACHE BOOL "" FORCE)
+  add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../desktop-speech" "${CMAKE_CURRENT_BINARY_DIR}/desktop-speech")
+  add_custom_target(stage_zheguang_speech ALL
+    DEPENDS zheguang-speech
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "$<TARGET_FILE:zheguang-speech>" "${CMAKE_BINARY_DIR}/zheguang-speech.exe"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "$<TARGET_FILE:zheguang-speech>" "${CMAKE_BINARY_DIR}/$<CONFIG>/zheguang-speech.exe"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${ZG_DEPS_DIR}/bin/sherpa-onnx-c-api.dll" "${CMAKE_BINARY_DIR}/sherpa-onnx-c-api.dll"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${ZG_DEPS_DIR}/bin/sherpa-onnx-c-api.dll" "${CMAKE_BINARY_DIR}/$<CONFIG>/sherpa-onnx-c-api.dll"
+    COMMENT "Staging zheguang-speech.exe and sherpa-onnx-c-api.dll alongside ZheGuangServer.exe"
+  )
+
   # Rime engine wrapper (links static /MT librime + librime-octagram + deps)
   add_library(zg_engine STATIC
     "${ZG_LINUX_DIR}/src/engine/rime_engine.cpp"
@@ -161,6 +173,8 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 8 AND NOT ZG_TSF_ONLY)
     "${CMAKE_CURRENT_SOURCE_DIR}/server/d2d_popup_layout.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/server/d2d_popup_window.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/server/d2d_status_bar.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/server/d2d_voice_ball.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/server/win32_speech_bridge.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/server/win32_sync_bridge.cpp"
   )
   target_include_directories(zg_server_core PUBLIC
@@ -418,5 +432,21 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 8 AND NOT ZG_TSF_ONLY)
     target_link_libraries(test_clipboard_popup PRIVATE zg_clipboard_popup_logic)
     zg_apply_msvc_flags(test_clipboard_popup)
     add_test(NAME test_clipboard_popup COMMAND test_clipboard_popup)
+
+    # Windows voice state machine, IPC voice config, SpeechBridge codec & status bar mic tests
+    add_executable(test_voice_server
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_voice_server.cpp"
+    )
+    if(TARGET zg_test_assets)
+      add_dependencies(test_voice_server zg_test_assets)
+    endif()
+    target_link_libraries(test_voice_server PRIVATE zg_server_core)
+    target_compile_definitions(test_voice_server PRIVATE
+      ZG_TEST_SHARED_DIR="${ZG_TEST_SHARED_DIR}"
+      ZG_TEST_CORE_DATA_DIR="${ZG_DATA_DIR}"
+      ZG_TEST_ENGINE_DATA_DIR="${ZG_ENGINE_DATA_DIR}"
+    )
+    zg_apply_msvc_flags(test_voice_server)
+    add_test(NAME test_voice_server COMMAND test_voice_server)
   endif()
 endif()

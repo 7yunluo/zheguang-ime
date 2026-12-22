@@ -23,6 +23,7 @@ class TextService final : public ITfTextInputProcessorEx,
                           public ITfKeyEventSink,
                           public ITfCompositionSink,
                           public ITfTextLayoutSink,
+                          public ITfTextEditSink,
                           public ITfCompartmentEventSink,
                           public ITfDisplayAttributeProvider,
                           public ITfFunctionProvider,
@@ -75,6 +76,10 @@ class TextService final : public ITfTextInputProcessorEx,
   IFACEMETHODIMP OnLayoutChange(ITfContext* pic, TfLayoutCode lCode,
                                 ITfContextView* pView) override;
 
+  // ITfTextEditSink (advised on demand only when voice mode / listening is active)
+  IFACEMETHODIMP OnEndEdit(ITfContext* pic, TfEditCookie ecReadOnly,
+                           ITfEditRecord* pEditRecord) override;
+
   // ITfCompartmentEventSink
   IFACEMETHODIMP OnChange(REFGUID rguid) override;
 
@@ -126,6 +131,11 @@ class TextService final : public ITfTextInputProcessorEx,
   void unadviseSinks();
   void adviseLayoutSink(ITfContext* context);
   void unadviseLayoutSink();
+  void adviseVoiceEditSink(ITfContext* context);
+  void unadviseVoiceEditSink();
+  void applyVoiceConfig(uint16_t holdVk, bool trackCaret, bool listening);
+  void syncVoiceConfigFromHello();
+  void maybeRefreshVoiceCaret(ITfContext* context, bool force = false);
   void initLangBar();
   void uninitLangBar();
   void registerDisplayAttributeAtom();
@@ -178,6 +188,13 @@ class TextService final : public ITfTextInputProcessorEx,
   DWORD compConversionCookie_ = TF_INVALID_COOKIE;
   ITfContext* layoutSinkCtx_ = nullptr;
   DWORD layoutSinkCookie_ = TF_INVALID_COOKIE;
+  ITfContext* voiceEditSinkCtx_ = nullptr;
+  DWORD voiceEditSinkCookie_ = TF_INVALID_COOKIE;
+
+  uint16_t voiceHoldVk_ = 0;
+  bool voiceTrackCaret_ = false;
+  bool voiceListening_ = false;
+  ULONGLONG lastVoiceCaretSentMs_ = 0;
 
   HWND notifyHwnd_ = nullptr;
   HWND hostHwnd_ = nullptr;

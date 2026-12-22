@@ -23,6 +23,7 @@ DATA_FILES = (
     ("core/src/main/resources/symbol_names.tsv", "symbol_names.tsv"),
     ("core/src/main/resources/assoc_zh.tsv.gz", "assoc_zh.tsv.gz"),
     ("core/src/main/resources/assoc_char.tsv.gz", "assoc_char.tsv.gz"),
+    ("core/src/main/resources/asr_probe.wav", "asr_probe.wav"),
     ("engine/src/main/resources/rare_chars.tsv.gz", "rare_chars.tsv.gz"),
     ("engine/src/main/resources/common_chars.txt", "common_chars.txt"),
 )
@@ -120,6 +121,7 @@ def main(argv: list[str] | None = None) -> int:
         "ZheGuangClipboard.exe",
         "ZheGuangTSF64.dll",
         "zheguang-cli.exe",
+        "zheguang-speech.exe",
         "ZheGuangSettings.exe",
         "Uninstall.exe",
     )
@@ -153,6 +155,22 @@ def main(argv: list[str] | None = None) -> int:
             break
     else:
         raise FileNotFoundError("Missing onnxruntime.dll for candidate ranking")
+
+    # sherpa-onnx C API shared runtime used by zheguang-speech.exe (shares onnxruntime.dll).
+    sherpa_candidates: list[Path] = []
+    if args.ort_dir:
+        sherpa_candidates.append(Path(args.ort_dir) / "sherpa-onnx-c-api.dll")
+    sherpa_candidates += [
+        bin_dir / "sherpa-onnx-c-api.dll",
+        bin_dir / "Release" / "sherpa-onnx-c-api.dll",
+        Path("C:/deps/bin/sherpa-onnx-c-api.dll"),
+    ]
+    for sherpa_dll in sherpa_candidates:
+        if sherpa_dll.is_file():
+            entries.append(("sherpa-onnx-c-api.dll", sherpa_dll.read_bytes()))
+            break
+    else:
+        raise FileNotFoundError("Missing sherpa-onnx-c-api.dll for desktop voice ASR")
 
     # Locate or build standalone Rust zheguang-sync.exe (or legacy app-image fallback).
     sync_candidates = [Path(args.sync_dir)] if args.sync_dir else []

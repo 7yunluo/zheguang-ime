@@ -47,6 +47,22 @@ inline constexpr uint8_t kFocusFlagClientPopup = 0x02u;
 inline constexpr uint32_t kNotifyPendingCommit = 0u;
 inline constexpr uint32_t kNotifyPopupFrame = 1u;
 inline constexpr uint32_t kNotifyAsciiMode = 2u;
+inline constexpr uint32_t kNotifyVoiceConfig = 3u;
+
+// Bit layout for kNotifyVoiceConfig LPARAM (and HelloResponse::voiceFlags).
+inline constexpr uint32_t kVoiceNotifyVkMask = 0xFFFFu;
+inline constexpr uint32_t kVoiceNotifyTrackCaretBit = (1u << 16);
+inline constexpr uint32_t kVoiceNotifyListeningBit = (1u << 17);
+inline constexpr uint8_t kVoiceFlagTrackCaret = 0x01u;
+inline constexpr uint8_t kVoiceFlagListening = 0x02u;
+
+inline constexpr uint32_t packVoiceNotifyLParam(uint16_t holdVk,
+                                                bool trackCaret,
+                                                bool listening) {
+  return static_cast<uint32_t>(holdVk) |
+         (trackCaret ? kVoiceNotifyTrackCaretBit : 0u) |
+         (listening ? kVoiceNotifyListeningBit : 0u);
+}
 
 enum PopupMouseKind : uint8_t {
   kPopupMouseMove = 1,
@@ -66,6 +82,8 @@ enum KeyMods : uint16_t {
   kModKeyUp = 0x0040u,
   kModSuper = 0x0080u,
   kModCtrlTap = 0x0100u,
+  kModKeyRepeat = 0x0200u,
+  kModVoiceKey = 0x0400u,
 };
 
 #pragma pack(push, 1)
@@ -97,6 +115,8 @@ struct HelloRequest {
 
 struct HelloResponse {
   uint64_t sessionId = 0;
+  uint16_t voiceHoldVk = 0;
+  uint8_t voiceFlags = 0;
 };
 
 struct WireKeyEvent {

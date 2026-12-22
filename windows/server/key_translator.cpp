@@ -118,6 +118,8 @@ TranslatedKey translateKey(const zg::ipc::WireKeyEvent& ev) {
   out.super = (ev.mods & zg::ipc::kModSuper) != 0;
   out.capsLock = (ev.mods & zg::ipc::kModCapsLock) != 0;
   out.isKeyUp = (ev.mods & zg::ipc::kModKeyUp) != 0;
+  out.isKeyRepeat = (ev.mods & zg::ipc::kModKeyRepeat) != 0;
+  out.isVoiceKey = (ev.mods & zg::ipc::kModVoiceKey) != 0;
   out.isShiftTap = (ev.mods & zg::ipc::kModShiftTap) != 0;
   out.isCtrlTap = (ev.mods & zg::ipc::kModCtrlTap) != 0;
   out.isShiftKey = (ev.charCode == 0) &&

@@ -24,6 +24,10 @@ pub const CLI_EXE_NAME: &str = "zheguang-cli";
 pub const SYNC_EXE_NAME: &str = "zheguang-sync.exe";
 #[cfg(not(windows))]
 pub const SYNC_EXE_NAME: &str = "zheguang-sync";
+#[cfg(windows)]
+pub const SPEECH_EXE_NAME: &str = "zheguang-speech.exe";
+#[cfg(not(windows))]
+pub const SPEECH_EXE_NAME: &str = "zheguang-speech";
 
 pub fn open_directory_in_file_manager(dir: &Path) {
     let _ = std::fs::create_dir_all(dir);
@@ -1196,6 +1200,21 @@ mod imp {
         }
     }
 
+    pub fn open_windows_mic_privacy_settings() {
+        let op = to_wide_null("open");
+        let target = to_wide_null("ms-settings:privacy-microphone");
+        unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                op.as_ptr(),
+                target.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                SW_SHOWNORMAL,
+            );
+        }
+    }
+
     pub fn launch_installer(
         installer_path: &Path,
         install_dir: Option<&Path>,
@@ -1623,6 +1642,8 @@ mod imp {
     }
 
     pub fn open_windows_language_settings() {}
+
+    pub fn open_windows_mic_privacy_settings() {}
 
     pub fn launch_installer(
         installer_path: &Path,

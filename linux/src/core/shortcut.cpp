@@ -297,6 +297,107 @@ std::string normalizeAsciiModeShortcut(const std::string &raw) {
   return normalizeShortcut(text);
 }
 
+std::string normalizeVoiceHoldKey(const std::string &raw) {
+  const std::string text = trim(raw);
+  if (text.empty()) {
+    return "none";
+  }
+  const std::string lower = asciiLower(text);
+  if (lower == "none" || lower == "off" || lower == "disabled") {
+    return "none";
+  }
+  if (lower == "alt_r" || lower == "ralt" || lower == "right_alt" ||
+      lower == "rmenu" || lower == "alt") {
+    return "Alt_R";
+  }
+  if (lower == "alt_l" || lower == "lalt" || lower == "left_alt" ||
+      lower == "lmenu") {
+    return "Alt_L";
+  }
+  if (lower == "ctrl_r" || lower == "rctrl" || lower == "control_r" ||
+      lower == "right_ctrl" || lower == "ctrl" || lower == "control") {
+    return "Ctrl_R";
+  }
+  if (lower == "ctrl_l" || lower == "lctrl" || lower == "control_l" ||
+      lower == "left_ctrl") {
+    return "Ctrl_L";
+  }
+  if (lower == "shift_r" || lower == "rshift" || lower == "right_shift" ||
+      lower == "shift") {
+    return "Shift_R";
+  }
+  if (lower == "shift_l" || lower == "lshift" || lower == "left_shift") {
+    return "Shift_L";
+  }
+  if (lower == "capslock" || lower == "caps_lock" || lower == "caps") {
+    return "CapsLock";
+  }
+  if (lower == "insert" || lower == "ins") {
+    return "Insert";
+  }
+  if (lower == "pause" || lower == "break") {
+    return "Pause";
+  }
+  const std::string norm = normalizeKeyToken(text);
+  if (norm.empty()) {
+    return "none";
+  }
+  // Allow F1-F12, Space, Grave, and single punctuation/navigation keys (exclude plain A-Z / 0-9 / Backspace / Delete).
+  if (norm.size() == 1) {
+    return "none";
+  }
+  if (norm == "Backspace" || norm == "Delete") {
+    return "none";
+  }
+  return norm;
+}
+
+bool isVoiceHoldModifierKey(const std::string &spec) {
+  const std::string norm = normalizeVoiceHoldKey(spec);
+  return norm == "Alt_R" || norm == "Alt_L" || norm == "Ctrl_R" ||
+         norm == "Ctrl_L" || norm == "Shift_R" || norm == "Shift_L";
+}
+
+uint16_t voiceHoldKeyToWinVk(const std::string &spec) {
+  const std::string norm = normalizeVoiceHoldKey(spec);
+  if (norm == "none") return 0u;
+  if (norm == "Alt_R") return 0xA5u;      // VK_RMENU
+  if (norm == "Alt_L") return 0xA4u;      // VK_LMENU
+  if (norm == "Ctrl_R") return 0xA3u;     // VK_RCONTROL
+  if (norm == "Ctrl_L") return 0xA2u;     // VK_LCONTROL
+  if (norm == "Shift_R") return 0xA1u;    // VK_RSHIFT
+  if (norm == "Shift_L") return 0xA0u;    // VK_LSHIFT
+  if (norm == "CapsLock") return 0x14u;   // VK_CAPITAL
+  if (norm == "Insert") return 0x2Du;     // VK_INSERT
+  if (norm == "Pause") return 0x13u;      // VK_PAUSE
+  if (norm == "Space") return 0x20u;      // VK_SPACE
+  if (norm == "Tab") return 0x09u;        // VK_TAB
+  if (norm == "Grave") return 0xC0u;      // VK_OEM_3
+  if (norm == "Minus") return 0xBDu;      // VK_OEM_MINUS
+  if (norm == "Equal") return 0xBBu;      // VK_OEM_PLUS
+  if (norm == "BracketLeft") return 0xDBu;
+  if (norm == "BracketRight") return 0xDDu;
+  if (norm == "Semicolon") return 0xBAu;
+  if (norm == "Apostrophe") return 0xDEu;
+  if (norm == "Comma") return 0xBCu;
+  if (norm == "Period") return 0xBEu;
+  if (norm == "Slash") return 0xBFu;
+  if (norm == "Backslash") return 0xDCu;
+  if (norm == "PageUp") return 0x21u;
+  if (norm == "PageDown") return 0x22u;
+  if (norm == "Up") return 0x26u;
+  if (norm == "Down") return 0x28u;
+  if (norm == "Left") return 0x25u;
+  if (norm == "Right") return 0x27u;
+  if (norm.size() >= 2 && norm[0] == 'F') {
+    const int n = std::atoi(norm.c_str() + 1);
+    if (n >= 1 && n <= 12) {
+      return static_cast<uint16_t>(0x70u + (n - 1));  // VK_F1..VK_F12
+    }
+  }
+  return 0u;
+}
+
 bool isSoloModifierShortcut(const std::string &spec) {
   const std::string norm = normalizeAsciiModeShortcut(spec);
   return norm == "Shift" || norm == "Shift_L" || norm == "Shift_R" ||

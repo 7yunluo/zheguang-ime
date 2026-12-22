@@ -33,6 +33,13 @@ class IpcClient {
   bool isAppContainer() const { return isAppContainer_; }
   bool isConnected() const { return pipe_ != INVALID_HANDLE_VALUE && sessionId_ != 0; }
   uint64_t sessionId() const { return sessionId_; }
+  bool consumeHelloVoiceConfig(uint16_t& outHoldVk, uint8_t& outFlags) {
+    if (!helloVoiceConfigPending_) return false;
+    helloVoiceConfigPending_ = false;
+    outHoldVk = helloVoiceHoldVk_;
+    outFlags = helloVoiceFlags_;
+    return true;
+  }
 
   bool ensureConnected();
   // Non-blocking prewarm on IME activation: connects immediately if the server pipe is ready,
@@ -58,6 +65,9 @@ class IpcClient {
 
   HANDLE pipe_ = INVALID_HANDLE_VALUE;
   uint64_t sessionId_ = 0;
+  uint16_t helloVoiceHoldVk_ = 0;
+  uint8_t helloVoiceFlags_ = 0;
+  bool helloVoiceConfigPending_ = false;
   bool uiLess_ = false;
   bool clientPopup_ = false;
   HWND notifyHwnd_ = nullptr;

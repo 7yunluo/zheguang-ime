@@ -21,6 +21,8 @@ import {
     InstalledSkinItem,
     PagingChipItem,
     PagingPresetItem,
+    MicDeviceItem,
+    VoiceModelItem,
 } from "theme.slint";
 import { NavTab, Divider, M3Button, CaptionButton } from "widgets.slint";
 import { StatsPage } from "stats_page.slint";
@@ -33,6 +35,7 @@ import { PhrasesPage } from "phrases_page.slint";
 import { ClipboardPage } from "clipboard_page.slint";
 import { ClipboardPopupWindow, ClipboardPopupRowItem } from "clipboard_popup.slint";
 import { OutputPage } from "output_page.slint";
+import { VoicePage } from "voice_page.slint";
 
 export {
     Theme,
@@ -55,6 +58,8 @@ export {
     InstalledSkinItem,
     PagingChipItem,
     PagingPresetItem,
+    MicDeviceItem,
+    VoiceModelItem,
 }
 
 export component AppWindow inherits Window {
@@ -426,6 +431,46 @@ export component AppWindow inherits Window {
     in-out property <string> user-dir-text: "";
     in-out property <string> install-dir-text: "";
 
+    // ---- Voice props ----
+    in-out property <bool> voice-enabled: true;
+    in-out property <string> voice-engine-mode: "xasr_streaming";
+    in-out property <string> voice-offline-engine-mode: "";
+    in-out property <string> voice-provider: "cpu";
+    in-out property <string> voice-hold-key: "Alt_R";
+    in-out property <string> voice-hold-key-display: "右 Alt";
+    in-out property <bool> voice-hold-key-set: true;
+    in-out property <bool> capturing-voice-hold-key: false;
+    in-out property <float> voice-hold-threshold-ms: 300.0;
+    in-out property <string> voice-hold-threshold-text: "300 ms";
+    in-out property <string> voice-mode-shortcut-display: "无";
+    in-out property <bool> voice-mode-shortcut-set: false;
+    in-out property <bool> capturing-voice-mode-shortcut: false;
+    in-out property <bool> voice-show-statusbar-mic: true;
+    in-out property <[MicDeviceItem]> voice-mic-devices;
+    in-out property <string> voice-mic-hint: "";
+    in-out property <bool> voice-mic-testing: false;
+    in-out property <float> voice-mic-level: 0.0;
+    in-out property <bool> voice-denoise-enabled: false;
+    in-out property <string> voice-punctuation-mode: "auto";
+    in-out property <bool> voice-hotwords-enabled: true;
+    in-out property <bool> voice-keep-model-resident: true;
+    in-out property <bool> voice-base-ready: false;
+    in-out property <string> voice-base-status-text: "";
+    in-out property <[VoiceModelItem]> voice-models;
+    in-out property <string> voice-online-provider: "openai";
+    in-out property <string> voice-online-api-key: "";
+    in-out property <string> voice-online-url: "https://api.openai.com/v1/audio/transcriptions";
+    in-out property <string> voice-online-model: "gpt-4o-mini-transcribe";
+    in-out property <string> voice-online-format: "multipart";
+    in-out property <string> voice-online-json-body: "";
+    in-out property <string> voice-online-response-path: "text";
+    in-out property <string> voice-online-prompt: "";
+    in-out property <bool> voice-online-verified: false;
+    in-out property <bool> voice-online-testing: false;
+    in-out property <string> voice-online-test-status: "";
+    in-out property <bool> voice-online-test-error: false;
+    in-out property <string> voice-correction-rules-text: "";
+
     // ---- Version & Update props (Beta channel) ----
     in-out property <string> app-version-text: "0.2.0-beta.1";
     in-out property <string> app-version-short: "v0.2.0-beta.1";
@@ -609,6 +654,30 @@ export component AppWindow inherits Window {
     // Output
     callback clear-output();
 
+    // Voice
+    callback toggle-voice-enabled();
+    callback select-voice-engine-mode(string);
+    callback select-voice-offline-engine-mode(string);
+    callback select-voice-hold-key-preset(string);
+    callback set-voice-hold-threshold-ms(int);
+    callback toggle-voice-show-statusbar-mic();
+    callback select-voice-mic-device(string);
+    callback refresh-voice-mic-devices();
+    callback toggle-voice-mic-test();
+    callback open-mic-privacy-settings();
+    callback toggle-voice-denoise();
+    callback select-voice-punctuation-mode(string);
+    callback toggle-voice-hotwords();
+    callback toggle-voice-keep-model-resident();
+    callback download-voice-model(string);
+    callback pause-voice-model-download(string);
+    callback delete-voice-model(string);
+    callback select-voice-online-preset(string);
+    callback select-voice-online-format(string);
+    callback save-voice-online-config();
+    callback test-voice-online-connection();
+    callback save-voice-correction-rules();
+
     // Version & Update
     callback update-primary-action();
     callback toggle-update-auto-check();
@@ -628,6 +697,7 @@ export component AppWindow inherits Window {
         "晢珖设置 · 快捷短语",
         "晢珖设置 · 输出",
         "晢珖设置 · 剪贴板",
+        "晢珖设置 · 语音",
     ];
 
     // Main rounded frameless window shell
@@ -793,6 +863,16 @@ export component AppWindow inherits Window {
                                 root.active-tab = 8;
                                 content-scroll.content-y = 0px;
                                 root.tab-selected(8);
+                            }
+                        }
+                        NavTab {
+                            label: "语音";
+                            icon-kind: "voice";
+                            active: root.active-tab == 9;
+                            clicked => {
+                                root.active-tab = 9;
+                                content-scroll.content-y = 0px;
+                                root.tab-selected(9);
                             }
                         }
                         NavTab {
@@ -1688,6 +1768,74 @@ export component AppWindow inherits Window {
                             delete-item(i) => { root.clipboard-delete-item(i); }
                             toggle-history-enabled => { root.clipboard-toggle-enabled(); }
                             set-limit(n) => { root.clipboard-set-limit(n); }
+                        }
+
+                        if root.active-tab == 9: VoicePage {
+                            is-windows: root.is-windows;
+                            voice-enabled: root.voice-enabled;
+                            voice-engine-mode: root.voice-engine-mode;
+                            voice-offline-engine-mode: root.voice-offline-engine-mode;
+                            voice-provider: root.voice-provider;
+                            voice-hold-key: root.voice-hold-key;
+                            voice-hold-key-display: root.voice-hold-key-display;
+                            voice-hold-key-set: root.voice-hold-key-set;
+                            capturing-voice-hold-key: root.capturing-voice-hold-key;
+                            voice-hold-threshold-ms <=> root.voice-hold-threshold-ms;
+                            voice-hold-threshold-text: root.voice-hold-threshold-text;
+                            voice-mode-shortcut-display: root.voice-mode-shortcut-display;
+                            voice-mode-shortcut-set: root.voice-mode-shortcut-set;
+                            capturing-voice-mode-shortcut: root.capturing-voice-mode-shortcut;
+                            voice-show-statusbar-mic: root.voice-show-statusbar-mic;
+                            voice-mic-devices: root.voice-mic-devices;
+                            voice-mic-hint: root.voice-mic-hint;
+                            voice-mic-testing: root.voice-mic-testing;
+                            voice-mic-level: root.voice-mic-level;
+                            voice-denoise-enabled: root.voice-denoise-enabled;
+                            voice-punctuation-mode: root.voice-punctuation-mode;
+                            voice-hotwords-enabled: root.voice-hotwords-enabled;
+                            voice-keep-model-resident: root.voice-keep-model-resident;
+                            voice-base-ready: root.voice-base-ready;
+                            voice-base-status-text: root.voice-base-status-text;
+                            voice-models: root.voice-models;
+                            voice-online-provider: root.voice-online-provider;
+                            voice-online-api-key <=> root.voice-online-api-key;
+                            voice-online-url <=> root.voice-online-url;
+                            voice-online-model <=> root.voice-online-model;
+                            voice-online-format: root.voice-online-format;
+                            voice-online-json-body <=> root.voice-online-json-body;
+                            voice-online-response-path <=> root.voice-online-response-path;
+                            voice-online-prompt <=> root.voice-online-prompt;
+                            voice-online-verified: root.voice-online-verified;
+                            voice-online-testing: root.voice-online-testing;
+                            voice-online-test-status: root.voice-online-test-status;
+                            voice-online-test-error: root.voice-online-test-error;
+                            voice-correction-rules-text <=> root.voice-correction-rules-text;
+
+                            toggle-voice-enabled => { root.toggle-voice-enabled(); }
+                            select-voice-engine-mode(m) => { root.select-voice-engine-mode(m); }
+                            select-voice-offline-engine-mode(m) => { root.select-voice-offline-engine-mode(m); }
+                            select-voice-hold-key-preset(k) => { root.select-voice-hold-key-preset(k); }
+                            set-voice-hold-threshold-ms(ms) => { root.set-voice-hold-threshold-ms(ms); }
+                            toggle-capture-shortcut(t) => { root.toggle-capture-shortcut(t); }
+                            clear-shortcut(t) => { root.clear-shortcut(t); }
+                            shortcut-key-pressed(t, ev) => { root.shortcut-key-pressed(t, ev); }
+                            toggle-voice-show-statusbar-mic => { root.toggle-voice-show-statusbar-mic(); }
+                            select-voice-mic-device(d) => { root.select-voice-mic-device(d); }
+                            refresh-voice-mic-devices => { root.refresh-voice-mic-devices(); }
+                            toggle-voice-mic-test => { root.toggle-voice-mic-test(); }
+                            open-mic-privacy-settings => { root.open-mic-privacy-settings(); }
+                            toggle-voice-denoise => { root.toggle-voice-denoise(); }
+                            select-voice-punctuation-mode(m) => { root.select-voice-punctuation-mode(m); }
+                            toggle-voice-hotwords => { root.toggle-voice-hotwords(); }
+                            toggle-voice-keep-model-resident => { root.toggle-voice-keep-model-resident(); }
+                            download-voice-model(id) => { root.download-voice-model(id); }
+                            pause-voice-model-download(id) => { root.pause-voice-model-download(id); }
+                            delete-voice-model(id) => { root.delete-voice-model(id); }
+                            select-voice-online-preset(p) => { root.select-voice-online-preset(p); }
+                            select-voice-online-format(f) => { root.select-voice-online-format(f); }
+                            save-voice-online-config => { root.save-voice-online-config(); }
+                            test-voice-online-connection => { root.test-voice-online-connection(); }
+                            save-voice-correction-rules => { root.save-voice-correction-rules(); }
                         }
                     }
                 }

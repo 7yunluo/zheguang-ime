@@ -26,21 +26,27 @@
 #include "core/shortcut.h"
 #include "d2d_popup_window.h"
 #include "d2d_status_bar.h"
+#include "d2d_voice_ball.h"
 #include "ipc_win32.h"
 #include "pipe_server.h"
 #include "server_engine.h"
 #include "tray_icon.h"
+#include "win32_speech_bridge.h"
 #include "win32_sync_bridge.h"
 
 namespace {
 
 constexpr UINT WM_APP_IPC_DISPATCH = WM_APP + 1;
 constexpr UINT WM_APP_GUESS_READY = WM_APP + 2;
+constexpr UINT WM_APP_SPEECH_EVENT = WM_APP + 3;
 constexpr UINT_PTR kTimerIdleId = 1;
 constexpr UINT kTimerIdleMs = 100;
 constexpr UINT_PTR kTimerWarmupId = 2;
 constexpr UINT kTimerWarmupMs = 30;
+constexpr UINT_PTR kTimerVoiceTickId = 3;
+constexpr UINT kTimerVoiceTickMs = 25;
 constexpr int kHotKeyClipboardId = 1;
+constexpr int kHotKeyVoiceModeId = 2;
 
 UINT winVkFromShortcutKeyName(const std::string& keyName) {
   if (keyName.size() == 1) {
@@ -366,7 +372,44 @@ struct AppWindowState {
   uint32_t idleTicks = 0;
   std::string registeredClipboardHotKeySpec;
   bool clipboardHotKeyRegistered = false;
+  std::string registeredVoiceModeHotKeySpec;
+  bool voiceModeHotKeyRegistered = false;
+  std::mutex speechEvMutex;
+  std::deque<zg::server::SpeechEvent> speechEvents;
 };
+
+void syncVoiceModeHotKey(HWND hwnd, AppWindowState& app) {
+  if (hwnd == nullptr || app.engine == nullptr) {
+    return;
+  }
+  const std::string desired =
+      app.engine->settings().voiceEnabled
+          ? zg::normalizeShortcut(app.engine->settings().voiceModeShortcut)
+          : std::string("none");
+  if (desired == app.registeredVoiceModeHotKeySpec) {
+    return;
+  }
+  if (app.voiceModeHotKeyRegistered) {
+    UnregisterHotKey(hwnd, kHotKeyVoiceModeId);
+    app.voiceModeHotKeyRegistered = false;
+  }
+  app.registeredVoiceModeHotKeySpec = desired;
+
+  const auto parsed = zg::parseShortcut(desired);
+  if (!parsed.has_value()) {
+    return;
+  }
+  UINT mods = MOD_NOREPEAT;
+  if (parsed->ctrl) mods |= MOD_CONTROL;
+  if (parsed->alt) mods |= MOD_ALT;
+  if (parsed->shift) mods |= MOD_SHIFT;
+  if (parsed->super) mods |= MOD_WIN;
+  const UINT vk = winVkFromShortcutKeyName(parsed->key);
+  if (vk == 0 || (mods & (MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_WIN)) == 0) {
+    return;
+  }
+  app.voiceModeHotKeyRegistered = (RegisterHotKey(hwnd, kHotKeyVoiceModeId, mods, vk) != FALSE);
+}
 
 void syncClipboardHotKey(HWND hwnd, AppWindowState& app) {
   if (hwnd == nullptr || app.engine == nullptr) {
@@ -416,7 +459,23 @@ LRESULT CALLBACK ServerWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         app->engine->onGuessReady();
       }
       return 0;
+    case WM_APP_SPEECH_EVENT:
+      if (app && app->engine) {
+        std::deque<zg::server::SpeechEvent> batch;
+        {
+          std::lock_guard<std::mutex> lock(app->speechEvMutex);
+          batch.swap(app->speechEvents);
+        }
+        for (const auto& ev : batch) {
+          app->engine->onSpeechEvent(ev);
+        }
+      }
+      return 0;
     case WM_TIMER:
+      if (wp == kTimerVoiceTickId && app && app->engine) {
+        app->engine->onVoiceTick();
+        return 0;
+      }
       if (wp == kTimerWarmupId && app) {
         KillTimer(hwnd, kTimerWarmupId);
         if (app->dispatcher) {
@@ -434,6 +493,7 @@ LRESULT CALLBACK ServerWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (app->engine) {
           app->engine->onIdleTick();
           syncClipboardHotKey(hwnd, *app);
+          syncVoiceModeHotKey(hwnd, *app);
         }
         ++app->idleTicks;
         if (app->statusBar && (app->idleTicks % 10u) == 0u) {
@@ -462,6 +522,10 @@ LRESULT CALLBACK ServerWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_HOTKEY:
       if (wp == static_cast<WPARAM>(kHotKeyClipboardId)) {
         launchClipboardPopup(GetForegroundWindow());
+      } else if (wp == static_cast<WPARAM>(kHotKeyVoiceModeId)) {
+        if (app && app->engine) {
+          app->engine->toggleVoiceMode();
+        }
       }
       return 0;
     case WM_COMMAND:
@@ -516,6 +580,14 @@ LRESULT CALLBACK ServerWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             app->engine->toggleFullShapeFromMenu();
           }
           return 0;
+        case zg::server::TrayIcon::kCmdToggleVoiceMode:
+          if (app && app->engine) {
+            app->engine->toggleVoiceMode();
+          }
+          return 0;
+        case zg::server::TrayIcon::kCmdVoiceSettings:
+          launchSettingsApp(L"--tab voice");
+          return 0;
         case zg::server::TrayIcon::kCmdClipboard: {
           HWND prevFg = reinterpret_cast<HWND>(lp);
           launchClipboardPopup(prevFg != nullptr ? prevFg : GetForegroundWindow());
@@ -553,6 +625,10 @@ LRESULT CALLBACK ServerWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
       if (app && app->clipboardHotKeyRegistered) {
         UnregisterHotKey(hwnd, kHotKeyClipboardId);
         app->clipboardHotKeyRegistered = false;
+      }
+      if (app && app->voiceModeHotKeyRegistered) {
+        UnregisterHotKey(hwnd, kHotKeyVoiceModeId);
+        app->voiceModeHotKeyRegistered = false;
       }
       RemoveClipboardFormatListener(hwnd);
       PostQuitMessage(0);
@@ -638,6 +714,10 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int) {
 
   zg::server::ServerEngine engine;
   engine.setSyncBridge(std::make_unique<zg::server::Win32SyncBridge>());
+  auto speechBridge = std::make_unique<zg::server::Win32SpeechBridge>();
+  auto* speechBridgeRaw = speechBridge.get();
+  engine.setSpeechBridge(std::move(speechBridge));
+  engine.setOpenVoiceSettingsCallback([]() { launchSettingsApp(L"--tab voice"); });
   // Defer heavy Rime/pipeline startup to the background worker so PipeServer starts
   // listening immediately and never stalls explorer.exe / TSF clients during cold boot.
   if (!engine.initialize(/*deferStartupWork=*/true)) {
@@ -650,6 +730,10 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int) {
   auto* popupRaw = popupWindow.get();
   engine.setPopupPresenter(std::move(popupWindow));
 
+  auto voiceBall = std::make_unique<zg::server::D2dVoiceBallWindow>(engine, hInstance);
+  auto* voiceBallRaw = voiceBall.get();
+  engine.setVoiceBallPresenter(std::move(voiceBall));
+
   class StatusBarBridge final : public zg::server::IStatusBarActions {
    public:
     explicit StatusBarBridge(zg::server::ServerEngine& eng) : eng_(eng) {}
@@ -660,6 +744,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int) {
     void onStatusBarTogglePunct() override { eng_.toggleChinesePunctFromMenu(); }
     void onStatusBarToggleTraditional() override { eng_.toggleTraditionalFromMenu(); }
     void onStatusBarToggleFullShape() override { eng_.toggleFullShapeFromMenu(); }
+    void onStatusBarToggleVoiceMode() override { eng_.toggleVoiceMode(); }
+    void onStatusBarOpenVoiceSettings() override { launchSettingsApp(L"--tab voice"); }
     void onStatusBarOpenAppearance() override { launchSettingsApp(L"--tab appearance"); }
     void onStatusBarOpenClipboard(HWND prevFg) override {
       launchClipboardPopup(prevFg != nullptr ? prevFg : GetForegroundWindow());
@@ -682,6 +768,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int) {
   StatusBarBridge statusBarBridge(engine);
   auto statusBar = std::make_unique<zg::server::D2dStatusBarWindow>(statusBarBridge, hInstance);
   statusBar->setImeActive(false);
+  statusBar->setFullscreenChangedCallback(
+      [vb = voiceBallRaw](bool hidden) { vb->setHiddenForFullscreen(hidden); });
   engine.setStatusBarCallbacks(
       [sb = statusBar.get()](const zg::server::TrayMenuState& st) {
         zg::server::StatusBarUiState ui;
@@ -690,6 +778,8 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int) {
         ui.chinesePunct = st.chinesePunct;
         ui.traditional = st.traditional;
         ui.fullShape = st.fullShape;
+        ui.voiceShowMic = st.voiceEnabled && st.voiceShowStatusBarMic;
+        ui.voiceModeActive = st.voiceModeActive;
         sb->updateState(ui);
       },
       [sb = statusBar.get()]() { sb->onSkinSettingsChanged(); });
@@ -732,8 +822,23 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int) {
 
   dispatcher.setHwnd(hwnd);
   engine.setGuessWakeCallback([hwnd]() { PostMessageW(hwnd, WM_APP_GUESS_READY, 0, 0); });
+  engine.setVoiceTickWakeCallback([hwnd](bool active) {
+    if (active) {
+      SetTimer(hwnd, kTimerVoiceTickId, kTimerVoiceTickMs, nullptr);
+    } else {
+      KillTimer(hwnd, kTimerVoiceTickId);
+    }
+  });
+  speechBridgeRaw->setEventCallback([hwnd, &appState](const zg::server::SpeechEvent& ev) {
+    {
+      std::lock_guard<std::mutex> lock(appState.speechEvMutex);
+      appState.speechEvents.push_back(ev);
+    }
+    PostMessageW(hwnd, WM_APP_SPEECH_EVENT, 0, 0);
+  });
   AddClipboardFormatListener(hwnd);
   syncClipboardHotKey(hwnd, appState);
+  syncVoiceModeHotKey(hwnd, appState);
 
   zg::server::PipeServer pipeServer(
       zg::ipc::buildPipeName(), zg::ipc::buildPipeSddl(), dispatcher);
@@ -766,8 +871,11 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int) {
     DispatchMessageW(&msg);
   }
 
+  KillTimer(hwnd, kTimerVoiceTickId);
   KillTimer(hwnd, kTimerWarmupId);
   KillTimer(hwnd, kTimerIdleId);
+  speechBridgeRaw->setEventCallback({});
+  engine.setVoiceTickWakeCallback({});
   engine.setGuessWakeCallback({});
   appState.pipeServer = nullptr;
   engine.setTrayVisibilityCallback({});
@@ -777,7 +885,9 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int) {
   appState.popup = nullptr;
   appState.statusBar = nullptr;
   engine.setStatusBarCallbacks({}, {});
+  statusBar->setFullscreenChangedCallback({});
   statusBar.reset();
+  engine.setVoiceBallPresenter(std::make_unique<zg::server::NullVoiceBallPresenter>());
   engine.setPopupPresenter(std::make_unique<zg::server::NullPopupPresenter>());
   engine.shutdown();
   CloseHandle(hMutex);

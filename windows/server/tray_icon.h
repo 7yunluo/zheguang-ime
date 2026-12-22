@@ -34,6 +34,9 @@ struct TrayMenuState {
   bool traditional = false;
   bool emoji = true;
   bool fullShape = false;
+  bool voiceEnabled = true;
+  bool voiceShowStatusBarMic = true;
+  bool voiceModeActive = false;
 };
 
 #ifdef _WIN32
@@ -54,6 +57,8 @@ class TrayIcon {
   static constexpr UINT kCmdToggleFullShape = 1013;
   static constexpr UINT kCmdAppearance = 1014;
   static constexpr UINT kCmdClipboard = 1015;
+  static constexpr UINT kCmdToggleVoiceMode = 1016;
+  static constexpr UINT kCmdVoiceSettings = 1017;
 
   TrayIcon() = default;
   ~TrayIcon();

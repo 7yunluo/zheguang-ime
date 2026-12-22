@@ -71,6 +71,8 @@ struct StatusBarUiState {
   bool chinesePunct = true;
   bool traditional = false;
   bool fullShape = false;
+  bool voiceShowMic = false;
+  bool voiceModeActive = false;
 
   bool operator==(const StatusBarUiState&) const = default;
 };
@@ -82,6 +84,8 @@ class IStatusBarActions {
   virtual void onStatusBarTogglePunct() = 0;
   virtual void onStatusBarToggleTraditional() = 0;
   virtual void onStatusBarToggleFullShape() = 0;
+  virtual void onStatusBarToggleVoiceMode() {}
+  virtual void onStatusBarOpenVoiceSettings() {}
   virtual void onStatusBarOpenAppearance() = 0;
   virtual void onStatusBarOpenClipboard(HWND /*prevFg*/) {}
   virtual void onStatusBarOpenSettings() = 0;
@@ -105,6 +109,9 @@ class D2dStatusBarWindow final {
   void hide();
   void refreshFullscreenState();
   void setFullscreenDetectorForTest(std::function<bool(HMONITOR)> detector);
+  void setFullscreenChangedCallback(std::function<void(bool)> cb) {
+    fullscreenChangedCb_ = std::move(cb);
+  }
 
   bool isVisible() const { return visible_; }
   bool isHiddenForFullscreen() const { return hiddenForFullscreen_; }
@@ -185,6 +192,7 @@ class D2dStatusBarWindow final {
   bool hasPos_ = false;
   HWINEVENTHOOK fgHook_ = nullptr;
   std::function<bool(HMONITOR)> fullscreenDetectorOverride_;
+  std::function<void(bool)> fullscreenChangedCb_;
   std::mutex fsProbeMutex_;
   std::condition_variable fsProbeCv_;
   std::thread fsProbeThread_;

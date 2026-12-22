@@ -142,11 +142,98 @@ bool toBool(const std::string &value, bool fallback) {
 
 std::string boolText(bool value) { return value ? "true" : "false"; }
 
+std::string escapeConfLine(const std::string &raw) {
+  std::string out;
+  out.reserve(raw.size());
+  for (char ch : raw) {
+    if (ch == '\\') {
+      out += "\\\\";
+    } else if (ch == '\n') {
+      out += "\\n";
+    } else if (ch == '\r') {
+      continue;
+    } else {
+      out.push_back(ch);
+    }
+  }
+  return out;
+}
+
+std::string unescapeConfLine(const std::string &raw) {
+  std::string out;
+  out.reserve(raw.size());
+  for (size_t i = 0; i < raw.size(); ++i) {
+    if (raw[i] == '\\' && i + 1 < raw.size()) {
+      const char next = raw[i + 1];
+      if (next == 'n') {
+        out.push_back('\n');
+        ++i;
+        continue;
+      }
+      if (next == '\\') {
+        out.push_back('\\');
+        ++i;
+        continue;
+      }
+    }
+    out.push_back(raw[i]);
+  }
+  return out;
+}
+
+std::string normalizeVoiceEngineMode(const std::string &raw) {
+  const std::string lower = toLowerAscii(trim(raw));
+  if (lower == "xasr_streaming" || lower == "qwen3_asr" ||
+      lower == "two_pass" || lower == "xasr" || lower == "sensevoice" ||
+      lower == "online_api") {
+    return lower;
+  }
+  return "xasr_streaming";
+}
+
+std::string normalizeVoiceOfflineEngineMode(const std::string &raw) {
+  const std::string lower = toLowerAscii(trim(raw));
+  if (lower.empty() || lower == "auto") {
+    return {};
+  }
+  if (lower == "qwen3_asr" || lower == "xasr" || lower == "sensevoice") {
+    return lower;
+  }
+  return {};
+}
+
+std::string normalizeVoiceProvider(const std::string &raw) {
+  const std::string lower = toLowerAscii(trim(raw));
+  if (lower == "cpu" || lower == "directml" || lower == "cuda" ||
+      lower == "openvino" || lower == "qnn" || lower == "coreml") {
+    return lower;
+  }
+  return "cpu";
+}
+
+std::string normalizeVoiceOnlineFormat(const std::string &raw) {
+  const std::string lower = toLowerAscii(trim(raw));
+  return lower == "json" ? "json" : "multipart";
+}
+
+bool voicePunctuationLegacyKeep(const std::string &mode) {
+  return mode != "space" && mode != "omit_all";
+}
+
 }  // namespace
 
 bool isValidSwitchBehavior(const std::string &value) {
   return value == "clear" || value == "commit_raw" ||
          value == "commit_composing" || value == "commit_preview";
+}
+
+std::string normalizeVoicePunctuationMode(const std::string &value) {
+  const std::string lower = toLowerAscii(trim(value));
+  if (lower == "auto" || lower == "omit_trailing" ||
+      lower == "omit_all" || lower == "space") {
+    return lower;
+  }
+  return "auto";
 }
 
 std::string normalizeCorrectionStrength(const std::string &value) {
@@ -164,6 +251,8 @@ Settings Settings::load() {
   if (data.empty()) {
     return settings;
   }
+  bool hasVoicePunctuationMode = false;
+  bool hasVoiceKeepPunctuation = false;
   for (const auto &line : splitKeepEmpty(data, '\n')) {
     const std::string text = trim(line);
     if (text.empty() || text[0] == '#') {
@@ -295,6 +384,62 @@ Settings Settings::load() {
       settings.typingWordsEnabled = toBool(value, settings.typingWordsEnabled);
     } else if (key == "device_name") {
       settings.deviceName = sanitizeName(value);
+    } else if (key == "voice_enabled") {
+      settings.voiceEnabled = toBool(value, settings.voiceEnabled);
+    } else if (key == "voice_engine_mode") {
+      settings.voiceEngineMode = normalizeVoiceEngineMode(value);
+    } else if (key == "voice_offline_engine_mode") {
+      settings.voiceOfflineEngineMode = normalizeVoiceOfflineEngineMode(value);
+    } else if (key == "voice_provider") {
+      settings.voiceProvider = normalizeVoiceProvider(value);
+    } else if (key == "voice_hold_key") {
+      settings.voiceHoldKey = normalizeVoiceHoldKey(value);
+    } else if (key == "voice_hold_threshold_ms") {
+      const int ms = std::atoi(value.c_str());
+      settings.voiceHoldThresholdMs = ms < 200 ? 200 : (ms > 600 ? 600 : ms);
+    } else if (key == "voice_mode_shortcut") {
+      settings.voiceModeShortcut = normalizeShortcut(value);
+    } else if (key == "voice_show_statusbar_mic") {
+      settings.voiceShowStatusBarMic =
+          toBool(value, settings.voiceShowStatusBarMic);
+    } else if (key == "voice_mic_device") {
+      settings.voiceMicDevice = value;
+    } else if (key == "voice_denoise_enabled") {
+      settings.voiceDenoiseEnabled =
+          toBool(value, settings.voiceDenoiseEnabled);
+    } else if (key == "voice_hotwords_enabled") {
+      settings.voiceHotwordsEnabled =
+          toBool(value, settings.voiceHotwordsEnabled);
+    } else if (key == "voice_keep_model_resident") {
+      settings.voiceKeepModelResident =
+          toBool(value, settings.voiceKeepModelResident);
+    } else if (key == "voice_punctuation_mode") {
+      settings.voicePunctuationMode = normalizeVoicePunctuationMode(value);
+      hasVoicePunctuationMode = true;
+    } else if (key == "voice_keep_punctuation") {
+      settings.voiceKeepPunctuation =
+          toBool(value, settings.voiceKeepPunctuation);
+      hasVoiceKeepPunctuation = true;
+    } else if (key == "voice_model_revision") {
+      settings.voiceModelRevision = std::strtoll(value.c_str(), nullptr, 10);
+    } else if (key == "voice_online_provider") {
+      settings.voiceOnlineProvider = value.empty() ? "openai" : toLowerAscii(value);
+    } else if (key == "voice_online_api_key") {
+      settings.voiceOnlineApiKey = value;
+    } else if (key == "voice_online_url") {
+      settings.voiceOnlineUrl = value;
+    } else if (key == "voice_online_model") {
+      settings.voiceOnlineModel = value;
+    } else if (key == "voice_online_format") {
+      settings.voiceOnlineFormat = normalizeVoiceOnlineFormat(value);
+    } else if (key == "voice_online_json_body") {
+      settings.voiceOnlineJsonBody = unescapeConfLine(value);
+    } else if (key == "voice_online_response_path") {
+      settings.voiceOnlineResponsePath = value;
+    } else if (key == "voice_online_prompt") {
+      settings.voiceOnlinePrompt = unescapeConfLine(value);
+    } else if (key == "voice_online_verified_sig") {
+      settings.voiceOnlineVerifiedSig = value;
     } else if (!key.empty()) {
       auto it = std::find_if(settings.extraEntries.begin(),
                              settings.extraEntries.end(),
@@ -308,6 +453,11 @@ Settings Settings::load() {
       }
     }
   }
+  if (!hasVoicePunctuationMode && hasVoiceKeepPunctuation) {
+    settings.voicePunctuationMode = settings.voiceKeepPunctuation ? "auto" : "space";
+  }
+  settings.voicePunctuationMode = normalizeVoicePunctuationMode(settings.voicePunctuationMode);
+  settings.voiceKeepPunctuation = voicePunctuationLegacyKeep(settings.voicePunctuationMode);
   return settings;
 }
 
@@ -387,6 +537,53 @@ bool Settings::save() const {
   data += "typing_words_enabled=" + boolText(typingWordsEnabled) + "\n";
   if (!sanitizeName(deviceName).empty()) {
     data += "device_name=" + sanitizeName(deviceName) + "\n";
+  }
+  data += "voice_enabled=" + boolText(voiceEnabled) + "\n";
+  data += "voice_engine_mode=" + normalizeVoiceEngineMode(voiceEngineMode) + "\n";
+  if (!normalizeVoiceOfflineEngineMode(voiceOfflineEngineMode).empty()) {
+    data += "voice_offline_engine_mode=" +
+            normalizeVoiceOfflineEngineMode(voiceOfflineEngineMode) + "\n";
+  }
+  data += "voice_provider=" + normalizeVoiceProvider(voiceProvider) + "\n";
+  data += "voice_hold_key=" + normalizeVoiceHoldKey(voiceHoldKey) + "\n";
+  const int clampedHoldMs =
+      voiceHoldThresholdMs < 200 ? 200 : (voiceHoldThresholdMs > 600 ? 600 : voiceHoldThresholdMs);
+  data += "voice_hold_threshold_ms=" + std::to_string(clampedHoldMs) + "\n";
+  data += "voice_mode_shortcut=" + normalizeShortcut(voiceModeShortcut) + "\n";
+  data += "voice_show_statusbar_mic=" + boolText(voiceShowStatusBarMic) + "\n";
+  if (!voiceMicDevice.empty()) {
+    data += "voice_mic_device=" + voiceMicDevice + "\n";
+  }
+  data += "voice_denoise_enabled=" + boolText(voiceDenoiseEnabled) + "\n";
+  data += "voice_hotwords_enabled=" + boolText(voiceHotwordsEnabled) + "\n";
+  data += "voice_keep_model_resident=" + boolText(voiceKeepModelResident) + "\n";
+  const std::string punctMode = normalizeVoicePunctuationMode(voicePunctuationMode);
+  data += "voice_punctuation_mode=" + punctMode + "\n";
+  data += "voice_keep_punctuation=" + boolText(voicePunctuationLegacyKeep(punctMode)) + "\n";
+  data += "voice_model_revision=" + std::to_string(voiceModelRevision) + "\n";
+  data += "voice_online_provider=" +
+          (voiceOnlineProvider.empty() ? std::string("openai") : voiceOnlineProvider) + "\n";
+  if (!voiceOnlineApiKey.empty()) {
+    data += "voice_online_api_key=" + voiceOnlineApiKey + "\n";
+  }
+  if (!voiceOnlineUrl.empty()) {
+    data += "voice_online_url=" + voiceOnlineUrl + "\n";
+  }
+  if (!voiceOnlineModel.empty()) {
+    data += "voice_online_model=" + voiceOnlineModel + "\n";
+  }
+  data += "voice_online_format=" + normalizeVoiceOnlineFormat(voiceOnlineFormat) + "\n";
+  if (!voiceOnlineJsonBody.empty()) {
+    data += "voice_online_json_body=" + escapeConfLine(voiceOnlineJsonBody) + "\n";
+  }
+  if (!voiceOnlineResponsePath.empty()) {
+    data += "voice_online_response_path=" + voiceOnlineResponsePath + "\n";
+  }
+  if (!voiceOnlinePrompt.empty()) {
+    data += "voice_online_prompt=" + escapeConfLine(voiceOnlinePrompt) + "\n";
+  }
+  if (!voiceOnlineVerifiedSig.empty()) {
+    data += "voice_online_verified_sig=" + voiceOnlineVerifiedSig + "\n";
   }
   for (const auto &entry : extraEntries) {
     if (!entry.first.empty()) {

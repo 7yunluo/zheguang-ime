@@ -253,6 +253,79 @@ pub fn solo_modifier_from_slint_text(text: &str) -> Option<&'static str> {
     }
 }
 
+pub fn normalize_voice_hold_key(raw: &str) -> String {
+    let text = raw.trim();
+    if text.is_empty() {
+        return "none".to_string();
+    }
+    let lower = text.to_ascii_lowercase();
+    match lower.as_str() {
+        "none" | "off" | "disabled" => return "none".to_string(),
+        "alt_r" | "ralt" | "right_alt" | "rmenu" | "alt" | "altgr" => return "Alt_R".to_string(),
+        "alt_l" | "lalt" | "left_alt" | "lmenu" => return "Alt_L".to_string(),
+        "ctrl_r" | "rctrl" | "control_r" | "right_ctrl" | "ctrl" | "control" => {
+            return "Ctrl_R".to_string()
+        }
+        "ctrl_l" | "lctrl" | "control_l" | "left_ctrl" => return "Ctrl_L".to_string(),
+        "shift_r" | "rshift" | "right_shift" | "shift" => return "Shift_R".to_string(),
+        "shift_l" | "lshift" | "left_shift" => return "Shift_L".to_string(),
+        "capslock" | "caps_lock" | "caps" => return "CapsLock".to_string(),
+        "insert" | "ins" => return "Insert".to_string(),
+        "pause" | "break" => return "Pause".to_string(),
+        _ => {}
+    }
+    let Some(norm) = normalize_key_token(text) else {
+        return "none".to_string();
+    };
+    if norm.len() == 1 || norm == "Backspace" || norm == "Delete" {
+        return "none".to_string();
+    }
+    norm
+}
+
+pub fn format_voice_hold_key_display(raw: &str) -> String {
+    let norm = normalize_voice_hold_key(raw);
+    match norm.as_str() {
+        "none" => "未启用".to_string(),
+        "Alt_R" => "右 Alt".to_string(),
+        "Alt_L" => "左 Alt".to_string(),
+        "Ctrl_R" => "右 Ctrl".to_string(),
+        "Ctrl_L" => "左 Ctrl".to_string(),
+        "Shift_R" => "右 Shift".to_string(),
+        "Shift_L" => "左 Shift".to_string(),
+        "Space" => "空格".to_string(),
+        "CapsLock" => "CapsLock".to_string(),
+        "Insert" => "Insert".to_string(),
+        "Pause" => "Pause".to_string(),
+        other => display_key_token(other).to_string(),
+    }
+}
+
+/// Maps a Slint `KeyEvent.text` to a normalized voice hold-to-talk key name.
+/// Handles solo modifiers (`Alt_L`/`Alt_R`/`Ctrl_L`/`Ctrl_R`/`Shift_L`/`Shift_R`),
+/// `CapsLock`, `Insert`, `Pause`, `F1`..`F12`, `Space`, `Grave`, `Tab`, navigation, and punctuation keys.
+pub fn voice_hold_key_from_slint_text(text: &str) -> Option<String> {
+    match text {
+        "\u{0010}" => return Some("Shift_L".to_string()),
+        "\u{0015}" => return Some("Shift_R".to_string()),
+        "\u{0011}" => return Some("Ctrl_L".to_string()),
+        "\u{0016}" => return Some("Ctrl_R".to_string()),
+        "\u{0012}" => return Some("Alt_L".to_string()),
+        "\u{0013}" => return Some("Alt_R".to_string()),
+        "\u{0014}" => return Some("CapsLock".to_string()),
+        "\u{F727}" | "\u{F746}" => return Some("Insert".to_string()),
+        "\u{F730}" => return Some("Pause".to_string()),
+        _ => {}
+    }
+    let key = key_name_from_slint_text(text)?;
+    let norm = normalize_voice_hold_key(&key);
+    if norm == "none" {
+        None
+    } else {
+        Some(norm)
+    }
+}
+
 fn display_key_token(key: &str) -> &str {
     match key {
         "Minus" => "-",
@@ -564,5 +637,50 @@ mod tests {
         assert_eq!(key_name_from_slint_text("\u{F701}"), Some("Down".into()));
         assert_eq!(key_name_from_slint_text("\u{F72C}"), Some("PageUp".into()));
         assert_eq!(key_name_from_slint_text("\u{F72D}"), Some("PageDown".into()));
+    }
+
+    #[test]
+    fn voice_hold_key_normalization_display_and_capture() {
+        assert_eq!(normalize_voice_hold_key("Alt_R"), "Alt_R");
+        assert_eq!(normalize_voice_hold_key("rmenu"), "Alt_R");
+        assert_eq!(normalize_voice_hold_key("alt"), "Alt_R");
+        assert_eq!(normalize_voice_hold_key("lalt"), "Alt_L");
+        assert_eq!(normalize_voice_hold_key("rctrl"), "Ctrl_R");
+        assert_eq!(normalize_voice_hold_key("ctrl_l"), "Ctrl_L");
+        assert_eq!(normalize_voice_hold_key("shift_r"), "Shift_R");
+        assert_eq!(normalize_voice_hold_key("left_shift"), "Shift_L");
+        assert_eq!(normalize_voice_hold_key("caps"), "CapsLock");
+        assert_eq!(normalize_voice_hold_key("ins"), "Insert");
+        assert_eq!(normalize_voice_hold_key("break"), "Pause");
+        assert_eq!(normalize_voice_hold_key("f4"), "F4");
+        assert_eq!(normalize_voice_hold_key("space"), "Space");
+        assert_eq!(normalize_voice_hold_key("`"), "Grave");
+        assert_eq!(normalize_voice_hold_key("pgup"), "PageUp");
+        assert_eq!(normalize_voice_hold_key("a"), "none");
+        assert_eq!(normalize_voice_hold_key("5"), "none");
+        assert_eq!(normalize_voice_hold_key("Backspace"), "none");
+        assert_eq!(normalize_voice_hold_key("Delete"), "none");
+        assert_eq!(normalize_voice_hold_key("off"), "none");
+        assert_eq!(normalize_voice_hold_key(""), "none");
+
+        assert_eq!(format_voice_hold_key_display("none"), "未启用");
+        assert_eq!(format_voice_hold_key_display("Alt_R"), "右 Alt");
+        assert_eq!(format_voice_hold_key_display("Alt_L"), "左 Alt");
+        assert_eq!(format_voice_hold_key_display("Ctrl_R"), "右 Ctrl");
+        assert_eq!(format_voice_hold_key_display("Ctrl_L"), "左 Ctrl");
+        assert_eq!(format_voice_hold_key_display("Shift_R"), "右 Shift");
+        assert_eq!(format_voice_hold_key_display("Shift_L"), "左 Shift");
+        assert_eq!(format_voice_hold_key_display("Space"), "空格");
+        assert_eq!(format_voice_hold_key_display("CapsLock"), "CapsLock");
+        assert_eq!(format_voice_hold_key_display("F4"), "F4");
+
+        assert_eq!(voice_hold_key_from_slint_text("\u{0012}"), Some("Alt_L".into()));
+        assert_eq!(voice_hold_key_from_slint_text("\u{0013}"), Some("Alt_R".into()));
+        assert_eq!(voice_hold_key_from_slint_text("\u{0016}"), Some("Ctrl_R".into()));
+        assert_eq!(voice_hold_key_from_slint_text("\u{0014}"), Some("CapsLock".into()));
+        assert_eq!(voice_hold_key_from_slint_text("\u{F707}"), Some("F4".into()));
+        assert_eq!(voice_hold_key_from_slint_text(" "), Some("Space".into()));
+        assert_eq!(voice_hold_key_from_slint_text("`"), Some("Grave".into()));
+        assert_eq!(voice_hold_key_from_slint_text("a"), None);
     }
 }

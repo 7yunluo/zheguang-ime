@@ -20,6 +20,7 @@ mod skin_tokens;
 mod ssf;
 mod typing_stats;
 mod updater;
+mod voice_model;
 mod word_cloud;
 
 use crate::clipboard::{
@@ -39,24 +40,26 @@ use crate::guess_model::{
     GuessUiState, GUESS_TOTAL_APPROX_BYTES,
 };
 use crate::model::{
-    clamp_candidate_limit, clamp_clipboard_history_limit, clamp_page_size, cloud_brand_label,
-    cloud_mode_pill_label,
+    clamp_candidate_limit, clamp_clipboard_history_limit, clamp_page_size,
+    clamp_voice_hold_threshold_ms, cloud_brand_label, cloud_mode_pill_label,
     effective_device_name, first_meaningful_line, format_skin_seed_hex, has_fixed_cloud,
     is_cloud_logged_in, is_default_cli_placeholder, load_app_settings_from_file,
     load_phrases_from_file, load_sync_conf_from_file, load_sync_state_summary,
     load_user_dict_summary, normalize_blocked_words, normalize_correction_strength,
-    normalize_grammar_model_id, normalize_switch_behavior, prepare_sync_conf_for_sync_now,
-    sanitize_device_name, save_app_settings_to_file, save_phrases_to_file, save_sync_conf_to_file,
-    write_empty_quick_phrase_table, AppSettingsState, QuickPhraseItem, SyncConfState,
-    DEFAULT_CLOUD_URL, DEFAULT_WEBDAV_PATH,
+    normalize_grammar_model_id, normalize_switch_behavior, normalize_voice_engine_mode,
+    normalize_voice_offline_engine_mode, normalize_voice_online_format,
+    normalize_voice_punctuation_mode,
+    prepare_sync_conf_for_sync_now, sanitize_device_name, save_app_settings_to_file,
+    save_phrases_to_file, save_sync_conf_to_file, write_empty_quick_phrase_table,
+    AppSettingsState, QuickPhraseItem, SyncConfState, DEFAULT_CLOUD_URL, DEFAULT_WEBDAV_PATH,
 };
 use crate::paths::{
     clipboard_history_file_path, config_dir, default_hardware_device_name, grammar_models_dir,
     guess_models_dir, home_dir, pending_tab_request_file_path, persistent_device_id,
     phrases_file_path, quick_phrase_table_paths, self_exe_dir, set_home_override,
-    settings_file_path, skins_dir, sync_config_file_path, sync_state_file_path, typing_stats_dir,
-    update_state_file_path, updates_cache_dir, user_avatar_file_path, user_dir,
-    write_file_atomically,
+    settings_file_path, skins_dir, speech_models_dir, sync_config_file_path,
+    sync_state_file_path, typing_stats_dir, update_state_file_path, updates_cache_dir,
+    user_avatar_file_path, user_dir, voice_correction_rules_path, write_file_atomically,
 };
 use crate::platform::{
     acquire_single_instance, apply_window_chrome, begin_window_drag, begin_window_resize,
@@ -66,18 +69,28 @@ use crate::platform::{
     is_window_maximized, is_zheguang_addon_installed, launch_installer, minimize_window,
     notify_macos_config_changed, notify_macos_skin_changed, open_directory_in_file_manager,
     open_fcitx5_configtool, open_macos_keyboard_settings, open_windows_language_settings,
-    query_system_theme_state, register_single_instance_raise_handler, resolve_sibling_executable,
-    restart_fcitx5, restart_macos_imk, restart_server_process, run_hidden_process_capture,
+    open_windows_mic_privacy_settings, query_system_theme_state,
+    register_single_instance_raise_handler, resolve_sibling_executable, restart_fcitx5,
+    restart_macos_imk, restart_server_process, run_hidden_process_capture,
     set_user_autostart_enabled, signal_running_server_deploy, toggle_window_maximize,
     CLI_EXE_NAME, HAS_NATIVE_POPUP_SKIN, IS_MACOS, IS_WINDOWS, SYNC_EXE_NAME, USES_FCITX5_SKIN,
 };
 use crate::popup_preview::{D2dPreviewRenderer, PreviewCandidate, PreviewPopupState};
 use crate::shortcut::{
     format_paging_shortcut, format_paging_shortcut_display, format_shortcut,
-    format_shortcut_display, is_modifier_only_slint_text, key_name_from_slint_text,
-    normalize_ascii_mode_shortcut, normalize_delete_candidate_shortcut,
-    normalize_paging_shortcut_list, normalize_shortcut, parse_paging_shortcut_list,
-    solo_modifier_from_slint_text, KeyShortcut,
+    format_shortcut_display, format_voice_hold_key_display, is_modifier_only_slint_text,
+    key_name_from_slint_text, normalize_ascii_mode_shortcut, normalize_delete_candidate_shortcut,
+    normalize_paging_shortcut_list, normalize_shortcut, normalize_voice_hold_key,
+    parse_paging_shortcut_list, solo_modifier_from_slint_text, voice_hold_key_from_slint_text,
+    KeyShortcut,
+};
+use crate::voice_model::{
+    base_models_status_text, delete_dir_with_retry, download_speech_model, find_model_spec,
+    find_online_preset, inspect_model_status, is_base_models_ready, list_mic_devices,
+    load_voice_correction_rules, model_dir as speech_model_dir, online_config_signature,
+    save_voice_correction_rules, test_online_asr_connection, MicDeviceEntry, MicTestHandle,
+    OnlineAsrConfig, VoiceDownloadProgress, VoiceModelDiskStatus, VoiceModelUiState,
+    MODEL_QWEN3_ASR, MODEL_SENSEVOICE, MODEL_XASR, MODEL_XASR_STREAMING, SPEECH_MODELS,
 };
 use crate::skin_package::{
     copy_image_into_skin, create_blank_skin, delete_skin_package, export_zgskin_zip,
@@ -179,6 +192,8 @@ enum ShortcutCaptureTarget {
     Clipboard,
     PagePrev,
     PageNext,
+    VoiceHoldKey,
+    VoiceMode,
 }
 
 impl ShortcutCaptureTarget {
@@ -192,6 +207,8 @@ impl ShortcutCaptureTarget {
             "clipboard" => Self::Clipboard,
             "page_prev" => Self::PagePrev,
             "page_next" => Self::PageNext,
+            "voice_hold" => Self::VoiceHoldKey,
+            "voice_mode" => Self::VoiceMode,
             _ => Self::None,
         }
     }
@@ -207,6 +224,8 @@ impl ShortcutCaptureTarget {
             Self::Clipboard => "剪贴板历史搜索",
             Self::PagePrev => "上一页翻页",
             Self::PageNext => "下一页翻页",
+            Self::VoiceHoldKey => "长按说话键",
+            Self::VoiceMode => "切换语音模式",
         }
     }
 }
@@ -277,6 +296,19 @@ struct AppState {
     guess_ui: GuessUiState,
     guess_busy: bool,
     guess_cancel: Arc<AtomicBool>,
+    voice_models_disk: std::collections::HashMap<&'static str, VoiceModelDiskStatus>,
+    voice_models_ui: std::collections::HashMap<&'static str, VoiceModelUiState>,
+    voice_active_op_model: Option<&'static str>,
+    voice_cancel: Arc<AtomicBool>,
+    voice_mic_devices: Vec<MicDeviceEntry>,
+    voice_mic_hint: String,
+    voice_mic_testing: bool,
+    voice_mic_level: f32,
+    voice_mic_handle: MicTestHandle,
+    voice_online_testing: bool,
+    voice_online_test_status: String,
+    voice_online_test_error: bool,
+    voice_correction_rules: String,
     installed_skins: Vec<InstalledSkin>,
     editor_pkg: Option<SkinPackage>,
     editor_dir: Option<PathBuf>,
@@ -301,6 +333,19 @@ impl AppState {
         let installed_skins = list_installed_skins(&skins_dir());
         let grammar_disk = inspect_wanxiang_status(&grammar_models_dir());
         let guess_disk = inspect_guess_status(&guess_models_dir());
+        let speech_root = speech_models_dir();
+        let mut voice_models_disk = std::collections::HashMap::new();
+        let mut voice_models_ui = std::collections::HashMap::new();
+        for spec in SPEECH_MODELS {
+            voice_models_disk.insert(spec.id, inspect_model_status(&speech_root, spec));
+            voice_models_ui.insert(spec.id, VoiceModelUiState::Idle);
+        }
+        let voice_correction_rules = load_voice_correction_rules(&voice_correction_rules_path());
+        let voice_mic_devices = vec![MicDeviceEntry {
+            label: "跟随系统默认".to_string(),
+            value: String::new(),
+            is_default: true,
+        }];
         Self {
             settings,
             last_applied_fuzzy,
@@ -356,6 +401,19 @@ impl AppState {
             guess_ui: GuessUiState::Idle,
             guess_busy: false,
             guess_cancel: Arc::new(AtomicBool::new(false)),
+            voice_models_disk,
+            voice_models_ui,
+            voice_active_op_model: None,
+            voice_cancel: Arc::new(AtomicBool::new(false)),
+            voice_mic_devices,
+            voice_mic_hint: String::new(),
+            voice_mic_testing: false,
+            voice_mic_level: 0.0,
+            voice_mic_handle: MicTestHandle::default(),
+            voice_online_testing: false,
+            voice_online_test_status: String::new(),
+            voice_online_test_error: false,
+            voice_correction_rules,
             installed_skins,
             editor_pkg: None,
             editor_dir: None,
@@ -3303,6 +3361,563 @@ fn delete_wanxiang_model(ui: &AppWindow, state_rc: &Rc<RefCell<AppState>>) {
     });
 }
 
+fn current_online_asr_config(core: &crate::model::CoreInputSettings) -> OnlineAsrConfig {
+    OnlineAsrConfig {
+        provider: core.voice_online_provider.clone(),
+        api_key: core.voice_online_api_key.clone(),
+        url: core.voice_online_url.clone(),
+        model: core.voice_online_model.clone(),
+        format: core.voice_online_format.clone(),
+        json_body: core.voice_online_json_body.clone(),
+        response_path: core.voice_online_response_path.clone(),
+        prompt: core.voice_online_prompt.clone(),
+    }
+}
+
+fn collect_voice_online_edits(ui: &AppWindow, state: &mut AppState) {
+    let c = &mut state.settings.core;
+    c.voice_online_api_key = ui.get_voice_online_api_key().to_string();
+    c.voice_online_url = ui.get_voice_online_url().to_string();
+    c.voice_online_model = ui.get_voice_online_model().to_string();
+    c.voice_online_json_body = ui.get_voice_online_json_body().to_string();
+    c.voice_online_response_path = ui.get_voice_online_response_path().to_string();
+    c.voice_online_prompt = ui.get_voice_online_prompt().to_string();
+}
+
+fn refresh_voice_models_disk(state: &mut AppState) {
+    let root = speech_models_dir();
+    for spec in SPEECH_MODELS {
+        state
+            .voice_models_disk
+            .insert(spec.id, inspect_model_status(&root, spec));
+    }
+}
+
+fn is_voice_model_in_use(core: &crate::model::CoreInputSettings, model_id: &str) -> bool {
+    match core.voice_engine_mode.as_str() {
+        "xasr_streaming" => model_id == MODEL_XASR_STREAMING,
+        "qwen3_asr" => model_id == MODEL_QWEN3_ASR,
+        "xasr" => model_id == MODEL_XASR,
+        "sensevoice" => model_id == MODEL_SENSEVOICE,
+        "two_pass" => {
+            model_id == MODEL_XASR_STREAMING
+                || match core.voice_offline_engine_mode.as_str() {
+                    "qwen3_asr" => model_id == MODEL_QWEN3_ASR,
+                    "xasr" => model_id == MODEL_XASR,
+                    "sensevoice" => model_id == MODEL_SENSEVOICE,
+                    _ => false,
+                }
+        }
+        _ => false,
+    }
+}
+
+fn sync_voice_to_ui(ui: &AppWindow, state: &AppState) {
+    let c = &state.settings.core;
+    ui.set_voice_enabled(c.voice_enabled);
+    ui.set_voice_engine_mode(SharedString::from(normalize_voice_engine_mode(&c.voice_engine_mode)));
+    ui.set_voice_offline_engine_mode(SharedString::from(normalize_voice_offline_engine_mode(
+        &c.voice_offline_engine_mode,
+    )));
+    ui.set_voice_provider(SharedString::from(&c.voice_provider));
+
+    let hold_norm = normalize_voice_hold_key(&c.voice_hold_key);
+    ui.set_voice_hold_key(SharedString::from(&hold_norm));
+    ui.set_voice_hold_key_display(SharedString::from(format_voice_hold_key_display(&hold_norm)));
+    ui.set_voice_hold_key_set(hold_norm != "none");
+    ui.set_capturing_voice_hold_key(state.shortcut_capture == ShortcutCaptureTarget::VoiceHoldKey);
+
+    let threshold = clamp_voice_hold_threshold_ms(c.voice_hold_threshold_ms);
+    ui.set_voice_hold_threshold_ms(threshold as f32);
+    ui.set_voice_hold_threshold_text(SharedString::from(format!("{threshold} ms")));
+
+    let mode_sc = normalize_shortcut(&c.voice_mode_shortcut);
+    ui.set_voice_mode_shortcut_display(SharedString::from(format_shortcut_display(&mode_sc)));
+    ui.set_voice_mode_shortcut_set(mode_sc != "none");
+    ui.set_capturing_voice_mode_shortcut(
+        state.shortcut_capture == ShortcutCaptureTarget::VoiceMode,
+    );
+
+    ui.set_voice_show_statusbar_mic(c.voice_show_statusbar_mic);
+    ui.set_voice_denoise_enabled(c.voice_denoise_enabled);
+    ui.set_voice_punctuation_mode(SharedString::from(normalize_voice_punctuation_mode(
+        &c.voice_punctuation_mode,
+    )));
+    ui.set_voice_hotwords_enabled(c.voice_hotwords_enabled);
+    ui.set_voice_keep_model_resident(c.voice_keep_model_resident);
+
+    let mic_items: Vec<MicDeviceItem> = state
+        .voice_mic_devices
+        .iter()
+        .map(|d| MicDeviceItem {
+            label: SharedString::from(&d.label),
+            value: SharedString::from(&d.value),
+            selected: d.value == c.voice_mic_device.trim(),
+        })
+        .collect();
+    ui.set_voice_mic_devices(ModelRc::new(VecModel::from(mic_items)));
+    ui.set_voice_mic_hint(SharedString::from(&state.voice_mic_hint));
+    ui.set_voice_mic_testing(state.voice_mic_testing);
+    ui.set_voice_mic_level(state.voice_mic_level.clamp(0.0, 1.0));
+
+    let speech_root = speech_models_dir();
+    ui.set_voice_base_ready(is_base_models_ready(&speech_root));
+    ui.set_voice_base_status_text(SharedString::from(base_models_status_text(&speech_root)));
+
+    let model_items: Vec<VoiceModelItem> = SPEECH_MODELS
+        .iter()
+        .map(|spec| {
+            let disk = state
+                .voice_models_disk
+                .get(spec.id)
+                .copied()
+                .unwrap_or(VoiceModelDiskStatus::NotInstalled);
+            let ui_state = state
+                .voice_models_ui
+                .get(spec.id)
+                .cloned()
+                .unwrap_or(VoiceModelUiState::Idle);
+            let (installed, partial, disk_bytes) = match disk {
+                VoiceModelDiskStatus::Installed { bytes } => (true, false, bytes),
+                VoiceModelDiskStatus::Partial { bytes } => (false, true, bytes),
+                VoiceModelDiskStatus::NotInstalled => (false, false, 0),
+            };
+            let mut downloading = false;
+            let mut extracting = false;
+            let mut deleting = false;
+            let mut error_text = String::new();
+            let mut progress_ratio = 0.0f32;
+            let status_text = match ui_state {
+                VoiceModelUiState::Downloading {
+                    stage,
+                    downloaded,
+                    total,
+                    speed_bps,
+                } => {
+                    downloading = true;
+                    let denom = total.max(1);
+                    progress_ratio = ((downloaded as f64) / (denom as f64)).clamp(0.0, 1.0) as f32;
+                    let spd = format_speed(speed_bps);
+                    if total > 0 {
+                        if spd.is_empty() {
+                            format!("{stage} · {} / {}", format_bytes(downloaded), format_bytes(total))
+                        } else {
+                            format!(
+                                "{stage} · {} / {} · {spd}",
+                                format_bytes(downloaded),
+                                format_bytes(total)
+                            )
+                        }
+                    } else if spd.is_empty() {
+                        format!("{stage} · {}", format_bytes(downloaded))
+                    } else {
+                        format!("{stage} · {} · {spd}", format_bytes(downloaded))
+                    }
+                }
+                VoiceModelUiState::Extracting => {
+                    downloading = true;
+                    extracting = true;
+                    progress_ratio = 1.0;
+                    "正在解压并校验模型文件…".to_string()
+                }
+                VoiceModelUiState::Deleting => {
+                    deleting = true;
+                    "正在释放并删除模型文件…".to_string()
+                }
+                VoiceModelUiState::Failed { message } => {
+                    error_text = message;
+                    if partial {
+                        format!("已缓存 {}（可继续下载）", format_bytes(disk_bytes))
+                    } else {
+                        "下载未完成".to_string()
+                    }
+                }
+                VoiceModelUiState::Idle => {
+                    if installed {
+                        format!("已安装 · 占用 {}", format_bytes(disk_bytes))
+                    } else if partial {
+                        let denom = spec.archive_expected_bytes.max(1);
+                        if spec.archive_expected_bytes > 0 {
+                            progress_ratio =
+                                ((disk_bytes as f64) / (denom as f64)).clamp(0.0, 1.0) as f32;
+                        }
+                        format!("已缓存 {}（可继续下载）", format_bytes(disk_bytes))
+                    } else {
+                        "未下载".to_string()
+                    }
+                }
+            };
+            VoiceModelItem {
+                id: SharedString::from(spec.id),
+                name: SharedString::from(spec.name),
+                badge: SharedString::from(spec.badge),
+                description: SharedString::from(spec.description),
+                size_label: SharedString::from(spec.size_label),
+                status_text: SharedString::from(status_text),
+                error_text: SharedString::from(error_text),
+                installed,
+                partial,
+                downloading,
+                extracting,
+                deleting,
+                progress_ratio,
+                in_use: is_voice_model_in_use(c, spec.id),
+            }
+        })
+        .collect();
+    ui.set_voice_models(ModelRc::new(VecModel::from(model_items)));
+
+    ui.set_voice_online_provider(SharedString::from(&c.voice_online_provider));
+    ui.set_voice_online_api_key(SharedString::from(&c.voice_online_api_key));
+    ui.set_voice_online_url(SharedString::from(&c.voice_online_url));
+    ui.set_voice_online_model(SharedString::from(&c.voice_online_model));
+    ui.set_voice_online_format(SharedString::from(normalize_voice_online_format(
+        &c.voice_online_format,
+    )));
+    ui.set_voice_online_json_body(SharedString::from(&c.voice_online_json_body));
+    ui.set_voice_online_response_path(SharedString::from(&c.voice_online_response_path));
+    ui.set_voice_online_prompt(SharedString::from(&c.voice_online_prompt));
+
+    let cur_sig = online_config_signature(&current_online_asr_config(c));
+    let verified = !c.voice_online_verified_sig.is_empty() && c.voice_online_verified_sig == cur_sig;
+    ui.set_voice_online_verified(verified);
+    ui.set_voice_online_testing(state.voice_online_testing);
+    ui.set_voice_online_test_status(SharedString::from(&state.voice_online_test_status));
+    ui.set_voice_online_test_error(state.voice_online_test_error);
+    ui.set_voice_correction_rules_text(SharedString::from(&state.voice_correction_rules));
+}
+
+fn start_voice_model_download(ui: &AppWindow, state_rc: &Rc<RefCell<AppState>>, model_id: &str) {
+    let Some(spec) = find_model_spec(model_id) else {
+        return;
+    };
+    let cancel_flag = {
+        let mut st = state_rc.borrow_mut();
+        if st.voice_active_op_model.is_some() {
+            show_toast(ui, &mut st, "已有语音模型正在下载或删除，请稍候");
+            return;
+        }
+        let root = speech_models_dir();
+        let disk = inspect_model_status(&root, spec);
+        st.voice_models_disk.insert(spec.id, disk);
+        if matches!(disk, VoiceModelDiskStatus::Installed { .. }) {
+            sync_voice_to_ui(ui, &st);
+            return;
+        }
+        st.voice_active_op_model = Some(spec.id);
+        let flag = Arc::new(AtomicBool::new(false));
+        st.voice_cancel = Arc::clone(&flag);
+        let initial_bytes = match disk {
+            VoiceModelDiskStatus::Partial { bytes } => bytes,
+            _ => 0,
+        };
+        st.voice_models_ui.insert(
+            spec.id,
+            VoiceModelUiState::Downloading {
+                stage: format!("准备下载 {}", spec.name),
+                downloaded: initial_bytes,
+                total: spec.archive_expected_bytes,
+                speed_bps: 0,
+            },
+        );
+        append_output(ui, &mut st, &format!("$ 开始下载语音模型：{} ({})", spec.name, spec.id));
+        sync_voice_to_ui(ui, &st);
+        flag
+    };
+
+    let weak = ui.as_weak();
+    let root = speech_models_dir();
+    let id_static = spec.id;
+    let name_static = spec.name;
+    std::thread::spawn(move || {
+        let weak_prog = weak.clone();
+        let res = download_speech_model(&root, spec, &cancel_flag, move |prog| {
+            let w = weak_prog.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                let Some(win) = w.upgrade() else { return };
+                UI_STATE.with(|cell| {
+                    let Some(rc) = cell.borrow().clone() else {
+                        return;
+                    };
+                    let mut st = rc.borrow_mut();
+                    match prog {
+                        VoiceDownloadProgress::Downloading {
+                            stage,
+                            downloaded,
+                            total,
+                            speed_bps,
+                        } => {
+                            st.voice_models_ui.insert(
+                                id_static,
+                                VoiceModelUiState::Downloading {
+                                    stage,
+                                    downloaded,
+                                    total,
+                                    speed_bps,
+                                },
+                            );
+                        }
+                        VoiceDownloadProgress::Extracting => {
+                            st.voice_models_ui
+                                .insert(id_static, VoiceModelUiState::Extracting);
+                        }
+                    }
+                    sync_voice_to_ui(&win, &st);
+                });
+            });
+        });
+
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(win) = weak.upgrade() else { return };
+            UI_STATE.with(|cell| {
+                let Some(rc) = cell.borrow().clone() else {
+                    return;
+                };
+                let mut st = rc.borrow_mut();
+                st.voice_active_op_model = None;
+                refresh_voice_models_disk(&mut st);
+                match res {
+                    Ok(DownloadOutcome::Completed { bytes }) => {
+                        st.voice_models_ui.insert(id_static, VoiceModelUiState::Idle);
+                        st.settings.core.voice_model_revision =
+                            st.settings.core.voice_model_revision.wrapping_add(1);
+                        save_app_settings_to_file(&settings_file_path(), &st.settings);
+                        let _ = signal_running_server_deploy();
+                        append_output(
+                            &win,
+                            &mut st,
+                            &format!("$ 语音模型 {name_static} 安装完成（{}）", format_bytes(bytes)),
+                        );
+                        show_toast(&win, &mut st, &format!("已下载并校验 {name_static}"));
+                    }
+                    Ok(DownloadOutcome::Paused { downloaded, .. }) => {
+                        st.voice_models_ui.insert(id_static, VoiceModelUiState::Idle);
+                        append_output(
+                            &win,
+                            &mut st,
+                            &format!(
+                                "$ 已暂停下载 {name_static}（已缓存 {}）",
+                                format_bytes(downloaded)
+                            ),
+                        );
+                        show_toast(&win, &mut st, "已暂停下载");
+                    }
+                    Err(msg) => {
+                        append_output(
+                            &win,
+                            &mut st,
+                            &format!("$ 下载语音模型 {name_static} 失败：{msg}"),
+                        );
+                        st.voice_models_ui
+                            .insert(id_static, VoiceModelUiState::Failed { message: msg });
+                        show_toast(&win, &mut st, "语音模型下载失败");
+                    }
+                }
+                sync_voice_to_ui(&win, &st);
+            });
+        });
+    });
+}
+
+fn start_voice_model_delete(ui: &AppWindow, state_rc: &Rc<RefCell<AppState>>, model_id: &str) {
+    let Some(spec) = find_model_spec(model_id) else {
+        return;
+    };
+    {
+        let mut st = state_rc.borrow_mut();
+        if st.voice_active_op_model.is_some() {
+            show_toast(ui, &mut st, "已有语音模型正在下载或删除，请稍候");
+            return;
+        }
+        st.voice_active_op_model = Some(spec.id);
+        st.voice_models_ui
+            .insert(spec.id, VoiceModelUiState::Deleting);
+        // Bump voice_model_revision and notify running server FIRST so file handles are released.
+        st.settings.core.voice_model_revision =
+            st.settings.core.voice_model_revision.wrapping_add(1);
+        save_app_settings_to_file(&settings_file_path(), &st.settings);
+        let _ = signal_running_server_deploy();
+        sync_voice_to_ui(ui, &st);
+    }
+
+    let weak = ui.as_weak();
+    let target_dir = speech_model_dir(&speech_models_dir(), spec.id);
+    let id_static = spec.id;
+    let name_static = spec.name;
+    std::thread::spawn(move || {
+        let res = delete_dir_with_retry(&target_dir);
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(win) = weak.upgrade() else { return };
+            UI_STATE.with(|cell| {
+                let Some(rc) = cell.borrow().clone() else {
+                    return;
+                };
+                let mut st = rc.borrow_mut();
+                st.voice_active_op_model = None;
+                refresh_voice_models_disk(&mut st);
+                match res {
+                    Ok(()) => {
+                        st.voice_models_ui.insert(id_static, VoiceModelUiState::Idle);
+                        append_output(&win, &mut st, &format!("$ 已删除语音模型：{name_static}"));
+                        show_toast(&win, &mut st, &format!("已删除 {name_static}"));
+                    }
+                    Err(msg) => {
+                        append_output(
+                            &win,
+                            &mut st,
+                            &format!("$ 删除语音模型 {name_static} 失败：{msg}"),
+                        );
+                        st.voice_models_ui
+                            .insert(id_static, VoiceModelUiState::Failed { message: msg });
+                        show_toast(&win, &mut st, "模型文件仍被占用，请稍后重试");
+                    }
+                }
+                sync_voice_to_ui(&win, &st);
+            });
+        });
+    });
+}
+
+fn refresh_voice_mic_devices_async(ui: &AppWindow, _state_rc: &Rc<RefCell<AppState>>) {
+    let weak = ui.as_weak();
+    std::thread::spawn(move || {
+        let (devices, hint) = list_mic_devices();
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(win) = weak.upgrade() else { return };
+            UI_STATE.with(|cell| {
+                let Some(rc) = cell.borrow().clone() else {
+                    return;
+                };
+                let mut st = rc.borrow_mut();
+                st.voice_mic_devices = devices;
+                st.voice_mic_hint = hint.unwrap_or_default();
+                sync_voice_to_ui(&win, &st);
+            });
+        });
+    });
+}
+
+fn toggle_voice_mic_test(ui: &AppWindow, state_rc: &Rc<RefCell<AppState>>) {
+    let (was_testing, handle, device) = {
+        let st = state_rc.borrow();
+        (
+            st.voice_mic_testing,
+            st.voice_mic_handle.clone(),
+            st.settings.core.voice_mic_device.clone(),
+        )
+    };
+    if was_testing || handle.is_running() {
+        handle.stop();
+        let mut st = state_rc.borrow_mut();
+        st.voice_mic_testing = false;
+        st.voice_mic_level = 0.0;
+        sync_voice_to_ui(ui, &st);
+        return;
+    }
+
+    let weak_lvl = ui.as_weak();
+    let weak_done = ui.as_weak();
+    match handle.start(
+        &device,
+        15_000,
+        move |rms| {
+            let w = weak_lvl.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                let Some(win) = w.upgrade() else { return };
+                UI_STATE.with(|cell| {
+                    if let Some(rc) = cell.borrow().clone() {
+                        let mut st = rc.borrow_mut();
+                        if st.voice_mic_testing {
+                            st.voice_mic_level = rms;
+                            win.set_voice_mic_level(rms);
+                        }
+                    }
+                });
+            });
+        },
+        move |err_opt| {
+            let w = weak_done.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                let Some(win) = w.upgrade() else { return };
+                UI_STATE.with(|cell| {
+                    if let Some(rc) = cell.borrow().clone() {
+                        let mut st = rc.borrow_mut();
+                        st.voice_mic_testing = false;
+                        st.voice_mic_level = 0.0;
+                        if let Some(err) = err_opt {
+                            st.voice_mic_hint = err;
+                        }
+                        sync_voice_to_ui(&win, &st);
+                    }
+                });
+            });
+        },
+    ) {
+        Ok(()) => {
+            let mut st = state_rc.borrow_mut();
+            st.voice_mic_testing = true;
+            st.voice_mic_level = 0.0;
+            sync_voice_to_ui(ui, &st);
+        }
+        Err(msg) => {
+            let mut st = state_rc.borrow_mut();
+            st.voice_mic_testing = false;
+            st.voice_mic_level = 0.0;
+            st.voice_mic_hint = msg.clone();
+            show_toast(ui, &mut st, &msg);
+            sync_voice_to_ui(ui, &st);
+        }
+    }
+}
+
+fn start_voice_online_test(ui: &AppWindow, state_rc: &Rc<RefCell<AppState>>) {
+    let cfg = {
+        let mut st = state_rc.borrow_mut();
+        if st.voice_online_testing {
+            return;
+        }
+        collect_voice_online_edits(ui, &mut st);
+        save_app_settings_to_file(&settings_file_path(), &st.settings);
+        st.voice_online_testing = true;
+        st.voice_online_test_status = "正在测试在线语音识别接口…".to_string();
+        st.voice_online_test_error = false;
+        sync_voice_to_ui(ui, &st);
+        current_online_asr_config(&st.settings.core)
+    };
+    let sig = online_config_signature(&cfg);
+    let home = home_dir();
+    let weak = ui.as_weak();
+    std::thread::spawn(move || {
+        let res = test_online_asr_connection(&home, &cfg);
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(win) = weak.upgrade() else { return };
+            UI_STATE.with(|cell| {
+                let Some(rc) = cell.borrow().clone() else {
+                    return;
+                };
+                let mut st = rc.borrow_mut();
+                st.voice_online_testing = false;
+                match res {
+                    Ok(msg) => {
+                        st.voice_online_test_status = msg;
+                        st.voice_online_test_error = false;
+                        st.settings.core.voice_online_verified_sig = sig;
+                        save_app_settings_to_file(&settings_file_path(), &st.settings);
+                        let _ = signal_running_server_deploy();
+                        show_toast(&win, &mut st, "在线 API 连接测试成功");
+                    }
+                    Err(err) => {
+                        st.voice_online_test_status = err;
+                        st.voice_online_test_error = true;
+                        show_toast(&win, &mut st, "在线 API 连接测试失败");
+                    }
+                }
+                sync_voice_to_ui(&win, &st);
+            });
+        });
+    });
+}
+
 fn sync_guess_to_ui(ui: &AppWindow, state: &AppState) {
     let installed = matches!(state.guess_disk, GuessDiskStatus::Installed { .. });
     let partial = matches!(state.guess_disk, GuessDiskStatus::Partial { .. });
@@ -4247,6 +4862,7 @@ fn parse_cli_args() -> CliArgs {
                     "phrases" | "6" => Some(6),
                     "output" | "7" => Some(7),
                     "clipboard" | "clip" | "8" => Some(8),
+                    "voice" | "speech" | "9" => Some(9),
                     _ => None,
                 };
             }
@@ -4413,6 +5029,10 @@ fn main() -> Result<(), slint::PlatformError> {
         sync_update_to_ui(&ui, &st);
         sync_grammar_to_ui(&ui, &st);
         sync_guess_to_ui(&ui, &st);
+        sync_voice_to_ui(&ui, &st);
+    }
+    if ui.get_active_tab() == 9 {
+        refresh_voice_mic_devices_async(&ui, &state_rc);
     }
     if ui.get_active_tab() == 1 {
         refresh_desktop_status(&ui);
@@ -4593,9 +5213,16 @@ fn main() -> Result<(), slint::PlatformError> {
                     st.shortcut_capture = ShortcutCaptureTarget::None;
                     st.pending_solo_mod = None;
                     sync_input_to_ui(&win, &st);
+                    sync_voice_to_ui(&win, &st);
                 }
                 if idx != 2 {
                     st.preview_anim_timer.borrow().stop();
+                }
+                if idx != 9 && st.voice_mic_testing {
+                    st.voice_mic_handle.stop();
+                    st.voice_mic_testing = false;
+                    st.voice_mic_level = 0.0;
+                    sync_voice_to_ui(&win, &st);
                 }
                 if idx == 0 {
                     open_stats(&win, &mut st, "overview");
@@ -4604,6 +5231,9 @@ fn main() -> Result<(), slint::PlatformError> {
                     apply_theme_and_skin(&win, &st);
                 } else if idx == 8 {
                     open_clipboard(&win, &mut st);
+                } else if idx == 9 {
+                    refresh_voice_models_disk(&mut st);
+                    sync_voice_to_ui(&win, &st);
                 }
             }
             match idx {
@@ -4613,6 +5243,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 }
                 3 => refresh_dict_summary(&win, &mut st_rc.borrow_mut(), false),
                 5 => refresh_sync_status_label(&win),
+                9 => refresh_voice_mic_devices_async(&win, &st_rc),
                 _ => {}
             }
         });
@@ -6429,6 +7060,10 @@ fn main() -> Result<(), slint::PlatformError> {
                     ShortcutCaptureTarget::Clipboard,
                     normalize_shortcut(&st.settings.core.clipboard_shortcut),
                 ),
+                (
+                    ShortcutCaptureTarget::VoiceMode,
+                    normalize_shortcut(&st.settings.core.voice_mode_shortcut),
+                ),
             ];
             for (other_target, existing) in entries {
                 if other_target != target && existing != "none" && existing == candidate {
@@ -6461,6 +7096,12 @@ fn main() -> Result<(), slint::PlatformError> {
             ShortcutCaptureTarget::FullShape => st.settings.core.full_shape_shortcut = value,
             ShortcutCaptureTarget::ChinesePunct => st.settings.core.chinese_punct_shortcut = value,
             ShortcutCaptureTarget::Clipboard => st.settings.core.clipboard_shortcut = value,
+            ShortcutCaptureTarget::VoiceHoldKey => {
+                st.settings.core.voice_hold_key = normalize_voice_hold_key(&value);
+            }
+            ShortcutCaptureTarget::VoiceMode => {
+                st.settings.core.voice_mode_shortcut = normalize_shortcut(&value);
+            }
             ShortcutCaptureTarget::PagePrev => {
                 st.settings.core.page_prev_shortcuts = normalize_paging_shortcut_list(&value);
             }
@@ -6483,6 +7124,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 target
             };
             sync_input_to_ui(&win, &st);
+            sync_voice_to_ui(&win, &st);
         });
     }
     {
@@ -6500,6 +7142,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 st.pending_solo_mod = None;
                 set_shortcut_for_target(&mut st, target, "none".to_string());
                 sync_input_to_ui(&win, &st);
+                sync_voice_to_ui(&win, &st);
             }
             persist_input_settings(
                 &win,
@@ -6530,6 +7173,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     st.shortcut_capture = ShortcutCaptureTarget::None;
                     st.pending_solo_mod = None;
                     sync_input_to_ui(&win, &st);
+                    sync_voice_to_ui(&win, &st);
                     return;
                 }
                 if text == "\u{0008}" {
@@ -6539,6 +7183,7 @@ fn main() -> Result<(), slint::PlatformError> {
                         st.pending_solo_mod = None;
                         set_shortcut_for_target(&mut st, target, "none".to_string());
                         sync_input_to_ui(&win, &st);
+                        sync_voice_to_ui(&win, &st);
                     }
                     persist_input_settings(
                         &win,
@@ -6548,6 +7193,27 @@ fn main() -> Result<(), slint::PlatformError> {
                     );
                     return;
                 }
+            }
+
+            if target == ShortcutCaptureTarget::VoiceHoldKey {
+                let Some(hold_key) = voice_hold_key_from_slint_text(text) else {
+                    let mut st = st_rc.borrow_mut();
+                    show_toast(
+                        &win,
+                        &mut st,
+                        "不支持该按键，请使用 Alt/Ctrl/Shift、F1–F12、CapsLock、空格或点击预设",
+                    );
+                    return;
+                };
+                {
+                    let mut st = st_rc.borrow_mut();
+                    st.shortcut_capture = ShortcutCaptureTarget::None;
+                    st.pending_solo_mod = None;
+                    st.settings.core.voice_hold_key = hold_key;
+                    sync_voice_to_ui(&win, &st);
+                }
+                persist_input_settings(&win, &st_rc, false, "已更新长按说话键");
+                return;
             }
 
             if is_modifier_only_slint_text(text) {
@@ -6685,6 +7351,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 st.pending_solo_mod = None;
                 set_shortcut_for_target(&mut st, target, formatted);
                 sync_input_to_ui(&win, &st);
+                sync_voice_to_ui(&win, &st);
             }
             persist_input_settings(
                 &win,
@@ -6745,6 +7412,10 @@ fn main() -> Result<(), slint::PlatformError> {
                         (
                             ShortcutCaptureTarget::Clipboard.label(),
                             normalize_shortcut(&st.settings.core.clipboard_shortcut),
+                        ),
+                        (
+                            ShortcutCaptureTarget::VoiceMode.label(),
+                            normalize_shortcut(&st.settings.core.voice_mode_shortcut),
                         ),
                     ] {
                         if existing != "none" && (existing == prev_k || existing == next_k) {
@@ -7043,15 +7714,40 @@ fn main() -> Result<(), slint::PlatformError> {
                 let grammar_model = st.settings.core.grammar_model.clone();
                 let grammar_rev = st.settings.core.grammar_model_revision;
                 let guess_rev = st.settings.core.sentence_guess_model_revision;
+                let prev_core = st.settings.core.clone();
                 st.settings = AppSettingsState::default();
                 st.settings.core.device_name = device_name;
                 st.settings.core.grammar_model = grammar_model;
                 st.settings.core.grammar_model_revision = grammar_rev;
                 st.settings.core.sentence_guess_model_revision = guess_rev;
+                st.settings.core.voice_enabled = prev_core.voice_enabled;
+                st.settings.core.voice_engine_mode = prev_core.voice_engine_mode;
+                st.settings.core.voice_offline_engine_mode = prev_core.voice_offline_engine_mode;
+                st.settings.core.voice_provider = prev_core.voice_provider;
+                st.settings.core.voice_hold_key = prev_core.voice_hold_key;
+                st.settings.core.voice_hold_threshold_ms = prev_core.voice_hold_threshold_ms;
+                st.settings.core.voice_mode_shortcut = prev_core.voice_mode_shortcut;
+                st.settings.core.voice_show_statusbar_mic = prev_core.voice_show_statusbar_mic;
+                st.settings.core.voice_mic_device = prev_core.voice_mic_device;
+                st.settings.core.voice_denoise_enabled = prev_core.voice_denoise_enabled;
+                st.settings.core.voice_hotwords_enabled = prev_core.voice_hotwords_enabled;
+                st.settings.core.voice_keep_model_resident = prev_core.voice_keep_model_resident;
+                st.settings.core.voice_punctuation_mode = prev_core.voice_punctuation_mode;
+                st.settings.core.voice_model_revision = prev_core.voice_model_revision;
+                st.settings.core.voice_online_provider = prev_core.voice_online_provider;
+                st.settings.core.voice_online_api_key = prev_core.voice_online_api_key;
+                st.settings.core.voice_online_url = prev_core.voice_online_url;
+                st.settings.core.voice_online_model = prev_core.voice_online_model;
+                st.settings.core.voice_online_format = prev_core.voice_online_format;
+                st.settings.core.voice_online_json_body = prev_core.voice_online_json_body;
+                st.settings.core.voice_online_response_path = prev_core.voice_online_response_path;
+                st.settings.core.voice_online_prompt = prev_core.voice_online_prompt;
+                st.settings.core.voice_online_verified_sig = prev_core.voice_online_verified_sig;
                 st.settings.skin = skin;
                 st.settings.extras = extras;
                 sync_input_to_ui(&win, &st);
                 sync_guess_to_ui(&win, &st);
+                sync_voice_to_ui(&win, &st);
                 sync_stats_to_ui(&win, &st);
             }
             persist_input_settings(&win, &st_rc, true, "已恢复默认输入设置");
@@ -8003,6 +8699,298 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     }
 
+    // ---- Voice callbacks ----
+    {
+        let weak = ui.as_weak();
+        let st_rc = Rc::clone(&state_rc);
+        ui.on_toggle_voice_enabled(move || {
+            let Some(win) = weak.upgrade() else { return };
+            {
+                let mut st = st_rc.borrow_mut();
+                st.settings.core.voice_enabled = !st.settings.core.voice_enabled;
+                sync_voice_to_ui(&win, &st);
+            }
+            persist_input_settings(&win, &st_rc, false, "已更新语音输入开关");
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st_rc = Rc::clone(&state_rc);
+        ui.on_select_voice_engine_mode(move |mode| {
+            let Some(win) = weak.upgrade() else { return };
+            {
+                let mut st = st_rc.borrow_mut();
+                st.settings.core.voice_engine_mode =
+                    normalize_voice_engine_mode(mode.as_str()).to_string();
+                sync_voice_to_ui(&win, &st);
+            }
+            persist_input_settings(&win, &st_rc, false, "已切换语音识别模式");
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st_rc = Rc::clone(&state_rc);
+        ui.on_select_voice_offline_engine_mode(move |mode| {
+            let Some(win) = weak.upgrade() else { return };
+            {
+                let mut st = st_rc.borrow_mut();
+                st.settings.core.voice_offline_engine_mode =
+                    normalize_voice_offline_engine_mode(mode.as_str()).to_string();
+                sync_voice_to_ui(&win, &st);
+            }
+            persist_input_settings(&win, &st_rc, false, "已更新精校后端模型");
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st_rc = Rc::clone(&state_rc);
+        ui.on_select_voice_hold_key_preset(move |key| {
+            let Some(win) = weak.upgrade() else { return };
+            {
+                let mut st = st_rc.borrow_mut();
+                st.shortcut_capture = ShortcutCaptureTarget::None;
+                st.pending_solo_mod = None;
+                st.settings.core.voice_hold_key = normalize_voice_hold_key(key.as_str());
+                sync_voice_to_ui(&win, &st);
+            }
+            persist_input_settings(&win, &st_rc, false, "已更新长按说话键");
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st_rc = Rc::clone(&state_rc);
+        ui.on_set_voice_hold_threshold_ms(move |ms| {
+            let Some(win) = weak.upgrade() else { return };
+            let clamped = clamp_voice_hold_threshold_ms(ms);
+            {
+                let mut st = st_rc.borrow_mut();
+                if st.settings.core.voice_hold_threshold_ms == clamped {
+                    return;
+                }
+                st.settings.core.voice_hold_threshold_ms = clamped;
+                win.set_voice_hold_threshold_text(SharedString::from(format!("{clamped} ms")));
+            }
+            save_app_settings_to_file(&settings_file_path(), &st_rc.borrow().settings);
+            if IS_MACOS {
+                notify_macos_config_changed();
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st_rc = Rc::clone(&state_rc);
+        ui.on_toggle_voice_show_statusbar_mic(move || {
+            let Some(win) = weak.upgrade() else { return };
+            {
+                let mut st = st_rc.borrow_mut();
+                st.settings.core.voice_show_statusbar_mic =
+                    !st.settings.core.voice_show_statusbar_mic;
+                sync_voice_to_ui(&win, &st);
+            }
+            persist_input_settings(&win, &st_rc, false, "已更新状态栏麦克风入口设置");
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st_rc = Rc::clone(&state_rc);
+        ui.on_select_voice_mic_device(move |dev| {
+            let Some(win) = weak.upgrade() else { return };
+            {
+                let mut st = st_rc.borrow_mut();
+                st.settings.core.voice_mic_device = dev.as_str().trim().to_string();
+                sync_voice_to_ui(&win, &st);
+            }
+            persist_input_settings(&win, &st_rc, false, "已切换麦克风设备");
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st_rc = Rc::clone(&state_rc);
+        ui.on_refresh_voice_mic_devices(move || {
+            let Some(win) = weak.upgrade() else { return };
+            refresh_voice_mic_devices_async(&win, &st_rc);
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st_rc = Rc::clone(&state_rc);
+        ui.on_toggle_voice_mic_test(move || {
+            let Some(win) = weak.upgrade() else { return };
+            toggle_voice_mic_test(&win, &st_rc);
+        });
+    }
+    {
+        ui.on_open_mic_privacy_settings(move || {
+            open_windows_mic_privacy_settings();
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st_rc = Rc::clone(&state_rc);
+        ui.on_toggle_voice_denoise(move || {
+            let Some(win) = weak.upgrade() else { return };
+            {
+                let mut st = st_rc.borrow_mut();
+                st.settings.core.voice_denoise_enabled = !st.settings.core.voice_denoise_enabled;
+                sync_voice_to_ui(&win, &st);
+            }
+            persist_input_settings(&win, &st_rc, false, "已更新前端降噪设置");
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st_rc = Rc::clone(&state_rc);
+        ui.on_select_voice_punctuation_mode(move |mode| {
+            let Some(win) = weak.upgrade() else { return };
+            {
+                let mut st = st_rc.borrow_mut();
+                st.settings.core.voice_punctuation_mode =
+                    normalize_voice_punctuation_mode(mode.as_str()).to_string();
+                sync_voice_to_ui(&win, &st);
+            }
+            persist_input_settings(&win, &st_rc, false, "已更新语音标点模式");
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st_rc = Rc::clone(&state_rc);
+        ui.on_toggle_voice_hotwords(move || {
+            let Some(win) = weak.upgrade() else { return };
+            {
+                let mut st = st_rc.borrow_mut();
+                st.settings.core.voice_hotwords_enabled = !st.settings.core.voice_hotwords_enabled;
+                sync_voice_to_ui(&win, &st);
+            }
+            persist_input_settings(&win, &st_rc, false, "已更新词库热词加权设置");
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st_rc = Rc::clone(&state_rc);
+        ui.on_toggle_voice_keep_model_resident(move || {
+            let Some(win) = weak.upgrade() else { return };
+            {
+                let mut st = st_rc.borrow_mut();
+                st.settings.core.voice_keep_model_resident =
+                    !st.settings.core.voice_keep_model_resident;
+                sync_voice_to_ui(&win, &st);
+            }
+            persist_input_settings(&win, &st_rc, false, "已更新模型常驻设置");
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st_rc = Rc::clone(&state_rc);
+        ui.on_download_voice_model(move |id| {
+            let Some(win) = weak.upgrade() else { return };
+            start_voice_model_download(&win, &st_rc, id.as_str());
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st_rc = Rc::clone(&state_rc);
+        ui.on_pause_voice_model_download(move |_id| {
+            let Some(win) = weak.upgrade() else { return };
+            let st = st_rc.borrow();
+            st.voice_cancel.store(true, Ordering::Relaxed);
+            drop(st);
+            let mut st_mut = st_rc.borrow_mut();
+            show_toast(&win, &mut st_mut, "正在暂停下载…");
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st_rc = Rc::clone(&state_rc);
+        ui.on_delete_voice_model(move |id| {
+            let Some(win) = weak.upgrade() else { return };
+            start_voice_model_delete(&win, &st_rc, id.as_str());
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st_rc = Rc::clone(&state_rc);
+        ui.on_select_voice_online_preset(move |preset_id| {
+            let Some(win) = weak.upgrade() else { return };
+            let preset = find_online_preset(preset_id.as_str());
+            {
+                let mut st = st_rc.borrow_mut();
+                st.settings.core.voice_online_provider = preset.id.to_string();
+                st.settings.core.voice_online_url = preset.default_url.to_string();
+                st.settings.core.voice_online_model = preset.default_model.to_string();
+                st.settings.core.voice_online_format = preset.default_format.to_string();
+                st.settings.core.voice_online_json_body = preset.default_json_body.to_string();
+                st.settings.core.voice_online_response_path =
+                    preset.default_response_path.to_string();
+                st.voice_online_test_status.clear();
+                st.voice_online_test_error = false;
+                sync_voice_to_ui(&win, &st);
+            }
+            persist_input_settings(&win, &st_rc, false, &format!("已切换预设：{}", preset.label));
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st_rc = Rc::clone(&state_rc);
+        ui.on_select_voice_online_format(move |fmt| {
+            let Some(win) = weak.upgrade() else { return };
+            {
+                let mut st = st_rc.borrow_mut();
+                collect_voice_online_edits(&win, &mut st);
+                st.settings.core.voice_online_format =
+                    normalize_voice_online_format(fmt.as_str()).to_string();
+                sync_voice_to_ui(&win, &st);
+            }
+            persist_input_settings(&win, &st_rc, false, "已更新请求格式");
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st_rc = Rc::clone(&state_rc);
+        ui.on_save_voice_online_config(move || {
+            let Some(win) = weak.upgrade() else { return };
+            {
+                let mut st = st_rc.borrow_mut();
+                collect_voice_online_edits(&win, &mut st);
+                sync_voice_to_ui(&win, &st);
+            }
+            persist_input_settings(&win, &st_rc, false, "已保存在线 API 配置");
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st_rc = Rc::clone(&state_rc);
+        ui.on_test_voice_online_connection(move || {
+            let Some(win) = weak.upgrade() else { return };
+            start_voice_online_test(&win, &st_rc);
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st_rc = Rc::clone(&state_rc);
+        ui.on_save_voice_correction_rules(move || {
+            let Some(win) = weak.upgrade() else { return };
+            let text = win.get_voice_correction_rules_text().to_string();
+            let path = voice_correction_rules_path();
+            let ok = save_voice_correction_rules(&path, &text);
+            let mut st = st_rc.borrow_mut();
+            if ok {
+                st.voice_correction_rules = text;
+                st.settings.core.voice_model_revision =
+                    st.settings.core.voice_model_revision.wrapping_add(1);
+                save_app_settings_to_file(&settings_file_path(), &st.settings);
+                let _ = signal_running_server_deploy();
+                append_output(
+                    &win,
+                    &mut st,
+                    &format!("$ 已保存语音纠错规则：{}", path.to_string_lossy()),
+                );
+                show_toast(&win, &mut st, "已保存语音纠错规则");
+            } else {
+                show_toast(&win, &mut st, "保存语音纠错规则失败");
+            }
+        });
+    }
+
     // Periodic status refresh on Input tab (3s) + live Linux desktop theme sync
     let status_timer = Timer::default();
     {
@@ -8038,7 +9026,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 if let Ok(raw) = std::fs::read_to_string(&req_path) {
                     let _ = std::fs::remove_file(&req_path);
                     if let Ok(tab) = raw.trim().parse::<i32>() {
-                        if (0..=8).contains(&tab) {
+                        if (0..=9).contains(&tab) {
                             let effective_tab = if !HAS_NATIVE_POPUP_SKIN && tab == 2 {
                                 1
                             } else {
@@ -8068,6 +9056,7 @@ fn main() -> Result<(), slint::PlatformError> {
     }
 
     let res = ui.run();
+    state_rc.borrow().voice_mic_handle.stop();
     // Release the native preview resources while the process is still healthy. They are
     // otherwise dropped by thread-local destructors inside ExitProcess, which makes
     // d2d1.dll raise 0x0000087A and the app crash in KERNELBASE.dll right after the

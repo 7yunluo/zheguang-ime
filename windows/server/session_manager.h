@@ -62,6 +62,7 @@ struct SessionState {
   bool closeSingleQuote = false;
 
   std::deque<std::string> pendingCommits;
+  std::string voicePreeditUTF8;
 };
 
 class SessionManager {

@@ -35,7 +35,7 @@ export component SectionCard inherits VerticalLayout {
 }
 
 export component NavIcon inherits Rectangle {
-    // "stats" | "input" | "appearance" | "dict" | "shortcuts" | "sync" | "phrases" | "clipboard" | "output" | "brain"
+    // "stats" | "input" | "appearance" | "dict" | "shortcuts" | "sync" | "phrases" | "clipboard" | "output" | "brain" | "voice"
     in property <string> kind: "stats";
     in property <color> icon-color: Theme.on-surface-variant;
 
@@ -171,6 +171,19 @@ export component NavIcon inherits Rectangle {
         stroke-line-cap: round;
         stroke-line-join: round;
         commands: "M 3 6 Q 3 4 5 4 L 19 4 Q 21 4 21 6 L 21 18 Q 21 20 19 20 L 5 20 Q 3 20 3 18 Z M 7 10 L 10.5 12.5 L 7 15 M 12.5 15 L 17 15";
+    }
+
+    // 语音: microphone
+    if root.kind == "voice": Path {
+        width: 100%;
+        height: 100%;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        stroke: root.icon-color;
+        stroke-width: 1.8px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+        commands: "M 12 3 A 3 3 0 0 1 15 6 L 15 11 A 3 3 0 0 1 9 11 L 9 6 A 3 3 0 0 1 12 3 Z M 6 11 A 6 6 0 0 0 18 11 M 12 17 L 12 21 M 8.5 21 L 15.5 21";
     }
 }
 
@@ -690,6 +703,128 @@ export component M3Slider inherits Rectangle {
                 return accept;
             }
             reject
+        }
+    }
+}
+
+export component ShortcutRow inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> subtitle: "";
+    in property <string> shortcut-display: "无";
+    in property <bool> is-set: false;
+    in property <bool> capturing: false;
+
+    callback toggle-capture();
+    callback clear-clicked();
+    callback key-pressed-captured(KeyEvent);
+    callback key-released-captured(KeyEvent);
+
+    spacing: 12px;
+    padding-top: 4px;
+    padding-bottom: 4px;
+    alignment: space-between;
+
+    VerticalLayout {
+        horizontal-stretch: 1;
+        alignment: center;
+        spacing: 2px;
+
+        Text {
+            text: root.title;
+            color: Theme.on-surface;
+            font-size: 13.5px;
+            font-weight: 500;
+            vertical-alignment: center;
+        }
+
+        if root.subtitle != "": Text {
+            text: root.subtitle;
+            color: Theme.on-surface-variant;
+            font-size: 11.5px;
+            wrap: word-wrap;
+        }
+    }
+
+    HorizontalLayout {
+        spacing: 8px;
+        alignment: end;
+
+        Rectangle {
+            y: (parent.height - self.height) / 2;
+            min-width: 92px;
+            height: 34px;
+            border-radius: 8px;
+            background: root.capturing
+                ? Theme.primary-container
+                : (root.is-set ? Theme.surface-container-highest : transparent);
+            border-width: (root.capturing || root.is-set) ? 1px : 0px;
+            border-color: root.capturing
+                ? Theme.primary
+                : Theme.outline-variant.with-alpha(0.55);
+
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 10px;
+                alignment: center;
+
+                Text {
+                    text: root.capturing ? "请按下快捷键…" : root.shortcut-display;
+                    color: root.capturing
+                        ? Theme.on-primary-container
+                        : (root.is-set ? Theme.on-surface : Theme.on-surface-variant);
+                    font-size: 12.5px;
+                    font-weight: (root.capturing || root.is-set) ? 600 : 400;
+                    vertical-alignment: center;
+                    horizontal-alignment: center;
+                }
+            }
+        }
+
+        key-scope := FocusScope {
+            y: (parent.height - self.height) / 2;
+            width: 88px;
+            height: 34px;
+
+            key-pressed(ev) => {
+                if (root.capturing) {
+                    root.key-pressed-captured(ev);
+                    return accept;
+                }
+                return reject;
+            }
+
+            key-released(ev) => {
+                if (root.capturing) {
+                    root.key-released-captured(ev);
+                    return accept;
+                }
+                return reject;
+            }
+
+            M3Button {
+                width: 100%;
+                label: root.capturing ? "取消" : "点击设置";
+                variant: root.capturing ? "primary" : "outline";
+                clicked => {
+                    root.toggle-capture();
+                    key-scope.focus();
+                }
+            }
+        }
+
+        Rectangle {
+            y: (parent.height - self.height) / 2;
+            width: 64px;
+            height: 34px;
+            background: transparent;
+
+            M3Button {
+                width: 100%;
+                label: "清除";
+                variant: "secondary";
+                enabled: root.is-set || root.capturing;
+                clicked => { root.clear-clicked(); }
+            }
         }
     }
 }
