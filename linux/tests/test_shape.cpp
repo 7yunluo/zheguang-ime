@@ -234,7 +234,7 @@ void testRankWithLearnedBoost() {
   CHECK(zg::permanentLearnedBoost(2) > zg::permanentLearnedBoost(1));
   CHECK(zg::permanentLearnedBoost(20) < zg::kLearnedBoostMax);
 
-  // 原始第 1 位保留，自动学习词（即使原本排在很后面）立刻前移到第 2 位，多条按累计次数降序
+  // 用户词（含学习词与导入词库）整体优先于系统词典，可进入第 1 位，多条按累计次数降序
   zg::Candidates items = {make("首选", 0), make("甲", 1), make("乙", 2),
                           make("丙", 3), make("丁", 4)};
   for (int i = 5; i < 40; ++i) {
@@ -244,36 +244,43 @@ void testRankWithLearnedBoost() {
 
   const zg::Candidates once = zg::rankWithLearnedBoost(items, {{"远词", 1}});
   CHECK(once.size() == items.size());
-  CHECK(once[0].text == "首选" && once[0].index == 0);
-  CHECK(once[1].text == "远词" && once[1].index == 40);
+  CHECK(once[0].text == "远词" && once[0].index == 40);
+  CHECK(once[1].text == "首选" && once[1].index == 0);
   CHECK(once[2].text == "甲" && once[2].index == 1);
 
   const zg::Candidates multi =
       zg::rankWithLearnedBoost(items, {{"远词", 1}, {"丁", 10}});
-  CHECK(multi[0].text == "首选" && multi[0].index == 0);
-  CHECK(multi[1].text == "丁" && multi[1].index == 4);
-  CHECK(multi[2].text == "远词" && multi[2].index == 40);
+  CHECK(multi[0].text == "丁" && multi[0].index == 4);
+  CHECK(multi[1].text == "远词" && multi[1].index == 40);
+  CHECK(multi[2].text == "首选" && multi[2].index == 0);
   CHECK(multi[3].text == "甲" && multi[3].index == 1);
+
+  // 系统首选本身也在用户词中时按用户次数竞争第 1 位（呜呜 3427 > 无畏 4）
+  const zg::Candidates wuw = zg::rankWithLearnedBoost(
+      {make("无畏", 0), make("无误", 1), make("呜呜", 6)},
+      {{"呜呜", 3427}, {"无畏", 4}});
+  expectTexts(wuw, {"呜呜", "无畏", "无误"}, __LINE__);
+  expectIndices(wuw, {6, 0, 1}, __LINE__);
 
   // 引擎原本已在第 1 位的学习词保持第 1 位
   const zg::Candidates keepFirst = zg::rankWithLearnedBoost(
       {make("首选", 0), make("甲", 1), make("乙", 2)}, {{"首选", 5}});
   expectTexts(keepFirst, {"首选", "甲", "乙"}, __LINE__);
 
-  // 重复学习词取最高次数，候选里没有的新学词（如「鱼八股」）即使原候选很长也直接补到第 2 位
+  // 重复学习词取最高次数，候选里没有的新学词（如「鱼八股」）即使原候选很长也直接补到第 1 位
   const zg::Candidates missing =
       zg::rankWithLearnedBoost(items, {{"鱼八股", 1}, {"鱼八股", 3}});
   CHECK(missing.size() == items.size() + 1);
-  CHECK(missing[0].text == "首选" && missing[0].index == 0);
-  CHECK(missing[1].text == "鱼八股" && missing[1].index == -1);
+  CHECK(missing[0].text == "鱼八股" && missing[0].index == -1);
+  CHECK(missing[1].text == "首选" && missing[1].index == 0);
   CHECK(missing[2].text == "甲" && missing[2].index == 1);
 
-  // 近期刚选中的低次数单字（如 泠 count=3）立刻排在历史高次数单字（如 玲 count=662）前面，同时保留第 1 位
+  // 近期刚选中的低次数单字（如 泠 count=3）立刻排在历史高次数单字（如 玲 count=662）与系统单字之前
   const zg::Candidates recent = zg::rankWithLearnedBoost(
       {make("领", 0), make("灵", 1), make("玲", 2), make("泠", 8)},
       {{"玲", 662, 0}, {"灵", 66, 0}, {"泠", 3, 1000}});
-  expectTexts(recent, {"领", "泠", "玲", "灵"}, __LINE__);
-  expectIndices(recent, {0, 8, 2, 1}, __LINE__);
+  expectTexts(recent, {"泠", "玲", "灵", "领"}, __LINE__);
+  expectIndices(recent, {8, 2, 1, 0}, __LINE__);
 }
 
 // 屏蔽过滤：词面或简体形式命中就摘掉。

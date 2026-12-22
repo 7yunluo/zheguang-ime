@@ -176,7 +176,7 @@ class CandidateOrderTest {
     }
 
     @Test
-    fun `自动学习词保留原始首选并立刻前移到次选位，多条按累计次数降序`() {
+    fun `用户词优先于系统词典可进入首位，多条按累计次数降序`() {
         val input = listOf("首选", "次选", "第三", "第四", "第五", "学习词") +
             (1..30).map { "普通$it" } + listOf("靠后词")
         val once = CandidateOrder.rankWithLearnedBoost(
@@ -191,38 +191,46 @@ class CandidateOrderTest {
             ),
         )
 
-        assertEquals("首选", once.first())
-        assertEquals("靠后词", once[1])
-        assertEquals("首选", multi.first())
-        assertEquals("学习词", multi[1])
-        assertEquals("靠后词", multi[2])
+        assertEquals("靠后词", once[0])
+        assertEquals("首选", once[1])
+        assertEquals("学习词", multi[0])
+        assertEquals("靠后词", multi[1])
+        assertEquals("首选", multi[2])
     }
 
     @Test
-    fun `原始首选已经是学习词时保持首位`() {
-        val result = CandidateOrder.rankWithLearnedBoost(
+    fun `系统首选本身也在用户词中时按用户使用次数公平竞争首位`() {
+        val wuw = CandidateOrder.rankWithLearnedBoost(
+            listOf("无畏", "无误", "呜呜"),
+            listOf(
+                CandidateOrder.LearnedCandidate("呜呜", 3427),
+                CandidateOrder.LearnedCandidate("无畏", 4),
+            ),
+        )
+        assertEquals(listOf("呜呜", "无畏", "无误"), wuw)
+
+        val keepFirst = CandidateOrder.rankWithLearnedBoost(
             listOf("学习词", "次选", "第三"),
             listOf(CandidateOrder.LearnedCandidate("学习词", 1)),
         )
-
-        assertEquals(listOf("学习词", "次选", "第三"), result)
+        assertEquals(listOf("学习词", "次选", "第三"), keepFirst)
     }
 
     @Test
-    fun `候选里没有的新学词即使原候选很长也直接补到第二位`() {
+    fun `候选里没有的新学词即使原候选很长也直接补到首位`() {
         val longRaw = listOf("与八股", "与八") + (1..40).map { "单$it" }
         val result = CandidateOrder.rankWithLearnedBoost(
             longRaw,
             listOf(CandidateOrder.LearnedCandidate("鱼八股", 1)),
         )
 
-        assertEquals("与八股", result[0])
-        assertEquals("鱼八股", result[1])
+        assertEquals("鱼八股", result[0])
+        assertEquals("与八股", result[1])
         assertEquals("与八", result[2])
     }
 
     @Test
-    fun `近期刚选中的低次数单字排在历史高次数之前且保护首位`() {
+    fun `近期刚选中的低次数单字排在历史高次数及未学过的系统单字之前`() {
         val result = CandidateOrder.rankWithLearnedBoost(
             listOf("领", "灵", "玲", "泠"),
             listOf(
@@ -231,11 +239,11 @@ class CandidateOrderTest {
                 CandidateOrder.LearnedCandidate("泠", 3, recentAt = 1000L),
             ),
         )
-        assertEquals(listOf("领", "泠", "玲", "灵"), result)
+        assertEquals(listOf("泠", "玲", "灵", "领"), result)
     }
 
     @Test
-    fun `退出热窗口后按对数词频加余温分排序，不致断崖掉落`() {
+    fun `退出热窗口后按对数词频加余温分排序，高频用户单字居首`() {
         val result = CandidateOrder.rankWithLearnedBoost(
             listOf("领", "灵", "玲", "泠"),
             listOf(
@@ -244,7 +252,7 @@ class CandidateOrderTest {
                 CandidateOrder.LearnedCandidate("泠", 3, recentAt = 0L, score = 5.10),
             ),
         )
-        assertEquals(listOf("领", "玲", "泠", "灵"), result)
+        assertEquals(listOf("玲", "泠", "灵", "领"), result)
     }
 
     @Test

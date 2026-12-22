@@ -725,9 +725,6 @@ bool UserWords::learn(const std::string &word, const std::string &code,
     return false;
   }
   reloadIfChanged();
-  if (charLen == 1 && wasFirstSlot && !contains(word)) {
-    return false;
-  }
   const std::string clean = codeFromInput(code);
   if (clean.empty()) {
     return false;
@@ -810,9 +807,6 @@ bool UserWords::learnPinyin(const std::string &word, const std::string &pinyin,
     return false;
   }
   reloadIfChanged();
-  if (charLen == 1 && wasFirstSlot && !contains(word)) {
-    return false;
-  }
   const std::vector<std::string> syllables = splitPinyin(pinyin);
   if (syllables.size() != charLen) {
     return false;
@@ -872,10 +866,8 @@ bool UserWords::recordLearning(const std::string &word,
   if (charLen == 0 || pinyin.empty()) {
     return false;
   }
-  if (wasFirstSlot && !contains(word)) {
-    if (charLen == 1 || !hasCompetingEntry(word, pinyin)) {
-      return false;
-    }
+  if (wasFirstSlot && !contains(word) && !hasCompetingEntry(word, pinyin)) {
+    return false;
   }
   int currentCount = 0;
   const auto found = entryByKey_.find(word + '\t' + pinyin);

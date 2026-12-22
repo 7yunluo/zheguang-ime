@@ -9,9 +9,9 @@ import kotlin.math.pow
 
 /**
  * 候选栏里用户词的准入与排序：
- * - 单字锁定系统首槽（仅手动词允许强置顶，自动学习单字保护系统首选）；
- * - 多字词把累计选中次数转换成永久的饱和加分；
- * - Rime 用户词典仍使用渐进门槛，避免一次选词就改变引擎的原始首选。
+ * - 用户词（含单字、自动学习词与导入词库）优先于系统词典候选，可竞争首位；
+ * - 手动词继续最优先置顶，其余用户词按近期热槽、对数词频+余温与累计次数排序；
+ * - Rime 用户词典仍使用渐进门槛，避免一次选词就改变引擎底层权重。
  */
 object UserPriorityOrder {
 
@@ -42,8 +42,8 @@ object UserPriorityOrder {
     private const val SCORE_EPSILON = 1e-9
 
     /**
-     * 判断一条用户词是否参与候选栏的永久个人加分。
-     * 手动词走强置顶；自动学习的词与单字都参与永久个人排序（第 1 位仍受保护，单字不会篡改系统首选）。
+     * 判断一条用户词是否参与候选栏的永久个人排序。
+     * 手动词走最优先强置顶；自动学习与导入的词和单字均优先于系统词典参与竞争。
      */
     fun shouldApplyPersonalBoost(entry: UserWordEntry, isManual: Boolean): Boolean =
         entry.word.isNotEmpty() && (isManual || entry.count > 0)
@@ -54,7 +54,7 @@ object UserPriorityOrder {
         return LEARNED_BOOST_MAX * times / (times + LEARNED_BOOST_PIVOT)
     }
 
-    /** 判断词条是否可以写入 Rime 的强权重层。 */
+    /** 判断词条是否可以写入 Rime 的强权重层（单字与多字词统一规则）。 */
     fun shouldPromote(
         entry: UserWordEntry,
         isManual: Boolean,
@@ -62,8 +62,6 @@ object UserPriorityOrder {
         recentBurst: Boolean = false,
     ): Boolean {
         if (isManual) return true
-        val charCount = entry.word.codePointCount(0, entry.word.length)
-        if (charCount <= 1) return false
         if (!inSystemDict) return true
         return entry.count >= SYSTEM_WORD_PROMOTE_COUNT || recentBurst
     }

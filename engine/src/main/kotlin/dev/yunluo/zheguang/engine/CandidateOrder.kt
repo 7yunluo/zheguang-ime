@@ -125,11 +125,11 @@ object CandidateOrder {
     }
 
     /**
-     * 按永久学习次数调整候选顺序。
+     * 按个人使用记录调整候选顺序。
      *
-     * 原始候选的第一位保留（引擎原本已经排在第一位的学习词保持第一位）；
-     * 其余自动学习词（包含词典外自造新词、靠后词条与单字）统一前移到第二位起，
-     * 按永久累计次数降序排列（同次数保持输入顺序，即精确读音优先），其余候选保持原序。
+     * 所有命中的用户词（包括自动学习词、导入用户词库及单字）均优先于系统词典候选，
+     * 按近期热槽、对数词频+余温、累计次数与输入顺序降序排在最前（可竞争第 1 位）；
+     * 若系统原始候选也在用户词中，则按其自身用户使用记录同台竞争，其余系统候选依次跟在后面。
      */
     fun rankWithLearnedBoost(
         candidates: List<String>,
@@ -170,25 +170,17 @@ object CandidateOrder {
             (learnedOrder[a.word] ?: Int.MAX_VALUE).compareTo(learnedOrder[b.word] ?: Int.MAX_VALUE)
         }
 
+        val boostedWords = learnedByWord.values.sortedWith(comparator)
         if (candidates.isEmpty()) {
-            return learnedByWord.values
-                .sortedWith(comparator)
-                .map { it.word }
+            return boostedWords.map { it.word }
         }
-
-        val first = candidates.first()
-        val boostedWords = learnedByWord.values
-            .filter { it.word != first }
-            .sortedWith(comparator)
 
         val result = ArrayList<String>(candidates.size + boostedWords.size)
         val seen = HashSet<String>(candidates.size + boostedWords.size)
-        if (seen.add(first)) result.add(first)
         for (item in boostedWords) {
             if (seen.add(item.word)) result.add(item.word)
         }
-        for (i in 1 until candidates.size) {
-            val word = candidates[i]
+        for (word in candidates) {
             if (seen.add(word)) result.add(word)
         }
         return result

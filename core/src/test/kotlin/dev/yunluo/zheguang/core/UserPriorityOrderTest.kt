@@ -146,9 +146,17 @@ class UserPriorityOrderTest {
     }
 
     @Test
-    fun `复合调频准入规则保护单字首槽且渐进提升词内多字词`() {
-        // 自动学习单字：即便次数很高也不直接篡改单字首选（“调词不调字”）
+    fun `复合调频准入规则对单字与多字词一视同仁`() {
+        // 自动学习单字达到门槛或短时连选同样允许写入 Rime 强权重层（不再单字锁首）
         assertFalse(
+            UserPriorityOrder.shouldPromote(
+                UserWordEntry("喵", "miao", 1),
+                isManual = false,
+                inSystemDict = true,
+                recentBurst = false,
+            ),
+        )
+        assertTrue(
             UserPriorityOrder.shouldPromote(
                 UserWordEntry("喵", "miao", 15),
                 isManual = false,

@@ -385,7 +385,10 @@ void testHybridPromotionRules() {
   zg::UserWords &words = zg::UserWords::instance();
   CHECK(zg::WordSet::instance().loaded());
 
-  // 1. 单字锁首：自动学习非首选单字「喵」参与个人软排序（manual=false，走第 2 位起），不强置顶篡改单字首选
+  // 1. 单字不锁首：自动学习非首选单字「喵」优先于未学过的系统单字「秒」上首位；
+  // 且同码存在竞争学习单字时，确认系统原首选「秒」也同步累加计数以防倒挂死锁
+  CHECK(!words.learn("秒", "miao", "zheguang_pinyin", /*wasFirstSlot=*/true,
+                     /*persist=*/false));
   CHECK(words.learn("喵", "miao", "zheguang_pinyin", /*wasFirstSlot=*/false,
                     /*persist=*/false));
   const auto miaoEntries = words.priorityEntriesFor("miao", "zheguang_pinyin");
@@ -400,11 +403,14 @@ void testHybridPromotionRules() {
     const zg::Candidates miaoRaw = {{"秒", "miao", 0}, {"妙", "miao", 1}, {"庙", "miao", 2},
                                     {"描", "miao", 3}, {"瞄", "miao", 4}, {"喵", "miao", 5}};
     const auto miaoOut = zg::assemble(miaoRaw, "miao", charOpts, {});
-    CHECK(miaoOut.size() == 6 && miaoOut[0].text == "秒" && miaoOut[1].text == "喵");
+    CHECK(miaoOut.size() == 6 && miaoOut[0].text == "喵" && miaoOut[1].text == "秒");
   }
+  CHECK(words.learn("秒", "miao", "zheguang_pinyin", /*wasFirstSlot=*/true,
+                    /*persist=*/false));
+  words.remove("秒", false);
   words.remove("喵", false);
 
-  // 2. 词典外自造新词（如「晢珖」「鱼八股」）：首次学习即进入个人排序（非手动，走软前移到第 2 位）
+  // 2. 词典外自造新词（如「晢珖」「鱼八股」）：首次学习即进入个人排序并优先于系统候选居首
   CHECK(!zg::WordSet::instance().contains("晢珖"));
   CHECK(words.learnPinyin("晢珖", "zhe guang", /*wasFirstSlot=*/false,
                           /*persist=*/false));
@@ -423,7 +429,7 @@ void testHybridPromotionRules() {
       longRaw.push_back({"这", "zhe", i});
     }
     const auto oovOut = zg::assemble(longRaw, "zheguang", oovOpts, {});
-    CHECK(oovOut.size() >= 2 && oovOut[0].text == "折光" && oovOut[1].text == "晢珖");
+    CHECK(oovOut.size() >= 2 && oovOut[0].text == "晢珖" && oovOut[1].text == "折光");
   }
   words.remove("晢珖", false);
 
@@ -449,7 +455,7 @@ void testHybridPromotionRules() {
   CHECK(words.priorityFor("shich", "zheguang_pinyin") ==
         (std::vector<std::string>{"市场", "时常"}));
 
-  // 在 assemble 中：学习词只软前移并保留原始第 1 位，同词多条时取最高次数
+  // 在 assemble 中：学习词优先于系统首选，同词多条时取最高次数
   zg::AssembleOptions opts;
   opts.schema = "zheguang_pinyin";
   opts.correction = false;
@@ -457,8 +463,8 @@ void testHybridPromotionRules() {
   const zg::Candidates raw = {{"首选", "shi chang", 0}, {"甲", "shi chang", 1},
                               {"乙", "shi chang", 2}, {"时常", "shi chang", 3}};
   const auto softOut = zg::assemble(raw, "shichang", opts, {});
-  CHECK(softOut.size() == 4 && softOut[0].text == "首选" &&
-        softOut[1].text == "时常");
+  CHECK(softOut.size() == 4 && softOut[0].text == "时常" &&
+        softOut[1].text == "首选");
   words.remove("时常", false);
 }
 

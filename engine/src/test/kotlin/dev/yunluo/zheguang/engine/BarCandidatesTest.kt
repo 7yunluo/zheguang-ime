@@ -102,7 +102,7 @@ class BarCandidatesTest {
     }
 
     @Test
-    fun `候选拼装使用永久学习排序并保留原始首选，高次数词排在低次数词之前`() {
+    fun `候选拼装让用户学习词优先于系统词典，高次数词排在低次数词之前`() {
         val raw = listOf("首选", "次选", "第三", "低频学习", "高频学习")
         val once = BarCandidates.assemble(
             raw,
@@ -124,11 +124,11 @@ class BarCandidatesTest {
             ),
         )
 
-        assertEquals("首选", once.first())
-        assertEquals("低频学习", once[1])
-        assertEquals("首选", both.first())
-        assertEquals("高频学习", both[1])
-        assertEquals("低频学习", both[2])
+        assertEquals("低频学习", once[0])
+        assertEquals("首选", once[1])
+        assertEquals("高频学习", both[0])
+        assertEquals("低频学习", both[1])
+        assertEquals("首选", both[2])
     }
 
     @Test

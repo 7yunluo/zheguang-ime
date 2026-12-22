@@ -7806,7 +7806,8 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
                 }
                 if (isSingleHanChar(word) &&
                     stepSyllables.size == 1 &&
-                    (!wasTopCandidate || libraryWord(word) in userWordSet)
+                    (!wasTopCandidate || libraryWord(word) in userWordSet ||
+                        hasCompetingPriorityWord(currentInput, libraryWord(word)))
                 ) {
                     learnUserWord(word, stepSyllables[0])
                 }
@@ -7815,9 +7816,9 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
                 word.all { it in '一'..'鿿' }
             ) {
                 val libWord = libraryWord(word)
-                // 同码桶里已有竞争学习词时，确认首选词也同步累加真实使用次数，消除「首词倒挂死锁」
+                // 同码桶里已有竞争学习词时，确认首选词（含单字）也同步累加真实使用次数，消除「首词倒挂死锁」
                 if (!wasTopCandidate || libWord in userWordSet ||
-                    (word.length >= 2 && hasCompetingPriorityWord(currentInput, libWord))
+                    hasCompetingPriorityWord(currentInput, libWord)
                 ) {
                     learnUserWord(word, stepSyllables.joinToString(" "))
                 }

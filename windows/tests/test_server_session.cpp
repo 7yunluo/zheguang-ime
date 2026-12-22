@@ -1227,10 +1227,10 @@ int runTests() {
     const std::string committedPhrase = pickWordOnAnyPage("\xE5\x85\xAB\xE8\x82\xA1");  // 八股
     ZG_CHECK(committedPhrase == "\xE9\xB1\xBC\xE5\x85\xAB\xE8\x82\xA1");  // 鱼八股
 
-    // Retype "yubagu": "鱼八股" must appear immediately on page 1 at slot #2 (preserving slot #1)
+    // Retype "yubagu": "鱼八股" must appear immediately on page 1 at slot #1
     for (char c : std::string("yubagu")) sendKey(eng, 15, s, c, c);
     ZG_CHECK(popup->visible && popup->lastState.candidates.size() >= 2);
-    ZG_CHECK(popup->lastState.candidates[1].text == "\xE9\xB1\xBC\xE5\x85\xAB\xE8\x82\xA1");
+    ZG_CHECK(popup->lastState.candidates[0].text == "\xE9\xB1\xBC\xE5\x85\xAB\xE8\x82\xA1");
     sendKey(eng, 15, s, 0, VK_ESCAPE);
 
     // (b) Type "yubaba", pick "鱼", then commit "爸爸" via ',' -> also learns "鱼爸爸"
@@ -1243,14 +1243,14 @@ int runTests() {
              punctComposed.commitTextUTF8 == "\xE9\xB1\xBC\xE7\x88\xB8\xE7\x88\xB8\xEF\xBC\x8C");  // 鱼爸爸，
     for (char c : std::string("yubaba")) sendKey(eng, 15, s, c, c);
     ZG_CHECK(popup->visible && popup->lastState.candidates.size() >= 2);
-    ZG_CHECK(popup->lastState.candidates[1].text == "\xE9\xB1\xBC\xE7\x88\xB8\xE7\x88\xB8");  // 鱼爸爸
+    ZG_CHECK(popup->lastState.candidates[0].text == "\xE9\xB1\xBC\xE7\x88\xB8\xE7\x88\xB8");  // 鱼爸爸
     sendKey(eng, 15, s, 0, VK_ESCAPE);
 
-    // (c) Single character learning: "鱼" was picked twice during partial selection so it's already at slot #2 on "yu";
-    // and picking a fresh character from page 2 on "ma" brings it immediately to slot #2 while preserving slot #1.
+    // (c) Single character learning: "鱼" was picked twice during partial selection so it's now at slot #1 on "yu";
+    // and picking a fresh character from page 2 on "ma" brings it immediately to slot #1 (no single-char first-slot lock).
     for (char c : std::string("yu")) sendKey(eng, 15, s, c, c);
     ZG_CHECK(popup->visible && popup->lastState.candidates.size() >= 2);
-    ZG_CHECK(popup->lastState.candidates[1].text == "\xE9\xB1\xBC");  // 鱼
+    ZG_CHECK(popup->lastState.candidates[0].text == "\xE9\xB1\xBC");  // 鱼
     sendKey(eng, 15, s, 0, VK_ESCAPE);
 
     // Finish sentence with '。' so preceding context is empty before measuring pure learned ranking
@@ -1266,11 +1266,11 @@ int runTests() {
     ZG_CHECK(pickChar.eaten == 1 && pickChar.commitTextUTF8 == page2Char);
     sendKey(eng, 15, s, '.', VK_OEM_PERIOD);
 
-    // Retype "ma" in a fresh sentence: slot #1 stays protected, learned char appears immediately at slot #2!
+    // Retype "ma" in a fresh sentence: learned char takes slot #1, original system top moves to slot #2!
     for (char c : std::string("ma")) sendKey(eng, 15, s, c, c);
     ZG_CHECK(popup->visible && popup->lastState.candidates.size() >= 2);
-    ZG_CHECK(popup->lastState.candidates[0].text == originalTopMa);
-    ZG_CHECK(popup->lastState.candidates[1].text == page2Char);
+    ZG_CHECK(popup->lastState.candidates[0].text == page2Char);
+    ZG_CHECK(popup->lastState.candidates[1].text == originalTopMa);
     sendKey(eng, 15, s, 0, VK_ESCAPE);
 
     sendEnd(eng, 15, s);

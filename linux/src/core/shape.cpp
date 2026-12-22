@@ -327,10 +327,6 @@ Candidates rankWithLearnedBoost(Candidates items,
   std::vector<bool> taken(items.size(), false);
   std::set<std::string> seen;
 
-  taken[0] = true;
-  seen.insert(items[0].text);
-  result.push_back(std::move(items[0]));
-
   for (const auto &entry : uniqueLearned) {
     if (!seen.insert(entry.word).second) {
       continue;
@@ -344,7 +340,7 @@ Candidates rankWithLearnedBoost(Candidates items,
     }
   }
 
-  for (size_t i = 1; i < items.size(); ++i) {
+  for (size_t i = 0; i < items.size(); ++i) {
     if (taken[i]) {
       continue;
     }

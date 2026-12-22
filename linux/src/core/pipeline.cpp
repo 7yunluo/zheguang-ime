@@ -922,8 +922,8 @@ Candidates assemble(const Candidates &raw, const std::string &input,
       UserWords::instance().sentenceWordsFor(
           activeCode, effectiveSchema, options.fuzzyRules, words, probe);
 
-  // 自动学习词按永久累计次数软前移（保留原始第 1 位，最高前移至第 2 位）；
-  // 手动用户词与常用字词参组整句继续强置顶，原候选里的同名让位
+  // 用户词（含自动学习词、导入用户词库及单字）优先于系统词典候选（可竞争第 1 位）；
+  // 手动用户词与常用字词参组整句继续最优先置顶，原候选里的同名让位
   if (!options.learnedCandidates.empty()) {
     std::vector<LearnedCandidate> learned;
     learned.reserve(options.learnedCandidates.size());
