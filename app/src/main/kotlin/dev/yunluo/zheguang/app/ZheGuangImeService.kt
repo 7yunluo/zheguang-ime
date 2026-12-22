@@ -83,6 +83,8 @@ import dev.yunluo.zheguang.core.EditRow
 import dev.yunluo.zheguang.core.EditRowPreset
 import dev.yunluo.zheguang.core.EmailSuffixes
 import dev.yunluo.zheguang.core.FormulaCalc
+import dev.yunluo.zheguang.core.VoicePolishPreset
+import dev.yunluo.zheguang.speech.VoicePolishClient
 import dev.yunluo.zheguang.core.FuzzyPinyinRules
 import dev.yunluo.zheguang.core.FuzzyReadings
 import dev.yunluo.zheguang.core.HardwareAction
@@ -1132,6 +1134,8 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
 
     @Volatile
     private var cachedVoiceCorrector: VoiceCorrector = VoiceCorrector()
+
+    private var activeVoicePolishEnabled: Boolean = false
 
     @Volatile
     private var cachedHotwordsVersion: String = ""
@@ -4659,8 +4663,9 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         feedback.longPress(currentPosture(), keyboardView)
         voiceSessionSource = source
         streamingVoiceText.reset()
-        // 异步刷新词库同音纠错表，避免在主线程解析词典
+        // 异步刷新词库同音纠错表并预热随包语言模型，避免在主线程解析词典
         scope.launch(Dispatchers.IO) { refreshVoiceCorrector() }
+        SentenceGuessEngine.warmupRanking(this)
         val hotwordsPath = fastHotwordsPath()
 
         if (source == VoiceSessionSource.SPACE_HOLD && ::voiceBanner.isInitialized) {
@@ -4683,6 +4688,10 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         }
 
         val punctuationMode = SpeechPunctuationMode.fromKey(ZgSettings.voicePunctuationMode(this))
+        val polishConfig = ZgSettings.voicePolishConfig(this)
+        val polishActive = polishConfig.enabled && polishConfig.isConfigured()
+        activeVoicePolishEnabled = polishActive
+        val skipPostPunctuation = polishActive && polishConfig.preset == VoicePolishPreset.ZH2EN
 
         SpeechEngineClient.startListening(
             context = this,
@@ -4693,12 +4702,51 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             punctuationMode = punctuationMode,
             onlineConfig = onlineConfig,
             textCorrector = { raw ->
-                val corrected = cachedVoiceCorrector.apply(raw)
-                if (raw.isNotEmpty() && corrected != raw) {
-                    Log.i("ZgSpeech", "voice corrected: '$raw' -> '$corrected'")
+                val normalized = if (!traditionalActive) HanVariant.toSimplified(raw) else raw
+                val corrected = cachedVoiceCorrector.apply(normalized)
+                val out = if (traditionalActive) HanVariant.toTraditional(corrected) else corrected
+                if (raw.isNotEmpty() && out != raw) {
+                    Log.i("ZgSpeech", "voice corrected: '$raw' -> '$out'")
                 }
-                corrected
+                out
             },
+            finalTextCorrector = { raw ->
+                val normalized = if (!traditionalActive) HanVariant.toSimplified(raw) else raw
+                val corrected = cachedVoiceCorrector.apply(normalized) { afterDict, protWords ->
+                    val personalPairs = chineseWordPairs().relevantTwoCharPairsForText(afterDict)
+                    SentenceGuessEngine.correctVoiceText(
+                        context = this@ZheGuangImeService,
+                        text = afterDict,
+                        protectedWords = protWords,
+                        personalPairs = personalPairs,
+                    )
+                }
+                val out = if (traditionalActive) HanVariant.toTraditional(corrected) else corrected
+                if (raw.isNotEmpty() && out != raw) {
+                    Log.i("ZgSpeech", "voice final corrected: '$raw' -> '$out'")
+                }
+                out
+            },
+            finalTextPolisher = if (polishActive) {
+                { text, cancelFlag, onConn ->
+                    val input = if (traditionalActive) HanVariant.toSimplified(text) else text
+                    val polished = VoicePolishClient.polish(
+                        config = polishConfig,
+                        text = input,
+                        cancelFlag = cancelFlag,
+                        onConnectionOpened = onConn,
+                    )
+                    if (traditionalActive && polishConfig.preset != VoicePolishPreset.ZH2EN) {
+                        HanVariant.toTraditional(polished)
+                    } else {
+                        polished
+                    }
+                }
+            } else {
+                null
+            },
+            skipPostPunctuation = skipPostPunctuation,
+            finishTimeoutMs = if (polishActive) 25_000L else 15_000L,
             listener = object : SpeechEngineClient.Listener {
                 override fun onStateChanged(state: SpeechEngineClient.State) {
                     if (voiceSessionSource == VoiceSessionSource.VOICE_PAD && ::voicePad.isInitialized) {
@@ -4716,7 +4764,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
                             SpeechEngineClient.State.LISTENING ->
                                 voiceBanner.updateState("正在聆听 · 上滑取消")
                             SpeechEngineClient.State.FINISHING ->
-                                voiceBanner.updateState("识别中…", finishing = true)
+                                voiceBanner.updateState(if (polishActive) "润色中…" else "识别中…", finishing = true)
                             SpeechEngineClient.State.IDLE ->
                                 hideSpaceVoiceBanner()
                         }
@@ -4795,7 +4843,8 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             if (::voicePad.isInitialized) voicePad.setPhase(VoicePadView.Phase.IDLE)
         }
         voiceUiWatchdog = runnable
-        voiceUiHandler.postDelayed(runnable, VOICE_UI_TIMEOUT_MS)
+        val timeoutMs = if (activeVoicePolishEnabled) VOICE_UI_POLISH_TIMEOUT_MS else VOICE_UI_TIMEOUT_MS
+        voiceUiHandler.postDelayed(runnable, timeoutMs)
     }
 
     private fun cancelVoiceUiWatchdog() {
@@ -14222,6 +14271,9 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
 
         /** 松手后等识别结果的时长，超过就先把语音界面收掉。 */
         const val VOICE_UI_TIMEOUT_MS = 2_000L
+
+        /** 开启 AI 语音润色时延长语音收尾提示展示时长，避免润色尚未返回前界面提前收起。 */
+        const val VOICE_UI_POLISH_TIMEOUT_MS = 18_000L
 
         /** 内联填充气泡的行内高度、最小宽度、左右留白与条数上限。 */
         const val INLINE_CHIP_HEIGHT_DP = 36f

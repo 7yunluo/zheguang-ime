@@ -7,6 +7,7 @@ import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import android.content.Context
+import dev.yunluo.zheguang.core.AssociationTable
 import dev.yunluo.zheguang.core.BertVocab
 import dev.yunluo.zheguang.core.HanVariant
 import dev.yunluo.zheguang.core.HanziReadings
@@ -14,6 +15,7 @@ import dev.yunluo.zheguang.core.OrtHeaderValidator
 import dev.yunluo.zheguang.core.PredictionRanker
 import dev.yunluo.zheguang.core.RerankerVocab
 import dev.yunluo.zheguang.core.SentenceGuessModels
+import dev.yunluo.zheguang.core.VoiceLmCorrector
 import dev.yunluo.zheguang.engine.CandidateSource
 import dev.yunluo.zheguang.engine.Correction
 import dev.yunluo.zheguang.engine.DoublePinyinScheme
@@ -57,6 +59,7 @@ internal class SentenceGuessInference(private val context: Context) {
     private var prefixCache: PrefixKvCache? = null
     private var kvCacheEnabled: Boolean = true
     private var lexicon: SentenceLexicon? = null
+    private var voiceLmCorrector: VoiceLmCorrector? = null
     private var loadedStamp: String = ""
 
     private var inputIdsName: String = "input_ids"
@@ -174,12 +177,58 @@ internal class SentenceGuessInference(private val context: Context) {
         return scoreRerankerBatch(environment ?: return null, rerankerSession ?: return null, rv, context, words)
     }
 
+    /** 使用随包 `lm_step.ort` 对定稿语音文本执行同音/近音后处理纠错（不依赖可选 CSC 大模型）。 */
+    @Synchronized
+    fun correctVoiceText(
+        text: String,
+        protectedWords: Set<String>,
+        personalPairs: Map<String, List<String>>,
+    ): String {
+        if (text.length < 3 || !loadReranker()) return text
+        val env = environment ?: return text
+        val rrSession = rerankerSession ?: return text
+        val rv = rerankerVocab ?: return text
+        if (lexicon == null) {
+            loadDictAndHomophones()
+        }
+        val dict = lexicon ?: return text
+        val corrector = voiceLmCorrector ?: buildVoiceLmCorrector(dict, env, rrSession, rv).also {
+            voiceLmCorrector = it
+        }
+        return corrector.correct(text, protectedWords, personalPairs)
+    }
+
+    private fun buildVoiceLmCorrector(
+        dict: SentenceLexicon,
+        env: OrtEnvironment,
+        rrSession: OrtSession,
+        rv: RerankerVocab,
+    ): VoiceLmCorrector {
+        val adapter = object : VoiceLmCorrector.Lexicon {
+            override fun charPinyin(ch: Char): String? = dict.charPinyinOf(ch)
+            override fun exactWordPinyin(word: String): String? = dict.wordPinyinOf(word)
+            override fun wordWeight(word: String): Int = dict.weightOf(word).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+            override fun topCharsForSyllable(syllable: String): List<Char> = dict.topChars(syllable)
+            override fun topWordsForPinyin(pinyinKey: String): List<VoiceLmCorrector.WeightedWord> =
+                dict.homophones(pinyinKey).map { VoiceLmCorrector.WeightedWord(it.word, it.weight.toInt()) }
+            override fun fourCharSuffixesForPrefix2(prefix2: String): List<String> = dict.fourCharSuffixes(prefix2)
+            override fun assocTwoCharNext(prev2: String, limit: Int): List<String> = AssociationTable.twoCharNext(prev2, limit)
+            override fun allSyllables(): Collection<String> = dict.allSyllables()
+        }
+        return VoiceLmCorrector(
+            lexicon = adapter,
+            scorer = { ctx, clauses -> scoreRerankerBatch(env, rrSession, rv, ctx, clauses) },
+            inVocab = { s -> s.all { ch -> rv.idOfChar(ch) != rv.config.unkId } },
+        )
+    }
+
     @Synchronized
     fun close() {
         release()
         runCatching { rerankerSession?.close() }
         rerankerSession = null
         rerankerVocab = null
+        voiceLmCorrector = null
         prefixCache = null
     }
 
@@ -950,6 +999,7 @@ internal class SentenceGuessInference(private val context: Context) {
         session = null
         vocab = null
         lexicon = null
+        voiceLmCorrector = null
         loadedStamp = ""
     }
 

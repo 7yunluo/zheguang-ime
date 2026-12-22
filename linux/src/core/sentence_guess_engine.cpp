@@ -653,6 +653,24 @@ bool OnnxSentenceGuessRunner::loadBundledReranker(const std::string &sharedDir) 
 #endif
 }
 
+bool OnnxSentenceGuessRunner::isBundledRerankerLoaded() {
+#if ZG_HAS_ORT_C_API
+  auto &runner = bundledReranker();
+  std::lock_guard<std::mutex> lock(g_bundledRerankerMutex);
+  return runner.rerankerSession != nullptr && runner.rerankerVocab.loaded();
+#else
+  return false;
+#endif
+}
+
+void OnnxSentenceGuessRunner::unloadBundledReranker() {
+#if ZG_HAS_ORT_C_API
+  auto &runner = bundledReranker();
+  std::lock_guard<std::mutex> lock(g_bundledRerankerMutex);
+  runner.releaseReranker();
+#endif
+}
+
 bool OnnxSentenceGuessRunner::isTextInRerankerVocab(const std::string &text) {
 #if ZG_HAS_ORT_C_API
   auto &runner = bundledReranker();
@@ -740,6 +758,28 @@ std::vector<float> OnnxSentenceGuessRunner::rankOrdinaryCandidates(
 std::vector<float> OnnxSentenceGuessRunner::rankCandidates(
     const std::string &context, const std::vector<std::string> &words) {
   return rankOrdinaryCandidates(context, words, nullptr, nullptr);
+}
+
+std::vector<float> OnnxSentenceGuessRunner::scoreVoiceClauses(
+    const std::string &context, const std::vector<std::string> &clauses) {
+#if ZG_HAS_ORT_C_API
+  if (clauses.empty()) return {};
+  auto &runner = bundledReranker();
+  std::lock_guard<std::mutex> lock(g_bundledRerankerMutex);
+  if (!runner.rerankerSession || !runner.rerankerVocab.loaded()) return {};
+  const int64_t unkId = runner.rerankerVocab.config().unkId;
+  for (const auto &clause : clauses) {
+    if (clause.empty()) return {};
+    for (const auto &ch : utf8Split(clause)) {
+      if (runner.rerankerVocab.idOfChar(ch) == unkId) return {};
+    }
+  }
+  return runner.scoreRerankerBatch(context, clauses);
+#else
+  (void)context;
+  (void)clauses;
+  return {};
+#endif
 }
 
 OnnxSentenceGuessRunner::OnnxSentenceGuessRunner()

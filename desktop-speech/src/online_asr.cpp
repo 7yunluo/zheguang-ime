@@ -341,12 +341,13 @@ struct ScopedHInternet {
   ScopedHInternet &operator=(const ScopedHInternet &) = delete;
 };
 
-HttpResponse httpPost(const std::string &url,
-                      const std::string &apiKey,
-                      const std::string &contentType,
-                      const std::vector<uint8_t> &body,
-                      DWORD readTimeoutMs,
-                      const std::shared_ptr<OnlineCancelToken> &cancelToken) {
+HttpResponse httpRequestInternal(std::string_view method,
+                                 const std::string &url,
+                                 const std::string &apiKey,
+                                 const std::string &contentType,
+                                 const std::vector<uint8_t> &body,
+                                 DWORD readTimeoutMs,
+                                 const std::shared_ptr<OnlineCancelToken> &cancelToken) {
   HttpResponse resp;
   if (cancelToken && cancelToken->isCancelled()) {
     resp.error = "已取消";
@@ -405,10 +406,11 @@ HttpResponse httpPost(const std::string &url,
     return resp;
   }
 
+  const std::wstring wMethod = method.empty() ? L"POST" : utf8ToWide(method);
   const DWORD reqFlags = isHttps ? WINHTTP_FLAG_SECURE : 0;
   HINTERNET rawRequest = WinHttpOpenRequest(
       connect.handle,
-      L"POST",
+      wMethod.c_str(),
       path.c_str(),
       nullptr,
       WINHTTP_NO_REFERER,
@@ -451,8 +453,10 @@ HttpResponse httpPost(const std::string &url,
     }
   }
 
-  std::wstring headers = L"Accept: application/json\r\nContent-Type: " +
-                         utf8ToWide(contentType) + L"\r\n";
+  std::wstring headers = L"Accept: application/json\r\n";
+  if (!contentType.empty()) {
+    headers += L"Content-Type: " + utf8ToWide(contentType) + L"\r\n";
+  }
   const std::string_view keyTrimmed = trimWs(apiKey);
   if (!keyTrimmed.empty()) {
     headers += L"Authorization: Bearer " + utf8ToWide(keyTrimmed) + L"\r\n";
@@ -526,6 +530,15 @@ HttpResponse httpPost(const std::string &url,
   return resp;
 }
 
+HttpResponse httpPost(const std::string &url,
+                      const std::string &apiKey,
+                      const std::string &contentType,
+                      const std::vector<uint8_t> &body,
+                      DWORD readTimeoutMs,
+                      const std::shared_ptr<OnlineCancelToken> &cancelToken) {
+  return httpRequestInternal("POST", url, apiKey, contentType, body, readTimeoutMs, cancelToken);
+}
+
 std::string executableDir() {
   std::wstring buf(MAX_PATH, L'\0');
   for (;;) {
@@ -562,24 +575,32 @@ std::string writeTempBytes(const void *data, size_t len, const char *suffix) {
   return tmpl;
 }
 
-HttpResponse httpPost(const std::string &url,
-                      const std::string &apiKey,
-                      const std::string &contentType,
-                      const std::vector<uint8_t> &body,
-                      DWORD readTimeoutMs,
-                      const std::shared_ptr<OnlineCancelToken> &cancelToken) {
+HttpResponse httpRequestInternal(std::string_view method,
+                                 const std::string &url,
+                                 const std::string &apiKey,
+                                 const std::string &contentType,
+                                 const std::vector<uint8_t> &body,
+                                 DWORD readTimeoutMs,
+                                 const std::shared_ptr<OnlineCancelToken> &cancelToken) {
   HttpResponse resp;
   if (cancelToken && cancelToken->isCancelled()) {
     resp.error = "已取消";
     return resp;
   }
-  const std::string bodyPath = writeTempBytes(body.data(), body.size(), ".body");
-  if (bodyPath.empty()) {
-    resp.error = "无法创建临时请求文件";
-    return resp;
+  const std::string methodStr = method.empty() ? std::string("POST") : std::string(method);
+  const bool hasBody = (methodStr != "GET" && methodStr != "HEAD");
+  std::string bodyPath;
+  if (hasBody) {
+    bodyPath = writeTempBytes(body.data(), body.size(), ".body");
+    if (bodyPath.empty()) {
+      resp.error = "无法创建临时请求文件";
+      return resp;
+    }
   }
   std::string cfg = "header = \"Accept: application/json\"\n";
-  cfg += "header = \"Content-Type: " + contentType + "\"\n";
+  if (!contentType.empty()) {
+    cfg += "header = \"Content-Type: " + contentType + "\"\n";
+  }
   const std::string_view keyTrimmed = trimWs(apiKey);
   if (!keyTrimmed.empty()) {
     cfg += "header = \"Authorization: Bearer " + std::string(keyTrimmed) + "\"\n";
@@ -587,14 +608,14 @@ HttpResponse httpPost(const std::string &url,
   cfg += "url = \"" + jsonEscape(trimWs(url)) + "\"\n";
   const std::string cfgPath = writeTempBytes(cfg.data(), cfg.size(), ".cfg");
   if (cfgPath.empty()) {
-    unlink(bodyPath.c_str());
+    if (!bodyPath.empty()) unlink(bodyPath.c_str());
     resp.error = "无法创建临时配置文件";
     return resp;
   }
 
   int pipefd[2];
   if (pipe(pipefd) != 0) {
-    unlink(bodyPath.c_str());
+    if (!bodyPath.empty()) unlink(bodyPath.c_str());
     unlink(cfgPath.c_str());
     resp.error = "无法创建管道";
     return resp;
@@ -602,13 +623,13 @@ HttpResponse httpPost(const std::string &url,
 
   const int maxTimeSec = std::max(1, static_cast<int>((readTimeoutMs + 999) / 1000));
   const std::string maxTimeStr = std::to_string(maxTimeSec);
-  const std::string dataArg = "@" + bodyPath;
+  const std::string dataArg = hasBody ? ("@" + bodyPath) : std::string();
 
   pid_t pid = fork();
   if (pid < 0) {
     close(pipefd[0]);
     close(pipefd[1]);
-    unlink(bodyPath.c_str());
+    if (!bodyPath.empty()) unlink(bodyPath.c_str());
     unlink(cfgPath.c_str());
     resp.error = "无法启动 curl";
     return resp;
@@ -622,13 +643,22 @@ HttpResponse httpPost(const std::string &url,
       dup2(devNull, STDERR_FILENO);
       close(devNull);
     }
-    execlp("curl", "curl", "-s", "-X", "POST",
-           "--connect-timeout", "10",
-           "--max-time", maxTimeStr.c_str(),
-           "-K", cfgPath.c_str(),
-           "--data-binary", dataArg.c_str(),
-           "-w", "\n%{http_code}",
-           static_cast<char *>(nullptr));
+    if (hasBody) {
+      execlp("curl", "curl", "-s", "-X", methodStr.c_str(),
+             "--connect-timeout", "10",
+             "--max-time", maxTimeStr.c_str(),
+             "-K", cfgPath.c_str(),
+             "--data-binary", dataArg.c_str(),
+             "-w", "\n%{http_code}",
+             static_cast<char *>(nullptr));
+    } else {
+      execlp("curl", "curl", "-s", "-X", methodStr.c_str(),
+             "--connect-timeout", "10",
+             "--max-time", maxTimeStr.c_str(),
+             "-K", cfgPath.c_str(),
+             "-w", "\n%{http_code}",
+             static_cast<char *>(nullptr));
+    }
     _exit(127);
   }
 
@@ -649,7 +679,7 @@ HttpResponse httpPost(const std::string &url,
   int status = 0;
   waitpid(pid, &status, 0);
   if (cancelToken) cancelToken->clearAbortCallback();
-  unlink(bodyPath.c_str());
+  if (!bodyPath.empty()) unlink(bodyPath.c_str());
   unlink(cfgPath.c_str());
 
   if (cancelToken && cancelToken->isCancelled()) {
@@ -670,6 +700,15 @@ HttpResponse httpPost(const std::string &url,
   resp.transportOk = (resp.statusCode > 0);
   if (!resp.transportOk) resp.error = "网络连接失败";
   return resp;
+}
+
+HttpResponse httpPost(const std::string &url,
+                      const std::string &apiKey,
+                      const std::string &contentType,
+                      const std::vector<uint8_t> &body,
+                      DWORD readTimeoutMs,
+                      const std::shared_ptr<OnlineCancelToken> &cancelToken) {
+  return httpRequestInternal("POST", url, apiKey, contentType, body, readTimeoutMs, cancelToken);
 }
 
 std::string executableDir() { return {}; }
@@ -1394,6 +1433,29 @@ OnlineAsrTestResult OnlineAsrClient::testConnection(const OnlineAsrConfig &confi
     res.message = exec.error.empty() ? "连接失败" : exec.error;
   }
   return res;
+}
+
+HttpJsonResponse httpJsonRequest(
+    std::string_view method,
+    const std::string &url,
+    const std::string &apiKey,
+    const std::string &jsonBody,
+    uint32_t readTimeoutMs,
+    const std::shared_ptr<OnlineCancelToken> &cancelToken) {
+  std::vector<uint8_t> payload;
+  std::string contentType;
+  if (method != "GET" && method != "HEAD") {
+    contentType = "application/json; charset=UTF-8";
+    payload.assign(jsonBody.begin(), jsonBody.end());
+  }
+  const HttpResponse raw = httpRequestInternal(
+      method, url, apiKey, contentType, payload, static_cast<DWORD>(readTimeoutMs), cancelToken);
+  HttpJsonResponse out;
+  out.transportOk = raw.transportOk;
+  out.statusCode = raw.statusCode;
+  out.body = raw.body;
+  out.error = raw.error;
+  return out;
 }
 
 OnlineAsrTranscribeResult OnlineAsrClient::transcribe(

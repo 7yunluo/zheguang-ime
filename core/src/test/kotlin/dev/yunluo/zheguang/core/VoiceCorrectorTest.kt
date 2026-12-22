@@ -158,4 +158,43 @@ class VoiceCorrectorTest {
             vc.apply("我在 windows 上用 gpt 和 msime，看 windows.exe 和 example.com，what about abc"),
         )
     }
+
+    @Test
+    fun `绝不跨词边界破坏情况直接识别并正确修复折光输入法`() {
+        val weights = mapOf(
+            "现在" to 80_000,
+            "情况" to 71_116,
+            "菜单" to 12_000,
+            "直接" to 162_145,
+            "整个" to 40_000,
+            "图片" to 30_000,
+            "盖住" to 1_200,
+            "同音" to 3_000,
+            "识别" to 9_800,
+            "别上" to 75,
+            "矿石" to 772,
+            "绘制" to 4_443,
+            "结巴" to 349,
+            "折光" to 3_000,
+            "输入法" to 25_000,
+            "折光输入法" to 1_500,
+        )
+        val dict = VoiceDictCorrector.build(
+            targets = listOf(
+                VoiceDictCorrector.Target("的轻", "de qing", VoiceDictCorrector.PRIORITY_LEARNED, 1, 0.7, false),
+                VoiceDictCorrector.Target("矿石", "kuang shi", VoiceDictCorrector.PRIORITY_LEARNED, 4, 1.6, true),
+                VoiceDictCorrector.Target("绘制", "hui zhi", VoiceDictCorrector.PRIORITY_LEARNED, 17, 2.9, true),
+                VoiceDictCorrector.Target("结巴", "jie ba", VoiceDictCorrector.PRIORITY_LEARNED, 1, 0.7, false),
+                VoiceDictCorrector.Target("的是", "de shi", VoiceDictCorrector.PRIORITY_LEARNED, 26, 3.3, false),
+                VoiceDictCorrector.Target("晢珖", "zhe guang", VoiceDictCorrector.PRIORITY_LEARNED, 131, 8.8, true),
+                VoiceDictCorrector.Target("晢珖输入法", "zhe guang shu ru fa", VoiceDictCorrector.PRIORITY_LEARNED, 7, 4.1, true),
+            ),
+            fuzzyIds = setOf("zh_z", "ch_c", "sh_s", "n_l", "ang_an", "eng_en", "ing_in"),
+            wordWeight = { w -> weights[w] ?: 0 },
+        )
+        assertEquals("现在的情况是菜单", dict.correct("现在的情况是菜单"))
+        assertEquals("菜单会直接把整个图片盖住", dict.correct("菜单会直接把整个图片盖住"))
+        assertEquals("同音字的识别上可能会有问题", dict.correct("同音字的识别上可能会有问题"))
+        assertEquals("就是晢珖输入法的语音", dict.correct("就是折光输入法的语音"))
+    }
 }

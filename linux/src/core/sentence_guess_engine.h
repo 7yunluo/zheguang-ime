@@ -43,6 +43,8 @@ class OnnxSentenceGuessRunner {
 
   // 由 preparePipeline 预热，普通候选和智能预测共用只读重排会话。
   static bool loadBundledReranker(const std::string &sharedDir);
+  static bool isBundledRerankerLoaded();
+  static void unloadBundledReranker();
   static bool isTextInRerankerVocab(const std::string &text);
   static void clearRerankerKvCache();
   static void setRerankerKvCacheEnabled(bool enabled);
@@ -53,6 +55,13 @@ class OnnxSentenceGuessRunner {
       bool *cacheHitOut = nullptr);
   static std::vector<float> rankCandidates(const std::string &context,
                                            const std::vector<std::string> &words);
+  /**
+   * 使用随包因果语言模型（lm_step.ort）对语音定稿同音纠错候选整句批量打分。
+   * 不污染打字候选栏的线程本地缓存；若重排器未加载或含词表外字符则返回空。
+   */
+  static std::vector<float> scoreVoiceClauses(
+      const std::string &context,
+      const std::vector<std::string> &clauses);
 
   /** 按需加载模型与词表；文件未变时复用已有会话。 */
   bool ensureLoaded();

@@ -12,6 +12,9 @@ interface ISentenceGuessService {
     boolean warmupRanking();
     float[] rank(String context, in String[] words);
 
+    /** 使用随包因果语言模型（lm_step.ort）对定稿语音文本执行同音/近音纠错。 */
+    String correctVoiceText(String text, in String[] protectedWords, in String[] personalPairs);
+
     /** 当前推理进程里模型会话是否已就绪。 */
     boolean isModelLoaded();
 

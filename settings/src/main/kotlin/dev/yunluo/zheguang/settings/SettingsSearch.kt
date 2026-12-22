@@ -134,6 +134,11 @@ internal object SettingsSearch {
             listOf("语音纠错", "联系人", "通讯录", "人名", "同音", "热词", "词库"),
         ),
         SettingsEntry(
+            SettingsPage.VOICE, "AI 语音润色", "AI 语音润色",
+            "识别定稿后用大模型去口吃、补标点、纠正口误与改口，支持多种预设风格与自定义接口",
+            listOf("AI", "语音润色", "润色", "大模型", "口误", "改口", "标点", "OpenAI", "DeepSeek", "翻译"),
+        ),
+        SettingsEntry(
             SettingsPage.TRANSLATE, "即时翻译", "即时翻译",
             "键盘上方翻译栏，支持离线翻译与多种在线翻译接口",
             listOf("翻译", "即时翻译", "离线翻译", "在线翻译", "中英", "OpenAI", "DeepSeek", "讯飞"),

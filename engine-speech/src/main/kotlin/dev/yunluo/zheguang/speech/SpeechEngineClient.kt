@@ -101,6 +101,24 @@ object SpeechEngineClient {
     private var activeTextCorrector: ((String) -> String)? = null
 
     @Volatile
+    private var activeFinalTextCorrector: ((String) -> String)? = null
+
+    @Volatile
+    private var activeFinalTextPolisher: ((String, AtomicBoolean, ((HttpURLConnection) -> Unit)?) -> String)? = null
+
+    @Volatile
+    private var activeSkipPostPunctuation: Boolean = false
+
+    @Volatile
+    private var activeFinishTimeoutMs: Long = FINISH_TIMEOUT_MS
+
+    @Volatile
+    private var activePolishCancelFlag: AtomicBoolean? = null
+
+    @Volatile
+    private var activePolishConnection: HttpURLConnection? = null
+
+    @Volatile
     private var onlineBuffer: ByteArrayOutputStream? = null
 
     @Volatile
@@ -114,6 +132,8 @@ object SpeechEngineClient {
     private val finishTimeoutRunnable = Runnable {
         val sid = activeSessionId
         if (sid != -1L && currentState == State.FINISHING) {
+            activePolishCancelFlag?.set(true)
+            runCatching { activePolishConnection?.disconnect() }
             val fallback = formatOutputText(lastPartialText, activeTextCorrector, activePunctuationMode)
             val listener = activeListener
             clearSession()
@@ -129,6 +149,31 @@ object SpeechEngineClient {
         if (raw.isEmpty()) return ""
         val corrected = corrector?.invoke(raw) ?: raw
         return SpeechTextClean.applyVoicePunctuation(corrected, punctuationMode)
+    }
+
+    private fun formatFinalText(
+        raw: String,
+        corrector: ((String) -> String)?,
+        polisher: ((String, AtomicBoolean, ((HttpURLConnection) -> Unit)?) -> String)?,
+        punctuationMode: SpeechPunctuationMode,
+        skipPostPunctuation: Boolean,
+        cancelFlag: AtomicBoolean,
+        onConnectionOpened: ((HttpURLConnection) -> Unit)?,
+    ): String {
+        if (raw.isEmpty()) return ""
+        val corrected = corrector?.invoke(raw) ?: raw
+        if (corrected.isEmpty() || cancelFlag.get()) return ""
+        val polished = if (polisher != null) {
+            polisher.invoke(corrected, cancelFlag, onConnectionOpened)
+        } else {
+            corrected
+        }
+        if (cancelFlag.get()) return ""
+        return if (skipPostPunctuation) {
+            polished
+        } else {
+            SpeechTextClean.applyVoicePunctuation(polished, punctuationMode)
+        }
     }
 
     fun isActive(): Boolean = currentState != State.IDLE
@@ -207,6 +252,10 @@ object SpeechEngineClient {
         punctuationMode: SpeechPunctuationMode = SpeechPunctuationMode.DEFAULT,
         onlineConfig: OnlineAsrConfig? = null,
         textCorrector: ((String) -> String)? = null,
+        finalTextCorrector: ((String) -> String)? = null,
+        finalTextPolisher: ((String, AtomicBoolean, ((HttpURLConnection) -> Unit)?) -> String)? = null,
+        skipPostPunctuation: Boolean = false,
+        finishTimeoutMs: Long = FINISH_TIMEOUT_MS,
         listener: Listener,
     ) {
         val app = context.applicationContext
@@ -226,6 +275,10 @@ object SpeechEngineClient {
             activeOnlineLanguageHint = languageHint
             activePunctuationMode = punctuationMode
             activeTextCorrector = textCorrector
+            activeFinalTextCorrector = finalTextCorrector ?: textCorrector
+            activeFinalTextPolisher = finalTextPolisher
+            activeSkipPostPunctuation = skipPostPunctuation
+            activeFinishTimeoutMs = finishTimeoutMs.coerceAtLeast(FINISH_TIMEOUT_MS)
             val pcmBuf = ByteArrayOutputStream(SAMPLE_RATE * 2 * 4)
             onlineBuffer = pcmBuf
 
@@ -267,6 +320,10 @@ object SpeechEngineClient {
         lastPartialText = ""
         activePunctuationMode = punctuationMode
         activeTextCorrector = textCorrector
+        activeFinalTextCorrector = finalTextCorrector ?: textCorrector
+        activeFinalTextPolisher = finalTextPolisher
+        activeSkipPostPunctuation = skipPostPunctuation
+        activeFinishTimeoutMs = finishTimeoutMs.coerceAtLeast(FINISH_TIMEOUT_MS)
 
         val adoptedPre = preStartThread
         preStartThread = null
@@ -313,7 +370,7 @@ object SpeechEngineClient {
                 override fun onSegmentFinal(sessionId: Long, text: String?) {
                     if (activeSessionId != sessionId || text.isNullOrEmpty()) return
                     lastPartialText = text
-                    val formatted = formatOutputText(text, textCorrector, punctuationMode)
+                    val formatted = formatOutputText(text, finalTextCorrector ?: textCorrector, punctuationMode)
                     mainHandler.post {
                         if (activeSessionId == sessionId) listener.onPartial(formatted)
                     }
@@ -321,11 +378,40 @@ object SpeechEngineClient {
 
                 override fun onFinal(sessionId: Long, text: String?) {
                     if (activeSessionId != sessionId) return
-                    val finalText = formatOutputText(text.orEmpty(), textCorrector, punctuationMode)
-                    mainHandler.post {
-                        if (activeSessionId != sessionId) return@post
-                        clearSession()
-                        listener.onFinal(finalText)
+                    val rawText = text.orEmpty()
+                    val polisher = activeFinalTextPolisher
+                    val skipPunct = activeSkipPostPunctuation
+                    if (polisher == null || rawText.isEmpty()) {
+                        val finalText = formatOutputText(rawText, finalTextCorrector ?: textCorrector, punctuationMode)
+                        mainHandler.post {
+                            if (activeSessionId != sessionId) return@post
+                            clearSession()
+                            listener.onFinal(finalText)
+                        }
+                        return
+                    }
+                    // 在独立后台线程执行定稿纠错与 AI 润色，避免阻塞 :asr Binder 线程
+                    val cancelFlag = AtomicBoolean(false)
+                    activePolishCancelFlag = cancelFlag
+                    Thread {
+                        val finalText = formatFinalText(
+                            raw = rawText,
+                            corrector = finalTextCorrector ?: textCorrector,
+                            polisher = polisher,
+                            punctuationMode = punctuationMode,
+                            skipPostPunctuation = skipPunct,
+                            cancelFlag = cancelFlag,
+                            onConnectionOpened = { conn -> activePolishConnection = conn },
+                        )
+                        mainHandler.post {
+                            if (activeSessionId != sessionId || cancelFlag.get()) return@post
+                            clearSession()
+                            listener.onFinal(finalText)
+                        }
+                    }.apply {
+                        name = "zg-asr-polish"
+                        isDaemon = true
+                        start()
                     }
                 }
 
@@ -396,10 +482,13 @@ object SpeechEngineClient {
             val pcmBuf = onlineBuffer
             val langHint = activeOnlineLanguageHint
             val punctMode = activePunctuationMode
-            val corrector = activeTextCorrector
+            val corrector = activeFinalTextCorrector ?: activeTextCorrector
+            val polisher = activeFinalTextPolisher
+            val skipPunct = activeSkipPostPunctuation
             val listener = activeListener
             val cancelFlag = AtomicBoolean(false)
             onlineCancelFlag = cancelFlag
+            activePolishCancelFlag = cancelFlag
             stopAudioOnly()
             notifyState(State.FINISHING)
             Thread {
@@ -421,11 +510,22 @@ object SpeechEngineClient {
                     cancelFlag = cancelFlag,
                     onConnectionOpened = { conn -> onlineConnection = conn },
                 )
+                val finalFormatted = res.map { text ->
+                    formatFinalText(
+                        raw = text,
+                        corrector = corrector,
+                        polisher = polisher,
+                        punctuationMode = punctMode,
+                        skipPostPunctuation = skipPunct,
+                        cancelFlag = cancelFlag,
+                        onConnectionOpened = { conn -> activePolishConnection = conn },
+                    )
+                }
                 mainHandler.post {
                     if (activeSessionId != sid || cancelFlag.get()) return@post
                     clearSession()
-                    res.onSuccess { text ->
-                        listener?.onFinal(formatOutputText(text, corrector, punctMode))
+                    finalFormatted.onSuccess { text ->
+                        listener?.onFinal(text)
                     }.onFailure { err ->
                         listener?.onError(err.message ?: "在线语音识别失败")
                     }
@@ -441,7 +541,7 @@ object SpeechEngineClient {
         stopAudioOnly()
         notifyState(State.FINISHING)
         mainHandler.removeCallbacks(finishTimeoutRunnable)
-        mainHandler.postDelayed(finishTimeoutRunnable, FINISH_TIMEOUT_MS)
+        mainHandler.postDelayed(finishTimeoutRunnable, activeFinishTimeoutMs)
 
         val service = remote
         if (service == null) {
@@ -500,7 +600,9 @@ object SpeechEngineClient {
     private fun abandonCurrentSessionInternal() {
         mainHandler.removeCallbacks(finishTimeoutRunnable)
         onlineCancelFlag?.set(true)
+        activePolishCancelFlag?.set(true)
         runCatching { onlineConnection?.disconnect() }
+        runCatching { activePolishConnection?.disconnect() }
         stopAudioOnly()
         clearSession()
     }
@@ -521,6 +623,12 @@ object SpeechEngineClient {
         activeOnlineLanguageHint = "auto"
         activePunctuationMode = SpeechPunctuationMode.DEFAULT
         activeTextCorrector = null
+        activeFinalTextCorrector = null
+        activeFinalTextPolisher = null
+        activeSkipPostPunctuation = false
+        activeFinishTimeoutMs = FINISH_TIMEOUT_MS
+        activePolishCancelFlag = null
+        activePolishConnection = null
         onlineBuffer = null
         onlineCancelFlag = null
         onlineConnection = null

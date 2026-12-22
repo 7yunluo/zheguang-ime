@@ -17,8 +17,10 @@
 #include "core/han_variant.h"
 #include "core/paths.h"
 #include "core/quick_phrases.h"
+#include "core/sentence_guess_engine.h"
 #include "core/text.h"
 #include "hotwords_loader.h"
+#include "voice_lm_corrector.h"
 
 namespace zg::speech {
 namespace {
@@ -214,14 +216,19 @@ void insertCandidate(std::vector<VoiceDictCorrector::Target> &list,
 
 bool containsCoreFunctionChar(std::string_view utf8) {
   static const std::unordered_set<std::string> kCoreFunc = {
-      "的", "了", "是", "不", "我", "你", "他", "她", "它",
-      "在", "有", "这", "那", "就", "也", "都", "要", "会",
-      "能", "吗", "呢", "吧", "啊", "呀", "个", "和", "跟",
+      "的", "了", "着", "过", "是", "不", "没", "我", "你", "他", "她", "它",
+      "在", "有", "这", "那", "就", "也", "都", "要", "会", "能", "把", "被",
+      "给", "让", "吗", "呢", "吧", "啊", "呀", "个", "和", "跟",
   };
   for (const auto &ch : zg::utf8Split(std::string(utf8))) {
     if (kCoreFunc.find(ch) != kCoreFunc.end()) return true;
   }
   return false;
+}
+
+float standardWordFreqBonus(uint32_t weight) {
+  if (weight == 0u) return 0.0f;
+  return std::min(0.8f, 0.08f * std::log1p(static_cast<float>(weight)));
 }
 
 std::string lexiconFileStamp(const std::string &path) {
@@ -546,6 +553,83 @@ std::string VoiceCorrectionRules::apply(std::string_view text) const {
 
 // ---- VoiceDictLexicon ----
 
+void VoiceDictLexicon::insertCharForSyllable(const std::string &syllable,
+                                             const std::string &ch,
+                                             uint32_t weight) {
+  auto &weighted = sylToCharsWeighted_[syllable];
+  const bool isNewSyl = weighted.empty();
+  bool updated = false;
+  for (auto &item : weighted) {
+    if (item.word == ch) {
+      if (weight > item.weight) item.weight = weight;
+      updated = true;
+      break;
+    }
+  }
+  if (!updated) {
+    weighted.push_back(WeightedWord{ch, weight});
+  }
+  std::sort(weighted.begin(), weighted.end(), [](const WeightedWord &a, const WeightedWord &b) {
+    if (a.weight != b.weight) return a.weight > b.weight;
+    return a.word < b.word;
+  });
+  if (weighted.size() > 10) weighted.resize(10);
+  auto &plain = sylToChars_[syllable];
+  plain.clear();
+  plain.reserve(weighted.size());
+  for (const auto &item : weighted) plain.push_back(item.word);
+  if (isNewSyl) allSyllables_.push_back(syllable);
+}
+
+void VoiceDictLexicon::insertWordForPinyin(const std::string &pinyinKey,
+                                           const std::string &word,
+                                           uint32_t weight,
+                                           size_t cap) {
+  auto &list = sylToWords_[pinyinKey];
+  bool updated = false;
+  for (auto &item : list) {
+    if (item.word == word) {
+      if (weight > item.weight) item.weight = weight;
+      updated = true;
+      break;
+    }
+  }
+  if (!updated) {
+    list.push_back(WeightedWord{word, weight});
+  }
+  std::sort(list.begin(), list.end(), [](const WeightedWord &a, const WeightedWord &b) {
+    if (a.weight != b.weight) return a.weight > b.weight;
+    return a.word < b.word;
+  });
+  if (list.size() > cap) list.resize(cap);
+}
+
+void VoiceDictLexicon::insertPrefix2Suffix2(const std::string &prefix2,
+                                            const std::string &suffix2,
+                                            uint32_t weight) {
+  auto &weighted = prefix2ToSuffix2Weighted_[prefix2];
+  bool updated = false;
+  for (auto &item : weighted) {
+    if (item.word == suffix2) {
+      if (weight > item.weight) item.weight = weight;
+      updated = true;
+      break;
+    }
+  }
+  if (!updated) {
+    weighted.push_back(WeightedWord{suffix2, weight});
+  }
+  std::sort(weighted.begin(), weighted.end(), [](const WeightedWord &a, const WeightedWord &b) {
+    if (a.weight != b.weight) return a.weight > b.weight;
+    return a.word < b.word;
+  });
+  if (weighted.size() > 8) weighted.resize(8);
+  auto &plain = prefix2ToSuffix2_[prefix2];
+  plain.clear();
+  plain.reserve(weighted.size());
+  for (const auto &item : weighted) plain.push_back(item.word);
+}
+
 void VoiceDictLexicon::addPinyin(std::string_view word, std::string_view pinyin, uint32_t weight) {
   const std::string_view w = trimSv(word);
   if (w.empty()) return;
@@ -557,6 +641,7 @@ void VoiceDictLexicon::addPinyin(std::string_view word, std::string_view pinyin,
     if (it == charPinyin_.end() || weight > it->second.second) {
       charPinyin_[cps[0]] = {syls[0], weight};
     }
+    insertCharForSyllable(syls[0], std::string(w), weight);
   } else if (cps.size() >= kMinWordLen && cps.size() <= kMaxStandardWordLen && allHanBasic(cps)) {
     const std::string key(w);
     standardWords_.insert(key);
@@ -564,6 +649,13 @@ void VoiceDictLexicon::addPinyin(std::string_view word, std::string_view pinyin,
     auto it = wordPinyin_.find(key);
     if (it == wordPinyin_.end() || weight > it->second.second) {
       wordPinyin_[key] = {joined, weight};
+    }
+    if (cps.size() == 2) {
+      insertWordForPinyin(joined, key, weight, 6);
+    } else if (cps.size() == 3 && weight >= 300u) {
+      insertWordForPinyin(joined, key, weight, 3);
+    } else if (cps.size() == 4 && weight >= 200u) {
+      insertPrefix2Suffix2(sliceUtf8(cps, 0, 2), sliceUtf8(cps, 2, 2), weight);
     }
   }
 }
@@ -582,6 +674,49 @@ void VoiceDictLexicon::addAssociation(std::string_view prev, std::string_view ne
   if (!n.empty()) {
     assocPairs_[ps].emplace(n);
   }
+}
+
+std::string VoiceDictLexicon::exactWordPinyin(std::string_view word) const {
+  const auto wit = wordPinyin_.find(std::string(word));
+  return wit == wordPinyin_.end() ? std::string{} : wit->second.first;
+}
+
+const std::vector<std::string> &VoiceDictLexicon::topCharsForSyllable(
+    const std::string &syllable) const {
+  static const std::vector<std::string> kEmpty;
+  const auto it = sylToChars_.find(syllable);
+  return it == sylToChars_.end() ? kEmpty : it->second;
+}
+
+const std::vector<VoiceDictLexicon::WeightedWord> &VoiceDictLexicon::topWordsForPinyin(
+    const std::string &pinyinKey) const {
+  static const std::vector<WeightedWord> kEmpty;
+  const auto it = sylToWords_.find(pinyinKey);
+  return it == sylToWords_.end() ? kEmpty : it->second;
+}
+
+const std::vector<std::string> &VoiceDictLexicon::fourCharSuffixesForPrefix2(
+    const std::string &prefix2) const {
+  static const std::vector<std::string> kEmpty;
+  const auto it = prefix2ToSuffix2_.find(prefix2);
+  return it == prefix2ToSuffix2_.end() ? kEmpty : it->second;
+}
+
+std::vector<std::string> VoiceDictLexicon::assocTwoCharNext(const std::string &prev2,
+                                                            size_t limit) const {
+  std::vector<std::string> out;
+  if (limit == 0) return out;
+  const auto it = assocPairs_.find(prev2);
+  if (it == assocPairs_.end()) return out;
+  out.reserve(std::min(limit, it->second.size()));
+  for (const auto &w : it->second) {
+    const auto cps = toCodepoints(w);
+    if (cps.size() == 2 && allHanBasic(cps)) {
+      out.push_back(w);
+      if (out.size() >= limit) break;
+    }
+  }
+  return out;
 }
 
 std::string VoiceDictLexicon::pinyinOf(std::string_view word) const {
@@ -762,6 +897,32 @@ int VoicePersonalWordPairs::countOf(std::string_view prev, std::string_view next
   return nit == it->second.end() ? 0 : nit->second;
 }
 
+std::vector<std::string> VoicePersonalWordPairs::topTwoCharNext(std::string_view prev,
+                                                                int minCount,
+                                                                size_t limit) const {
+  std::vector<std::string> out;
+  if (prev.empty() || limit == 0 || pairs_.empty()) return out;
+  const auto it = pairs_.find(std::string(prev));
+  if (it == pairs_.end()) return out;
+  std::vector<std::pair<int, std::string>> ranked;
+  ranked.reserve(it->second.size());
+  for (const auto &[next, cnt] : it->second) {
+    if (cnt < minCount) continue;
+    const auto cps = toCodepoints(next);
+    if (cps.size() == 2 && allHanBasic(cps)) {
+      ranked.emplace_back(cnt, next);
+    }
+  }
+  std::sort(ranked.begin(), ranked.end(), [](const auto &a, const auto &b) {
+    if (a.first != b.first) return a.first > b.first;
+    return a.second < b.second;
+  });
+  const size_t take = std::min(limit, ranked.size());
+  out.reserve(take);
+  for (size_t i = 0; i < take; ++i) out.push_back(std::move(ranked[i].second));
+  return out;
+}
+
 std::shared_ptr<VoicePersonalWordPairs> VoicePersonalWordPairs::loadFromFile(
     const std::string &path) {
   auto out = std::make_shared<VoicePersonalWordPairs>();
@@ -893,6 +1054,11 @@ VoiceDictCorrector VoiceDictCorrector::build(
   out.personalPairs_ = std::move(personalPairs);
   out.maxWordLength_ = kMinWordLen;
 
+  out.personalProtectedWords_ = protectedWords;
+  const auto isStdFn = [&out](std::string_view w) {
+    return out.lexicon_ && out.lexicon_->isStandardWord(w);
+  };
+
   for (const Target &raw : targets) {
     const std::string_view wordView = trimSv(raw.word);
     const auto cps = toCodepoints(wordView);
@@ -906,18 +1072,38 @@ VoiceDictCorrector VoiceDictCorrector::build(
     const auto syls = splitPinyinSyllables(rawPy);
     if (syls.size() != cps.size()) continue;
 
-    out.maxWordLength_ = std::max(out.maxWordLength_, cps.size());
     const std::string word(wordView);
     const double effScore =
         (raw.personalScore > 0.0)
             ? raw.personalScore
             : std::log1p(static_cast<double>(std::max(0, raw.count)));
 
+    // Always track wordStats so words the user already types protect themselves.
     auto &stat = out.wordStats_[word];
     stat.maxPriority = std::max(stat.maxPriority, raw.priority);
     stat.maxCount = std::max(stat.maxCount, raw.count);
     stat.maxPersonalScore = std::max(stat.maxPersonalScore, effScore);
     stat.fromLearned = stat.fromLearned || raw.fromLearned;
+
+    const bool isStd = out.lexicon_ && out.lexicon_->isStandardWord(word);
+    const uint32_t stdWeight = out.lexicon_ ? out.lexicon_->wordWeight(word) : 0u;
+
+    // Filter bulk learned/imported tiers to keep out count=1 backup noise, function-char fragments,
+    // decomposable common phrases, and everyday medium/high-frequency standard dictionary words.
+    if (raw.priority <= kPriorityLearned) {
+      if (!raw.fromLearned && raw.count < 5) continue;
+      if (cps.size() == 2 && containsCoreFunctionChar(word)) continue;
+      if (cps.size() >= 3 && out.lexicon_ && isDecomposableCommonHanPhrase(word, isStdFn)) continue;
+      if (isStd && stdWeight >= 1000u) continue;
+    }
+
+    // Protect manual/contact/quick-phrase words and genuine non-standard personal terms from LM over-edits.
+    if (raw.priority >= kPriorityImported ||
+        (!isStd && (raw.count >= 3 || (raw.fromLearned && effScore >= 2.5)))) {
+      out.personalProtectedWords_.insert(word);
+    }
+
+    out.maxWordLength_ = std::max(out.maxWordLength_, cps.size());
 
     Target clean;
     clean.word = word;
@@ -945,6 +1131,94 @@ VoiceDictCorrector VoiceDictCorrector::build(
 
 bool VoiceDictCorrector::isStandardWord(const std::string &word) const {
   return lexicon_ && lexicon_->isStandardWord(word);
+}
+
+uint32_t VoiceDictCorrector::wordWeightOf(const std::string &word) const {
+  return lexicon_ ? lexicon_->wordWeight(word) : 0u;
+}
+
+float VoiceDictCorrector::keepWordScore(const std::string &word, size_t len, bool inProt) const {
+  const float base = kWordStep * static_cast<float>(len - 1);
+  const float freq = standardWordFreqBonus(wordWeightOf(word));
+  const float prot = inProt ? kProtectedBonus : 0.0f;
+  return base + freq + prot;
+}
+
+std::vector<VoiceDictCorrector::BaselineSpan> VoiceDictCorrector::computeBaselineSpans(
+    const std::vector<uint32_t> &runCps) const {
+  const size_t n = runCps.size();
+  const float kNegInf = -std::numeric_limits<float>::infinity();
+  std::vector<float> dpScore(n + 1, kNegInf);
+  std::vector<int> dpPrev(n + 1, -1);
+  std::vector<uint32_t> dpWeight(n + 1, 0u);
+  std::vector<bool> dpProt(n + 1, false);
+  std::vector<std::string> dpText(n + 1);
+  dpScore[0] = 0.0f;
+
+  const size_t maxScan = std::max(maxWordLength_, kMaxStandardWordLen);
+  for (size_t i = 0; i < n; ++i) {
+    if (dpScore[i] == kNegInf) continue;
+    const std::string &prevToken = dpText[i];
+
+    const std::string chStr = sliceUtf8(runCps, i, 1);
+    const float chScore = dpScore[i] + ((i > 0) ? associationBonus(prevToken, chStr) : 0.0f);
+    if (chScore > dpScore[i + 1]) {
+      dpScore[i + 1] = chScore;
+      dpPrev[i + 1] = static_cast<int>(i);
+      dpWeight[i + 1] = 0u;
+      dpProt[i + 1] = false;
+      dpText[i + 1] = chStr;
+    }
+
+    const size_t maxKeepLen = std::min(maxScan, n - i);
+    for (size_t len = 2; len <= maxKeepLen; ++len) {
+      const std::string slice = sliceUtf8(runCps, i, len);
+      const bool inStd = isStandardWord(slice);
+      const bool inProt = protectedWords_.find(slice) != protectedWords_.end();
+      if (!inStd && !inProt) continue;
+      const float edge =
+          keepWordScore(slice, len, inProt) + ((i > 0) ? associationBonus(prevToken, slice) : 0.0f);
+      if (dpScore[i] + edge > dpScore[i + len]) {
+        dpScore[i + len] = dpScore[i] + edge;
+        dpPrev[i + len] = static_cast<int>(i);
+        dpWeight[i + len] = wordWeightOf(slice);
+        dpProt[i + len] = inProt;
+        dpText[i + len] = slice;
+      }
+    }
+  }
+
+  std::vector<BaselineSpan> spans;
+  int cursor = static_cast<int>(n);
+  while (cursor > 0) {
+    const int prev = dpPrev[static_cast<size_t>(cursor)];
+    if (prev < 0) break;
+    if (cursor - prev >= 2) {
+      spans.push_back(BaselineSpan{
+          static_cast<size_t>(prev),
+          static_cast<size_t>(cursor),
+          dpWeight[static_cast<size_t>(cursor)],
+          dpProt[static_cast<size_t>(cursor)],
+      });
+    }
+    cursor = prev;
+  }
+  std::reverse(spans.begin(), spans.end());
+  return spans;
+}
+
+bool VoiceDictCorrector::crossesIntactBaselineWord(const std::vector<BaselineSpan> &spans,
+                                                   size_t start,
+                                                   size_t end) const {
+  for (const auto &sp : spans) {
+    if (sp.end <= start) continue;
+    if (sp.start >= end) break;
+    // Exact match or full superset is allowed (handled by intactStandard gates).
+    if (start <= sp.start && end >= sp.end) continue;
+    // Any partial overlap or interior slice splits an intact standard/protected baseline word.
+    return true;
+  }
+  return false;
 }
 
 bool VoiceDictCorrector::hasAssociation(const std::string &prev, const std::string &next) const {
@@ -993,7 +1267,8 @@ float VoiceDictCorrector::associationBonus(const std::string &prev,
 
 std::vector<std::string> VoiceDictCorrector::runSyllables(
     const std::vector<uint32_t> &runCps,
-    const std::string &runUtf8) const {
+    const std::string &runUtf8,
+    const std::vector<BaselineSpan> &baseSpans) const {
   if (!lexicon_) return std::vector<std::string>(runCps.size());
   const std::string whole = lexicon_->pinyinOf(runUtf8);
   if (!whole.empty()) {
@@ -1003,6 +1278,17 @@ std::vector<std::string> VoiceDictCorrector::runSyllables(
   std::vector<std::string> out(runCps.size());
   for (size_t i = 0; i < runCps.size(); ++i) {
     out[i] = lexicon_->pinyinOf(sliceUtf8(runCps, i, 1));
+  }
+  for (const auto &sp : baseSpans) {
+    const std::string w = sliceUtf8(runCps, sp.start, sp.end - sp.start);
+    const std::string wpy = lexicon_->exactWordPinyin(w);
+    if (wpy.empty()) continue;
+    const auto parts = splitPinyinSyllables(wpy);
+    if (parts.size() == sp.end - sp.start) {
+      for (size_t k = 0; k < parts.size(); ++k) {
+        out[sp.start + k] = parts[k];
+      }
+    }
   }
   return out;
 }
@@ -1017,6 +1303,7 @@ std::optional<float> VoiceDictCorrector::replacementScore(
   if (protectedWords_.find(slice) != protectedWords_.end()) return std::nullopt;
 
   const bool targetIsStd = isStandardWord(target.word);
+  const uint32_t targetWeight = wordWeightOf(target.word);
   const int targetPairCnt = !prevToken.empty() ? personalAssocCount(prevToken, target.word) : 0;
   const int slicePairCnt = !prevToken.empty() ? personalAssocCount(prevToken, slice) : 0;
   const bool strongPersonalContext = (targetPairCnt >= 1 && slicePairCnt == 0 && target.count >= 3);
@@ -1039,23 +1326,25 @@ std::optional<float> VoiceDictCorrector::replacementScore(
   const float base = kWordStep * static_cast<float>(sliceLen - 1);
   if (isStandardWord(slice)) {
     if (fuzzy) return std::nullopt;
+    const uint32_t sliceWeight = wordWeightOf(slice);
+    const float keepBase = base + standardWordFreqBonus(sliceWeight);
     if (target.priority >= kPriorityManual) {
       const float tierBonus = (target.priority >= kPriorityContact) ? 0.25f : 0.0f;
-      return base + kManualVsStandardBonus + tierBonus;
+      return keepBase + kManualVsStandardBonus + tierBonus;
     }
-    const uint32_t sliceWeight = lexicon_ ? lexicon_->wordWeight(slice) : 0u;
-    const uint32_t targetWeight = lexicon_ ? lexicon_->wordWeight(target.word) : 0u;
     // Context-confirmed personal bigram override (word_pairs_zh.tsv) works for non-standard
     // or rare-lexicon personal words when the user has directly paired prevToken -> target.
     const bool allowContextTarget = !targetIsStd || (targetWeight > 0u && targetWeight < 1000u);
     if (allowContextTarget && strongPersonalContext &&
         (sliceWeight <= 3500u || (targetPairCnt >= 2 && target.count >= 5))) {
-      return base - 0.5f;
+      return keepBase - 0.5f;
     }
     // Unconditional exact-pinyin override of a standard word by a learned personal term:
     // - Everyday high-frequency standard words (weight > 3500, e.g. 明明/有利/有力/历史) are
     //   never blindly overridden without direct personal bigram context.
-    // - Mid-weight standard words (1000 < weight <= 3500, e.g. 折光/面部) require an
+    // - Mid-weight 4..6 char standard compounds (e.g. 折光输入法, weight <= 3500) allow
+    //   established non-standard personal phrases (count >= 5 or personalScore >= 3.5).
+    // - Mid-weight 2..3 char standard words (1000 < weight <= 3500, e.g. 折光/面部) require an
     //   overwhelmingly dominant non-standard personal term (count >= 100).
     // - Rare/low-weight standard words (weight <= 1000, e.g. 棉布/猜透) allow high-frequency
     //   or recent frequent non-standard personal terms.
@@ -1067,13 +1356,25 @@ std::optional<float> VoiceDictCorrector::replacementScore(
             (target.count >= 15) ||
             (target.fromLearned && target.count >= 5 && target.personalScore >= 5.5);
         if (highFreqOrRecent) {
-          return base + kLearnedVsStandardBonus;
+          return keepBase + kLearnedVsStandardBonus;
         }
-      } else if (sliceWeight <= 3500u && target.count >= 100) {
-        return base + kLearnedVsStandardBonus;
+      } else if (sliceWeight <= 3500u &&
+                 (target.count >= 100 ||
+                  (sliceLen >= 4 && (target.count >= 5 || target.personalScore >= 3.5)))) {
+        return keepBase + kLearnedVsStandardBonus;
       }
     }
     return std::nullopt;
+  }
+
+  // Bulk learned/imported tiers must never substitute random standard dictionary words
+  // (e.g. 矿石/绘制/结巴/接触/隔壁) or function-char fragments onto unsegmented ASR slices
+  // unless backed by a direct personal bigram for a rare-lexicon name.
+  if (target.priority <= kPriorityLearned) {
+    if (containsCoreFunctionChar(slice)) return std::nullopt;
+    if (targetIsStd) {
+      if (fuzzy || !strongPersonalContext || targetWeight >= 1000u) return std::nullopt;
+    }
   }
 
   if (fuzzy) {
@@ -1093,7 +1394,7 @@ std::optional<float> VoiceDictCorrector::replacementScore(
     return base - 2.5f;
   }
 
-  float penalty = 2.0f;
+  float penalty = 2.3f;
   if (target.priority >= kPriorityContact) {
     penalty = 0.5f;
   } else if (target.priority >= kPriorityManual) {
@@ -1101,16 +1402,17 @@ std::optional<float> VoiceDictCorrector::replacementScore(
   } else if (target.priority >= kPriorityImported) {
     penalty = 1.5f;
   } else if (target.count >= 10 || target.personalScore >= 5.0) {
-    penalty = 1.55f;
+    penalty = 2.15f;
   }
-  const float tieBreak = std::min(0.35f, 0.06f * static_cast<float>(target.personalScore));
+  const float tieBreak = std::min(0.25f, 0.05f * static_cast<float>(target.personalScore));
   return base - penalty + tieBreak;
 }
 
 std::string VoiceDictCorrector::correctHanRun(const std::vector<uint32_t> &runCps) const {
   const size_t n = runCps.size();
   const std::string runUtf8 = sliceUtf8(runCps, 0, n);
-  const auto syllables = runSyllables(runCps, runUtf8);
+  const auto baseSpans = computeBaselineSpans(runCps);
+  const auto syllables = runSyllables(runCps, runUtf8, baseSpans);
 
   const float kNegInf = -std::numeric_limits<float>::infinity();
   std::vector<float> dpScore(n + 1, kNegInf);
@@ -1139,22 +1441,57 @@ std::string VoiceDictCorrector::correctHanRun(const std::vector<uint32_t> &runCp
     const float charAssoc = (i > 0) ? associationBonus(prevToken, chStr) : 0.0f;
     relax(i, i + 1, chStr, charAssoc, false);
 
-    // 2. Keep intact standard word or protected word.
+    // 2. Keep intact standard word or protected word (frequency-aware score).
     const size_t maxKeepLen = std::min(maxScan, n - i);
     for (size_t len = 2; len <= maxKeepLen; ++len) {
       const std::string slice = sliceUtf8(runCps, i, len);
       const bool inStd = isStandardWord(slice);
       const bool inProt = protectedWords_.find(slice) != protectedWords_.end();
       if (!inStd && !inProt) continue;
-      const float base = kWordStep * static_cast<float>(len - 1);
-      const float protBonus = inProt ? kProtectedBonus : 0.0f;
-      const float assoc = (i > 0) ? associationBonus(prevToken, slice) : 0.0f;
-      relax(i, i + len, slice, base + protBonus + assoc, false);
+      const float edge =
+          keepWordScore(slice, len, inProt) + ((i > 0) ? associationBonus(prevToken, slice) : 0.0f);
+      relax(i, i + len, slice, edge, false);
+
+      // Composed personal prefix repair inside mid/low-weight 4..6 char standard compounds
+      // (e.g. dict word 折光输入法 [weight=1500] -> 晢珖 + 输入法 when user has 晢珖).
+      if (inStd && !inProt && len >= 4 && len <= 6 && wordWeightOf(slice) <= 3500u &&
+          !crossesIntactBaselineWord(baseSpans, i, i + len)) {
+        for (size_t pLen = 2; pLen <= std::min<size_t>(3, len - 2); ++pLen) {
+          const std::string suffix = sliceUtf8(runCps, i + pLen, len - pLen);
+          if (!isStandardWord(suffix)) continue;
+          bool pKnown = true;
+          std::string pKey;
+          for (size_t k = i; k < i + pLen; ++k) {
+            if (syllables[k].empty()) {
+              pKnown = false;
+              break;
+            }
+            if (k > i) pKey.push_back(' ');
+            pKey += syllables[k];
+          }
+          if (!pKnown) continue;
+          const auto peit = exactIndex_.find(pKey);
+          if (peit == exactIndex_.end()) continue;
+          const std::string prefix = sliceUtf8(runCps, i, pLen);
+          const float prefixKeep = keepWordScore(prefix, pLen, false);
+          for (const Target &cand : peit->second) {
+            if (isStandardWord(cand.word)) continue;
+            const auto pBonus = replacementScore(prefix, pLen, cand, false, prevToken);
+            if (!pBonus.has_value() || *pBonus <= prefixKeep) continue;
+            const float gain = *pBonus - prefixKeep;
+            const float assoc = (i > 0) ? associationBonus(prevToken, cand.word) : 0.0f;
+            relax(i, i + len, cand.word + suffix, keepWordScore(slice, len, false) + gain + assoc,
+                  true);
+          }
+        }
+      }
     }
 
     // 3. Exact or fuzzy homophone replacement from user dictionary & typing history.
     const size_t maxTargetLen = std::min(maxWordLength_, n - i);
     for (size_t len = maxTargetLen; len >= 2; --len) {
+      // Never allow a replacement to partially straddle/split an intact baseline standard word.
+      if (crossesIntactBaselineWord(baseSpans, i, i + len)) continue;
       bool allKnown = true;
       for (size_t k = i; k < i + len; ++k) {
         if (syllables[k].empty()) {
@@ -1263,11 +1600,13 @@ std::string VoiceDictCorrector::correct(std::string_view text) const {
 VoiceCorrector::VoiceCorrector(VoiceDictCorrector dictCorrector,
                                VoiceCorrectionRules rules,
                                bool traditional,
-                               std::unordered_map<std::string, std::string> englishCaseMap)
+                               std::unordered_map<std::string, std::string> englishCaseMap,
+                               std::shared_ptr<const VoiceLmCorrector> lmCorrector)
     : dictCorrector_(std::move(dictCorrector)),
       rules_(std::move(rules)),
       traditional_(traditional),
-      englishCaseMap_(std::move(englishCaseMap)) {}
+      englishCaseMap_(std::move(englishCaseMap)),
+      lmCorrector_(std::move(lmCorrector)) {}
 
 VoiceCorrector VoiceCorrector::loadFromHome(const std::string &homeDir,
                                             const zg::Settings &settings,
@@ -1275,9 +1614,9 @@ VoiceCorrector VoiceCorrector::loadFromHome(const std::string &homeDir,
                                             bool useOverride) {
   const std::string baseHome = homeDir.empty() ? zg::homeDir() : homeDir;
   const bool traditional = useOverride ? traditionalOverride : settings.traditional;
-  if (traditional) {
-    ensureHanVariantLoaded(baseHome);
-  }
+  // Always load HanVariant tables so accidental Traditional ASR output normalizes to Simplified
+  // when traditional == false, and converts to Traditional when traditional == true.
+  ensureHanVariantLoaded(baseHome);
 
   const std::string dictYaml = findFirstExistingFile({
       baseHome + "/shared/zheguang_pinyin_26.dict.yaml",
@@ -1321,8 +1660,41 @@ VoiceCorrector VoiceCorrector::loadFromHome(const std::string &homeDir,
       targets, fuzzyIds, {}, lexicon, personalPairs);
   auto rules = VoiceCorrectionRules::loadFromFile(baseHome + "/data/voice_correction_rules.txt");
   auto englishCaseMap = loadEnglishCaseMap(baseHome + "/data/userdict/english_learned.tsv");
-  return VoiceCorrector(
-      std::move(dictCorrector), std::move(rules), traditional, std::move(englishCaseMap));
+
+  // Lazily load the bundled 25M causal LM (shared/rerank/lm_step.ort) for finalized-segment
+  // general Chinese homophone post-correction. Silently skips if unavailable.
+  std::shared_ptr<const VoiceLmCorrector> lmCorrector;
+  if (lexicon && !lexicon->empty()) {
+    bool rerankerReady = zg::OnnxSentenceGuessRunner::isBundledRerankerLoaded();
+    if (!rerankerReady) {
+      for (const std::string &candDir :
+           {baseHome + "/shared", zg::sharedDir(), zg::systemSharedDir()}) {
+        if (candDir.empty()) continue;
+        if (zg::OnnxSentenceGuessRunner::loadBundledReranker(candDir)) {
+          rerankerReady = true;
+          break;
+        }
+      }
+    }
+    if (rerankerReady) {
+      lmCorrector = std::make_shared<VoiceLmCorrector>(
+          lexicon,
+          personalPairs,
+          dictCorrector.personalProtectedWords(),
+          [](const std::string &ctx, const std::vector<std::string> &clauses) {
+            return zg::OnnxSentenceGuessRunner::scoreVoiceClauses(ctx, clauses);
+          },
+          [](const std::string &text) {
+            return zg::OnnxSentenceGuessRunner::isTextInRerankerVocab(text);
+          });
+    }
+  }
+
+  return VoiceCorrector(std::move(dictCorrector),
+                        std::move(rules),
+                        traditional,
+                        std::move(englishCaseMap),
+                        std::move(lmCorrector));
 }
 
 std::string VoiceCorrector::applyEnglishCasing(std::string_view text) const {
@@ -1376,9 +1748,16 @@ std::string VoiceCorrector::applyEnglishCasing(std::string_view text) const {
   return out;
 }
 
-std::string VoiceCorrector::apply(std::string_view text) const {
+std::string VoiceCorrector::apply(std::string_view text, bool isFinal) const {
   if (text.empty()) return {};
-  std::string out = dictCorrector_.correct(text);
+  std::string out(text);
+  if (!traditional_ && zg::HanVariant::instance().loaded()) {
+    out = zg::HanVariant::instance().toSimplified(out);
+  }
+  out = dictCorrector_.correct(out);
+  if (isFinal && lmCorrector_ && lmCorrector_->available()) {
+    out = lmCorrector_->correct(out);
+  }
   out = applyEnglishCasing(out);
   out = rules_.apply(out);
   if (traditional_ && zg::HanVariant::instance().loaded()) {

@@ -123,6 +123,23 @@ object AssociationTable {
         return row >= 0 && wordTable.rowContainsValue(row, next)
     }
 
+    /** 静态词表里紧跟在 2 字词 [prev2] 后的 2 字常见后继词（供语音 LM 搭配召回使用）。 */
+    fun twoCharNext(prev2: String, limit: Int = 12): List<String> {
+        if (prev2.length != 2 || limit <= 0) return emptyList()
+        val row = wordTable.indexOf(prev2, 0, 2)
+        if (row < 0) return emptyList()
+        val raw = ArrayList<String>(8)
+        wordTable.appendRowValues(row, raw)
+        val out = ArrayList<String>(minOf(limit, raw.size))
+        for (w in raw) {
+            if (w.length == 2 && w.all { it in '\u4E00'..'\u9FFF' }) {
+                out.add(w)
+                if (out.size >= limit) break
+            }
+        }
+        return out
+    }
+
     /** 启动预热：把两张静态联想表读进内存。 */
     fun warm() {
         wordTable

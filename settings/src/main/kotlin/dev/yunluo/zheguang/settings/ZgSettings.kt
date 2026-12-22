@@ -151,6 +151,18 @@ object ZgSettingsKeys {
     const val VOICE_ONLINE_PROMPT = "voice_online_prompt"
     const val VOICE_ONLINE_VERIFIED_SIG = "voice_online_verified_sig"
 
+    /** AI 语音润色配置（支持内置服务商与各类 OpenAI 兼容大模型接口）。 */
+    const val VOICE_POLISH_ENABLED = "voice_polish_enabled"
+    const val VOICE_POLISH_PROVIDER = "voice_polish_provider"
+    const val VOICE_POLISH_API_KEY = "voice_polish_api_key"
+    const val VOICE_POLISH_URL = "voice_polish_url"
+    const val VOICE_POLISH_MODEL = "voice_polish_model"
+    const val VOICE_POLISH_PRESET = "voice_polish_preset"
+    const val VOICE_POLISH_CUSTOM_PROMPT = "voice_polish_custom_prompt"
+
+    /** AI 语音润色密钥按服务商分开存，键名是「前缀 + 服务商 id」。 */
+    fun voicePolishApiKeyOf(providerId: String): String = "${VOICE_POLISH_API_KEY}_$providerId"
+
     /** 即时翻译：引擎模式（offline 默认 / online）。 */
     const val TRANSLATE_ENGINE_MODE = "translate_engine_mode"
 
@@ -792,6 +804,12 @@ object ZgSettings {
     val DEFAULT_VOICE_ONLINE_FORMAT = dev.yunluo.zheguang.core.OnlineAsrPreset.DEFAULT.defaultFormat.code
     val DEFAULT_VOICE_ONLINE_JSON_BODY = dev.yunluo.zheguang.core.OnlineAsrPreset.DEFAULT.defaultJsonBody
     val DEFAULT_VOICE_ONLINE_RESPONSE_PATH = dev.yunluo.zheguang.core.OnlineAsrPreset.DEFAULT.defaultResponsePath
+    const val DEFAULT_VOICE_POLISH_ENABLED = false
+    val DEFAULT_VOICE_POLISH_PROVIDER = dev.yunluo.zheguang.core.VoicePolishProvider.DEFAULT.id
+    val DEFAULT_VOICE_POLISH_URL = dev.yunluo.zheguang.core.VoicePolishProvider.DEFAULT.defaultUrl
+    val DEFAULT_VOICE_POLISH_MODEL = dev.yunluo.zheguang.core.VoicePolishProvider.DEFAULT.defaultModel
+    val DEFAULT_VOICE_POLISH_PRESET = dev.yunluo.zheguang.core.VoicePolishPreset.DEFAULT.id
+    const val DEFAULT_VOICE_POLISH_CUSTOM_PROMPT = ""
     val DEFAULT_TRANSLATE_ENGINE_MODE = dev.yunluo.zheguang.core.TranslateEngineMode.DEFAULT.code
     const val DEFAULT_TRANSLATE_FALLBACK_OFFLINE = true
     val DEFAULT_TRANSLATE_SOURCE_LANG = dev.yunluo.zheguang.core.TranslateLanguage.AUTO.code
@@ -1980,6 +1998,73 @@ object ZgSettings {
             responsePath = voiceOnlineResponsePath(context),
             prompt = voiceOnlinePrompt(context),
         )
+
+    fun voicePolishEnabled(context: Context): Boolean =
+        getBoolean(context, ZgSettingsKeys.VOICE_POLISH_ENABLED, DEFAULT_VOICE_POLISH_ENABLED)
+
+    fun setVoicePolishEnabled(context: Context, value: Boolean) =
+        putBoolean(context, ZgSettingsKeys.VOICE_POLISH_ENABLED, value)
+
+    fun voicePolishProvider(context: Context): String {
+        val raw = getString(context, ZgSettingsKeys.VOICE_POLISH_PROVIDER, DEFAULT_VOICE_POLISH_PROVIDER)
+        return dev.yunluo.zheguang.core.VoicePolishProvider.of(raw).id
+    }
+
+    fun setVoicePolishProvider(context: Context, value: String) =
+        putString(context, ZgSettingsKeys.VOICE_POLISH_PROVIDER, dev.yunluo.zheguang.core.VoicePolishProvider.of(value).id)
+
+    fun voicePolishApiKey(
+        context: Context,
+        providerId: String = voicePolishProvider(context),
+    ): String {
+        val scoped = getString(context, ZgSettingsKeys.voicePolishApiKeyOf(providerId), "")
+        if (scoped.isNotBlank()) return scoped
+        val legacy = getString(context, ZgSettingsKeys.VOICE_POLISH_API_KEY, "")
+        if (legacy.isBlank() || providerId != voicePolishProvider(context)) return ""
+        return legacy
+    }
+
+    fun setVoicePolishApiKey(context: Context, providerId: String, value: String) =
+        putString(context, ZgSettingsKeys.voicePolishApiKeyOf(providerId), value)
+
+    fun voicePolishUrl(context: Context): String =
+        getString(context, ZgSettingsKeys.VOICE_POLISH_URL, "")
+
+    fun setVoicePolishUrl(context: Context, value: String) =
+        putString(context, ZgSettingsKeys.VOICE_POLISH_URL, value)
+
+    fun voicePolishModel(context: Context): String =
+        getString(context, ZgSettingsKeys.VOICE_POLISH_MODEL, "")
+
+    fun setVoicePolishModel(context: Context, value: String) =
+        putString(context, ZgSettingsKeys.VOICE_POLISH_MODEL, value)
+
+    fun voicePolishPreset(context: Context): String {
+        val raw = getString(context, ZgSettingsKeys.VOICE_POLISH_PRESET, DEFAULT_VOICE_POLISH_PRESET)
+        return dev.yunluo.zheguang.core.VoicePolishPreset.of(raw).id
+    }
+
+    fun setVoicePolishPreset(context: Context, value: String) =
+        putString(context, ZgSettingsKeys.VOICE_POLISH_PRESET, dev.yunluo.zheguang.core.VoicePolishPreset.of(value).id)
+
+    fun voicePolishCustomPrompt(context: Context): String =
+        getString(context, ZgSettingsKeys.VOICE_POLISH_CUSTOM_PROMPT, DEFAULT_VOICE_POLISH_CUSTOM_PROMPT)
+
+    fun setVoicePolishCustomPrompt(context: Context, value: String) =
+        putString(context, ZgSettingsKeys.VOICE_POLISH_CUSTOM_PROMPT, value)
+
+    fun voicePolishConfig(context: Context): dev.yunluo.zheguang.speech.VoicePolishConfig {
+        val provider = dev.yunluo.zheguang.core.VoicePolishProvider.of(voicePolishProvider(context))
+        return dev.yunluo.zheguang.speech.VoicePolishConfig(
+            enabled = voicePolishEnabled(context),
+            provider = provider,
+            apiKey = voicePolishApiKey(context, provider.id),
+            baseUrl = voicePolishUrl(context),
+            model = voicePolishModel(context),
+            preset = dev.yunluo.zheguang.core.VoicePolishPreset.of(voicePolishPreset(context)),
+            customPrompt = voicePolishCustomPrompt(context),
+        )
+    }
 
     fun translateEngineMode(context: Context): String =
         getString(context, ZgSettingsKeys.TRANSLATE_ENGINE_MODE, DEFAULT_TRANSLATE_ENGINE_MODE)

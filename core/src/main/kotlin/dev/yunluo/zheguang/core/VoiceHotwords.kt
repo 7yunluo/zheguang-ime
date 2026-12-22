@@ -22,13 +22,25 @@ object VoiceHotwords {
     private const val SP_PREFIX = "\u2581"
 
     private val COMMON_HAN_FUNCTION_CHARS = setOf(
-        '我', '你', '他', '她', '它', '咱', '这', '那', '谁',
+        '我', '你', '他', '她', '它', '咱', '这', '那', '谁', '哪', '啥', '么',
         '的', '了', '着', '过', '是', '在', '有', '不', '没',
         '也', '都', '很', '太', '就', '还', '要', '会', '能',
         '把', '被', '给', '让', '和', '跟', '与', '或',
-        '吗', '呢', '吧', '啊', '呀', '哦', '嘛', '啦', '哈',
-        '上', '中', '下', '里', '来', '去', '好', '个',
+        '吗', '呢', '吧', '啊', '呀', '哦', '嘛', '啦', '哈', '诶', '哎',
+        '上', '中', '下', '里', '来', '去', '好', '个', '些',
     )
+
+    private val HOTWORD_NOISE_FUNCTION_CHARS = setOf(
+        '我', '你', '他', '她', '它', '咱', '这', '那', '谁', '哪', '啥', '么',
+        '的', '了', '着', '过', '是', '在', '有', '不', '没',
+        '也', '都', '很', '太', '就', '还', '要', '会', '能',
+        '把', '被', '给', '让', '和', '跟', '与', '或',
+        '吗', '呢', '吧', '啊', '呀', '哦', '嘛', '啦', '哈', '诶', '哎',
+        '个', '些',
+    )
+
+    fun isTwoCharColloquialFragment(word: String): Boolean =
+        word.length == 2 && (word[0] in HOTWORD_NOISE_FUNCTION_CHARS || word[1] in HOTWORD_NOISE_FUNCTION_CHARS)
 
     internal val COMMON_ENGLISH_STOPWORDS = setOf(
         "the", "and", "for", "that", "this", "with", "what", "from", "have", "are",
@@ -201,6 +213,7 @@ object VoiceHotwords {
             )
             for ((word, _) in ranked) {
                 if (hanWords.size >= maxWords) break
+                if (isTwoCharColloquialFragment(word)) continue
                 if (isStandardWord != null &&
                     (isStandardWord(word) || isDecomposableCommonHanPhrase(word, isStandardWord))
                 ) {
@@ -424,9 +437,63 @@ object VoiceHotwords {
         return maxOf(lower, onset - onsetPreRoll)
     }
 
+    /** 在 `[searchBegin, searchEnd]` 区间内查找能量最低的 100ms 停顿谷底中点，避免长连续语音从音节中间硬切。 */
+    private fun findMinEnergyValley(audio: FloatArray, searchBegin: Int, searchEnd: Int): Int {
+        val win = SAMPLE_RATE / 10   // 1600 (100ms)
+        val hop = SAMPLE_RATE / 50   // 320 (20ms)
+        val lo = searchBegin.coerceIn(0, audio.size)
+        val hi = searchEnd.coerceIn(lo, audio.size)
+        if (hi - lo <= win) return hi
+        var bestEnergy = Double.POSITIVE_INFINITY
+        var bestMid = hi
+        var pos = lo
+        while (pos + win <= hi) {
+            var energy = 0.0
+            for (i in pos until pos + win) {
+                val s = audio[i].toDouble()
+                energy += s * s
+            }
+            if (energy < bestEnergy) {
+                bestEnergy = energy
+                bestMid = pos + win / 2
+            }
+            pos += hop
+        }
+        return bestMid
+    }
+
+    private fun appendSplitByValley(
+        audio: FloatArray,
+        begin: Int,
+        end: Int,
+        maxSpanSamples: Int,
+        out: MutableList<AudioSpan>,
+    ) {
+        if (end <= begin) return
+        if (maxSpanSamples <= 0 || (end - begin) <= maxSpanSamples) {
+            out.add(AudioSpan(begin, end))
+            return
+        }
+        val valleyWindow = SAMPLE_RATE * 4
+        var cur = begin
+        while (end - cur > maxSpanSamples) {
+            val limit = cur + maxSpanSamples
+            val minAdvance = cur + maxOf(SAMPLE_RATE, maxSpanSamples / 2)
+            val searchLo = maxOf(minAdvance, limit - valleyWindow)
+            var splitAt = findMinEnergyValley(audio, searchLo, limit)
+            if (splitAt <= cur || splitAt > limit) splitAt = limit
+            out.add(AudioSpan(cur, splitAt))
+            cur = splitAt
+        }
+        if (end > cur) {
+            out.add(AudioSpan(cur, end))
+        }
+    }
+
     /**
      * 把整句话完成后的 Silero VAD 片段合并为尽可能长的连续离线精校区间（单段不超过 `maxSpanSamples`），
-     * 让句中停顿不再把整句切碎，同时对每段起点做起音回溯并保证互不重叠。
+     * 让句中停顿不再把整句切碎；对超过上限的连续语音自动寻找尾段 4s 内的最低能量谷底切分，
+     * 同时对每段起点做起音回溯并保证互不重叠。
      */
     fun planOfflineDecodeSpans(
         audio: FloatArray,
@@ -434,28 +501,35 @@ object VoiceHotwords {
         maxSpanSamples: Int,
     ): List<AudioSpan> {
         if (audio.isEmpty() || vadSegments.isEmpty()) return emptyList()
-        val merged = ArrayList<AudioSpan>(vadSegments.size)
         val total = audio.size
-        var prevSpanEnd = 0
+
+        // 先合并间距 <= 100ms 的紧邻段（Silero VAD max_speech_duration 硬切产物），再按能量谷底切分
+        val contiguousGap = SAMPLE_RATE / 10
+        val blocks = ArrayList<AudioSpan>(vadSegments.size)
         for (raw in vadSegments) {
             val segStart = raw.begin.coerceIn(0, total)
             val segEnd = raw.end.coerceIn(segStart, total)
             if (segEnd <= segStart) continue
+            if (blocks.isNotEmpty() && segStart - blocks.last().end <= contiguousGap) {
+                blocks[blocks.lastIndex] = blocks.last().copy(end = maxOf(blocks.last().end, segEnd))
+            } else {
+                blocks.add(AudioSpan(segStart, segEnd))
+            }
+        }
+
+        val merged = ArrayList<AudioSpan>(blocks.size)
+        var prevSpanEnd = 0
+        for (blk in blocks) {
             if (merged.isNotEmpty() &&
-                (maxSpanSamples <= 0 || (segEnd - merged.last().begin) <= maxSpanSamples)
+                (maxSpanSamples <= 0 || (blk.end - merged.last().begin) <= maxSpanSamples)
             ) {
-                merged[merged.lastIndex] = merged.last().copy(end = segEnd)
-                prevSpanEnd = segEnd
+                merged[merged.lastIndex] = merged.last().copy(end = blk.end)
+                prevSpanEnd = blk.end
                 continue
             }
-            val onsetBegin = localVadSegmentStart(audio, segStart, prevSpanEnd)
-            val clampedBegin = if (maxSpanSamples > 0 && (segEnd - onsetBegin) > maxSpanSamples) {
-                maxOf(onsetBegin, segEnd - maxSpanSamples)
-            } else {
-                onsetBegin
-            }
-            merged.add(AudioSpan(clampedBegin, segEnd))
-            prevSpanEnd = segEnd
+            val onsetBegin = localVadSegmentStart(audio, blk.begin, prevSpanEnd)
+            appendSplitByValley(audio, onsetBegin, blk.end, maxSpanSamples, merged)
+            prevSpanEnd = blk.end
         }
         return merged
     }

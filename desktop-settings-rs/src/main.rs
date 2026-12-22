@@ -48,7 +48,7 @@ use crate::model::{
     load_user_dict_summary, normalize_blocked_words, normalize_correction_strength,
     normalize_grammar_model_id, normalize_switch_behavior, normalize_voice_engine_mode,
     normalize_voice_offline_engine_mode, normalize_voice_online_format,
-    normalize_voice_punctuation_mode,
+    normalize_voice_polish_preset, normalize_voice_punctuation_mode,
     prepare_sync_conf_for_sync_now, sanitize_device_name, save_app_settings_to_file,
     save_phrases_to_file, save_sync_conf_to_file, write_empty_quick_phrase_table,
     AppSettingsState, QuickPhraseItem, SyncConfState, DEFAULT_CLOUD_URL, DEFAULT_WEBDAV_PATH,
@@ -85,12 +85,14 @@ use crate::shortcut::{
     KeyShortcut,
 };
 use crate::voice_model::{
-    base_models_status_text, delete_dir_with_retry, download_speech_model, find_model_spec,
-    find_online_preset, inspect_model_status, is_base_models_ready, list_mic_devices,
-    load_voice_correction_rules, model_dir as speech_model_dir, online_config_signature,
-    save_voice_correction_rules, test_online_asr_connection, MicDeviceEntry, MicTestHandle,
+    base_models_status_text, default_voice_polish_provider_id, delete_dir_with_retry,
+    download_speech_model, find_model_spec, find_online_preset, find_voice_polish_provider,
+    inspect_model_status, is_base_models_ready, list_mic_devices, load_voice_correction_rules,
+    model_dir as speech_model_dir, online_config_signature, save_voice_correction_rules,
+    test_online_asr_connection, test_voice_polish_connection, MicDeviceEntry, MicTestHandle,
     OnlineAsrConfig, VoiceDownloadProgress, VoiceModelDiskStatus, VoiceModelUiState,
-    MODEL_QWEN3_ASR, MODEL_SENSEVOICE, MODEL_XASR, MODEL_XASR_STREAMING, SPEECH_MODELS,
+    VoicePolishConfig, MODEL_QWEN3_ASR, MODEL_SENSEVOICE, MODEL_XASR, MODEL_XASR_STREAMING,
+    SPEECH_MODELS,
 };
 use crate::skin_package::{
     copy_image_into_skin, create_blank_skin, delete_skin_package, export_zgskin_zip,
@@ -308,6 +310,9 @@ struct AppState {
     voice_online_testing: bool,
     voice_online_test_status: String,
     voice_online_test_error: bool,
+    voice_polish_testing: bool,
+    voice_polish_test_status: String,
+    voice_polish_test_error: bool,
     voice_correction_rules: String,
     installed_skins: Vec<InstalledSkin>,
     editor_pkg: Option<SkinPackage>,
@@ -413,6 +418,9 @@ impl AppState {
             voice_online_testing: false,
             voice_online_test_status: String::new(),
             voice_online_test_error: false,
+            voice_polish_testing: false,
+            voice_polish_test_status: String::new(),
+            voice_polish_test_error: false,
             voice_correction_rules,
             installed_skins,
             editor_pkg: None,
@@ -3384,6 +3392,30 @@ fn collect_voice_online_edits(ui: &AppWindow, state: &mut AppState) {
     c.voice_online_prompt = ui.get_voice_online_prompt().to_string();
 }
 
+fn current_voice_polish_config(c: &crate::model::CoreInputSettings) -> VoicePolishConfig {
+    let provider_id = if c.voice_polish_provider.trim().is_empty() {
+        default_voice_polish_provider_id().to_string()
+    } else {
+        find_voice_polish_provider(&c.voice_polish_provider).id.to_string()
+    };
+    VoicePolishConfig {
+        provider: provider_id,
+        api_key: c.voice_polish_api_key.clone(),
+        url: c.voice_polish_url.clone(),
+        model: c.voice_polish_model.clone(),
+        preset: normalize_voice_polish_preset(&c.voice_polish_preset).to_string(),
+        custom_prompt: c.voice_polish_custom_prompt.clone(),
+    }
+}
+
+fn collect_voice_polish_edits(ui: &AppWindow, state: &mut AppState) {
+    let c = &mut state.settings.core;
+    c.voice_polish_api_key = ui.get_voice_polish_api_key().to_string();
+    c.voice_polish_url = ui.get_voice_polish_url().to_string();
+    c.voice_polish_model = ui.get_voice_polish_model().to_string();
+    c.voice_polish_custom_prompt = ui.get_voice_polish_custom_prompt().to_string();
+}
+
 fn refresh_voice_models_disk(state: &mut AppState) {
     let root = speech_models_dir();
     for spec in SPEECH_MODELS {
@@ -3584,6 +3616,35 @@ fn sync_voice_to_ui(ui: &AppWindow, state: &AppState) {
     ui.set_voice_online_testing(state.voice_online_testing);
     ui.set_voice_online_test_status(SharedString::from(&state.voice_online_test_status));
     ui.set_voice_online_test_error(state.voice_online_test_error);
+
+    let polish_provider = find_voice_polish_provider(if c.voice_polish_provider.trim().is_empty() {
+        default_voice_polish_provider_id()
+    } else {
+        &c.voice_polish_provider
+    });
+    ui.set_voice_polish_enabled(c.voice_polish_enabled);
+    ui.set_voice_polish_provider(SharedString::from(polish_provider.id));
+    ui.set_voice_polish_api_key(SharedString::from(&c.voice_polish_api_key));
+    let shown_polish_url = if c.voice_polish_url.trim().is_empty() {
+        polish_provider.default_url.to_string()
+    } else {
+        c.voice_polish_url.clone()
+    };
+    let shown_polish_model = if c.voice_polish_model.trim().is_empty() {
+        polish_provider.default_model.to_string()
+    } else {
+        c.voice_polish_model.clone()
+    };
+    ui.set_voice_polish_url(SharedString::from(shown_polish_url));
+    ui.set_voice_polish_model(SharedString::from(shown_polish_model));
+    ui.set_voice_polish_preset(SharedString::from(normalize_voice_polish_preset(
+        &c.voice_polish_preset,
+    )));
+    ui.set_voice_polish_custom_prompt(SharedString::from(&c.voice_polish_custom_prompt));
+    ui.set_voice_polish_testing(state.voice_polish_testing);
+    ui.set_voice_polish_test_status(SharedString::from(&state.voice_polish_test_status));
+    ui.set_voice_polish_test_error(state.voice_polish_test_error);
+
     ui.set_voice_correction_rules_text(SharedString::from(&state.voice_correction_rules));
 }
 
@@ -3910,6 +3971,50 @@ fn start_voice_online_test(ui: &AppWindow, state_rc: &Rc<RefCell<AppState>>) {
                         st.voice_online_test_status = err;
                         st.voice_online_test_error = true;
                         show_toast(&win, &mut st, "在线 API 连接测试失败");
+                    }
+                }
+                sync_voice_to_ui(&win, &st);
+            });
+        });
+    });
+}
+
+fn start_voice_polish_test(ui: &AppWindow, state_rc: &Rc<RefCell<AppState>>) {
+    let cfg = {
+        let mut st = state_rc.borrow_mut();
+        if st.voice_polish_testing {
+            return;
+        }
+        collect_voice_polish_edits(ui, &mut st);
+        save_app_settings_to_file(&settings_file_path(), &st.settings);
+        st.voice_polish_testing = true;
+        st.voice_polish_test_status = "正在测试 AI 语音润色接口…".to_string();
+        st.voice_polish_test_error = false;
+        sync_voice_to_ui(ui, &st);
+        current_voice_polish_config(&st.settings.core)
+    };
+    let home = home_dir();
+    let weak = ui.as_weak();
+    std::thread::spawn(move || {
+        let res = test_voice_polish_connection(&home, &cfg);
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(win) = weak.upgrade() else { return };
+            UI_STATE.with(|cell| {
+                let Some(rc) = cell.borrow().clone() else {
+                    return;
+                };
+                let mut st = rc.borrow_mut();
+                st.voice_polish_testing = false;
+                match res {
+                    Ok(msg) => {
+                        st.voice_polish_test_status = msg;
+                        st.voice_polish_test_error = false;
+                        show_toast(&win, &mut st, "AI 润色连接测试成功");
+                    }
+                    Err(err) => {
+                        st.voice_polish_test_status = err;
+                        st.voice_polish_test_error = true;
+                        show_toast(&win, &mut st, "AI 润色连接测试失败");
                     }
                 }
                 sync_voice_to_ui(&win, &st);
@@ -7743,6 +7848,13 @@ fn main() -> Result<(), slint::PlatformError> {
                 st.settings.core.voice_online_response_path = prev_core.voice_online_response_path;
                 st.settings.core.voice_online_prompt = prev_core.voice_online_prompt;
                 st.settings.core.voice_online_verified_sig = prev_core.voice_online_verified_sig;
+                st.settings.core.voice_polish_enabled = prev_core.voice_polish_enabled;
+                st.settings.core.voice_polish_provider = prev_core.voice_polish_provider;
+                st.settings.core.voice_polish_api_key = prev_core.voice_polish_api_key;
+                st.settings.core.voice_polish_url = prev_core.voice_polish_url;
+                st.settings.core.voice_polish_model = prev_core.voice_polish_model;
+                st.settings.core.voice_polish_preset = prev_core.voice_polish_preset;
+                st.settings.core.voice_polish_custom_prompt = prev_core.voice_polish_custom_prompt;
                 st.settings.skin = skin;
                 st.settings.extras = extras;
                 sync_input_to_ui(&win, &st);
@@ -8962,6 +9074,92 @@ fn main() -> Result<(), slint::PlatformError> {
         ui.on_test_voice_online_connection(move || {
             let Some(win) = weak.upgrade() else { return };
             start_voice_online_test(&win, &st_rc);
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st_rc = Rc::clone(&state_rc);
+        ui.on_toggle_voice_polish_enabled(move || {
+            let Some(win) = weak.upgrade() else { return };
+            let enabled = {
+                let mut st = st_rc.borrow_mut();
+                st.settings.core.voice_polish_enabled = !st.settings.core.voice_polish_enabled;
+                if st.settings.core.voice_polish_provider.trim().is_empty() {
+                    st.settings.core.voice_polish_provider =
+                        default_voice_polish_provider_id().to_string();
+                }
+                sync_voice_to_ui(&win, &st);
+                st.settings.core.voice_polish_enabled
+            };
+            persist_input_settings(
+                &win,
+                &st_rc,
+                false,
+                if enabled {
+                    "已开启 AI 语音润色"
+                } else {
+                    "已关闭 AI 语音润色"
+                },
+            );
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st_rc = Rc::clone(&state_rc);
+        ui.on_select_voice_polish_provider(move |provider_id| {
+            let Some(win) = weak.upgrade() else { return };
+            let prov = find_voice_polish_provider(provider_id.as_str());
+            {
+                let mut st = st_rc.borrow_mut();
+                collect_voice_polish_edits(&win, &mut st);
+                st.settings.core.voice_polish_provider = prov.id.to_string();
+                if prov.id != "custom" {
+                    st.settings.core.voice_polish_url = prov.default_url.to_string();
+                    st.settings.core.voice_polish_model = prov.default_model.to_string();
+                }
+                st.voice_polish_test_status.clear();
+                st.voice_polish_test_error = false;
+                sync_voice_to_ui(&win, &st);
+            }
+            persist_input_settings(&win, &st_rc, false, &format!("已切换润色服务商：{}", prov.label));
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st_rc = Rc::clone(&state_rc);
+        ui.on_select_voice_polish_preset(move |preset_id| {
+            let Some(win) = weak.upgrade() else { return };
+            let norm = normalize_voice_polish_preset(preset_id.as_str());
+            {
+                let mut st = st_rc.borrow_mut();
+                collect_voice_polish_edits(&win, &mut st);
+                st.settings.core.voice_polish_preset = norm.to_string();
+                st.voice_polish_test_status.clear();
+                st.voice_polish_test_error = false;
+                sync_voice_to_ui(&win, &st);
+            }
+            persist_input_settings(&win, &st_rc, false, "已更新润色风格");
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st_rc = Rc::clone(&state_rc);
+        ui.on_save_voice_polish_config(move || {
+            let Some(win) = weak.upgrade() else { return };
+            {
+                let mut st = st_rc.borrow_mut();
+                collect_voice_polish_edits(&win, &mut st);
+                sync_voice_to_ui(&win, &st);
+            }
+            persist_input_settings(&win, &st_rc, false, "已保存 AI 语音润色配置");
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st_rc = Rc::clone(&state_rc);
+        ui.on_test_voice_polish_connection(move || {
+            let Some(win) = weak.upgrade() else { return };
+            start_voice_polish_test(&win, &st_rc);
         });
     }
     {

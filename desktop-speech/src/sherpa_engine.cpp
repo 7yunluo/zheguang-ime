@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <limits>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -20,7 +21,9 @@
 #include <windows.h>
 #endif
 
+#include "core/han_variant.h"
 #include "core/paths.h"
+#include "core/sentence_guess_engine.h"
 #include "hotwords_loader.h"
 #include "sherpa-onnx/c-api/c-api.h"
 #include "speech_text_clean.h"
@@ -311,6 +314,69 @@ int64_t localVadSegmentStart(const float *audio,
   return std::max(lower, onset - kOnsetPreRoll);
 }
 
+namespace {
+
+/**
+ * Find the midpoint of the lowest-energy 100 ms RMS window inside [searchBegin, searchEnd]
+ * so long utterances exceeding maxSpanSamples split cleanly at breath/clause valleys
+ * instead of hard-chopping mid-syllable.
+ */
+int64_t findMinEnergyValley(const float *audio,
+                            size_t count,
+                            int64_t searchBegin,
+                            int64_t searchEnd) {
+  constexpr int64_t kWin = kSherpaSampleRate / 10;  // 1600 samples (100 ms)
+  constexpr int64_t kHop = kSherpaSampleRate / 50;  // 320 samples (20 ms)
+  const int64_t total = static_cast<int64_t>(count);
+  const int64_t lo = std::clamp<int64_t>(searchBegin, 0, total);
+  const int64_t hi = std::clamp<int64_t>(searchEnd, lo, total);
+  if (hi - lo <= kWin) return hi;
+
+  double bestEnergy = std::numeric_limits<double>::infinity();
+  int64_t bestMid = hi;
+  for (int64_t pos = lo; pos + kWin <= hi; pos += kHop) {
+    double energy = 0.0;
+    for (int64_t i = pos; i < pos + kWin; ++i) {
+      const double s = audio[static_cast<size_t>(i)];
+      energy += s * s;
+    }
+    if (energy < bestEnergy) {
+      bestEnergy = energy;
+      bestMid = pos + kWin / 2;
+    }
+  }
+  return bestMid;
+}
+
+void appendSplitByValley(const float *audio,
+                         size_t count,
+                         int64_t begin,
+                         int64_t end,
+                         int64_t maxSpanSamples,
+                         std::vector<AudioSpan> &out) {
+  if (end <= begin) return;
+  if (maxSpanSamples <= 0 || (end - begin) <= maxSpanSamples) {
+    out.push_back(AudioSpan{begin, end});
+    return;
+  }
+  constexpr int64_t kValleyWindow = kSherpaSampleRate * 4;  // trailing 4.0 s
+  int64_t cur = begin;
+  while (end - cur > maxSpanSamples) {
+    const int64_t limit = cur + maxSpanSamples;
+    const int64_t minAdvance = cur + std::max<int64_t>(kSherpaSampleRate, maxSpanSamples / 2);
+    const int64_t searchLo = std::max(minAdvance, limit - kValleyWindow);
+    int64_t splitAt = findMinEnergyValley(audio, count, searchLo, limit);
+    if (splitAt <= cur || splitAt > limit) splitAt = limit;
+    out.push_back(AudioSpan{cur, splitAt});
+    cur = splitAt;
+  }
+  if (end > cur) {
+    out.push_back(AudioSpan{cur, end});
+  }
+}
+
+}  // namespace
+
 std::vector<AudioSpan> planOfflineDecodeSpans(const float *audio,
                                               size_t count,
                                               const std::vector<AudioSpan> &vadSegments,
@@ -319,29 +385,37 @@ std::vector<AudioSpan> planOfflineDecodeSpans(const float *audio,
   if (!audio || count == 0 || vadSegments.empty()) return merged;
 
   const int64_t totalSamples = static_cast<int64_t>(count);
-  int64_t prevSpanEnd = 0;
 
+  // Coalesce contiguous/near-contiguous VAD segments (gap <= 100 ms) caused by Silero VAD's
+  // max_speech_duration hard-chop so long continuous speech splits at a real pause valley.
+  constexpr int64_t kContiguousGap = kSherpaSampleRate / 10;  // 100 ms
+  std::vector<AudioSpan> blocks;
+  blocks.reserve(vadSegments.size());
   for (const auto &raw : vadSegments) {
     const int64_t segStart = std::clamp<int64_t>(raw.begin, 0, totalSamples);
     const int64_t segEnd = std::clamp<int64_t>(raw.end, segStart, totalSamples);
     if (segEnd <= segStart) continue;
+    if (!blocks.empty() && segStart - blocks.back().end <= kContiguousGap) {
+      blocks.back().end = std::max(blocks.back().end, segEnd);
+    } else {
+      blocks.push_back(AudioSpan{segStart, segEnd});
+    }
+  }
 
+  int64_t prevSpanEnd = 0;
+  for (const auto &blk : blocks) {
     if (!merged.empty() &&
-        (maxSpanSamples <= 0 || (segEnd - merged.back().begin) <= maxSpanSamples)) {
+        (maxSpanSamples <= 0 || (blk.end - merged.back().begin) <= maxSpanSamples)) {
       // Adjacent segment fits inside the offline model's context budget: keep one continuous clip.
-      merged.back().end = segEnd;
-      prevSpanEnd = segEnd;
+      merged.back().end = blk.end;
+      prevSpanEnd = blk.end;
       continue;
     }
 
     const int64_t onsetBegin =
-        localVadSegmentStart(audio, count, 0, segStart, prevSpanEnd);
-    const int64_t clampedBegin =
-        (maxSpanSamples > 0 && (segEnd - onsetBegin) > maxSpanSamples)
-            ? std::max(onsetBegin, segEnd - maxSpanSamples)
-            : onsetBegin;
-    merged.push_back(AudioSpan{clampedBegin, segEnd});
-    prevSpanEnd = segEnd;
+        localVadSegmentStart(audio, count, 0, blk.begin, prevSpanEnd);
+    appendSplitByValley(audio, count, onsetBegin, blk.end, maxSpanSamples, merged);
+    prevSpanEnd = blk.end;
   }
   return merged;
 }
@@ -549,10 +623,20 @@ bool SherpaEngine::finishSession(int64_t sessionId) {
   return true;
 }
 
+void SherpaEngine::cancelActivePolish() {
+  std::shared_ptr<OnlineCancelToken> tok;
+  {
+    std::lock_guard<std::mutex> lock(polishCancelMutex_);
+    tok = activePolishCancel_;
+  }
+  if (tok) tok->cancel();
+}
+
 void SherpaEngine::cancelSession(int64_t sessionId) {
   if (activeSessionId_.load(std::memory_order_acquire) == sessionId) {
     activeSessionId_.store(-1, std::memory_order_release);
   }
+  cancelActivePolish();
   lastActivityMs_.store(steadyNowMs(), std::memory_order_release);
   std::lock_guard<std::mutex> lock(queueMutex_);
   queue_.clear();
@@ -565,6 +649,7 @@ void SherpaEngine::cancelSession(int64_t sessionId) {
 
 void SherpaEngine::unload() {
   activeSessionId_.store(-1, std::memory_order_release);
+  cancelActivePolish();
   {
     std::lock_guard<std::mutex> lock(queueMutex_);
     queue_.clear();
@@ -582,6 +667,7 @@ void SherpaEngine::unload() {
 
 void SherpaEngine::shutdown() {
   activeSessionId_.store(-1, std::memory_order_release);
+  cancelActivePolish();
   {
     std::lock_guard<std::mutex> lock(queueMutex_);
     stopWorker_.store(true, std::memory_order_release);
@@ -600,6 +686,7 @@ void SherpaEngine::releaseAllModelsLocked() {
   handles_->offline.reset();
   handles_->denoiser.reset();
   handles_->vad.reset();
+  zg::OnnxSentenceGuessRunner::unloadBundledReranker();
   loadedRoot_.clear();
   loadedOnlineKey_.clear();
   loadedOfflineKey_.clear();
@@ -670,7 +757,7 @@ OnlineRecognizerPtr createStreamingXasrWithFallback(const std::filesystem::path 
       if (!bpeVocab.empty()) cfg.model_config.bpe_vocab = bpeVocab.c_str();
       cfg.decoding_method = "modified_beam_search";
       cfg.max_active_paths = 4;
-      cfg.hotwords_score = 2.0f;
+      cfg.hotwords_score = 1.5f;
     } else {
       cfg.decoding_method = "greedy_search";
     }
@@ -736,7 +823,7 @@ OfflineRecognizerPtr createOfflineXasrWithFallback(const std::filesystem::path &
       // Offline encoder runs once per segment; wide beam (16) improves accuracy at negligible cost.
       cfg.decoding_method = "modified_beam_search";
       cfg.max_active_paths = 16;
-      cfg.hotwords_score = 2.0f;
+      cfg.hotwords_score = 1.5f;
     } else {
       cfg.decoding_method = "greedy_search";
     }
@@ -1017,12 +1104,13 @@ bool SherpaEngine::ensureLoadedLocked(const SpeechSessionOptions &opts,
   const SpeechPunctuationMode punctMode = opts.effectivePunctuationMode();
 
   // Refresh per-stream transducer hotwords (fast string prep; never reloads recognizers).
+  // Cap transducer per-stream hotwords at 120 to keep beam search focused and avoid acoustic distortion.
   if (layout.useOnline) {
     if (opts.hotwordsEnabled && !hotwordsPath.empty()) {
       if (onlineHotwordsSource_ != hwStamp) {
         std::string unit;
         onlineHotwords_ = prepareTransducerHotwords(
-            zg::pathToUtf8(root / kDirXasrStreaming / "tokens.txt"), hotwordsPath, unit, 200);
+            zg::pathToUtf8(root / kDirXasrStreaming / "tokens.txt"), hotwordsPath, unit, 120);
         onlineHotwordsSource_ = hwStamp;
       }
     } else {
@@ -1035,7 +1123,7 @@ bool SherpaEngine::ensureLoadedLocked(const SpeechSessionOptions &opts,
       if (offlineHotwordsSource_ != hwStamp) {
         std::string unit;
         offlineHotwords_ = prepareTransducerHotwords(
-            zg::pathToUtf8(root / kDirXasr / "tokens.txt"), hotwordsPath, unit, 200);
+            zg::pathToUtf8(root / kDirXasr / "tokens.txt"), hotwordsPath, unit, 120);
         offlineHotwordsSource_ = hwStamp;
       }
     } else {
@@ -1176,14 +1264,14 @@ void SherpaEngine::refreshIdlePersonalDictsLocked(int64_t idleMs) {
     if (handles_->online && !activeHotwordsPath_.empty() && onlineHotwordsSource_ != hwStamp) {
       std::string unit;
       onlineHotwords_ = prepareTransducerHotwords(
-          zg::pathToUtf8(root / kDirXasrStreaming / "tokens.txt"), activeHotwordsPath_, unit, 200);
+          zg::pathToUtf8(root / kDirXasrStreaming / "tokens.txt"), activeHotwordsPath_, unit, 120);
       onlineHotwordsSource_ = hwStamp;
     }
     if (loadedOfflineFlavor_ == "xasr" && handles_->offline &&
         !activeHotwordsPath_.empty() && offlineHotwordsSource_ != hwStamp) {
       std::string unit;
       offlineHotwords_ = prepareTransducerHotwords(
-          zg::pathToUtf8(root / kDirXasr / "tokens.txt"), activeHotwordsPath_, unit, 200);
+          zg::pathToUtf8(root / kDirXasr / "tokens.txt"), activeHotwordsPath_, unit, 120);
       offlineHotwordsSource_ = hwStamp;
     }
     if (loadedOfflineFlavor_ == "qwen3_asr" && !activeHotwordsPath_.empty()) {
@@ -1225,7 +1313,9 @@ const SherpaOnnxOnlineStream *SherpaEngine::createOnlineStreamLocked(
 std::string SherpaEngine::postProcessText(const std::string &rawText,
                                           const std::string &langTag,
                                           bool isStreamingOrXasrOrQwen,
-                                          const SpeechSessionOptions &opts) const {
+                                          const SpeechSessionOptions &opts,
+                                          bool isFinal,
+                                          bool applyPunctuation) const {
   if (rawText.empty()) return {};
   const SpeechPunctuationMode punctMode = opts.effectivePunctuationMode();
   std::string cleaned = isStreamingOrXasrOrQwen
@@ -1235,12 +1325,38 @@ std::string SherpaEngine::postProcessText(const std::string &rawText,
   if (isStreamingOrXasrOrQwen) {
     cleaned = normalizeChineseNumbers(cleaned);
   }
-  cleaned = corrector_.apply(cleaned);
+  cleaned = corrector_.apply(cleaned, isFinal);
+  if (!applyPunctuation) return cleaned;
   return applySpeechPunctuation(cleaned, punctMode);
 }
 
+std::string SherpaEngine::applyFinalPolishIfEnabled(
+    const std::string &text,
+    const SpeechSessionOptions &opts,
+    const std::shared_ptr<OnlineCancelToken> &cancelToken) const {
+  if (text.empty()) return {};
+  const SpeechPunctuationMode punctMode = opts.effectivePunctuationMode();
+  if (!opts.isPolishActive()) {
+    return applySpeechPunctuation(text, punctMode);
+  }
+  std::string input = text;
+  if (opts.traditional && zg::HanVariant::instance().loaded()) {
+    input = zg::HanVariant::instance().toSimplified(input);
+  }
+  std::string polished = VoicePolishClient::polish(opts.polishConfig, input, cancelToken);
+  if (cancelToken && cancelToken->isCancelled()) return {};
+  if (opts.polishConfig.isZh2En()) {
+    return polished;
+  }
+  if (opts.traditional && zg::HanVariant::instance().loaded()) {
+    polished = zg::HanVariant::instance().toTraditional(polished);
+  }
+  return applySpeechPunctuation(polished, punctMode);
+}
+
 std::string SherpaEngine::decodeOfflineSegmentLocked(const std::vector<float> &samples,
-                                                     const SpeechSessionOptions &opts) {
+                                                     const SpeechSessionOptions &opts,
+                                                     bool applyPunctuation) {
   if (!handles_->offline || samples.size() < kMinOfflineSamples) return {};
   if (computePeakAbs(samples) < kMinDigitalPeak) return {};
 
@@ -1275,7 +1391,7 @@ std::string SherpaEngine::decodeOfflineSegmentLocked(const std::vector<float> &s
 
   const std::string rawText = result->text;
   const std::string lang = result->lang ? result->lang : "";
-  return postProcessText(rawText, lang, !isSenseVoice, opts);
+  return postProcessText(rawText, lang, !isSenseVoice, opts, /*isFinal=*/true, applyPunctuation);
 }
 
 void SherpaEngine::workerLoop() {
@@ -1285,8 +1401,9 @@ void SherpaEngine::workerLoop() {
   std::string currentMode;
   OnlineStreamPtr onlineStream;
   std::vector<float> sessionAudio;
-  std::string committedPrefix;      // Committed segments (pure xasr_streaming only)
-  std::string onlinePreviewPrefix;  // Uncommitted multi-endpoint preview prefix (two_pass only)
+  std::string committedPrefix;         // Committed segments (pure xasr_streaming without polish)
+  std::string onlinePreviewPrefix;     // Uncommitted multi-endpoint preview prefix (two_pass or streaming+polish)
+  std::string onlinePreviewRawPrefix;  // Unstripped punctuated prefix fed to AI polish on kFinish
   std::string lastDraftSent;
   int64_t lastIdleDictCheckMs = steadyNowMs();
 
@@ -1295,6 +1412,7 @@ void SherpaEngine::workerLoop() {
     sessionAudio.clear();
     committedPrefix.clear();
     onlinePreviewPrefix.clear();
+    onlinePreviewRawPrefix.clear();
     lastDraftSent.clear();
     currentSid = newSid;
     std::lock_guard<std::mutex> lock(engineMutex_);
@@ -1305,7 +1423,7 @@ void SherpaEngine::workerLoop() {
     }
   };
 
-  auto decodeOnlineText = [&](bool flushTail) -> std::string {
+  auto decodeOnlineText = [&](bool flushTail, bool applyPunctuation = true) -> std::string {
     std::lock_guard<std::mutex> lock(engineMutex_);
     if (!handles_->online || !onlineStream) return {};
     if (flushTail) {
@@ -1320,18 +1438,20 @@ void SherpaEngine::workerLoop() {
     std::unique_ptr<const SherpaOnnxOnlineRecognizerResult, OnlineResultDel> res(
         SherpaOnnxGetOnlineStreamResult(handles_->online.get(), onlineStream.get()));
     if (!res || !res->text) return {};
-    return postProcessText(res->text, "", true, currentOpts);
+    return postProcessText(res->text, "", true, currentOpts, /*isFinal=*/flushTail, applyPunctuation);
   };
 
   // Run whole-utterance offline refine on the completed sessionAudio buffer.
   // Normal utterances within maxSpeechSec are refined as ONE continuous clip (no mid-sentence cut).
   auto refineCompletedAudioLocked = [&](const std::vector<float> &audio,
                                         const SpeechSessionOptions &opts,
-                                        bool allowUnsegmentedFallback) -> std::string {
+                                        bool allowUnsegmentedFallback,
+                                        bool applyPunctuation) -> std::string {
     if (!handles_->offline || audio.size() < kMinOfflineSamples) return {};
     if (computePeakAbs(audio) < kMinDigitalPeak) return {};
 
     const SpeechPunctuationMode punctMode = opts.effectivePunctuationMode();
+    const SpeechPunctuationMode joinMode = applyPunctuation ? punctMode : SpeechPunctuationMode::Auto;
     const int64_t maxSpanSamples =
         loadedVadMaxSpeechSec_ > 0.0f
             ? static_cast<int64_t>(loadedVadMaxSpeechSec_) * kSherpaSampleRate
@@ -1340,7 +1460,7 @@ void SherpaEngine::workerLoop() {
     if (!handles_->vad) {
       std::vector<float> buf = audio;
       buf.insert(buf.end(), kOfflineFlushTailPadSamples, 0.0f);
-      return decodeOfflineSegmentLocked(buf, opts);
+      return decodeOfflineSegmentLocked(buf, opts, applyPunctuation);
     }
 
     SherpaOnnxVoiceActivityDetectorReset(handles_->vad.get());
@@ -1391,7 +1511,7 @@ void SherpaEngine::workerLoop() {
       const size_t len = std::min(audio.size(), static_cast<size_t>(maxSpanSamples));
       std::vector<float> buf(audio.begin(), audio.begin() + static_cast<std::ptrdiff_t>(len));
       buf.insert(buf.end(), kOfflineFlushTailPadSamples, 0.0f);
-      return decodeOfflineSegmentLocked(buf, opts);
+      return decodeOfflineSegmentLocked(buf, opts, applyPunctuation);
     }
 
     std::string refined;
@@ -1409,9 +1529,9 @@ void SherpaEngine::workerLoop() {
       if (tailPad > 0) {
         clip.insert(clip.end(), tailPad, 0.0f);
       }
-      const std::string text = decodeOfflineSegmentLocked(clip, opts);
+      const std::string text = decodeOfflineSegmentLocked(clip, opts, applyPunctuation);
       if (!text.empty()) {
-        refined = joinSpeechText(refined, text, punctMode);
+        refined = joinSpeechText(refined, text, joinMode);
       }
     }
     return refined;
@@ -1422,6 +1542,7 @@ void SherpaEngine::workerLoop() {
     const SpeechPunctuationMode punctMode = currentOpts.effectivePunctuationMode();
     const bool isTwoPass = (currentMode == "two_pass");
     const bool isPureStreaming = (currentMode == "xasr_streaming");
+    const bool deferCommitForPolish = isPureStreaming && currentOpts.isPolishActive();
 
     // In offline / two_pass modes, buffer the full utterance cleanly and defer offline refine
     // to kFinish so mid-sentence thinking pauses never chop context or stall live preview.
@@ -1437,8 +1558,10 @@ void SherpaEngine::workerLoop() {
       }
     }
 
-    // Streaming X-ASR decode (live commit in pure xasr_streaming; full uncommitted preview in two_pass).
+    // Streaming X-ASR decode (live commit in pure xasr_streaming unless AI polish is enabled;
+    // full uncommitted preview in two_pass and xasr_streaming+polish).
     std::string live;
+    std::string liveRawForPolish;
     bool hitEndpoint = false;
     {
       std::lock_guard<std::mutex> lock(engineMutex_);
@@ -1450,10 +1573,15 @@ void SherpaEngine::workerLoop() {
         }
         std::unique_ptr<const SherpaOnnxOnlineRecognizerResult, OnlineResultDel> res(
             SherpaOnnxGetOnlineStreamResult(handles_->online.get(), onlineStream.get()));
+        const bool ep = SherpaOnnxOnlineStreamIsEndpoint(handles_->online.get(), onlineStream.get()) != 0;
         if (res && res->text) {
-          live = postProcessText(res->text, "", true, currentOpts);
+          const bool runFinalPass = isPureStreaming && ep;
+          live = postProcessText(res->text, "", true, currentOpts, runFinalPass, /*applyPunctuation=*/true);
+          if ((deferCommitForPolish || (isTwoPass && currentOpts.isPolishActive())) && ep) {
+            liveRawForPolish = postProcessText(res->text, "", true, currentOpts, /*isFinal=*/true, /*applyPunctuation=*/false);
+          }
         }
-        if (SherpaOnnxOnlineStreamIsEndpoint(handles_->online.get(), onlineStream.get())) {
+        if (ep) {
           hitEndpoint = true;
           SherpaOnnxOnlineStreamReset(handles_->online.get(), onlineStream.get());
         }
@@ -1461,7 +1589,7 @@ void SherpaEngine::workerLoop() {
     }
     if (activeSessionId_.load(std::memory_order_acquire) != sid) return;
 
-    if (isPureStreaming) {
+    if (isPureStreaming && !deferCommitForPolish) {
       if (hitEndpoint) {
         if (!live.empty()) {
           const std::string nextCommitted = joinSpeechText(committedPrefix, live, punctMode);
@@ -1482,8 +1610,11 @@ void SherpaEngine::workerLoop() {
       return;
     }
 
-    // two_pass: keep the entire utterance as live preview (never commit mid-sentence).
+    // two_pass or xasr_streaming+polish: keep the entire utterance as live preview until kFinish.
     if (hitEndpoint) {
+      if (!liveRawForPolish.empty()) {
+        onlinePreviewRawPrefix = joinSpeechText(onlinePreviewRawPrefix, liveRawForPolish, SpeechPunctuationMode::Auto);
+      }
       if (!live.empty()) {
         onlinePreviewPrefix = joinSpeechText(onlinePreviewPrefix, live, punctMode);
         if (onlinePreviewPrefix != lastDraftSent) {
@@ -1631,6 +1762,7 @@ void SherpaEngine::workerLoop() {
         const SpeechPunctuationMode punctMode = currentOpts.effectivePunctuationMode();
         const bool isTwoPass = (currentMode == "two_pass");
         const bool isPureStreaming = (currentMode == "xasr_streaming");
+        const bool polishActive = currentOpts.isPolishActive();
 
         std::vector<float> flushedDenoiser;
         {
@@ -1649,22 +1781,50 @@ void SherpaEngine::workerLoop() {
 
         std::string tailText;
         if (isPureStreaming) {
-          tailText = decodeOnlineText(true);
+          if (polishActive) {
+            const std::string rawTail = decodeOnlineText(true, /*applyPunctuation=*/false);
+            tailText = joinSpeechText(onlinePreviewRawPrefix, rawTail, SpeechPunctuationMode::Auto);
+          } else {
+            tailText = decodeOnlineText(true, /*applyPunctuation=*/true);
+          }
         } else {
           // Whole-utterance offline refine on the completed recording (no mid-sentence cut).
           std::string streamingFallback;
           if (isTwoPass) {
-            const std::string onlineTail = decodeOnlineText(true);
-            streamingFallback = joinSpeechText(onlinePreviewPrefix, onlineTail, punctMode);
+            const std::string onlineTail = decodeOnlineText(true, /*applyPunctuation=*/!polishActive);
+            streamingFallback = joinSpeechText(
+                polishActive ? onlinePreviewRawPrefix : onlinePreviewPrefix,
+                onlineTail,
+                polishActive ? SpeechPunctuationMode::Auto : punctMode);
           }
           {
             std::lock_guard<std::mutex> lock(engineMutex_);
             tailText = refineCompletedAudioLocked(
                 sessionAudio, currentOpts,
-                /*allowUnsegmentedFallback=*/!streamingFallback.empty());
+                /*allowUnsegmentedFallback=*/!streamingFallback.empty(),
+                /*applyPunctuation=*/!polishActive);
           }
           if (tailText.empty() && isTwoPass) {
             tailText = streamingFallback;
+          }
+        }
+
+        if (polishActive && !tailText.empty() &&
+            activeSessionId_.load(std::memory_order_acquire) == sid) {
+          auto polishToken = std::make_shared<OnlineCancelToken>();
+          {
+            std::lock_guard<std::mutex> lock(polishCancelMutex_);
+            activePolishCancel_ = polishToken;
+          }
+          tailText = applyFinalPolishIfEnabled(tailText, currentOpts, polishToken);
+          {
+            std::lock_guard<std::mutex> lock(polishCancelMutex_);
+            if (activePolishCancel_ == polishToken) activePolishCancel_.reset();
+          }
+          if (polishToken->isCancelled()) {
+            currentCbs = {};
+            resetState(-1);
+            break;
           }
         }
 
@@ -1707,6 +1867,8 @@ bool SherpaEngine::transcribeSamples(const std::vector<float> &samples,
   }
   resetSessionStateLocked(-1);
   const SpeechPunctuationMode punctMode = opts.effectivePunctuationMode();
+  const bool polishActive = opts.isPolishActive();
+  const SpeechPunctuationMode joinMode = polishActive ? SpeechPunctuationMode::Auto : punctMode;
 
   std::vector<float> procSamples;
   if (handles_->denoiser) {
@@ -1747,8 +1909,8 @@ bool SherpaEngine::transcribeSamples(const std::vector<float> &samples,
         std::unique_ptr<const SherpaOnnxOnlineRecognizerResult, OnlineResultDel> res(
             SherpaOnnxGetOnlineStreamResult(handles_->online.get(), stream.get()));
         if (res && res->text) {
-          const std::string seg = postProcessText(res->text, "", true, opts);
-          if (!seg.empty()) combined = joinSpeechText(combined, seg, punctMode);
+          const std::string seg = postProcessText(res->text, "", true, opts, /*isFinal=*/true, !polishActive);
+          if (!seg.empty()) combined = joinSpeechText(combined, seg, joinMode);
         }
         SherpaOnnxOnlineStreamReset(handles_->online.get(), stream.get());
       }
@@ -1763,8 +1925,8 @@ bool SherpaEngine::transcribeSamples(const std::vector<float> &samples,
     std::unique_ptr<const SherpaOnnxOnlineRecognizerResult, OnlineResultDel> res(
         SherpaOnnxGetOnlineStreamResult(handles_->online.get(), stream.get()));
     if (res && res->text) {
-      const std::string tail = postProcessText(res->text, "", true, opts);
-      if (!tail.empty()) combined = joinSpeechText(combined, tail, punctMode);
+      const std::string tail = postProcessText(res->text, "", true, opts, /*isFinal=*/true, !polishActive);
+      if (!tail.empty()) combined = joinSpeechText(combined, tail, joinMode);
     }
     return combined;
   };
@@ -1775,6 +1937,9 @@ bool SherpaEngine::transcribeSamples(const std::vector<float> &samples,
       return false;
     }
     outText = decodeOnlineAll();
+    if (polishActive && !outText.empty()) {
+      outText = applyFinalPolishIfEnabled(outText, opts, nullptr);
+    }
     return true;
   }
 
@@ -1825,7 +1990,7 @@ bool SherpaEngine::transcribeSamples(const std::vector<float> &samples,
     if (spans.empty()) {
       std::vector<float> fallbackBuf = procSamples;
       fallbackBuf.insert(fallbackBuf.end(), kOfflineFlushTailPadSamples, 0.0f);
-      outText = decodeOfflineSegmentLocked(fallbackBuf, opts);
+      outText = decodeOfflineSegmentLocked(fallbackBuf, opts, !polishActive);
     } else {
       for (size_t i = 0; i < spans.size(); ++i) {
         const auto &sp = spans[i];
@@ -1841,8 +2006,8 @@ bool SherpaEngine::transcribeSamples(const std::vector<float> &samples,
         if (tailPad > 0) {
           clip.insert(clip.end(), tailPad, 0.0f);
         }
-        const std::string text = decodeOfflineSegmentLocked(clip, opts);
-        if (!text.empty()) outText = joinSpeechText(outText, text, punctMode);
+        const std::string text = decodeOfflineSegmentLocked(clip, opts, !polishActive);
+        if (!text.empty()) outText = joinSpeechText(outText, text, joinMode);
       }
     }
     if (outText.empty() && outResolvedMode == "two_pass" && handles_->online) {
@@ -1851,7 +2016,10 @@ bool SherpaEngine::transcribeSamples(const std::vector<float> &samples,
   } else {
     std::vector<float> fallbackBuf = procSamples;
     fallbackBuf.insert(fallbackBuf.end(), kOfflineFlushTailPadSamples, 0.0f);
-    outText = decodeOfflineSegmentLocked(fallbackBuf, opts);
+    outText = decodeOfflineSegmentLocked(fallbackBuf, opts, !polishActive);
+  }
+  if (polishActive && !outText.empty()) {
+    outText = applyFinalPolishIfEnabled(outText, opts, nullptr);
   }
   return true;
 }

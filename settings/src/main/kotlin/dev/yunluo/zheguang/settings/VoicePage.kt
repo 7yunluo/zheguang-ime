@@ -38,6 +38,8 @@ import dev.yunluo.zheguang.core.OnlineAsrPreset
 import dev.yunluo.zheguang.core.OnlineAsrRequestFormat
 import dev.yunluo.zheguang.core.SpeechPunctuationMode
 import dev.yunluo.zheguang.core.VoiceCorrectionRules
+import dev.yunluo.zheguang.core.VoicePolishPreset
+import dev.yunluo.zheguang.core.VoicePolishProvider
 import dev.yunluo.zheguang.speech.OnlineAsrClient
 import dev.yunluo.zheguang.speech.OnlineAsrConfig
 import dev.yunluo.zheguang.speech.SpeechEngineMode
@@ -45,6 +47,8 @@ import dev.yunluo.zheguang.speech.SpeechModelCatalog
 import dev.yunluo.zheguang.speech.SpeechModelDownloadManager
 import dev.yunluo.zheguang.speech.SpeechModelSpec
 import dev.yunluo.zheguang.speech.VoiceContactsReader
+import dev.yunluo.zheguang.speech.VoicePolishClient
+import dev.yunluo.zheguang.speech.VoicePolishConfig
 import android.os.Handler
 import android.os.Looper
 import kotlinx.coroutines.Dispatchers
@@ -82,7 +86,8 @@ internal fun voiceSummary(context: Context, state: SettingsUiState): String {
         if (runnable != null) runnable.label else "未下载模型"
     }
     val spaceTag = if (state.voiceSpaceLongPress) " · 长按空格说话" else ""
-    return "$modelTag$spaceTag"
+    val polishTag = if (state.voicePolishEnabled) " · AI 润色" else ""
+    return "$modelTag$spaceTag$polishTag"
 }
 
 @Composable
@@ -157,6 +162,9 @@ internal fun VoicePage(
     var lastTestMessage by remember { mutableStateOf<String?>(null) }
     var lastTestError by remember { mutableStateOf<String?>(null) }
     var onlineEditField by remember { mutableStateOf<OnlineEditField?>(null) }
+    var polishEditField by remember { mutableStateOf<PolishEditField?>(null) }
+    var testingPolish by remember { mutableStateOf(false) }
+    var lastPolishTestMessage by remember { mutableStateOf<String?>(null) }
 
     val selectedMode = SpeechEngineMode.of(state.voiceEngineMode)
     val isOnlineMode = selectedMode == SpeechEngineMode.ONLINE_API
@@ -542,6 +550,131 @@ internal fun VoicePage(
         }
     }
 
+    val polishProvider = VoicePolishProvider.of(state.voicePolishProvider)
+    val polishPreset = VoicePolishPreset.of(state.voicePolishPreset)
+    val polishConfig = remember(
+        state.voicePolishEnabled,
+        polishProvider,
+        state.voicePolishApiKey,
+        state.voicePolishUrl,
+        state.voicePolishModel,
+        polishPreset,
+        state.voicePolishCustomPrompt,
+    ) {
+        VoicePolishConfig(
+            enabled = state.voicePolishEnabled,
+            provider = polishProvider,
+            apiKey = state.voicePolishApiKey,
+            baseUrl = state.voicePolishUrl,
+            model = state.voicePolishModel,
+            preset = polishPreset,
+            customPrompt = state.voicePolishCustomPrompt,
+        )
+    }
+
+    SettingsGroup(
+        title = "AI 语音润色",
+        hint = "语音识别定稿后，用大模型去除口头禅、补全标点并纠正口误与改口；实时流式出字不受影响，断网或超时会自动保留本机识别结果。",
+    ) {
+        GlassSwitchPreference(
+            title = "启用 AI 语音润色",
+            summary = if (state.voicePolishEnabled) {
+                "${polishProvider.label} · ${polishPreset.label}"
+            } else {
+                "关闭（仅使用本机纠错词表与语言模型）"
+            },
+            startAction = { SettingIcon(MiuixIcons.Tune) },
+            checked = state.voicePolishEnabled,
+            onCheckedChange = model::setVoicePolishEnabled,
+        )
+        if (state.voicePolishEnabled) {
+            GroupDivider()
+            val polishProviders = VoicePolishProvider.entries
+            OverlayDropdownPreference(
+                items = polishProviders.map { it.label },
+                selectedIndex = polishProviders.indexOf(polishProvider).coerceAtLeast(0),
+                title = "润色服务商",
+                summary = polishProvider.label,
+                startAction = { SettingIcon(MiuixIcons.Tune) },
+                onSelectedIndexChange = { idx ->
+                    lastPolishTestMessage = null
+                    model.selectVoicePolishProvider(polishProviders[idx])
+                },
+            )
+            GroupDivider()
+            ArrowPreference(
+                title = "API 密钥",
+                summary = maskApiKey(state.voicePolishApiKey, required = polishProvider.requiresApiKey),
+                startAction = { SettingIcon(MiuixIcons.Edit) },
+                onClick = { polishEditField = PolishEditField.API_KEY },
+            )
+            GroupDivider()
+            ArrowPreference(
+                title = "接口地址 (Base URL)",
+                summary = state.voicePolishUrl.ifBlank { polishProvider.defaultUrl },
+                startAction = { SettingIcon(MiuixIcons.Edit) },
+                onClick = { polishEditField = PolishEditField.BASE_URL },
+            )
+            GroupDivider()
+            ArrowPreference(
+                title = "模型名称 (Model)",
+                summary = state.voicePolishModel.ifBlank { polishProvider.defaultModel },
+                startAction = { SettingIcon(MiuixIcons.Edit) },
+                onClick = { polishEditField = PolishEditField.MODEL },
+            )
+            GroupDivider()
+            val polishPresets = VoicePolishPreset.entries
+            OverlayDropdownPreference(
+                items = polishPresets.map { it.label },
+                selectedIndex = polishPresets.indexOf(polishPreset).coerceAtLeast(0),
+                title = "润色风格",
+                summary = polishPreset.summary,
+                startAction = { SettingIcon(MiuixIcons.Tune) },
+                onSelectedIndexChange = { idx ->
+                    lastPolishTestMessage = null
+                    model.setVoicePolishPreset(polishPresets[idx].id)
+                },
+            )
+            if (polishPreset == VoicePolishPreset.CUSTOM) {
+                GroupDivider()
+                val customPreview = state.voicePolishCustomPrompt.trim()
+                ArrowPreference(
+                    title = "自定义提示词",
+                    summary = if (customPreview.isNotEmpty()) {
+                        customPreview.lineSequence().first().take(40)
+                    } else {
+                        "未填写（将自动使用「精炼整理」提示词）"
+                    },
+                    startAction = { SettingIcon(MiuixIcons.Edit) },
+                    onClick = { polishEditField = PolishEditField.CUSTOM_PROMPT },
+                )
+            }
+            GroupDivider()
+            BasicComponent(
+                title = "测试润色接口",
+                summary = when {
+                    testingPolish -> "正在请求润色测试…"
+                    lastPolishTestMessage != null -> lastPolishTestMessage
+                    else -> "发送一段含口头禅的测试句，验证连接与模型响应"
+                },
+                startAction = { SettingIcon(MiuixIcons.Info) },
+                onClick = {
+                    if (testingPolish) return@BasicComponent
+                    testingPolish = true
+                    lastPolishTestMessage = null
+                    scope.launch {
+                        val res = withContext(Dispatchers.IO) {
+                            VoicePolishClient.testConnection(polishConfig)
+                        }
+                        testingPolish = false
+                        lastPolishTestMessage = res.message
+                        onToast(res.message)
+                    }
+                },
+            )
+        }
+    }
+
 
     if (showRulesDialog) {
         var draft by remember(state.voiceCorrectionRules) { mutableStateOf(state.voiceCorrectionRules) }
@@ -689,6 +822,97 @@ internal fun VoicePage(
             },
         )
     }
+
+    polishEditField?.let { field ->
+        val initial = when (field) {
+            PolishEditField.API_KEY -> state.voicePolishApiKey
+            PolishEditField.BASE_URL -> state.voicePolishUrl.ifBlank { polishProvider.defaultUrl }
+            PolishEditField.MODEL -> state.voicePolishModel.ifBlank { polishProvider.defaultModel }
+            PolishEditField.CUSTOM_PROMPT -> state.voicePolishCustomPrompt
+        }
+        var draft by remember(field, initial) { mutableStateOf(initial) }
+        CenteredDialog(
+            show = true,
+            title = field.title,
+            summary = field.summary,
+            onDismissRequest = { polishEditField = null },
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                TextField(
+                    value = draft,
+                    onValueChange = { draft = it },
+                    label = field.hint,
+                    useLabelAsPlaceholder = true,
+                    singleLine = !field.multiline,
+                    minLines = if (field.multiline) 5 else 1,
+                    maxLines = if (field.multiline) 10 else 2,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(modifier = Modifier.height(14.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    Text(
+                        text = "取消",
+                        color = MiuixTheme.colorScheme.onSurfaceVariantActions,
+                        style = MiuixTheme.textStyles.button,
+                        modifier = Modifier
+                            .clickable { polishEditField = null }
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "保存",
+                        color = MiuixTheme.colorScheme.primary,
+                        style = MiuixTheme.textStyles.button,
+                        modifier = Modifier
+                            .clickable {
+                                val value = if (field.multiline) draft else draft.trim()
+                                when (field) {
+                                    PolishEditField.API_KEY -> model.setVoicePolishApiKey(value)
+                                    PolishEditField.BASE_URL -> model.setVoicePolishUrl(value)
+                                    PolishEditField.MODEL -> model.setVoicePolishModel(value)
+                                    PolishEditField.CUSTOM_PROMPT -> model.setVoicePolishCustomPrompt(value)
+                                }
+                                lastPolishTestMessage = null
+                                polishEditField = null
+                            }
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+private enum class PolishEditField(
+    val title: String,
+    val summary: String,
+    val hint: String,
+    val multiline: Boolean = false,
+) {
+    API_KEY(
+        title = "润色接口 API 密钥",
+        summary = "仅保存在本机配置中，按服务商分开存储",
+        hint = "sk-...",
+    ),
+    BASE_URL(
+        title = "接口地址 (Base URL)",
+        summary = "OpenAI 兼容接口根地址（自动拼接 /chat/completions，也可直接填完整地址）",
+        hint = "https://api.openai.com/v1",
+    ),
+    MODEL(
+        title = "模型名称 (Model)",
+        summary = "服务端要求传递的模型 ID",
+        hint = "gpt-4o-mini / deepseek-chat / qwen-flash",
+    ),
+    CUSTOM_PROMPT(
+        title = "自定义润色提示词",
+        summary = "作为 System Prompt 发送给大模型；待校对文本会包裹在 <asr_text> 标签中",
+        hint = "例如：仅去除口吃和补标点，不要改写措辞，只输出最终文本。",
+        multiline = true,
+    ),
 }
 
 private enum class OnlineEditField(

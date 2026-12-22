@@ -96,6 +96,7 @@ class VoiceDictCorrector private constructor(
     private val fuzzyIndex: Map<String, List<Target>>,
     private val wordStats: Map<String, WordStat>,
     private val protectedWords: Set<String>,
+    val personalProtectedWords: Set<String>,
     private val fuzzyIds: Set<String>,
     private val maxWordLength: Int,
     private val personalBigrams: ((prev: String, next: String) -> Int)?,
@@ -117,6 +118,13 @@ class VoiceDictCorrector private constructor(
         var maxCount: Int = 0,
         var maxPersonalScore: Double = 0.0,
         var fromLearned: Boolean = false,
+    )
+
+    private data class BaselineSpan(
+        val start: Int,
+        val end: Int,
+        val weight: Int,
+        val isProtected: Boolean,
     )
 
     val isEmpty: Boolean get() = exactIndex.isEmpty()
@@ -147,9 +155,86 @@ class VoiceDictCorrector private constructor(
         return out?.append(text, copied, text.length)?.toString() ?: text
     }
 
+    private fun wordWeightOf(word: String): Int =
+        wordWeight?.invoke(word) ?: if (AssociationTable.containsWord(word)) 2500 else if (PinyinLexicon.hasWord(word)) 500 else 0
+
+    private fun keepWordScore(word: String, len: Int, inProt: Boolean): Float {
+        val base = WORD_STEP * (len - 1)
+        val freq = standardWordFreqBonus(wordWeight?.invoke(word) ?: 0)
+        val prot = if (inProt) PROTECTED_BONUS else 0f
+        return base + freq + prot
+    }
+
+    private fun computeBaselineSpans(run: String): List<BaselineSpan> {
+        val n = run.length
+        val dpScore = FloatArray(n + 1) { Float.NEGATIVE_INFINITY }
+        val dpPrev = IntArray(n + 1) { -1 }
+        val dpWeight = IntArray(n + 1)
+        val dpProt = BooleanArray(n + 1)
+        val dpText = arrayOfNulls<String>(n + 1)
+        dpScore[0] = 0f
+
+        val maxScan = maxOf(maxWordLength, MAX_STANDARD_WORD_LEN)
+        for (i in 0 until n) {
+            if (dpScore[i] == Float.NEGATIVE_INFINITY) continue
+            val prevToken = dpText[i].orEmpty()
+
+            val chStr = run.substring(i, i + 1)
+            val chScore = dpScore[i] + if (i > 0) associationBonus(prevToken, chStr) else 0f
+            if (chScore > dpScore[i + 1]) {
+                dpScore[i + 1] = chScore
+                dpPrev[i + 1] = i
+                dpWeight[i + 1] = 0
+                dpProt[i + 1] = false
+                dpText[i + 1] = chStr
+            }
+
+            val maxKeepLen = minOf(maxScan, n - i)
+            for (len in 2..maxKeepLen) {
+                val slice = run.substring(i, i + len)
+                val inStd = isStandardWord(slice)
+                val inProt = slice in protectedWords
+                if (!inStd && !inProt) continue
+                val edge = keepWordScore(slice, len, inProt) +
+                    if (i > 0) associationBonus(prevToken, slice) else 0f
+                if (dpScore[i] + edge > dpScore[i + len]) {
+                    dpScore[i + len] = dpScore[i] + edge
+                    dpPrev[i + len] = i
+                    dpWeight[i + len] = wordWeight?.invoke(slice) ?: 0
+                    dpProt[i + len] = inProt
+                    dpText[i + len] = slice
+                }
+            }
+        }
+
+        val spans = ArrayList<BaselineSpan>()
+        var cursor = n
+        while (cursor > 0) {
+            val prev = dpPrev[cursor]
+            if (prev < 0) break
+            if (cursor - prev >= 2) {
+                spans.add(BaselineSpan(prev, cursor, dpWeight[cursor], dpProt[cursor]))
+            }
+            cursor = prev
+        }
+        spans.reverse()
+        return spans
+    }
+
+    private fun crossesIntactBaselineWord(spans: List<BaselineSpan>, start: Int, end: Int): Boolean {
+        for (sp in spans) {
+            if (sp.end <= start) continue
+            if (sp.start >= end) break
+            if (start <= sp.start && end >= sp.end) continue
+            return true
+        }
+        return false
+    }
+
     private fun correctHanRun(run: String): String? {
         val n = run.length
-        val syllables = runSyllables(run)
+        val baseSpans = computeBaselineSpans(run)
+        val syllables = runSyllables(run, baseSpans)
         val dpScore = FloatArray(n + 1) { Float.NEGATIVE_INFINITY }
         val dpPrev = IntArray(n + 1) { -1 }
         val dpText = arrayOfNulls<String>(n + 1)
@@ -176,22 +261,47 @@ class VoiceDictCorrector private constructor(
             val charAssoc = if (i > 0) associationBonus(prevToken, chStr) else 0f
             relax(i, i + 1, chStr, charAssoc, changed = false)
 
-            // 2. 保留常见标准词或用户保护词（保证整句分词流畅度）
+            // 2. 保留常见标准词或用户保护词（按词频加权，保证整句分词流畅度）
             val maxKeepLen = minOf(maxScan, n - i)
             for (len in 2..maxKeepLen) {
                 val slice = run.substring(i, i + len)
                 val inStd = isStandardWord(slice)
                 val inProt = slice in protectedWords
                 if (!inStd && !inProt) continue
-                val base = WORD_STEP * (len - 1)
-                val protBonus = if (inProt) PROTECTED_BONUS else 0f
-                val assoc = if (i > 0) associationBonus(prevToken, slice) else 0f
-                relax(i, i + len, slice, base + protBonus + assoc, changed = false)
+                val edge = keepWordScore(slice, len, inProt) +
+                    if (i > 0) associationBonus(prevToken, slice) else 0f
+                relax(i, i + len, slice, edge, changed = false)
+
+                // 4~6 字中低频复合标准词（如 折光输入法）的前缀个人专有词组合纠偏（晢珖 + 输入法）
+                if (inStd && !inProt && len in 4..6 && wordWeightOf(slice) <= 3500 &&
+                    !crossesIntactBaselineWord(baseSpans, i, i + len)
+                ) {
+                    val maxPrefix = minOf(3, len - 2)
+                    for (pLen in 2..maxPrefix) {
+                        val suffix = run.substring(i + pLen, i + len)
+                        if (!isStandardWord(suffix)) continue
+                        val pSyl = syllables.subList(i, i + pLen)
+                        if (pSyl.any { it == null }) continue
+                        val pKey = pSyl.joinToString(" ") { it!! }
+                        val pHits = exactIndex[pKey] ?: continue
+                        val prefix = run.substring(i, i + pLen)
+                        val prefixKeep = keepWordScore(prefix, pLen, false)
+                        for (cand in pHits) {
+                            if (isStandardWord(cand.word)) continue
+                            val pBonus = replacementScore(prefix, cand, fuzzy = false, prevToken = prevToken)
+                            if (pBonus == null || pBonus <= prefixKeep) continue
+                            val gain = pBonus - prefixKeep
+                            val assoc = if (i > 0) associationBonus(prevToken, cand.word) else 0f
+                            relax(i, i + len, cand.word + suffix, keepWordScore(slice, len, false) + gain + assoc, changed = true)
+                        }
+                    }
+                }
             }
 
-            // 3. 候选词库同音/模糊音替换（多候选 + 上下文搭配竞争）
+            // 3. 候选词库同音/模糊音替换（严禁跨词界切裂完整基线标准词）
             val maxTargetLen = minOf(maxWordLength, n - i)
             for (len in maxTargetLen downTo 2) {
+                if (crossesIntactBaselineWord(baseSpans, i, i + len)) continue
                 val subSyl = syllables.subList(i, i + len)
                 if (subSyl.any { it == null }) continue
                 val slice = run.substring(i, i + len)
@@ -294,6 +404,8 @@ class VoiceDictCorrector private constructor(
         if (slice in protectedWords) return null
 
         val targetIsStd = isStandardWord(target.word)
+        val targetWeight = wordWeight?.invoke(target.word)
+            ?: if (AssociationTable.containsWord(target.word)) 2500 else if (PinyinLexicon.hasWord(target.word)) 500 else 0
         val targetPairCnt = if (prevToken.isNotEmpty()) personalAssocCount(prevToken, target.word) else 0
         val slicePairCnt = if (prevToken.isNotEmpty()) personalAssocCount(prevToken, slice) else 0
         val strongPersonalContext = targetPairCnt >= 1 && slicePairCnt == 0 && target.count >= 3
@@ -314,28 +426,38 @@ class VoiceDictCorrector private constructor(
         val intactStandard = isStandardWord(slice)
         if (intactStandard) {
             if (fuzzy) return null
+            val sliceWeight = wordWeightOf(slice)
+            val keepBase = base + standardWordFreqBonus(wordWeight?.invoke(slice) ?: 0)
             if (target.priority >= PRIORITY_MANUAL) {
                 val tierBonus = if (target.priority >= PRIORITY_CONTACT) 0.25f else 0f
-                return base + MANUAL_VS_STANDARD_BONUS + tierBonus
+                return keepBase + MANUAL_VS_STANDARD_BONUS + tierBonus
             }
-            val sliceWeight = wordWeight?.invoke(slice) ?: if (AssociationTable.containsWord(slice)) 2500 else 500
-            val targetWeight = wordWeight?.invoke(target.word) ?: 0
             val allowContextTarget = !targetIsStd || (targetWeight in 1 until 1000)
             if (allowContextTarget && strongPersonalContext &&
                 (sliceWeight <= 3500 || (targetPairCnt >= 2 && target.count >= 5))
             ) {
-                return base - 0.5f
+                return keepBase - 0.5f
             }
             if (!targetIsStd && !VoiceHotwords.isDecomposableCommonHanPhrase(target.word, ::isStandardWord)) {
                 if (sliceWeight <= 1000) {
                     val highFreqOrRecent = target.count >= 15 ||
                         (target.fromLearned && target.count >= 5 && target.personalScore >= 5.5)
-                    if (highFreqOrRecent) return base + LEARNED_VS_STANDARD_BONUS
-                } else if (sliceWeight <= 3500 && target.count >= 100) {
-                    return base + LEARNED_VS_STANDARD_BONUS
+                    if (highFreqOrRecent) return keepBase + LEARNED_VS_STANDARD_BONUS
+                } else if (sliceWeight <= 3500 &&
+                    (target.count >= 100 || (slice.length >= 4 && (target.count >= 5 || target.personalScore >= 3.5)))
+                ) {
+                    return keepBase + LEARNED_VS_STANDARD_BONUS
                 }
             }
             return null
+        }
+
+        // 批量层禁止拿常见标准词或含核心虚词的切片乱改未成词片段，避免出现 轻矿石 / 绘制结巴 / 是别上
+        if (target.priority <= PRIORITY_LEARNED) {
+            if (containsCoreFunctionChar(slice)) return null
+            if (targetIsStd) {
+                if (fuzzy || !strongPersonalContext || targetWeight >= 1000) return null
+            }
         }
 
         // 替换非标准片段一律带声学偏离惩罚（只能合并碎片，绝不拆散已有整词）
@@ -359,10 +481,10 @@ class VoiceDictCorrector private constructor(
             target.priority >= PRIORITY_CONTACT -> 0.5f
             target.priority >= PRIORITY_MANUAL -> 1.0f
             target.priority >= PRIORITY_IMPORTED -> 1.5f
-            target.count >= 10 || target.personalScore >= 5.0 -> 1.55f
-            else -> 2.0f
+            target.count >= 10 || target.personalScore >= 5.0 -> 2.15f
+            else -> 2.3f
         }
-        val tieBreak = minOf(0.35f, 0.06f * target.personalScore.toFloat())
+        val tieBreak = minOf(0.25f, 0.05f * target.personalScore.toFloat())
         return base - penalty + tieBreak
     }
 
@@ -385,9 +507,9 @@ class VoiceDictCorrector private constructor(
         private const val LEARNED_VS_STANDARD_BONUS = 0.25f
 
         private val CORE_FUNCTION_CHARS = setOf(
-            '的', '了', '是', '不', '我', '你', '他', '她', '它',
-            '在', '有', '这', '那', '就', '也', '都', '要', '会',
-            '能', '吗', '呢', '吧', '啊', '呀', '个', '和', '跟',
+            '的', '了', '着', '过', '是', '不', '没', '我', '你', '他', '她', '它',
+            '在', '有', '这', '那', '就', '也', '都', '要', '会', '能', '把', '被',
+            '给', '让', '吗', '呢', '吧', '啊', '呀', '个', '和', '跟',
         )
 
         val EMPTY = VoiceDictCorrector(
@@ -395,6 +517,7 @@ class VoiceDictCorrector private constructor(
             fuzzyIndex = emptyMap(),
             wordStats = emptyMap(),
             protectedWords = emptySet(),
+            personalProtectedWords = emptySet(),
             fuzzyIds = emptySet(),
             maxWordLength = MAX_WORD_LEN,
             personalBigrams = null,
@@ -405,15 +528,28 @@ class VoiceDictCorrector private constructor(
 
         private fun containsCoreFunctionChar(s: String): Boolean = s.any { it in CORE_FUNCTION_CHARS }
 
-        private fun runSyllables(run: String): List<String?> {
+        private fun standardWordFreqBonus(weight: Int): Float =
+            if (weight <= 0) 0f else minOf(0.8f, 0.08f * kotlin.math.ln(1.0 + weight).toFloat())
+
+        private fun runSyllables(run: String, baseSpans: List<BaselineSpan>): List<String?> {
             val whole = PinyinLexicon.pinyin(run)
             if (whole != null) {
                 val parts = whole.split(' ')
                 if (parts.size == run.length) return parts
             }
-            return List(run.length) { idx ->
+            val out = MutableList<String?>(run.length) { idx ->
                 PinyinLexicon.pinyin(run[idx].toString())
             }
+            for (sp in baseSpans) {
+                val w = run.substring(sp.start, sp.end)
+                if (!PinyinLexicon.hasWord(w)) continue
+                val wpy = PinyinLexicon.pinyin(w) ?: continue
+                val parts = wpy.split(' ')
+                if (parts.size == sp.end - sp.start) {
+                    for (k in parts.indices) out[sp.start + k] = parts[k]
+                }
+            }
+            return out
         }
 
         private fun targetBetter(a: Target, b: Target): Boolean {
@@ -476,7 +612,11 @@ class VoiceDictCorrector private constructor(
             val exactIndex = HashMap<String, MutableList<Target>>(targets.size)
             val fuzzyIndex = HashMap<String, MutableList<Target>>(targets.size)
             val wordStats = HashMap<String, WordStat>(targets.size)
+            val personalProtected = HashSet<String>(protectedWords)
             var maxLen = MIN_WORD_LEN
+            val isStdFn: (String) -> Boolean = { w ->
+                AssociationTable.containsWord(w) || PinyinLexicon.hasWord(w)
+            }
 
             for (raw in targets) {
                 val word = raw.word.trim()
@@ -488,7 +628,6 @@ class VoiceDictCorrector private constructor(
                     .filter { it.isNotEmpty() }
                 if (syllables.size != word.length) continue
 
-                maxLen = maxOf(maxLen, word.length)
                 val effScore = if (raw.personalScore > 0.0) {
                     raw.personalScore
                 } else {
@@ -499,6 +638,25 @@ class VoiceDictCorrector private constructor(
                 if (raw.count > stat.maxCount) stat.maxCount = raw.count
                 if (effScore > stat.maxPersonalScore) stat.maxPersonalScore = effScore
                 if (raw.fromLearned) stat.fromLearned = true
+
+                val isStd = isStdFn(word)
+                val stdWeight = wordWeight?.invoke(word)
+                    ?: if (AssociationTable.containsWord(word)) 2500 else if (PinyinLexicon.hasWord(word)) 500 else 0
+
+                if (raw.priority <= PRIORITY_LEARNED) {
+                    if (!raw.fromLearned && raw.count < 5) continue
+                    if (word.length == 2 && containsCoreFunctionChar(word)) continue
+                    if (word.length >= 3 && VoiceHotwords.isDecomposableCommonHanPhrase(word, isStdFn)) continue
+                    if (isStd && stdWeight >= 1000) continue
+                }
+
+                if (raw.priority >= PRIORITY_IMPORTED ||
+                    (!isStd && (raw.count >= 3 || (raw.fromLearned && effScore >= 2.5)))
+                ) {
+                    personalProtected.add(word)
+                }
+
+                maxLen = maxOf(maxLen, word.length)
 
                 val cleanTarget = raw.copy(
                     word = word,
@@ -519,6 +677,7 @@ class VoiceDictCorrector private constructor(
                 fuzzyIndex = fuzzyIndex,
                 wordStats = wordStats,
                 protectedWords = protectedWords,
+                personalProtectedWords = personalProtected,
                 fuzzyIds = normalizedFuzzy,
                 maxWordLength = maxLen,
                 personalBigrams = personalBigrams,
@@ -563,10 +722,18 @@ class VoiceCorrector(
     private val rules: VoiceCorrectionRules = VoiceCorrectionRules.EMPTY,
     private val englishCaseMap: Map<String, String> = emptyMap(),
 ) {
-    fun apply(text: String): String {
+    val personalProtectedWords: Set<String> get() = dictCorrector.personalProtectedWords
+
+    fun apply(
+        text: String,
+        lmRefine: ((afterDict: String, protectedWords: Set<String>) -> String)? = null,
+    ): String {
         if (text.isEmpty()) return text
-        val afterDict = dictCorrector.correct(text)
-        val afterEng = applyEnglishCasing(afterDict)
+        var out = dictCorrector.correct(text)
+        if (lmRefine != null) {
+            out = lmRefine(out, dictCorrector.personalProtectedWords)
+        }
+        val afterEng = applyEnglishCasing(out)
         return rules.apply(afterEng)
     }
 

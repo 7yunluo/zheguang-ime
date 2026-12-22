@@ -13,12 +13,19 @@ class SentenceLexicon private constructor(
     private val weights: IntArray,
     private val characters: Map<String, List<Char>>,
     private val phrases: Map<String, List<GuessSyllableWord>>,
+    private val charPinyin: Map<Char, String> = emptyMap(),
+    private val wordPinyin: Map<String, String> = emptyMap(),
+    private val prefix2ToSuffix2: Map<String, List<String>> = emptyMap(),
 ) {
     fun weightOf(word: String): Long = weights.getOrNull(words.indexOf(word))?.toLong() ?: 0L
     fun topChars(syllable: String): List<Char> = characters[syllable].orEmpty()
     fun hasReading(ch: Char, syllable: String): Boolean =
         ch in topChars(Syllables.canonicalFullPinyinSyllable(syllable))
     fun homophones(key: String): List<GuessSyllableWord> = phrases[key].orEmpty()
+    fun charPinyinOf(ch: Char): String? = charPinyin[ch]
+    fun wordPinyinOf(word: String): String? = wordPinyin[word]
+    fun fourCharSuffixes(prefix2: String): List<String> = prefix2ToSuffix2[prefix2].orEmpty()
+    fun allSyllables(): Set<String> = characters.keys
 
     companion object {
         fun read(lines: Sequence<String>, prediction: Boolean = false): SentenceLexicon {
@@ -26,6 +33,9 @@ class SentenceLexicon private constructor(
             val codes = HashMap<String, Int>()
             val chars = HashMap<String, MutableList<Pair<Char, Int>>>()
             val phrases = HashMap<String, MutableList<GuessSyllableWord>>()
+            val charBest = if (prediction) HashMap<Char, Pair<String, Int>>(8192) else null
+            val wordBest = if (prediction) HashMap<String, Pair<String, Int>>(65536) else null
+            val prefix2Raw = if (prediction) HashMap<String, MutableList<Pair<String, Int>>>(8192) else null
             var body = false
             for (line in lines) {
                 if (!body) {
@@ -49,14 +59,26 @@ class SentenceLexicon private constructor(
                     if (reading.isEmpty() || ' ' in reading) continue
                     val syllable = Syllables.canonicalFullPinyinSyllable(reading)
                     chars.getOrPut(syllable) { ArrayList() }.add(word[0] to weight)
+                    if (charBest != null) {
+                        val prev = charBest[word[0]]
+                        if (prev == null || weight > prev.second) charBest[word[0]] = syllable to weight
+                    }
                     continue
                 }
-                if (prediction) {
-                    if (word.length > 2 && weight < 300) continue
-                } else if (word.length != 2 || weight < 100) continue
                 val parts = reading.split(' ').filter { it.isNotEmpty() }
                 if (parts.size != word.length) continue
                 val key = parts.joinToString(" ") { Syllables.canonicalFullPinyinSyllable(it) }
+                if (prediction) {
+                    if (wordBest != null) {
+                        val prev = wordBest[word]
+                        if (prev == null || weight > prev.second) wordBest[word] = key to weight
+                    }
+                    if (word.length == 4 && weight >= 200 && prefix2Raw != null) {
+                        prefix2Raw.getOrPut(word.substring(0, 2)) { ArrayList(2) }
+                            .add(word.substring(2, 4) to weight)
+                    }
+                    if (word.length > 2 && weight < 300) continue
+                } else if (word.length != 2 || weight < 100) continue
                 val bucket = phrases.getOrPut(key) { ArrayList(2) }
                 bucket.add(GuessSyllableWord(word, weight.toLong()))
             }
@@ -76,7 +98,21 @@ class SentenceLexicon private constructor(
                 val seen = HashSet<String>()
                 values.removeAll { !seen.add(it.word) || seen.size > cap }
             }
-            return SentenceLexicon(vocabulary, CodeWeights.fromBest(codes), byIndex, topChars, phrases)
+            val charPyMap = charBest?.mapValues { it.value.first } ?: emptyMap()
+            val wordPyMap = wordBest?.mapValues { it.value.first } ?: emptyMap()
+            val p2Map = prefix2Raw?.mapValues { (_, vals) ->
+                vals.sortedByDescending { it.second }.map { it.first }.distinct().take(8)
+            } ?: emptyMap()
+            return SentenceLexicon(
+                vocabulary,
+                CodeWeights.fromBest(codes),
+                byIndex,
+                topChars,
+                phrases,
+                charPyMap,
+                wordPyMap,
+                p2Map,
+            )
         }
     }
 }

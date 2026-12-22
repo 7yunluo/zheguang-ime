@@ -151,6 +151,36 @@ class ChineseAssociation private constructor(
         }
     }
 
+    /** 提取 [text] 中涉及的 2 字个人强搭配（`count >= minCount`，编码为 `prev\tnext` 传给推理进程）。 */
+    fun relevantTwoCharPairsForText(
+        text: String,
+        minCount: Int = 2,
+        perPrefixLimit: Int = 8,
+        maxTotal: Int = 128,
+    ): List<String> {
+        if (text.length < 4 || maxTotal <= 0) return emptyList()
+        val seenPrev = HashSet<String>(16)
+        val out = ArrayList<String>(16)
+        synchronized(lock) {
+            for (i in 0..text.length - 4) {
+                if (text[i] !in '\u4E00'..'\u9FFF' || text[i + 1] !in '\u4E00'..'\u9FFF') continue
+                val prev2 = text.substring(i, i + 2)
+                if (!seenPrev.add(prev2)) continue
+                var kept = 0
+                for ((next, cnt) in pairs.candidatesWithCounts(prev2, perPrefixLimit * 2)) {
+                    if (cnt < minCount) continue
+                    if (next.length == 2 && next.all { it in '\u4E00'..'\u9FFF' }) {
+                        out.add("$prev2\t$next")
+                        kept++
+                        if (kept >= perPrefixLimit || out.size >= maxTotal) break
+                    }
+                }
+                if (out.size >= maxTotal) break
+            }
+        }
+        return out
+    }
+
     /** 整词优先、逐级回退到 1 字后缀，返回第一个有记录的前缀。 */
     private fun resolvedKey(previous: String): String? {
         if (previous.isEmpty()) return null

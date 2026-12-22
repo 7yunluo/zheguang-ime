@@ -163,6 +163,22 @@ class OnlineCancelToken {
   std::function<void()> abortCb_;
 };
 
+struct HttpJsonResponse {
+  bool transportOk = false;
+  int statusCode = 0;
+  std::string body;
+  std::string error;
+};
+
+/** Cross-platform HTTP GET/POST JSON helper shared by online ASR and AI voice polish. */
+HttpJsonResponse httpJsonRequest(
+    std::string_view method,
+    const std::string &url,
+    const std::string &apiKey,
+    const std::string &jsonBody,
+    uint32_t readTimeoutMs,
+    const std::shared_ptr<OnlineCancelToken> &cancelToken = nullptr);
+
 class OnlineAsrClient {
  public:
   static OnlineAsrTestResult testConnection(const OnlineAsrConfig &config);

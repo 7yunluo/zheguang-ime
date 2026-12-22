@@ -30,10 +30,12 @@
 #include <cstring>
 #include <iostream>
 
+#include "core/han_variant.h"
 #include "core/paths.h"
 #include "core/settings.h"
 #include "speech_text_clean.h"
 #include "voice_corrector.h"
+#include "voice_polish.h"
 
 namespace zg::speech {
 namespace {
@@ -231,6 +233,11 @@ SpeechSessionOptions SpeechIpcSession::buildOptionsFromCommand(const JsonValue &
     opts.traditional = settings.traditional;
   }
   opts.languageHint = msg.find("language") ? msg.find("language")->asStringOr("auto") : "auto";
+  opts.polishConfig = VoicePolishConfig::fromSettings(settings);
+  if (const auto *polishObj = msg.find("polish")) {
+    opts.polishConfig = VoicePolishConfig::fromJson(*polishObj, opts.polishConfig);
+  }
+  opts.hasPolishConfig = true;
   return opts;
 }
 
@@ -438,6 +445,7 @@ void SpeechIpcSession::handleStart(const JsonValue &msg) {
     {
       std::lock_guard<std::mutex> lock(stateMutex_);
       activeOnlineCfg_ = onlineCfg;
+      activePolishCfg_ = opts.polishConfig;
       stateName_ = "listening";
     }
     emitState(sid, "preparing");
@@ -573,6 +581,7 @@ void SpeechIpcSession::handleStop(const JsonValue &msg) {
   int64_t sid = -1;
   bool isOnline = false;
   OnlineAsrConfig cfg;
+  VoicePolishConfig polishCfg;
   std::string lang;
   SpeechPunctuationMode punctMode = SpeechPunctuationMode::Auto;
   bool trad = false;
@@ -592,6 +601,7 @@ void SpeechIpcSession::handleStop(const JsonValue &msg) {
     isOnline = activeIsOnline_;
     if (isOnline) {
       cfg = activeOnlineCfg_;
+      polishCfg = activePolishCfg_;
       lang = activeOnlineLang_;
       punctMode = activePunctMode_;
       trad = activeTrad_;
@@ -613,8 +623,8 @@ void SpeechIpcSession::handleStop(const JsonValue &msg) {
     std::lock_guard<std::mutex> joinLock(onlineJoinMutex_);
     if (onlineThread_.joinable()) onlineThread_.join();
     onlineThread_ = std::thread(
-        &SpeechIpcSession::finishOnlineSession, this, sid, std::move(cfg), std::move(lang),
-        punctMode, trad, hasTradOverride, std::move(pcm), std::move(token));
+        &SpeechIpcSession::finishOnlineSession, this, sid, std::move(cfg), std::move(polishCfg),
+        std::move(lang), punctMode, trad, hasTradOverride, std::move(pcm), std::move(token));
     return;
   }
 
@@ -635,6 +645,7 @@ void SpeechIpcSession::handleStop(const JsonValue &msg) {
 
 void SpeechIpcSession::finishOnlineSession(int64_t sid,
                                            OnlineAsrConfig cfg,
+                                           VoicePolishConfig polishCfg,
                                            std::string langHint,
                                            SpeechPunctuationMode punctMode,
                                            bool traditional,
@@ -664,6 +675,34 @@ void SpeechIpcSession::finishOnlineSession(int64_t sid,
   const auto wav = encodeWavPcm16Mono(pcmSamples.data(), pcmSamples.size(), kAudioSampleRate);
   const auto res = OnlineAsrClient::transcribe(cfg, wav, langHint, cancelToken);
 
+  std::string finalText;
+  if (res.success && (!cancelToken || !cancelToken->isCancelled())) {
+    std::string text = normalizeCjkSpacing(res.text, true);
+    if (!text.empty()) {
+      const zg::Settings settings = zg::Settings::load();
+      const bool effTraditional = hasTradOverride ? traditional : settings.traditional;
+      const auto corrector = VoiceCorrector::loadFromHome(
+          homeDir_, settings, traditional, hasTradOverride);
+      text = corrector.apply(text, /*isFinal=*/true);
+      if (polishCfg.enabled && polishCfg.isConfigured()) {
+        std::string polishInput = text;
+        if (effTraditional && zg::HanVariant::instance().loaded()) {
+          polishInput = zg::HanVariant::instance().toSimplified(polishInput);
+        }
+        text = VoicePolishClient::polish(polishCfg, polishInput, cancelToken);
+        if (!polishCfg.isZh2En()) {
+          if (effTraditional && zg::HanVariant::instance().loaded()) {
+            text = zg::HanVariant::instance().toTraditional(text);
+          }
+          text = applySpeechPunctuation(text, punctMode);
+        }
+      } else {
+        text = applySpeechPunctuation(text, punctMode);
+      }
+    }
+    finalText = std::move(text);
+  }
+
   bool emit = false;
   {
     std::lock_guard<std::mutex> lock(stateMutex_);
@@ -677,16 +716,8 @@ void SpeechIpcSession::finishOnlineSession(int64_t sid,
   if (!emit) return;
 
   if (res.success) {
-    std::string text = normalizeCjkSpacing(res.text, true);
-    if (!text.empty()) {
-      const zg::Settings settings = zg::Settings::load();
-      const auto corrector = VoiceCorrector::loadFromHome(
-          homeDir_, settings, traditional, hasTradOverride);
-      text = corrector.apply(text);
-      text = applySpeechPunctuation(text, punctMode);
-    }
     JsonObjectBuilder ob;
-    ob.put("event", "final").put("session_id", sid).put("text", text).put("full_text", text);
+    ob.put("event", "final").put("session_id", sid).put("text", finalText).put("full_text", finalText);
     emitEvent(ob.str());
   } else {
     JsonObjectBuilder ob;

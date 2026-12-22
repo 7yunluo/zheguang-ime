@@ -82,6 +82,13 @@ internal data class SettingsUiState(
     val voiceOnlineResponsePath: String,
     val voiceOnlinePrompt: String,
     val voiceOnlineVerifiedSig: String,
+    val voicePolishEnabled: Boolean,
+    val voicePolishProvider: String,
+    val voicePolishApiKey: String,
+    val voicePolishUrl: String,
+    val voicePolishModel: String,
+    val voicePolishPreset: String,
+    val voicePolishCustomPrompt: String,
     val translateEngineMode: String,
     val translateFallbackOffline: Boolean,
     val translateSourceLang: String,
@@ -341,6 +348,13 @@ internal class SettingsModel(context: Context) {
         voiceOnlineResponsePath = ZgSettings.voiceOnlineResponsePath(appContext),
         voiceOnlinePrompt = ZgSettings.voiceOnlinePrompt(appContext),
         voiceOnlineVerifiedSig = ZgSettings.voiceOnlineVerifiedSig(appContext),
+        voicePolishEnabled = ZgSettings.voicePolishEnabled(appContext),
+        voicePolishProvider = ZgSettings.voicePolishProvider(appContext),
+        voicePolishApiKey = ZgSettings.voicePolishApiKey(appContext),
+        voicePolishUrl = ZgSettings.voicePolishUrl(appContext),
+        voicePolishModel = ZgSettings.voicePolishModel(appContext),
+        voicePolishPreset = ZgSettings.voicePolishPreset(appContext),
+        voicePolishCustomPrompt = ZgSettings.voicePolishCustomPrompt(appContext),
         translateEngineMode = ZgSettings.translateEngineMode(appContext),
         translateFallbackOffline = ZgSettings.translateFallbackOffline(appContext),
         translateSourceLang = ZgSettings.translateSourceLang(appContext),
@@ -1170,6 +1184,50 @@ internal class SettingsModel(context: Context) {
     fun setVoiceOnlineVerifiedSig(value: String) {
         state = state.copy(voiceOnlineVerifiedSig = value)
         ZgSettings.setVoiceOnlineVerifiedSig(appContext, value)
+    }
+
+    fun setVoicePolishEnabled(value: Boolean) {
+        state = state.copy(voicePolishEnabled = value)
+        ZgSettings.setVoicePolishEnabled(appContext, value)
+    }
+
+    fun selectVoicePolishProvider(provider: dev.yunluo.zheguang.core.VoicePolishProvider) {
+        ZgSettings.setVoicePolishProvider(appContext, provider.id)
+        if (provider != dev.yunluo.zheguang.core.VoicePolishProvider.CUSTOM) {
+            ZgSettings.setVoicePolishUrl(appContext, provider.defaultUrl)
+            ZgSettings.setVoicePolishModel(appContext, provider.defaultModel)
+        }
+        state = state.copy(
+            voicePolishProvider = ZgSettings.voicePolishProvider(appContext),
+            voicePolishApiKey = ZgSettings.voicePolishApiKey(appContext, provider.id),
+            voicePolishUrl = ZgSettings.voicePolishUrl(appContext),
+            voicePolishModel = ZgSettings.voicePolishModel(appContext),
+        )
+    }
+
+    fun setVoicePolishApiKey(value: String) {
+        state = state.copy(voicePolishApiKey = value)
+        ZgSettings.setVoicePolishApiKey(appContext, state.voicePolishProvider, value)
+    }
+
+    fun setVoicePolishUrl(value: String) {
+        state = state.copy(voicePolishUrl = value)
+        ZgSettings.setVoicePolishUrl(appContext, value)
+    }
+
+    fun setVoicePolishModel(value: String) {
+        state = state.copy(voicePolishModel = value)
+        ZgSettings.setVoicePolishModel(appContext, value)
+    }
+
+    fun setVoicePolishPreset(value: String) {
+        ZgSettings.setVoicePolishPreset(appContext, value)
+        state = state.copy(voicePolishPreset = ZgSettings.voicePolishPreset(appContext))
+    }
+
+    fun setVoicePolishCustomPrompt(value: String) {
+        state = state.copy(voicePolishCustomPrompt = value)
+        ZgSettings.setVoicePolishCustomPrompt(appContext, value)
     }
 
     fun setTranslateEngineMode(value: String) {

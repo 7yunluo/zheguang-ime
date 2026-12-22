@@ -236,6 +236,15 @@ std::string normalizeVoicePunctuationMode(const std::string &value) {
   return "auto";
 }
 
+std::string normalizeVoicePolishPreset(const std::string &value) {
+  const std::string lower = toLowerAscii(trim(value));
+  if (lower == "cleanup" || lower == "faithful" || lower == "zh2en" ||
+      lower == "casual" || lower == "custom") {
+    return lower;
+  }
+  return "cleanup";
+}
+
 std::string normalizeCorrectionStrength(const std::string &value) {
   const std::string lower = toLowerAscii(trim(value));
   if (lower == "never" || lower == "careful" || lower == "standard" ||
@@ -440,6 +449,20 @@ Settings Settings::load() {
       settings.voiceOnlinePrompt = unescapeConfLine(value);
     } else if (key == "voice_online_verified_sig") {
       settings.voiceOnlineVerifiedSig = value;
+    } else if (key == "voice_polish_enabled") {
+      settings.voicePolishEnabled = toBool(value, settings.voicePolishEnabled);
+    } else if (key == "voice_polish_provider") {
+      settings.voicePolishProvider = toLowerAscii(value);
+    } else if (key == "voice_polish_api_key") {
+      settings.voicePolishApiKey = value;
+    } else if (key == "voice_polish_url") {
+      settings.voicePolishUrl = value;
+    } else if (key == "voice_polish_model") {
+      settings.voicePolishModel = value;
+    } else if (key == "voice_polish_preset") {
+      settings.voicePolishPreset = normalizeVoicePolishPreset(value);
+    } else if (key == "voice_polish_custom_prompt") {
+      settings.voicePolishCustomPrompt = unescapeConfLine(value);
     } else if (!key.empty()) {
       auto it = std::find_if(settings.extraEntries.begin(),
                              settings.extraEntries.end(),
@@ -584,6 +607,23 @@ bool Settings::save() const {
   }
   if (!voiceOnlineVerifiedSig.empty()) {
     data += "voice_online_verified_sig=" + voiceOnlineVerifiedSig + "\n";
+  }
+  data += "voice_polish_enabled=" + boolText(voicePolishEnabled) + "\n";
+  if (!voicePolishProvider.empty()) {
+    data += "voice_polish_provider=" + toLowerAscii(trim(voicePolishProvider)) + "\n";
+  }
+  if (!voicePolishApiKey.empty()) {
+    data += "voice_polish_api_key=" + voicePolishApiKey + "\n";
+  }
+  if (!voicePolishUrl.empty()) {
+    data += "voice_polish_url=" + voicePolishUrl + "\n";
+  }
+  if (!voicePolishModel.empty()) {
+    data += "voice_polish_model=" + voicePolishModel + "\n";
+  }
+  data += "voice_polish_preset=" + normalizeVoicePolishPreset(voicePolishPreset) + "\n";
+  if (!voicePolishCustomPrompt.empty()) {
+    data += "voice_polish_custom_prompt=" + escapeConfLine(voicePolishCustomPrompt) + "\n";
   }
   for (const auto &entry : extraEntries) {
     if (!entry.first.empty()) {

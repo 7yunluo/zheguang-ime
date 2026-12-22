@@ -118,14 +118,32 @@ bool isCommonEnglishStopword(const std::string &lower) {
 
 bool isCommonHanFunctionChar(std::string_view ch) {
   static const std::unordered_set<std::string> kFunc = {
-      "我", "你", "他", "她", "它", "咱", "这", "那", "谁",
+      "我", "你", "他", "她", "它", "咱", "这", "那", "谁", "哪", "啥", "么",
       "的", "了", "着", "过", "是", "在", "有", "不", "没",
       "也", "都", "很", "太", "就", "还", "要", "会", "能",
       "把", "被", "给", "让", "和", "跟", "与", "或",
-      "吗", "呢", "吧", "啊", "呀", "哦", "嘛", "啦", "哈",
-      "上", "中", "下", "里", "来", "去", "好", "个",
+      "吗", "呢", "吧", "啊", "呀", "哦", "嘛", "啦", "哈", "诶", "哎",
+      "上", "中", "下", "里", "来", "去", "好", "个", "些",
   };
   return kFunc.find(std::string(ch)) != kFunc.end();
+}
+
+bool isHotwordNoiseFunctionChar(std::string_view ch) {
+  static const std::unordered_set<std::string> kNoise = {
+      "我", "你", "他", "她", "它", "咱", "这", "那", "谁", "哪", "啥", "么",
+      "的", "了", "着", "过", "是", "在", "有", "不", "没",
+      "也", "都", "很", "太", "就", "还", "要", "会", "能",
+      "把", "被", "给", "让", "和", "跟", "与", "或",
+      "吗", "呢", "吧", "啊", "呀", "哦", "嘛", "啦", "哈", "诶", "哎",
+      "个", "些",
+  };
+  return kNoise.find(std::string(ch)) != kNoise.end();
+}
+
+bool isTwoCharColloquialFragment(std::string_view word) {
+  const auto chars = zg::utf8Split(std::string(word));
+  if (chars.size() != 2) return false;
+  return isHotwordNoiseFunctionChar(chars[0]) || isHotwordNoiseFunctionChar(chars[1]);
 }
 
 int parsePositiveInt(std::string_view sv, int fallback) {
@@ -617,8 +635,12 @@ std::string buildHotwordsFromHome(
   hanWords.reserve(std::min(entries.size(), maxWords));
   std::unordered_set<std::string> seen;
   for (const auto &e : entries) {
-    if (!e.explicitCustom && isStandardWord) {
-      if (isStandardWord(e.word) || isDecomposableCommonHanPhrase(e.word, isStandardWord)) {
+    if (!e.explicitCustom) {
+      if (isTwoCharColloquialFragment(e.word)) {
+        continue;
+      }
+      if (isStandardWord &&
+          (isStandardWord(e.word) || isDecomposableCommonHanPhrase(e.word, isStandardWord))) {
         continue;
       }
     }

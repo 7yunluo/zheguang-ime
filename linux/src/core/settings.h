@@ -86,6 +86,14 @@ struct Settings {
   std::string voiceOnlineResponsePath = "text";                 // 响应 JSON 文本路径
   std::string voiceOnlinePrompt;                                // 在线转写提示词
   std::string voiceOnlineVerifiedSig;                           // 最近测试通过的在线配置签名
+  // AI 语音润色设置（桌面跨平台共用）
+  bool voicePolishEnabled = false;                              // 启用 AI 语音润色
+  std::string voicePolishProvider;                              // AI 润色服务商 ID（空=自动选内置或 openai）
+  std::string voicePolishApiKey;                                // AI 润色 API Key
+  std::string voicePolishUrl;                                   // AI 润色接口地址（空=用服务商默认）
+  std::string voicePolishModel;                                 // AI 润色模型名称（空=用服务商默认）
+  std::string voicePolishPreset = "cleanup";                    // 润色风格预设：cleanup / faithful / zh2en / casual / custom
+  std::string voicePolishCustomPrompt;                          // 自定义润色系统提示词
   std::vector<std::pair<std::string, std::string>> extraEntries;  // 未知扩展键（如外观 skin_* / show_tray_icon）
 
   std::string extraValue(const std::string &key) const;
@@ -103,6 +111,9 @@ std::string normalizeCorrectionStrength(const std::string &value);
 
 /** 规范化语音标点模式（auto / omit_trailing / omit_all / space，其余回落 auto）。 */
 std::string normalizeVoicePunctuationMode(const std::string &value);
+
+/** 规范化 AI 语音润色风格预设（cleanup / faithful / zh2en / casual / custom，其余回落 cleanup）。 */
+std::string normalizeVoicePolishPreset(const std::string &value);
 
 /** 读取当前电脑的默认主板型号或 OEM 设备型号名。 */
 std::string defaultHardwareDeviceName();

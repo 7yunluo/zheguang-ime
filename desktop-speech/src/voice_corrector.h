@@ -73,25 +73,51 @@ class VoiceDictLexicon {
       const std::string &pinyinLexiconPath = {},
       const std::string &assocZhPath = {});
 
+  struct WeightedWord {
+    std::string word;
+    uint32_t weight = 0;
+  };
+
   void addPinyin(std::string_view word, std::string_view pinyin, uint32_t weight = 0);
   void addStandardWord(std::string_view word);
   void addAssociation(std::string_view prev, std::string_view next);
 
   std::string pinyinOf(std::string_view word) const;
+  std::string exactWordPinyin(std::string_view word) const;
   bool isStandardWord(std::string_view word) const;
   uint32_t wordWeight(std::string_view word) const;
   bool hasAssociation(std::string_view prev, std::string_view next) const;
+
+  /** Reverse lookup helpers for neural LM homophone post-correction. */
+  const std::vector<std::string> &topCharsForSyllable(const std::string &syllable) const;
+  const std::vector<WeightedWord> &topWordsForPinyin(const std::string &pinyinKey) const;
+  const std::vector<std::string> &fourCharSuffixesForPrefix2(const std::string &prefix2) const;
+  std::vector<std::string> assocTwoCharNext(const std::string &prev2, size_t limit = 12) const;
+  const std::vector<std::string> &allSyllables() const { return allSyllables_; }
 
   bool empty() const {
     return charPinyin_.empty() && wordPinyin_.empty() && standardWords_.empty();
   }
 
  private:
+  void insertCharForSyllable(const std::string &syllable, const std::string &ch, uint32_t weight);
+  void insertWordForPinyin(const std::string &pinyinKey, const std::string &word, uint32_t weight,
+                           size_t cap);
+  void insertPrefix2Suffix2(const std::string &prefix2, const std::string &suffix2,
+                            uint32_t weight);
+
   std::unordered_map<uint32_t, std::pair<std::string, uint32_t>> charPinyin_;
   std::unordered_map<std::string, std::pair<std::string, uint32_t>> wordPinyin_;
   std::unordered_set<std::string> standardWords_;
   std::unordered_set<std::string> assocWords_;
   std::unordered_map<std::string, std::unordered_set<std::string>> assocPairs_;
+
+  std::unordered_map<std::string, std::vector<WeightedWord>> sylToCharsWeighted_;
+  std::unordered_map<std::string, std::vector<std::string>> sylToChars_;
+  std::unordered_map<std::string, std::vector<WeightedWord>> sylToWords_;
+  std::unordered_map<std::string, std::vector<WeightedWord>> prefix2ToSuffix2Weighted_;
+  std::unordered_map<std::string, std::vector<std::string>> prefix2ToSuffix2_;
+  std::vector<std::string> allSyllables_;
 };
 
 /**
@@ -105,6 +131,9 @@ class VoicePersonalWordPairs {
 
   void addPair(std::string_view prev, std::string_view next, int count = 1);
   int countOf(std::string_view prev, std::string_view next) const;
+  std::vector<std::string> topTwoCharNext(std::string_view prev,
+                                          int minCount = 2,
+                                          size_t limit = 8) const;
   bool empty() const { return pairs_.empty(); }
 
  private:
@@ -158,6 +187,13 @@ class VoiceDictCorrector {
   bool isStandardWord(std::string_view word) const {
     return lexicon_ && lexicon_->isStandardWord(word);
   }
+  const std::unordered_set<std::string> &personalProtectedWords() const {
+    return personalProtectedWords_;
+  }
+  const std::shared_ptr<const VoiceDictLexicon> &lexicon() const { return lexicon_; }
+  const std::shared_ptr<const VoicePersonalWordPairs> &personalPairs() const {
+    return personalPairs_;
+  }
   std::string correct(std::string_view text) const;
 
  private:
@@ -168,10 +204,24 @@ class VoiceDictCorrector {
     bool fromLearned = false;
   };
 
+  struct BaselineSpan {
+    size_t start = 0;
+    size_t end = 0;
+    uint32_t weight = 0;
+    bool isProtected = false;
+  };
+
   std::string correctHanRun(const std::vector<uint32_t> &runCps) const;
+  std::vector<BaselineSpan> computeBaselineSpans(const std::vector<uint32_t> &runCps) const;
+  bool crossesIntactBaselineWord(const std::vector<BaselineSpan> &spans,
+                                 size_t start,
+                                 size_t end) const;
   std::vector<std::string> runSyllables(const std::vector<uint32_t> &runCps,
-                                        const std::string &runUtf8) const;
+                                        const std::string &runUtf8,
+                                        const std::vector<BaselineSpan> &baseSpans) const;
   bool isStandardWord(const std::string &word) const;
+  uint32_t wordWeightOf(const std::string &word) const;
+  float keepWordScore(const std::string &word, size_t len, bool inProt) const;
   bool hasAssociation(const std::string &prev, const std::string &next) const;
   int personalAssocCount(const std::string &prev, const std::string &next) const;
   float associationBonus(const std::string &prev, const std::string &next) const;
@@ -183,18 +233,23 @@ class VoiceDictCorrector {
   std::unordered_map<std::string, std::vector<Target>> fuzzyIndex_;
   std::unordered_map<std::string, WordStat> wordStats_;
   std::unordered_set<std::string> protectedWords_;
+  std::unordered_set<std::string> personalProtectedWords_;
   std::set<std::string> fuzzyIds_;
   std::shared_ptr<const VoiceDictLexicon> lexicon_;
   std::shared_ptr<const VoicePersonalWordPairs> personalPairs_;
   size_t maxWordLength_ = 2;
 };
 
+class VoiceLmCorrector;
+
 /**
  * Full voice post-processing pipeline:
- * 1) VoiceDictCorrector (user dict & typing history homophone/fuzzy/bigram correction)
- * 2) English preferred-casing restoration from english_learned.tsv
- * 3) VoiceCorrectionRules (explicit user replacement rules)
- * 4) Optional Simplified -> Traditional conversion via zg::HanVariant when enabled
+ * 1) Simplified normalization (T->S) when traditional == false
+ * 2) VoiceDictCorrector (user dict & typing history homophone/fuzzy/bigram correction)
+ * 3) VoiceLmCorrector (bundled causal LM homophone post-correction, finalized segments only)
+ * 4) English preferred-casing restoration from english_learned.tsv
+ * 5) VoiceCorrectionRules (explicit user replacement rules)
+ * 6) Optional Simplified -> Traditional conversion via zg::HanVariant when enabled
  */
 class VoiceCorrector {
  public:
@@ -202,7 +257,8 @@ class VoiceCorrector {
   VoiceCorrector(VoiceDictCorrector dictCorrector,
                  VoiceCorrectionRules rules,
                  bool traditional = false,
-                 std::unordered_map<std::string, std::string> englishCaseMap = {});
+                 std::unordered_map<std::string, std::string> englishCaseMap = {},
+                 std::shared_ptr<const VoiceLmCorrector> lmCorrector = nullptr);
 
   static VoiceCorrector loadFromHome(const std::string &homeDir,
                                      const zg::Settings &settings,
@@ -213,10 +269,13 @@ class VoiceCorrector {
   void setEnglishCaseMap(std::unordered_map<std::string, std::string> englishCaseMap) {
     englishCaseMap_ = std::move(englishCaseMap);
   }
+  void setLmCorrector(std::shared_ptr<const VoiceLmCorrector> lmCorrector) {
+    lmCorrector_ = std::move(lmCorrector);
+  }
   bool isStandardWord(std::string_view word) const {
     return dictCorrector_.isStandardWord(word);
   }
-  std::string apply(std::string_view text) const;
+  std::string apply(std::string_view text, bool isFinal = false) const;
 
  private:
   std::string applyEnglishCasing(std::string_view text) const;
@@ -225,6 +284,7 @@ class VoiceCorrector {
   VoiceCorrectionRules rules_;
   bool traditional_ = false;
   std::unordered_map<std::string, std::string> englishCaseMap_;
+  std::shared_ptr<const VoiceLmCorrector> lmCorrector_;
 };
 
 }  // namespace zg::speech

@@ -299,6 +299,18 @@ export component VoicePage inherits VerticalLayout {
     in property <string> voice-online-test-status: "";
     in property <bool> voice-online-test-error: false;
 
+    // 5.5 AI Voice Polishing
+    in property <bool> voice-polish-enabled: false;
+    in property <string> voice-polish-provider: "openai";
+    in-out property <string> voice-polish-api-key: "";
+    in-out property <string> voice-polish-url: "";
+    in-out property <string> voice-polish-model: "";
+    in property <string> voice-polish-preset: "cleanup";
+    in-out property <string> voice-polish-custom-prompt: "";
+    in property <bool> voice-polish-testing: false;
+    in property <string> voice-polish-test-status: "";
+    in property <bool> voice-polish-test-error: false;
+
     // 6. Correction Rules
     in-out property <string> voice-correction-rules-text: "";
 
@@ -330,6 +342,12 @@ export component VoicePage inherits VerticalLayout {
     callback select-voice-online-format(string);
     callback save-voice-online-config();
     callback test-voice-online-connection();
+
+    callback toggle-voice-polish-enabled();
+    callback select-voice-polish-provider(string);
+    callback select-voice-polish-preset(string);
+    callback save-voice-polish-config();
+    callback test-voice-polish-connection();
 
     callback save-voice-correction-rules();
 
@@ -1016,6 +1034,207 @@ export component VoicePage inherits VerticalLayout {
                     min-width: 96px;
                     enabled: !root.voice-online-testing;
                     clicked => { root.test-voice-online-connection(); }
+                }
+            }
+        }
+    }
+
+    // 5.5 AI 语音润色
+    SectionCard {
+        title: "AI 语音润色";
+
+        VerticalLayout {
+            spacing: 10px;
+
+            M3SwitchRow {
+                title: "启用 AI 语音润色";
+                subtitle: "识别定稿后由大模型去口吃、补标点、纠正口误与中途改口；流式实时出字不受影响，断网自动回退本地结果";
+                checked: root.voice-polish-enabled;
+                toggled => { root.toggle-voice-polish-enabled(); }
+            }
+
+            if root.voice-polish-enabled: VerticalLayout {
+                spacing: 10px;
+
+                Divider {}
+
+                VerticalLayout {
+                    spacing: 6px;
+                    Text {
+                        text: "润色服务商";
+                        color: Theme.on-surface-variant;
+                        font-size: 11.5px;
+                        font-weight: 600;
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        for prov in [
+                            { id: "openai", label: "OpenAI" },
+                            { id: "deepseek", label: "DeepSeek" },
+                            { id: "siliconflow", label: "SiliconFlow" },
+                        ]: PillButton {
+                            horizontal-stretch: 1;
+                            min-height: 30px;
+                            label: prov.label;
+                            selected: root.voice-polish-provider == prov.id;
+                            clicked => { root.select-voice-polish-provider(prov.id); }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        for prov in [
+                            { id: "dashscope", label: "阿里百炼" },
+                            { id: "custom", label: "自定义" },
+                        ]: PillButton {
+                            horizontal-stretch: 1;
+                            min-height: 30px;
+                            label: prov.label;
+                            selected: root.voice-polish-provider == prov.id;
+                            clicked => { root.select-voice-polish-provider(prov.id); }
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: 8px;
+
+                    VerticalLayout {
+                        spacing: 6px;
+                        Text {
+                            text: "API 密钥";
+                            color: Theme.on-surface-variant;
+                            font-size: 11.5px;
+                            font-weight: 600;
+                        }
+                        M3TextInput {
+                            text <=> root.voice-polish-api-key;
+                            label: "AI 语音润色 API 密钥";
+                            placeholder: "sk-...";
+                            password: true;
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 10px;
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 6px;
+                            Text {
+                                text: "接口地址 (Base URL)";
+                                color: Theme.on-surface-variant;
+                                font-size: 11.5px;
+                                font-weight: 600;
+                            }
+                            M3TextInput {
+                                text <=> root.voice-polish-url;
+                                label: "AI 语音润色接口地址";
+                                placeholder: "https://api.openai.com/v1";
+                            }
+                        }
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 6px;
+                            Text {
+                                text: "模型名称 (Model)";
+                                color: Theme.on-surface-variant;
+                                font-size: 11.5px;
+                                font-weight: 600;
+                            }
+                            M3TextInput {
+                                text <=> root.voice-polish-model;
+                                label: "AI 语音润色模型名称";
+                                placeholder: "gpt-4o-mini / deepseek-chat";
+                            }
+                        }
+                    }
+                }
+
+                Divider {}
+
+                VerticalLayout {
+                    spacing: 6px;
+                    Text {
+                        text: "润色风格";
+                        color: Theme.on-surface-variant;
+                        font-size: 11.5px;
+                        font-weight: 600;
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        for opt in [
+                            { id: "cleanup", label: "精炼整理" },
+                            { id: "faithful", label: "忠实校对" },
+                            { id: "zh2en", label: "中翻英" },
+                            { id: "casual", label: "口语整理" },
+                            { id: "custom", label: "自定义" },
+                        ]: PillButton {
+                            horizontal-stretch: 1;
+                            min-height: 30px;
+                            label: opt.label;
+                            selected: root.voice-polish-preset == opt.id;
+                            clicked => { root.select-voice-polish-preset(opt.id); }
+                        }
+                    }
+                    Text {
+                        text: root.voice-polish-preset == "faithful"
+                            ? "尽量保留原句顺序和语气，只做纠错、数字规范和标点整理"
+                            : root.voice-polish-preset == "zh2en"
+                                ? "先去掉口语废话并修正明显识别错误，再直接译成自然英文"
+                                : root.voice-polish-preset == "casual"
+                                    ? "删掉口头禅、理顺短句并保留自然口语味道，不写成书面汇报"
+                                    : root.voice-polish-preset == "custom"
+                                        ? "使用自定义系统提示词（留空时自动回退「精炼整理」）"
+                                        : "去口语填充词与自我纠正，补标点并整理为清晰书面表达";
+                        color: Theme.on-surface-variant;
+                        font-size: 11.5px;
+                        wrap: word-wrap;
+                    }
+                }
+
+                if root.voice-polish-preset == "custom": VerticalLayout {
+                    spacing: 6px;
+                    Text {
+                        text: "自定义系统提示词（待校对文本会包裹在 <asr_text> 中发送）";
+                        color: Theme.on-surface-variant;
+                        font-size: 11.5px;
+                        font-weight: 600;
+                        wrap: word-wrap;
+                    }
+                    M3TextArea {
+                        text <=> root.voice-polish-custom-prompt;
+                        label: "自定义语音润色系统提示词";
+                        placeholder: "例如：仅去除口吃重复和补全标点，保留原始措辞，只输出最终文本。";
+                        area-height: 100px;
+                    }
+                }
+
+                if root.voice-polish-test-status != "": Text {
+                    text: root.voice-polish-test-status;
+                    color: root.voice-polish-test-error ? Theme.error : Theme.primary;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: end;
+
+                    M3Button {
+                        label: "保存润色配置";
+                        variant: "secondary";
+                        min-width: 112px;
+                        clicked => { root.save-voice-polish-config(); }
+                    }
+
+                    M3Button {
+                        label: root.voice-polish-testing ? "测试中…" : "测试润色连接";
+                        variant: "primary";
+                        min-width: 112px;
+                        enabled: !root.voice-polish-testing;
+                        clicked => { root.test-voice-polish-connection(); }
+                    }
                 }
             }
         }

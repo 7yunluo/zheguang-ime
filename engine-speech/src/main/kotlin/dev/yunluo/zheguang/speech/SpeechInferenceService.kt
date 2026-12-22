@@ -440,7 +440,7 @@ class SpeechInferenceService : Service() {
                         enableEndpoint = true,
                         decodingMethod = "modified_beam_search",
                         maxActivePaths = 4,
-                        hotwordsScore = 2.0f,
+                        hotwordsScore = 1.5f,
                     ),
                 )
                 loadedOnlineNativeHotwords = true
@@ -506,7 +506,7 @@ class SpeechInferenceService : Service() {
                         ),
                         decodingMethod = "modified_beam_search",
                         maxActivePaths = 8,
-                        hotwordsScore = 2.0f,
+                        hotwordsScore = 1.5f,
                     ),
                 )
                 loadedOfflineNativeHotwords = true
@@ -559,7 +559,7 @@ class SpeechInferenceService : Service() {
             } else {
                 val validTokens = loadValidTokens(tokensFile)
                 rawFile.useLines(Charsets.UTF_8) { lines ->
-                    VoiceHotwords.prepareTransducerHotwords(validTokens, lines, maxWords = 200).hotwords
+                    VoiceHotwords.prepareTransducerHotwords(validTokens, lines, maxWords = 120).hotwords
                 }
             }
         }

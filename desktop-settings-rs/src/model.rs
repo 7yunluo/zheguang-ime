@@ -116,6 +116,17 @@ pub fn normalize_voice_punctuation_mode(raw: &str) -> &'static str {
     }
 }
 
+pub fn normalize_voice_polish_preset(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "cleanup" => "cleanup",
+        "faithful" => "faithful",
+        "zh2en" => "zh2en",
+        "casual" => "casual",
+        "custom" => "custom",
+        _ => "cleanup",
+    }
+}
+
 pub fn voice_punctuation_legacy_keep(mode: &str) -> bool {
     let normalized = normalize_voice_punctuation_mode(mode);
     normalized != "space" && normalized != "omit_all"
@@ -241,6 +252,13 @@ pub struct CoreInputSettings {
     pub voice_online_response_path: String,
     pub voice_online_prompt: String,
     pub voice_online_verified_sig: String,
+    pub voice_polish_enabled: bool,
+    pub voice_polish_provider: String,
+    pub voice_polish_api_key: String,
+    pub voice_polish_url: String,
+    pub voice_polish_model: String,
+    pub voice_polish_preset: String,
+    pub voice_polish_custom_prompt: String,
 }
 
 impl Default for CoreInputSettings {
@@ -314,6 +332,13 @@ impl Default for CoreInputSettings {
             voice_online_response_path: "text".into(),
             voice_online_prompt: String::new(),
             voice_online_verified_sig: String::new(),
+            voice_polish_enabled: false,
+            voice_polish_provider: String::new(),
+            voice_polish_api_key: String::new(),
+            voice_polish_url: String::new(),
+            voice_polish_model: String::new(),
+            voice_polish_preset: "cleanup".into(),
+            voice_polish_custom_prompt: String::new(),
         }
     }
 }
@@ -560,6 +585,13 @@ fn is_core_settings_key(key: &str) -> bool {
             | "voice_online_response_path"
             | "voice_online_prompt"
             | "voice_online_verified_sig"
+            | "voice_polish_enabled"
+            | "voice_polish_provider"
+            | "voice_polish_api_key"
+            | "voice_polish_url"
+            | "voice_polish_model"
+            | "voice_polish_preset"
+            | "voice_polish_custom_prompt"
             | "skin_mode"
             | "skin_preset"
             | "skin_seed"
@@ -872,6 +904,28 @@ pub fn parse_app_settings_content(content: &str) -> AppSettingsState {
             "voice_online_verified_sig" => {
                 state.core.voice_online_verified_sig = value.to_string();
             }
+            "voice_polish_enabled" => {
+                state.core.voice_polish_enabled =
+                    parse_bool_loose(value, state.core.voice_polish_enabled);
+            }
+            "voice_polish_provider" => {
+                state.core.voice_polish_provider = value.trim().to_ascii_lowercase();
+            }
+            "voice_polish_api_key" => {
+                state.core.voice_polish_api_key = value.to_string();
+            }
+            "voice_polish_url" => {
+                state.core.voice_polish_url = value.to_string();
+            }
+            "voice_polish_model" => {
+                state.core.voice_polish_model = value.to_string();
+            }
+            "voice_polish_preset" => {
+                state.core.voice_polish_preset = normalize_voice_polish_preset(value).to_string();
+            }
+            "voice_polish_custom_prompt" => {
+                state.core.voice_polish_custom_prompt = unescape_conf_line(value);
+            }
             _ if !is_core_settings_key(&key.to_ascii_lowercase()) => {
                 if let Some(entry) = state.extras.iter_mut().find(|(ek, _)| ek == key) {
                     entry.1 = value.to_string();
@@ -1120,6 +1174,39 @@ pub fn serialize_app_settings(input: &AppSettingsState) -> String {
         out.push_str(&format!(
             "voice_online_verified_sig={}\n",
             state.core.voice_online_verified_sig
+        ));
+    }
+    out.push_str(&format!(
+        "voice_polish_enabled={}\n",
+        bool_str(state.core.voice_polish_enabled)
+    ));
+    let polish_provider = state.core.voice_polish_provider.trim().to_ascii_lowercase();
+    if !polish_provider.is_empty() {
+        out.push_str(&format!("voice_polish_provider={polish_provider}\n"));
+    }
+    if !state.core.voice_polish_api_key.is_empty() {
+        out.push_str(&format!(
+            "voice_polish_api_key={}\n",
+            state.core.voice_polish_api_key
+        ));
+    }
+    if !state.core.voice_polish_url.is_empty() {
+        out.push_str(&format!("voice_polish_url={}\n", state.core.voice_polish_url));
+    }
+    if !state.core.voice_polish_model.is_empty() {
+        out.push_str(&format!(
+            "voice_polish_model={}\n",
+            state.core.voice_polish_model
+        ));
+    }
+    out.push_str(&format!(
+        "voice_polish_preset={}\n",
+        normalize_voice_polish_preset(&state.core.voice_polish_preset)
+    ));
+    if !state.core.voice_polish_custom_prompt.is_empty() {
+        out.push_str(&format!(
+            "voice_polish_custom_prompt={}\n",
+            escape_conf_line(&state.core.voice_polish_custom_prompt)
         ));
     }
     out.push_str(&format!("skin_mode={}\n", normalize_skin_mode(&state.skin.mode)));
@@ -2081,5 +2168,36 @@ custom_plugin_flag=hello_world\n";
         assert!(new_wins_before.extras.is_empty());
         assert!(serialize_app_settings(&new_wins_before).contains("voice_keep_punctuation=true\n"));
         assert_eq!(clamp_voice_hold_threshold_ms(0), 300);
+
+        // AI voice polish round-trip & multiline custom prompt escaping
+        let mut pst = AppSettingsState::default();
+        assert!(!pst.core.voice_polish_enabled);
+        assert_eq!(pst.core.voice_polish_preset, "cleanup");
+        pst.core.voice_polish_enabled = true;
+        pst.core.voice_polish_provider = "DeepSeek".into();
+        pst.core.voice_polish_api_key = "sk-test-123".into();
+        pst.core.voice_polish_url = "https://api.deepseek.com/v1".into();
+        pst.core.voice_polish_model = "deepseek-chat".into();
+        pst.core.voice_polish_preset = "custom".into();
+        pst.core.voice_polish_custom_prompt = "第一行\n第二行\\结束".into();
+
+        let pser = serialize_app_settings(&pst);
+        assert!(pser.contains("voice_polish_enabled=true\n"));
+        assert!(pser.contains("voice_polish_provider=deepseek\n"));
+        assert!(pser.contains("voice_polish_preset=custom\n"));
+        assert!(pser.contains("voice_polish_custom_prompt=第一行\\n第二行\\\\结束\n"));
+
+        let pparsed = parse_app_settings_content(&pser);
+        assert!(pparsed.core.voice_polish_enabled);
+        assert_eq!(pparsed.core.voice_polish_provider, "deepseek");
+        assert_eq!(pparsed.core.voice_polish_api_key, "sk-test-123");
+        assert_eq!(pparsed.core.voice_polish_url, "https://api.deepseek.com/v1");
+        assert_eq!(pparsed.core.voice_polish_model, "deepseek-chat");
+        assert_eq!(pparsed.core.voice_polish_preset, "custom");
+        assert_eq!(pparsed.core.voice_polish_custom_prompt, "第一行\n第二行\\结束");
+        assert!(pparsed.extras.is_empty());
+
+        let bad_preset = parse_app_settings_content("voice_polish_preset=unknown_mode\n");
+        assert_eq!(bad_preset.core.voice_polish_preset, "cleanup");
     }
 }

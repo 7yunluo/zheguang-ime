@@ -18,6 +18,7 @@
 #include "core/settings.h"
 #include "speech_text_clean.h"
 #include "voice_corrector.h"
+#include "voice_polish.h"
 
 struct SherpaOnnxOnlineRecognizer;
 struct SherpaOnnxOnlineStream;
@@ -45,6 +46,12 @@ struct SpeechSessionOptions {
   bool traditional = false;
   bool hasTraditionalOverride = false;
   std::string languageHint = "auto";
+  VoicePolishConfig polishConfig;
+  bool hasPolishConfig = false;
+
+  bool isPolishActive() const {
+    return polishConfig.enabled && polishConfig.isConfigured();
+  }
 
   SpeechPunctuationMode effectivePunctuationMode() const {
     if (punctuationMode != SpeechPunctuationMode::Auto) return punctuationMode;
@@ -194,11 +201,19 @@ class SherpaEngine {
   std::string postProcessText(const std::string &rawText,
                               const std::string &langTag,
                               bool isStreamingOrXasrOrQwen,
-                              const SpeechSessionOptions &opts) const;
+                              const SpeechSessionOptions &opts,
+                              bool isFinal,
+                              bool applyPunctuation = true) const;
 
   std::string decodeOfflineSegmentLocked(const std::vector<float> &samples,
-                                         const SpeechSessionOptions &opts);
+                                         const SpeechSessionOptions &opts,
+                                         bool applyPunctuation = true);
   const SherpaOnnxOnlineStream *createOnlineStreamLocked(const SpeechSessionOptions &opts) const;
+  void cancelActivePolish();
+  std::string applyFinalPolishIfEnabled(
+      const std::string &text,
+      const SpeechSessionOptions &opts,
+      const std::shared_ptr<OnlineCancelToken> &cancelToken) const;
 
   std::mutex engineMutex_;
   VoiceCorrector corrector_;
@@ -236,6 +251,9 @@ class SherpaEngine {
   std::atomic<int64_t> activeSessionId_{-1};
   std::atomic<int64_t> lastActivityMs_{0};
   std::atomic<int64_t> idleUnloadMs_{kDefaultIdleUnloadMs};
+
+  std::mutex polishCancelMutex_;
+  std::shared_ptr<OnlineCancelToken> activePolishCancel_;
 };
 
 }  // namespace zg::speech

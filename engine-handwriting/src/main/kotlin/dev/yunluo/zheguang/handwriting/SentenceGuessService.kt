@@ -34,6 +34,38 @@ class SentenceGuessService : Service() {
             }
         }
 
+        override fun correctVoiceText(
+            text: String?,
+            protectedWords: Array<out String>?,
+            personalPairs: Array<out String>?,
+        ): String {
+            cancelIdleRelease()
+            return try {
+                val input = text.orEmpty()
+                if (input.length < 3) return input
+                val protSet = if (protectedWords.isNullOrEmpty()) {
+                    emptySet()
+                } else {
+                    protectedWords.asSequence().filter { it.length >= 2 }.toHashSet()
+                }
+                val pairMap = HashMap<String, MutableList<String>>()
+                if (personalPairs != null) {
+                    for (entry in personalPairs) {
+                        val tab = entry.indexOf('\t')
+                        if (tab != 2 || entry.length != 5) continue
+                        val prev = entry.substring(0, 2)
+                        val next = entry.substring(3, 5)
+                        pairMap.getOrPut(prev) { ArrayList(4) }.add(next)
+                    }
+                }
+                shared().correctVoiceText(input, protSet, pairMap)
+            } catch (_: Throwable) {
+                text.orEmpty()
+            } finally {
+                scheduleIdleRelease()
+            }
+        }
+
         override fun warmup(): Boolean {
             cancelIdleRelease()
             return shared().loadModel().also { scheduleIdleRelease() }

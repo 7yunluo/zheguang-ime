@@ -32,6 +32,7 @@
 #include "online_asr.h"
 #include "sherpa_engine.h"
 #include "speech_text_clean.h"
+#include "voice_polish.h"
 
 namespace {
 
@@ -94,10 +95,11 @@ void printUsage() {
                "  zheguang-speech --list-devices\n"
                "  zheguang-speech --mic-test [--device <name>] [--duration-ms 5000]\n"
                "  zheguang-speech --test-online [--home <dir>] [--config-stdin]\n"
+               "  zheguang-speech --test-polish [--home <dir>] [--config-stdin]\n"
                "  zheguang-speech --transcribe <wav_path> [--mode auto|xasr_streaming|qwen3_asr|two_pass|xasr|sensevoice]\n"
                "                  [--offline-mode <m>] [--home <dir>] [--provider cpu] [--threads N]\n"
                "                  [--denoise|--no-denoise] [--no-hotwords] [--punctuation-mode auto|omit_trailing|omit_all|space]\n"
-               "                  [--no-punct] [--traditional]\n");
+               "                  [--no-punct] [--traditional] [--polish|--no-polish] [--polish-preset <id>]\n");
 }
 
 int cmdListDevices() {
@@ -186,6 +188,33 @@ int cmdTestOnline(const std::string &homeDir, bool configFromStdin) {
   return res.success ? 0 : 1;
 }
 
+int cmdTestPolish(const std::string &homeDir, bool configFromStdin) {
+  setHomeEnvIfProvided(homeDir);
+  const zg::Settings settings = zg::Settings::load();
+  zg::speech::VoicePolishConfig cfg = zg::speech::VoicePolishConfig::fromSettings(settings);
+
+  if (configFromStdin) {
+    std::ostringstream ss;
+    ss << std::cin.rdbuf();
+    const std::string raw = ss.str();
+    if (!raw.empty()) {
+      const auto parsed = zg::speech::parseJson(raw);
+      if (parsed.has_value() && parsed->isObject()) {
+        cfg = zg::speech::VoicePolishConfig::fromJson(*parsed, cfg);
+      }
+    }
+  }
+
+  const auto res = zg::speech::VoicePolishClient::testConnection(cfg);
+  zg::speech::JsonObjectBuilder ob;
+  ob.putBool("ok", res.success)
+      .put("latency_ms", res.latencyMs)
+      .put("text", res.text)
+      .put("message", res.message);
+  writeStdoutLine(ob.str());
+  return res.success ? 0 : 1;
+}
+
 int cmdTranscribe(const std::string &wavPath,
                   const zg::speech::SpeechSessionOptions &opts) {
   setHomeEnvIfProvided(opts.homeDir);
@@ -239,8 +268,11 @@ int main(int argc, char **argv) {
   bool modeListDevices = false;
   bool modeMicTest = false;
   bool modeTestOnline = false;
+  bool modeTestPolish = false;
   bool modeTranscribe = false;
   bool configFromStdin = false;
+  int polishOverride = -1;  // -1 = follow settings, 0 = force off, 1 = force on
+  std::string polishPresetOverride;
 
   std::string pipeName;
   std::string homeDir;
@@ -273,6 +305,8 @@ int main(int argc, char **argv) {
       modeMicTest = true;
     } else if (a == "--test-online") {
       modeTestOnline = true;
+    } else if (a == "--test-polish") {
+      modeTestPolish = true;
     } else if (a == "--config-stdin") {
       configFromStdin = true;
     } else if (a == "--pipe") {
@@ -320,6 +354,12 @@ int main(int argc, char **argv) {
     } else if (a == "--traditional") {
       transOpts.traditional = true;
       transOpts.hasTraditionalOverride = true;
+    } else if (a == "--polish") {
+      polishOverride = 1;
+    } else if (a == "--no-polish") {
+      polishOverride = 0;
+    } else if (a == "--polish-preset") {
+      if (!needNext(polishPresetOverride)) return 1;
     } else if (a == "-h" || a == "--help") {
       printUsage();
       return 0;
@@ -336,9 +376,18 @@ int main(int argc, char **argv) {
   if (modeListDevices) return cmdListDevices();
   if (modeMicTest) return cmdMicTest(deviceName, micDurationMs);
   if (modeTestOnline) return cmdTestOnline(homeDir, configFromStdin);
+  if (modeTestPolish) return cmdTestPolish(homeDir, configFromStdin);
   if (modeTranscribe) {
     transOpts.homeDir = homeDir;
     transOpts.modelRootDir = homeDir + "/models/speech";
+    const zg::Settings settings = zg::Settings::load();
+    transOpts.polishConfig = zg::speech::VoicePolishConfig::fromSettings(settings);
+    if (polishOverride == 0) transOpts.polishConfig.enabled = false;
+    if (polishOverride == 1) transOpts.polishConfig.enabled = true;
+    if (!polishPresetOverride.empty()) {
+      transOpts.polishConfig.presetId = zg::normalizeVoicePolishPreset(polishPresetOverride);
+    }
+    transOpts.hasPolishConfig = true;
     return cmdTranscribe(wavPath, transOpts);
   }
   if (modeStdio) {

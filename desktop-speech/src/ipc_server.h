@@ -18,6 +18,7 @@
 #include "online_asr.h"
 #include "sherpa_engine.h"
 #include "speech_text_clean.h"
+#include "voice_polish.h"
 
 namespace zg::speech {
 
@@ -78,6 +79,7 @@ class SpeechIpcSession {
   void abortActiveSession(bool emitCancelled, int64_t targetSid);
   void finishOnlineSession(int64_t sid,
                            OnlineAsrConfig cfg,
+                           VoicePolishConfig polishCfg,
                            std::string langHint,
                            SpeechPunctuationMode punctMode,
                            bool traditional,
@@ -101,6 +103,7 @@ class SpeechIpcSession {
   std::string stateName_ = "idle";
   std::vector<int16_t> onlinePcm_;
   OnlineAsrConfig activeOnlineCfg_;
+  VoicePolishConfig activePolishCfg_;
   std::string activeOnlineLang_ = "auto";
   SpeechPunctuationMode activePunctMode_ = SpeechPunctuationMode::Auto;
   bool activeTrad_ = false;

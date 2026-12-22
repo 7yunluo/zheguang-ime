@@ -1704,6 +1704,156 @@ pub fn save_voice_correction_rules(path: &Path, content: &str) -> bool {
     write_file_atomically(path, &normalized)
 }
 
+// =========================================================================
+// AI Voice Polishing Presets & Connection Probe
+// =========================================================================
+
+pub fn default_voice_polish_provider_id() -> &'static str {
+    "openai"
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct VoicePolishProviderPreset {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub default_url: &'static str,
+    pub default_model: &'static str,
+}
+
+pub fn find_voice_polish_provider(id: &str) -> VoicePolishProviderPreset {
+    match id.trim().to_ascii_lowercase().as_str() {
+        "deepseek" => VoicePolishProviderPreset {
+            id: "deepseek",
+            label: "DeepSeek",
+            default_url: "https://api.deepseek.com/v1",
+            default_model: "deepseek-chat",
+        },
+        "siliconflow" => VoicePolishProviderPreset {
+            id: "siliconflow",
+            label: "硅基流动 SiliconFlow",
+            default_url: "https://api.siliconflow.cn/v1",
+            default_model: "Qwen/Qwen2.5-7B-Instruct",
+        },
+        "dashscope" => VoicePolishProviderPreset {
+            id: "dashscope",
+            label: "阿里百炼 DashScope",
+            default_url: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            default_model: "qwen-flash",
+        },
+        "custom" => VoicePolishProviderPreset {
+            id: "custom",
+            label: "自定义 OpenAI 兼容接口",
+            default_url: "https://api.openai.com/v1",
+            default_model: "gpt-4o-mini",
+        },
+        _ => VoicePolishProviderPreset {
+            id: "openai",
+            label: "OpenAI",
+            default_url: "https://api.openai.com/v1",
+            default_model: "gpt-4o-mini",
+        },
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct VoicePolishConfig {
+    pub provider: String,
+    pub api_key: String,
+    pub url: String,
+    pub model: String,
+    pub preset: String,
+    pub custom_prompt: String,
+}
+
+pub fn test_voice_polish_connection(
+    home: &Path,
+    cfg: &VoicePolishConfig,
+) -> Result<String, String> {
+    let Some(speech_exe) = resolve_sibling_executable(SPEECH_EXE_NAME) else {
+        return Err("未检测到 zheguang-speech 组件，无法测试 AI 润色连接".to_string());
+    };
+
+    let payload = serde_json::json!({
+        "enabled": true,
+        "provider": cfg.provider,
+        "api_key": cfg.api_key,
+        "url": cfg.url,
+        "model": cfg.model,
+        "preset": cfg.preset,
+        "custom_prompt": cfg.custom_prompt,
+    });
+    let payload_bytes = serde_json::to_vec(&payload).unwrap_or_default();
+
+    let mut cmd = Command::new(speech_exe);
+    cmd.arg("--test-polish")
+        .arg("--home")
+        .arg(home)
+        .arg("--config-stdin")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("启动语音润色测试失败：{e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(&payload_bytes);
+    }
+    let output = child
+        .wait_with_output()
+        .map_err(|e| format!("等待润色测试结果失败：{e}"))?;
+
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    if let Ok(v) = serde_json::from_str::<Value>(&stdout) {
+        let ok = v.get("ok").and_then(|x| x.as_bool()).unwrap_or(false);
+        let msg = v
+            .get("message")
+            .and_then(|x| x.as_str())
+            .or_else(|| v.get("error").and_then(|x| x.as_str()))
+            .unwrap_or("");
+        if ok {
+            return Ok(if msg.is_empty() {
+                "润色连接测试成功".to_string()
+            } else {
+                msg.to_string()
+            });
+        } else {
+            return Err(mask_secret(
+                if msg.is_empty() {
+                    "润色连接测试失败"
+                } else {
+                    msg
+                },
+                &cfg.api_key,
+            ));
+        }
+    }
+    if output.status.success() {
+        Ok(if stdout.is_empty() {
+            "润色连接测试成功".to_string()
+        } else {
+            stdout
+        })
+    } else {
+        let raw_err = if !stderr.is_empty() { stderr } else { stdout };
+        Err(mask_secret(
+            if raw_err.is_empty() {
+                "润色连接测试失败"
+            } else {
+                &raw_err
+            },
+            &cfg.api_key,
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

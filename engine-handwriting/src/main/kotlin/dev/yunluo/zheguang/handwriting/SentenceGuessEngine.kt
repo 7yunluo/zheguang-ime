@@ -38,6 +38,7 @@ object SentenceGuessEngine {
     private const val ARM64_ABI = "arm64-v8a"
     private const val CONNECT_TIMEOUT_MS = 3_000L
     private const val GUESS_TIMEOUT_MS = 6_000L
+    private const val VOICE_LM_TIMEOUT_MS = 350L
     private const val WARMUP_THROTTLE_MS = 5_000L
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -196,6 +197,42 @@ object SentenceGuessEngine {
 
     fun clearRanking() {
         lastRanking = null
+    }
+
+    /**
+     * 在后台线程调用随包因果语言模型（`lm_step.ort`）对语音定稿文本执行同音/近音纠错。
+     * 不依赖可选 CSC 大模型；超时、不可用或异常时静默返回原文。
+     */
+    fun correctVoiceText(
+        context: Context,
+        text: String,
+        protectedWords: Set<String> = emptySet(),
+        personalPairs: List<String> = emptyList(),
+        timeoutMs: Long = VOICE_LM_TIMEOUT_MS,
+    ): String {
+        if (text.length < 3 || !supportedAbi()) return text
+        appContext = context.applicationContext
+        val protArr = if (protectedWords.isEmpty()) emptyArray() else protectedWords.take(256).toTypedArray()
+        val pairArr = if (personalPairs.isEmpty()) emptyArray() else personalPairs.take(128).toTypedArray()
+        val pending = CompletableFuture<String>()
+        scope.launch {
+            try {
+                val target = remote ?: connect(minOf(timeoutMs, CONNECT_TIMEOUT_MS))
+                val out = if (target != null) {
+                    runCatching { target.correctVoiceText(text, protArr, pairArr) }.getOrNull()
+                } else {
+                    null
+                }
+                pending.complete(out?.takeIf { it.isNotEmpty() } ?: text)
+            } catch (_: Throwable) {
+                pending.complete(text)
+            }
+        }
+        return try {
+            pending.get(timeoutMs, TimeUnit.MILLISECONDS)
+        } catch (_: Throwable) {
+            text
+        }
     }
 
     /** 后台预热端侧模型会话（受节流窗口保护，不阻塞主线程）。 */

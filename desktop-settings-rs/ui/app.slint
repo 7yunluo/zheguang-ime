@@ -469,6 +469,16 @@ export component AppWindow inherits Window {
     in-out property <bool> voice-online-testing: false;
     in-out property <string> voice-online-test-status: "";
     in-out property <bool> voice-online-test-error: false;
+    in-out property <bool> voice-polish-enabled: false;
+    in-out property <string> voice-polish-provider: "openai";
+    in-out property <string> voice-polish-api-key: "";
+    in-out property <string> voice-polish-url: "";
+    in-out property <string> voice-polish-model: "";
+    in-out property <string> voice-polish-preset: "cleanup";
+    in-out property <string> voice-polish-custom-prompt: "";
+    in-out property <bool> voice-polish-testing: false;
+    in-out property <string> voice-polish-test-status: "";
+    in-out property <bool> voice-polish-test-error: false;
     in-out property <string> voice-correction-rules-text: "";
 
     // ---- Version & Update props (Beta channel) ----
@@ -676,6 +686,11 @@ export component AppWindow inherits Window {
     callback select-voice-online-format(string);
     callback save-voice-online-config();
     callback test-voice-online-connection();
+    callback toggle-voice-polish-enabled();
+    callback select-voice-polish-provider(string);
+    callback select-voice-polish-preset(string);
+    callback save-voice-polish-config();
+    callback test-voice-polish-connection();
     callback save-voice-correction-rules();
 
     // Version & Update
@@ -1809,6 +1824,16 @@ export component AppWindow inherits Window {
                             voice-online-testing: root.voice-online-testing;
                             voice-online-test-status: root.voice-online-test-status;
                             voice-online-test-error: root.voice-online-test-error;
+                            voice-polish-enabled: root.voice-polish-enabled;
+                            voice-polish-provider: root.voice-polish-provider;
+                            voice-polish-api-key <=> root.voice-polish-api-key;
+                            voice-polish-url <=> root.voice-polish-url;
+                            voice-polish-model <=> root.voice-polish-model;
+                            voice-polish-preset: root.voice-polish-preset;
+                            voice-polish-custom-prompt <=> root.voice-polish-custom-prompt;
+                            voice-polish-testing: root.voice-polish-testing;
+                            voice-polish-test-status: root.voice-polish-test-status;
+                            voice-polish-test-error: root.voice-polish-test-error;
                             voice-correction-rules-text <=> root.voice-correction-rules-text;
 
                             toggle-voice-enabled => { root.toggle-voice-enabled(); }
@@ -1835,6 +1860,11 @@ export component AppWindow inherits Window {
                             select-voice-online-format(f) => { root.select-voice-online-format(f); }
                             save-voice-online-config => { root.save-voice-online-config(); }
                             test-voice-online-connection => { root.test-voice-online-connection(); }
+                            toggle-voice-polish-enabled => { root.toggle-voice-polish-enabled(); }
+                            select-voice-polish-provider(p) => { root.select-voice-polish-provider(p); }
+                            select-voice-polish-preset(p) => { root.select-voice-polish-preset(p); }
+                            save-voice-polish-config => { root.save-voice-polish-config(); }
+                            test-voice-polish-connection => { root.test-voice-polish-connection(); }
                             save-voice-correction-rules => { root.save-voice-correction-rules(); }
                         }
                     }

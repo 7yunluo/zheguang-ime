@@ -143,5 +143,32 @@ class VoiceHotwordsTest {
         assertTrue(packedTwo[1].begin >= packedTwo[0].end)
         assertTrue(packedTwo[0].end - packedTwo[0].begin <= sr * 18)
         assertTrue(packedTwo[1].end - packedTwo[1].begin <= sr * 18)
+
+        // 3. 批量热词自动过滤两字口语虚词噪声（无了/装吧/翻我/坏诶）
+        assertTrue(VoiceHotwords.isTwoCharColloquialFragment("无了"))
+        assertTrue(VoiceHotwords.isTwoCharColloquialFragment("装吧"))
+        assertTrue(VoiceHotwords.isTwoCharColloquialFragment("翻我"))
+        assertTrue(VoiceHotwords.isTwoCharColloquialFragment("坏诶"))
+        assertFalse(VoiceHotwords.isTwoCharColloquialFragment("晢珖"))
+        assertFalse(VoiceHotwords.isTwoCharColloquialFragment("面捕"))
+
+        // 4. 35s 长连续语音被 Silero VAD 在 28.5s 硬切时，按 26.2s 真实换气停顿谷底切分且零丢帧
+        val continuous = FloatArray(sr * 35) { 0.12f }
+        for (i in 0 until sr / 2) continuous[i] = 0.0005f
+        for (i in (sr * 26 + 1600) until (sr * 26 + 4800)) continuous[i] = 0.0004f
+        val valley = VoiceHotwords.planOfflineDecodeSpans(
+            audio = continuous,
+            vadSegments = listOf(
+                VoiceHotwords.AudioSpan(sr / 2, sr * 28 + 8000),
+                VoiceHotwords.AudioSpan(sr * 28 + 8000, sr * 35),
+            ),
+            maxSpanSamples = sr * 28,
+        )
+        assertEquals(2, valley.size)
+        assertEquals(valley[0].end, valley[1].begin)
+        assertTrue(valley[0].end in (sr * 26 + 1600)..(sr * 26 + 4800))
+        assertEquals(sr * 35, valley[1].end)
+        assertTrue(valley[0].end - valley[0].begin <= sr * 28)
+        assertTrue(valley[1].end - valley[1].begin <= sr * 28)
     }
 }
