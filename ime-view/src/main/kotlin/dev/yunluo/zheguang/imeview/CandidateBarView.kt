@@ -46,6 +46,7 @@ class CandidateBarView @JvmOverloads constructor(
     private val suggestionView = PasteSuggestionView(context).apply {
         visibility = View.GONE
         onPaste = { onPasteRequested?.invoke() }
+        onFullPaste = { onFullPasteRequested?.invoke() }
         onDismiss = { onDismissSuggestion?.invoke() }
     }
 
@@ -92,6 +93,9 @@ class CandidateBarView @JvmOverloads constructor(
 
     /** 点了居中的剪贴板建议。 */
     var onPasteRequested: (() -> Unit)? = null
+
+    /** 点了剪贴板建议右侧的「完整粘贴」。 */
+    var onFullPasteRequested: (() -> Unit)? = null
 
     /** 点了最右侧的叉，收起剪贴板建议。 */
     var onDismissSuggestion: (() -> Unit)? = null
@@ -196,13 +200,15 @@ class CandidateBarView @JvmOverloads constructor(
 
     /**
      * 把剪贴板建议居中显示，右端留一个叉用来收起；
-     * [fromCloud] 为真时显示云朵图标，[badge] 非空时显示意图短标签（如 `验证码`、`链接`、`电话`、`单号`）。
+     * [fromCloud] 为真时显示云朵图标，[badge] 非空时显示意图短标签（如 `验证码`、`链接`、`电话`、`单号`），
+     * [showFullPaste] 为真时在主建议右侧显示「完整粘贴」按钮。
      */
     fun bindSuggestion(
         text: String,
         textColor: Int,
         fromCloud: Boolean = false,
         badge: String = "",
+        showFullPaste: Boolean = false,
     ) {
         hasMore = false
         awaitingMore = false
@@ -213,7 +219,7 @@ class CandidateBarView @JvmOverloads constructor(
         hideInline()
         suggestionView.visibility = View.VISIBLE
         suggestionView.setColors(textColor, skin.cornerRadiusDp, skin.candidateHighlight)
-        suggestionView.bind(text, fromCloud, badge)
+        suggestionView.bind(text, fromCloud, badge, showFullPaste)
     }
 
     /**
@@ -329,6 +335,7 @@ class CandidateBarView @JvmOverloads constructor(
             ColorContrast.composite(drawColor, skin.effectiveCandidateBackdrop)
         }
         strip.setBackdrop(contrastBackdrop)
+        suggestionView.setBackdrop(contrastBackdrop)
         val top = skin.cornerRadiusDp * resources.displayMetrics.density
         background = GradientDrawable().apply {
             cornerRadii = floatArrayOf(top, top, top, top, 0f, 0f, 0f, 0f)

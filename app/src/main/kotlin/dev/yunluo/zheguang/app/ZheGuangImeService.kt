@@ -80,6 +80,7 @@ import dev.yunluo.zheguang.core.BackspaceDemoteTracker
 import dev.yunluo.zheguang.core.BackspaceRecall
 import dev.yunluo.zheguang.core.CandidateBarBounds
 import dev.yunluo.zheguang.core.ClipboardIntent
+import dev.yunluo.zheguang.core.ClipboardPasteSuggestion
 import dev.yunluo.zheguang.core.ContextualRegret
 import dev.yunluo.zheguang.core.CorrectionStrength
 import dev.yunluo.zheguang.core.DeleteVerifyResult
@@ -431,21 +432,9 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
     private lateinit var clipboardRepository: ClipboardRepository
     private var cachedClipboardPanel: ClipboardPanelView? = null
 
-    /** 剪贴板里新复制的内容，摆在工具栏那一行等一次快捷粘贴。 */
-    private data class PasteSuggestion(
-        val text: String,
-        val stamp: Long,
-        val fromCloud: Boolean = false,
-        /** 仅系统标记 `EXTRA_IS_SENSITIVE` 的敏感内容为 true（不写 prefs、不入历史、不上云）。 */
-        val sensitive: Boolean = false,
-        val badge: String = "",
-        val ttlMs: Long = ClipboardIntent.NORMAL_TTL_MS,
-        val rawText: String = text,
-    )
-
-    private var pasteSuggestion: PasteSuggestion? = null
-    private var pendingCloudPaste: PasteSuggestion? = null
-    private var pendingSensitivePaste: PasteSuggestion? = null
+    private var pasteSuggestion: ClipboardPasteSuggestion? = null
+    private var pendingCloudPaste: ClipboardPasteSuggestion? = null
+    private var pendingSensitivePaste: ClipboardPasteSuggestion? = null
 
     /** 已经摆过的敏感剪贴板建议的复制时间；只在内存里，不落 prefs。 */
     private var sensitivePasteShown = 0L
@@ -2817,7 +2806,8 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT),
         )
         candidateBar.onCandidateSelected = { word -> pickCandidate(word) }
-        candidateBar.onPasteRequested = { if (!handwritingPenDown) pasteClipboardSuggestion() }
+        candidateBar.onPasteRequested = { if (!handwritingPenDown) pasteClipboardSuggestion(full = false) }
+        candidateBar.onFullPasteRequested = { if (!handwritingPenDown) pasteClipboardSuggestion(full = true) }
         // 内联填充气泡右端的叉：用户主动收起这一轮自动填充建议
         candidateBar.onDismissInline = { dismissInlineChips() }
         // 右端的叉：剪贴板建议里收起建议，联想行里收起联想，数字页里收起算式结果
@@ -8435,13 +8425,11 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         if (::panelHost.isInitialized && panelHost.isPanelVisible) return
         // 普通/云端剪贴板（含短信/聊天验证码）已入历史并支持云同步：
         // 保留智能提取的 `[验证码 482916]` 胶囊与 2 分钟 TTL，并走正常的已读/云端已读标记（仅 EXTRA_IS_SENSITIVE 才标 sensitive=true）
-        val candidate = PasteSuggestion(
-            text = intent.primaryText,
+        val candidate = ClipboardPasteSuggestion.fromIntent(
+            intent = intent,
             stamp = stamp,
             fromCloud = fromCloud,
             sensitive = false,
-            badge = intent.badge,
-            ttlMs = intent.ttlMs,
             rawText = text,
         )
         val existingSuggestion = pasteSuggestion
@@ -8483,14 +8471,12 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             copyStampMs = stamp,
             isSystemSensitive = true,
         ) ?: return
-        val suggestion = PasteSuggestion(
-            text = intent.primaryText,
+        val suggestion = ClipboardPasteSuggestion.fromIntent(
+            intent = intent,
             stamp = stamp,
             fromCloud = false,
             sensitive = true,
-            badge = intent.badge,
-            ttlMs = intent.ttlMs,
-            rawText = intent.rawText,
+            rawText = text,
         )
         // 组字中先挂起，组字结束后自动展示（2 分钟 TTL 内有效）
         if (!composition.isEmpty) {
@@ -8503,7 +8489,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
     }
 
     /** 剪贴板建议画到候选栏上了，记成已提示，同一次复制不再重复摆、重启输入法也不再出现。 */
-    private fun markPasteSuggestionShown(suggestion: PasteSuggestion) {
+    private fun markPasteSuggestionShown(suggestion: ClipboardPasteSuggestion) {
         // 敏感内容一个标记都不落盘，只在内存里记这次复制已经摆过
         if (suggestion.sensitive) {
             if (suggestion.stamp > 0L) sensitivePasteShown = suggestion.stamp
@@ -8532,25 +8518,26 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         if (::candidateBar.isInitialized) updateCandidates()
     }
 
-    /** 把剪贴板建议的内容上屏，建议随之消失。 */
-    private fun pasteClipboardSuggestion() {
+    /** 把剪贴板建议的内容上屏，建议随之消失；[full] 为真时提交剪贴板原始全文而非提取后的片段。 */
+    private fun pasteClipboardSuggestion(full: Boolean = false) {
         val suggestion = pasteSuggestion ?: return
         pasteSuggestion = null
         // 粘贴之后先别急着出联想，用户可能还要接着粘
         predictionsSuppressed = true
         feedback.pick(candidateBar)
+        val commit = suggestion.resolveCommit(full = full)
         // 敏感内容不往 prefs 里记标记，直接上屏
-        if (suggestion.sensitive) {
-            insertText(suggestion.text, learn = false, statsSource = CommitSource.CLIPBOARD_PASTE)
+        if (commit.sensitive) {
+            insertText(commit.text, learn = false, statsSource = commit.source)
             updateCandidates()
             return
         }
-        if (suggestion.fromCloud) {
-            clipboardRepository.markCloudHandled(suggestion.rawText, suggestion.stamp)
-        } else if (clipboardRepository.currentText() == suggestion.rawText) {
-            clipboardRepository.markHandled(suggestion.rawText, clipboardRepository.currentStamp())
+        if (commit.fromCloud) {
+            clipboardRepository.markCloudHandled(commit.rawText, commit.stamp)
+        } else if (clipboardRepository.currentText() == commit.rawText) {
+            clipboardRepository.markHandled(commit.rawText, clipboardRepository.currentStamp())
         }
-        insertText(suggestion.text, learn = false, statsSource = CommitSource.CLIPBOARD_PASTE)
+        insertText(commit.text, learn = false, statsSource = commit.source)
         updateCandidates()
     }
 
@@ -10179,6 +10166,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
                 skin.candidateText,
                 fromCloud = suggestion?.fromCloud == true,
                 badge = suggestion?.badge.orEmpty(),
+                showFullPaste = suggestion?.hasFullPaste == true,
             )
             // 真的摆到这一行上才算提示过
             suggestion?.let(::markPasteSuggestionShown)

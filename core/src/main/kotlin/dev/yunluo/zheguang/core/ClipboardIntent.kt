@@ -47,9 +47,99 @@ data class ClipboardIntentResult(
     val ttlMs: Long = ClipboardIntent.NORMAL_TTL_MS,
     val extracted: Boolean = primaryText != rawText.trim(),
 ) {
+    /** 原始全文非空且去除首尾空白后与建议粘贴内容不同时，在右侧展示「完整粘贴」。 */
+    val hasFullPaste: Boolean
+        get() = ClipboardIntent.hasFullPasteOption(primaryText, rawText)
+
     /** 当前时刻 [nowMs] 下该建议是否已过期；[copyStampMs] <= 0 时不按时间作废。 */
     fun isExpired(copyStampMs: Long, nowMs: Long): Boolean =
         ClipboardIntent.isExpired(ttlMs, copyStampMs, nowMs)
+}
+
+/** 待展示的一条剪贴板快捷粘贴建议（本地、云端与敏感剪贴板共用）。 */
+data class ClipboardPasteSuggestion(
+    val text: String,
+    val stamp: Long,
+    val fromCloud: Boolean = false,
+    /** 仅系统标记 `EXTRA_IS_SENSITIVE` 的敏感内容为 true（不写 prefs、不入历史、不上云）。 */
+    val sensitive: Boolean = false,
+    val badge: String = "",
+    val ttlMs: Long = ClipboardIntent.NORMAL_TTL_MS,
+    val rawText: String = text,
+) {
+    /** 提取后的粘贴内容与剪贴板原始全文不同时，右侧展示「完整粘贴」。 */
+    val hasFullPaste: Boolean
+        get() = ClipboardIntent.hasFullPasteOption(text, rawText)
+
+    /**
+     * 解析点按主建议或「完整粘贴」时应提交的内容与来源（恒为 [CommitSource.CLIPBOARD_PASTE]）。
+     */
+    fun resolveCommit(full: Boolean = false): ClipboardPasteCommit {
+        val useFull = full && rawText.isNotBlank()
+        return ClipboardPasteCommit(
+            text = if (useFull) rawText else text,
+            rawText = rawText,
+            stamp = stamp,
+            fromCloud = fromCloud,
+            sensitive = sensitive,
+            isFullPaste = full && hasFullPaste,
+            source = CommitSource.CLIPBOARD_PASTE,
+        )
+    }
+
+    companion object {
+        fun fromIntent(
+            intent: ClipboardIntentResult,
+            stamp: Long,
+            fromCloud: Boolean = false,
+            sensitive: Boolean = false,
+            rawText: String = intent.rawText,
+        ): ClipboardPasteSuggestion = ClipboardPasteSuggestion(
+            text = intent.primaryText,
+            stamp = stamp,
+            fromCloud = fromCloud,
+            sensitive = sensitive,
+            badge = intent.badge,
+            ttlMs = intent.ttlMs,
+            rawText = rawText,
+        )
+    }
+}
+
+/** 剪贴板快捷建议触发粘贴后的提交指令。 */
+data class ClipboardPasteCommit(
+    val text: String,
+    val rawText: String,
+    val stamp: Long,
+    val fromCloud: Boolean,
+    val sensitive: Boolean,
+    val isFullPaste: Boolean,
+    val source: CommitSource = CommitSource.CLIPBOARD_PASTE,
+)
+
+/**
+ * 剪贴板建议槽位状态机（纯 Kotlin，便于跨模块复核粘贴/完整粘贴/收起生命周期）。
+ */
+class ClipboardPasteSlot {
+    var active: ClipboardPasteSuggestion? = null
+        private set
+
+    fun show(suggestion: ClipboardPasteSuggestion?) {
+        active = suggestion
+    }
+
+    fun dismiss(): ClipboardPasteSuggestion? {
+        val current = active ?: return null
+        active = null
+        return current
+    }
+
+    /** 触发主建议粘贴或右侧「完整粘贴」并自动收起当前建议。 */
+    fun commit(full: Boolean = false): ClipboardPasteCommit? {
+        val current = active ?: return null
+        active = null
+        return current.resolveCommit(full = full)
+    }
 }
 
 /**
@@ -64,6 +154,13 @@ object ClipboardIntent {
 
     /** 普通剪贴板建议有效期：5 分钟。 */
     const val NORMAL_TTL_MS: Long = 5 * 60_000L
+
+    /** 右侧完整粘贴按钮文案。 */
+    const val FULL_PASTE_LABEL: String = "完整粘贴"
+
+    /** 判断是否应在建议栏右侧提供「完整粘贴」：原始全文非空且去首尾空白后与建议文本不同。 */
+    fun hasFullPasteOption(pasteText: String, rawText: String): Boolean =
+        rawText.isNotBlank() && rawText.trim() != pasteText.trim()
 
     /** 参与正则扫描的最大长度，避免超长文章卡顿。 */
     private const val MAX_SCAN_LENGTH = 512
@@ -163,7 +260,7 @@ object ClipboardIntent {
             return ClipboardIntentResult(
                 kind = ClipboardIntentKind.OTP,
                 primaryText = otp,
-                rawText = trimmed,
+                rawText = text,
                 badge = ClipboardIntentKind.OTP.badge,
                 sensitive = true,
                 ttlMs = OTP_TTL_MS,
@@ -177,7 +274,7 @@ object ClipboardIntent {
             return ClipboardIntentResult(
                 kind = ClipboardIntentKind.PLAIN,
                 primaryText = trimmed,
-                rawText = trimmed,
+                rawText = text,
                 badge = "",
                 sensitive = true,
                 ttlMs = OTP_TTL_MS,
@@ -194,7 +291,7 @@ object ClipboardIntent {
             return ClipboardIntentResult(
                 kind = ClipboardIntentKind.MEETING,
                 primaryText = meeting,
-                rawText = trimmed,
+                rawText = text,
                 badge = ClipboardIntentKind.MEETING.badge,
                 sensitive = false,
                 ttlMs = NORMAL_TTL_MS,
@@ -208,7 +305,7 @@ object ClipboardIntent {
             return ClipboardIntentResult(
                 kind = ClipboardIntentKind.URL,
                 primaryText = url,
-                rawText = trimmed,
+                rawText = text,
                 badge = ClipboardIntentKind.URL.badge,
                 sensitive = false,
                 ttlMs = NORMAL_TTL_MS,
@@ -222,7 +319,7 @@ object ClipboardIntent {
             return ClipboardIntentResult(
                 kind = ClipboardIntentKind.EMAIL,
                 primaryText = email,
-                rawText = trimmed,
+                rawText = text,
                 badge = ClipboardIntentKind.EMAIL.badge,
                 sensitive = false,
                 ttlMs = NORMAL_TTL_MS,
@@ -236,7 +333,7 @@ object ClipboardIntent {
             return ClipboardIntentResult(
                 kind = ClipboardIntentKind.TRACKING,
                 primaryText = tracking,
-                rawText = trimmed,
+                rawText = text,
                 badge = ClipboardIntentKind.TRACKING.badge,
                 sensitive = false,
                 ttlMs = NORMAL_TTL_MS,
@@ -250,7 +347,7 @@ object ClipboardIntent {
             return ClipboardIntentResult(
                 kind = ClipboardIntentKind.PHONE,
                 primaryText = phone,
-                rawText = trimmed,
+                rawText = text,
                 badge = ClipboardIntentKind.PHONE.badge,
                 sensitive = false,
                 ttlMs = NORMAL_TTL_MS,
@@ -262,7 +359,7 @@ object ClipboardIntent {
         return ClipboardIntentResult(
             kind = ClipboardIntentKind.PLAIN,
             primaryText = trimmed,
-            rawText = trimmed,
+            rawText = text,
             badge = "",
             sensitive = false,
             ttlMs = NORMAL_TTL_MS,

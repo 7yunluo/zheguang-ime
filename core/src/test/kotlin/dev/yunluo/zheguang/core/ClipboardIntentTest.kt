@@ -178,4 +178,168 @@ class ClipboardIntentTest {
         )
         assertNull(expired)
     }
+
+    @Test
+    fun `address containing phone number offers full paste with full original address`() {
+        val address = "张三 13812345678 北京市朝阳区建国路88号"
+        val res = assertNotNull(ClipboardIntent.extract(address, nowMs = t0, copyStampMs = t0))
+        assertEquals(ClipboardIntentKind.PHONE, res.kind)
+        assertEquals("13812345678", res.primaryText)
+        assertEquals(address, res.rawText)
+        assertEquals("电话", res.badge)
+        assertTrue(res.extracted)
+        assertTrue(res.hasFullPaste)
+
+        val multilineAddress = "收货人：李四\n手机：+86 139-8765-4321\n地址：上海市浦东新区张江路88号\n"
+        val multilineRes = assertNotNull(ClipboardIntent.extract(multilineAddress, nowMs = t0, copyStampMs = t0))
+        assertEquals(ClipboardIntentKind.PHONE, multilineRes.kind)
+        assertEquals("13987654321", multilineRes.primaryText)
+        assertEquals(multilineAddress, multilineRes.rawText)
+        assertTrue(multilineRes.hasFullPaste)
+    }
+
+    @Test
+    fun `extracted OTP URL email meeting and tracking enable full paste with original text`() {
+        val sms = "【招商银行】您的验证码是482916，5分钟内有效，请勿泄露给他人。"
+        val otp = assertNotNull(ClipboardIntent.extract(sms, nowMs = t0, copyStampMs = t0))
+        assertEquals("482916", otp.primaryText)
+        assertEquals(sms, otp.rawText)
+        assertTrue(otp.hasFullPaste)
+
+        val linkMsg = "推荐看下这个仓库 https://github.com/7yunluo/zheguang-ime。"
+        val url = assertNotNull(ClipboardIntent.extract(linkMsg, nowMs = t0, copyStampMs = t0))
+        assertEquals("https://github.com/7yunluo/zheguang-ime", url.primaryText)
+        assertEquals(linkMsg, url.rawText)
+        assertTrue(url.hasFullPaste)
+
+        val emailMsg = "请把简历发到 hr.team@example.org 谢谢"
+        val email = assertNotNull(ClipboardIntent.extract(emailMsg, nowMs = t0, copyStampMs = t0))
+        assertEquals("hr.team@example.org", email.primaryText)
+        assertEquals(emailMsg, email.rawText)
+        assertTrue(email.hasFullPaste)
+
+        val meetingMsg = "下午三点腾讯会议，会议号：824-519-3042，请准时参加"
+        val meeting = assertNotNull(ClipboardIntent.extract(meetingMsg, nowMs = t0, copyStampMs = t0))
+        assertEquals("8245193042", meeting.primaryText)
+        assertEquals(meetingMsg, meeting.rawText)
+        assertTrue(meeting.hasFullPaste)
+    }
+
+    @Test
+    fun `standalone phone OTP URL email and plain text hide full paste button`() {
+        val standalonePhone = assertNotNull(ClipboardIntent.extract("13812345678", nowMs = t0, copyStampMs = t0))
+        assertEquals(ClipboardIntentKind.PHONE, standalonePhone.kind)
+        assertEquals("13812345678", standalonePhone.primaryText)
+        assertFalse(standalonePhone.hasFullPaste)
+
+        val paddedPhone = assertNotNull(ClipboardIntent.extract("  13812345678\n", nowMs = t0, copyStampMs = t0))
+        assertEquals(ClipboardIntentKind.PHONE, paddedPhone.kind)
+        assertEquals("13812345678", paddedPhone.primaryText)
+        assertFalse(paddedPhone.hasFullPaste)
+
+        val standaloneOtp = assertNotNull(
+            ClipboardIntent.extract("602418", nowMs = t0, copyStampMs = t0, isSystemSensitive = true),
+        )
+        assertEquals(ClipboardIntentKind.OTP, standaloneOtp.kind)
+        assertFalse(standaloneOtp.hasFullPaste)
+
+        val standaloneUrl = assertNotNull(
+            ClipboardIntent.extract("https://github.com/7yunluo/zheguang-ime", nowMs = t0, copyStampMs = t0),
+        )
+        assertEquals(ClipboardIntentKind.URL, standaloneUrl.kind)
+        assertFalse(standaloneUrl.hasFullPaste)
+
+        val standaloneEmail = assertNotNull(
+            ClipboardIntent.extract("hr.team@example.org", nowMs = t0, copyStampMs = t0),
+        )
+        assertEquals(ClipboardIntentKind.EMAIL, standaloneEmail.kind)
+        assertFalse(standaloneEmail.hasFullPaste)
+
+        val plain = assertNotNull(ClipboardIntent.extract("普通剪贴板文字", nowMs = t0, copyStampMs = t0))
+        assertEquals(ClipboardIntentKind.PLAIN, plain.kind)
+        assertFalse(plain.hasFullPaste)
+
+        val paddedPlain = assertNotNull(ClipboardIntent.extract("  普通剪贴板文字  ", nowMs = t0, copyStampMs = t0))
+        assertEquals(ClipboardIntentKind.PLAIN, paddedPlain.kind)
+        assertFalse(paddedPlain.hasFullPaste)
+    }
+
+    @Test
+    fun `full paste callback commits raw text with CLIPBOARD_PASTE and dismisses suggestion for local cloud and sensitive`() {
+        val address = "张三 13812345678 北京市朝阳区建国路88号"
+        val intent = assertNotNull(ClipboardIntent.extract(address, nowMs = t0, copyStampMs = t0))
+
+        // 本地剪贴板：点击主胶囊粘贴提取出的电话，点击「完整粘贴」粘贴完整地址并收起建议
+        val localSlot = ClipboardPasteSlot()
+        val localSuggestion = ClipboardPasteSuggestion.fromIntent(
+            intent = intent,
+            stamp = t0,
+            fromCloud = false,
+            sensitive = false,
+            rawText = address,
+        )
+        assertTrue(localSuggestion.hasFullPaste)
+        localSlot.show(localSuggestion)
+
+        val primaryCommit = assertNotNull(localSlot.commit(full = false))
+        assertEquals("13812345678", primaryCommit.text)
+        assertEquals(address, primaryCommit.rawText)
+        assertEquals(CommitSource.CLIPBOARD_PASTE, primaryCommit.source)
+        assertFalse(primaryCommit.isFullPaste)
+        assertNull(localSlot.active)
+        assertNull(localSlot.commit(full = true))
+
+        localSlot.show(localSuggestion)
+        val fullCommit = assertNotNull(localSlot.commit(full = true))
+        assertEquals(address, fullCommit.text)
+        assertEquals(address, fullCommit.rawText)
+        assertEquals(CommitSource.CLIPBOARD_PASTE, fullCommit.source)
+        assertTrue(fullCommit.isFullPaste)
+        assertFalse(fullCommit.fromCloud)
+        assertNull(localSlot.active)
+
+        // 验证剪贴板完整粘贴通过 CommitSource.CLIPBOARD_PASTE 排除在打字统计之外
+        val stats = TypingStatsSession { "2026-05-01" }
+        stats.commit(fullCommit.text, 1_000L, trackWord = true, trackToday = true, source = fullCommit.source)
+        assertTrue(stats.drain().isEmpty())
+
+        // 云端剪贴板：保留 rawText 与 fromCloud 标记，完整粘贴同样交付全文并收起
+        val cloudSlot = ClipboardPasteSlot()
+        val cloudSuggestion = ClipboardPasteSuggestion.fromIntent(
+            intent = intent,
+            stamp = t0 + 5_000L,
+            fromCloud = true,
+            sensitive = false,
+            rawText = address,
+        )
+        assertTrue(cloudSuggestion.hasFullPaste)
+        cloudSlot.show(cloudSuggestion)
+        val cloudFullCommit = assertNotNull(cloudSlot.commit(full = true))
+        assertEquals(address, cloudFullCommit.text)
+        assertEquals(address, cloudFullCommit.rawText)
+        assertTrue(cloudFullCommit.fromCloud)
+        assertEquals(CommitSource.CLIPBOARD_PASTE, cloudFullCommit.source)
+        assertNull(cloudSlot.active)
+
+        // 系统敏感短信验证码：同样支持完整粘贴原始短信并收起
+        val sms = "【银行通知】您的验证码是482916，请勿泄露。"
+        val smsIntent = assertNotNull(
+            ClipboardIntent.extract(sms, nowMs = t0, copyStampMs = t0, isSystemSensitive = true),
+        )
+        val sensitiveSlot = ClipboardPasteSlot()
+        val sensitiveSuggestion = ClipboardPasteSuggestion.fromIntent(
+            intent = smsIntent,
+            stamp = t0,
+            fromCloud = false,
+            sensitive = true,
+            rawText = sms,
+        )
+        assertTrue(sensitiveSuggestion.hasFullPaste)
+        sensitiveSlot.show(sensitiveSuggestion)
+        val sensitiveFullCommit = assertNotNull(sensitiveSlot.commit(full = true))
+        assertEquals(sms, sensitiveFullCommit.text)
+        assertTrue(sensitiveFullCommit.sensitive)
+        assertEquals(CommitSource.CLIPBOARD_PASTE, sensitiveFullCommit.source)
+        assertNull(sensitiveSlot.active)
+    }
 }
