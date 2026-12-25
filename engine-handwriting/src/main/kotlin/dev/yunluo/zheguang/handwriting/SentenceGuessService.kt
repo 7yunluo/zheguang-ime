@@ -43,10 +43,19 @@ class SentenceGuessService : Service() {
             return try {
                 val input = text.orEmpty()
                 if (input.length < 3) return input
+                var initialContext = ""
                 val protSet = if (protectedWords.isNullOrEmpty()) {
                     emptySet()
                 } else {
-                    protectedWords.asSequence().filter { it.length >= 2 }.toHashSet()
+                    val out = HashSet<String>(protectedWords.size)
+                    for (entry in protectedWords) {
+                        if (entry.startsWith(SentenceGuessEngine.VOICE_CONTEXT_PREFIX)) {
+                            initialContext = entry.removePrefix(SentenceGuessEngine.VOICE_CONTEXT_PREFIX)
+                        } else if (entry.length >= 2) {
+                            out.add(entry)
+                        }
+                    }
+                    out
                 }
                 val pairMap = HashMap<String, MutableList<String>>()
                 if (personalPairs != null) {
@@ -58,7 +67,7 @@ class SentenceGuessService : Service() {
                         pairMap.getOrPut(prev) { ArrayList(4) }.add(next)
                     }
                 }
-                shared().correctVoiceText(input, protSet, pairMap)
+                shared().correctVoiceText(input, protSet, pairMap, initialContext)
             } catch (_: Throwable) {
                 text.orEmpty()
             } finally {

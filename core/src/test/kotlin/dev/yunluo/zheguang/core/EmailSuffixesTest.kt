@@ -60,4 +60,25 @@ class EmailSuffixesTest {
             EmailSuffixes.completion("GM", "gmail.com"),
         )
     }
+
+    @Test
+    fun `AdaptiveEmailSuffixes 按个人衰减频率重排并记住自定义域名`() {
+        val adaptive = AdaptiveEmailSuffixes.empty()
+        val t0 = 1_700_000_000L
+        // 反复使用 gmail.com 与企业自定义域名 company.io
+        repeat(3) { adaptive.recordDomain("gmail.com", nowSec = t0) }
+        repeat(2) { adaptive.recordFromEmail("alice@company.io", nowSec = t0 + 60L) }
+
+        val ordered = adaptive.orderedSuffixes(nowSec = t0 + 120L)
+        assertEquals("gmail.com", ordered[0])
+        assertEquals("company.io", ordered[1])
+
+        // 前缀匹配能命中自定义域名
+        val matched = adaptive.match("bob@com", nowSec = t0 + 120L)
+        assertEquals(listOf("company.io"), matched?.suffixes)
+
+        // TSV 持久化往返保持排序
+        val restored = AdaptiveEmailSuffixes.parse(adaptive.toText(t0 + 120L), nowSec = t0 + 120L)
+        assertEquals(listOf("gmail.com", "company.io"), restored.orderedSuffixes(t0 + 120L).take(2))
+    }
 }

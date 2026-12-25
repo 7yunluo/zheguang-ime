@@ -117,4 +117,24 @@ class PredictionFusionTest {
         assertEquals(2, merged.size)
         assertTrue(merged.containsAll(listOf("一", "二")))
     }
+
+    @Test
+    fun `跨句话题缓存作为熵自适应第 5 路信号融入预测`() {
+        val topic = SessionTopicCache()
+        val t0 = System.currentTimeMillis() - 1_000L
+        topic.recordCommit("晢珖", nowMs = t0)
+        topic.recordCommit("架构", nowMs = t0 + 100L)
+        topic.recordCommit("评审", nowMs = t0 + 200L)
+
+        val result = PredictionFusion.mergeDetailed(
+            contexts = listOf("晢珖"),
+            rime = emptyList(),
+            personal = null,
+            wholeWord = true,
+            config = PredictionFusion.Config(useContinuation = false, useStatic = false, useRime = false, limit = 6),
+            topicCache = topic,
+        )
+        assertTrue(result.topicCacheCount > 0)
+        assertTrue(result.candidates.any { it.word == "架构" || it.word == "评审" })
+    }
 }

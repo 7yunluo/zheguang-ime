@@ -40,6 +40,9 @@ object SentenceGuessEngine {
     private const val GUESS_TIMEOUT_MS = 6_000L
     private const val VOICE_LM_TIMEOUT_MS = 350L
     private const val WARMUP_THROTTLE_MS = 5_000L
+    internal const val WARM_CONTEXT_SENTINEL = "\u0000__zg_warm__"
+    internal const val RIGHT_CONTEXT_SEPARATOR = '\u001E'
+    internal const val VOICE_CONTEXT_PREFIX = "\u001Ectx:"
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val connectLock = Any()
@@ -113,7 +116,12 @@ object SentenceGuessEngine {
     @Volatile
     private var lastRankWarmupAt = 0L
 
-    private data class Ranking(val context: String, val words: List<String>, val scores: FloatArray)
+    private data class Ranking(
+        val context: String,
+        val rightContext: String,
+        val words: List<String>,
+        val scores: FloatArray,
+    )
     @Volatile
     private var lastRanking: Ranking? = null
 
@@ -146,21 +154,39 @@ object SentenceGuessEngine {
         }
     }
 
-    /** 候选栏与展开面板共用同一批结果。超时直接沿用原序，迟到的结果不能改变上屏目标。 */
-    fun rank(context: String, words: List<String>): FloatArray? {
+    /**
+     * 提交新词后的低优先级异步 KV-Cache 预热：利用两次按键间的手指移动时间提前算好左侧上下文，
+     * 让下一轮组字首键命中 `newCtx == 0` 极速路径；若推理通道正忙则直接放弃，绝不阻塞输入。
+     */
+    fun warmContext(context: String) {
+        if (context.isEmpty() || !supportedAbi()) return
+        val target = remote ?: return
+        if (!rankingReady) return
+        if (!rankingBusy.compareAndSet(false, true)) return
+        scope.launch {
+            try {
+                runCatching { target.rank(context, arrayOf(WARM_CONTEXT_SENTINEL)) }
+            } finally {
+                rankingBusy.set(false)
+            }
+        }
+    }
+
+    /** 候选栏与展开面板共用同一批结果；可选传入 [rightContext] 启用句中双向填词重排。 */
+    fun rank(context: String, words: List<String>, rightContext: String = ""): FloatArray? {
         lastRanking?.let {
-            if (it.context == context && it.words == words) {
+            if (it.context == context && it.rightContext == rightContext && it.words == words) {
                 lastRankMetrics = RankCallMetrics(words.size, context.length, cacheHit = true, status = "cache_hit", latencyMs = 0L)
                 return it.scores
             }
         }
-        val scores = scoreBatch(context, words)
-        if (scores != null) lastRanking = Ranking(context, words, scores)
+        val scores = scoreBatch(context, words, rightContext)
+        if (scores != null) lastRanking = Ranking(context, rightContext, words, scores)
         return scores
     }
 
     /** 联想在后台调用，复用同一推理会话，避免覆盖组字候选栏的缓存。 */
-    fun scoreBatch(context: String, words: List<String>): FloatArray? {
+    fun scoreBatch(context: String, words: List<String>, rightContext: String = ""): FloatArray? {
         val started = SystemClock.elapsedRealtime()
         val target = remote
         if (target == null || !rankingReady) {
@@ -172,10 +198,11 @@ object SentenceGuessEngine {
             lastRankMetrics = RankCallMetrics(words.size, context.length, cacheHit = false, status = "busy", latencyMs = SystemClock.elapsedRealtime() - started)
             return null
         }
+        val wireContext = if (rightContext.isEmpty()) context else "$context$RIGHT_CONTEXT_SEPARATOR$rightContext"
         val pending = CompletableFuture<FloatArray?>()
         scope.launch {
             try {
-                val scores = runCatching { target.rank(context, words.toTypedArray()) }.getOrNull()
+                val scores = runCatching { target.rank(wireContext, words.toTypedArray()) }.getOrNull()
                 pending.complete(scores?.takeIf { it.size == words.size })
             } finally {
                 rankingBusy.set(false)
@@ -209,10 +236,21 @@ object SentenceGuessEngine {
         protectedWords: Set<String> = emptySet(),
         personalPairs: List<String> = emptyList(),
         timeoutMs: Long = VOICE_LM_TIMEOUT_MS,
+        initialContext: String = "",
     ): String {
         if (text.length < 3 || !supportedAbi()) return text
         appContext = context.applicationContext
-        val protArr = if (protectedWords.isEmpty()) emptyArray() else protectedWords.take(256).toTypedArray()
+        val protList = ArrayList<String>(minOf(protectedWords.size, 256) + 1)
+        if (initialContext.isNotEmpty()) {
+            protList.add("$VOICE_CONTEXT_PREFIX${initialContext.takeLast(48)}")
+        }
+        if (protectedWords.isNotEmpty()) {
+            for (word in protectedWords) {
+                if (protList.size >= 257) break
+                protList.add(word)
+            }
+        }
+        val protArr = if (protList.isEmpty()) emptyArray() else protList.toTypedArray()
         val pairArr = if (personalPairs.isEmpty()) emptyArray() else personalPairs.take(128).toTypedArray()
         val pending = CompletableFuture<String>()
         scope.launch {

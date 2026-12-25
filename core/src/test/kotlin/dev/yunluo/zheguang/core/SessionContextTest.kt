@@ -41,4 +41,13 @@ class SessionContextTest {
         assertEquals("", SessionContext.tailOf(""))
         assertEquals("", SessionContext.tailOf("今天", 0))
     }
+
+    @Test
+    fun `clauseTailOf 跨句内逗号顿号保留上文而 rightTailOf 提取右侧汉字`() {
+        assertEquals("明天不，去北京", SessionContext.clauseTailOf("上一句。明天不，去北京", maxChars = 16))
+        assertEquals("苹果、香蕉", SessionContext.clauseTailOf("苹果、香蕉", maxChars = 16))
+        assertEquals("", SessionContext.clauseTailOf("结束了。"))
+        assertEquals("明天见", SessionContext.rightTailOf("明天见，早点休息", maxChars = 8))
+        assertEquals("", SessionContext.rightTailOf("，明天见"))
+    }
 }

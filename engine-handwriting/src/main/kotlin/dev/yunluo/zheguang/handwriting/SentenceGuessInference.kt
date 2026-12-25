@@ -47,6 +47,7 @@ internal class SentenceGuessInference(private val context: Context) {
     private var session: OrtSession? = null
     private var vocab: BertVocab? = null
     private class PrefixKvCache(
+        val contextText: String,
         val tokens: LongArray,
         val k: FloatArray,
         val v: FloatArray,
@@ -165,16 +166,119 @@ internal class SentenceGuessInference(private val context: Context) {
         }.getOrDefault(false)
     }
 
+    /**
+     * 对候选列表执行因果 LM 批量打分，支持：
+     * - 通过 [rightContext]（或 AIDL `context` 内 `\u001E` 编码段）进行双向句中插字打分
+     *   `log P(c | L) + 0.65 * log P(R | L, c)`（与左上下文共用同一次 KV-Cache 前向）；
+     * - 通过单元素哨兵 `WARM_SENTINEL` 在提交后异步预热前缀 KV-Cache；
+     * - OOV 候选局部过滤：当个别生僻/手写候选不在词表时，仅跳过该条并赋有限保底分，不再整批作废。
+     */
     @Synchronized
-    fun rank(context: String, words: List<String>): FloatArray? {
+    fun rank(context: String, words: List<String>, rightContext: String = ""): FloatArray? {
+        // 异步 KV-Cache 预热哨兵（不改 AIDL 接口即可跨进程预热）
+        if (words.size == 1 && words[0] == SentenceGuessEngine.WARM_CONTEXT_SENTINEL) {
+            return if (warmContext(context)) floatArrayOf(0f) else null
+        }
         if (words.size !in 2..PredictionRanker.MAX_NEXT_WORDS || !loadReranker()) return null
         val rv = rerankerVocab ?: return null
-        if (words.any { word ->
-                word.length !in 1..SentenceGuessModels.MAX_CANDIDATE_CHARS ||
-                    word.any { rv.idOfChar(it) == rv.config.unkId }
+        val env = environment ?: return null
+        val rrSession = rerankerSession ?: return null
+
+        // 解包 AIDL 兼容编码的左/右上下文（若显式传了 rightContext 则优先使用）
+        val splitIdx = context.indexOf(SentenceGuessEngine.RIGHT_CONTEXT_SEPARATOR)
+        val leftCtx = if (splitIdx >= 0) context.substring(0, splitIdx) else context
+        val effectiveRightRaw = if (rightContext.isNotEmpty()) {
+            rightContext
+        } else if (splitIdx >= 0) {
+            context.substring(splitIdx + 1)
+        } else {
+            ""
+        }
+
+        // OOV 过滤：只把词表内合法候选送进 ONNX，单条 OOV 不再拖垮整批候选重排
+        val validIndices = ArrayList<Int>(words.size)
+        val validWords = ArrayList<String>(words.size)
+        for (i in words.indices) {
+            val w = words[i]
+            if (w.length !in 1..SentenceGuessModels.MAX_CANDIDATE_CHARS) continue
+            val simp = HanVariant.toSimplified(w)
+            if (simp.isNotEmpty() && simp.all { rv.idOfChar(it) != rv.config.unkId }) {
+                validIndices.add(i)
+                validWords.add(simp)
             }
-        ) return null
-        return scoreRerankerBatch(environment ?: return null, rerankerSession ?: return null, rv, context, words)
+        }
+        if (validWords.size < 2) return null
+
+        val rightClean = dev.yunluo.zheguang.core.ModelContext.extractRightContext(
+            textAfterCursor = effectiveRightRaw,
+            maxChars = dev.yunluo.zheguang.core.ModelContext.RIGHT_CONTEXT_MAX_CHARS,
+            isKnownChar = { ch -> rv.idOfChar(ch) != rv.config.unkId },
+        )
+
+        val validScores: FloatArray = if (rightClean.isNotEmpty()) {
+            // 同一次 KV-Cache 前缀树前向中同时评分 [c_0..c_{n-1}] 与 [c_0+R..c_{n-1}+R]，
+            // 按链式法则精准求得 (log P(c | L) + 0.65 * log P(R | L, c)) / |c|
+            val n = validWords.size
+            val combinedBatch = ArrayList<String>(n * 2)
+            combinedBatch.addAll(validWords)
+            for (w in validWords) combinedBatch.add(w + rightClean)
+            val raw = scoreRerankerBatch(env, rrSession, rv, leftCtx, combinedBatch)
+            if (raw != null && raw.size == n * 2) {
+                val rLen = rightClean.length
+                FloatArray(n) { i ->
+                    val cLen = validWords[i].length
+                    val logPc = raw[i] * cLen
+                    val logPcR = raw[n + i] * (cLen + rLen)
+                    val logPRGivenC = logPcR - logPc
+                    // 两侧均按每字平均对数概率量纲对齐，避免 1 字与多字候选因右侧长度产生偏置
+                    raw[i] + RIGHT_CONTEXT_WEIGHT * (logPRGivenC / rLen)
+                }
+            } else {
+                scoreRerankerBatch(env, rrSession, rv, leftCtx, validWords) ?: return null
+            }
+        } else {
+            scoreRerankerBatch(env, rrSession, rv, leftCtx, validWords) ?: return null
+        }
+
+        if (validIndices.size == words.size) return validScores
+        var minValid = Float.POSITIVE_INFINITY
+        for (s in validScores) {
+            if (s.isFinite() && s < minValid) minValid = s
+        }
+        val oovFallback = if (minValid.isFinite()) {
+            (minValid - OOV_SCORE_MARGIN).coerceAtLeast(OOV_SCORE_FLOOR)
+        } else {
+            OOV_SCORE_FLOOR
+        }
+        val full = FloatArray(words.size) { oovFallback }
+        for (k in validIndices.indices) {
+            full[validIndices[k]] = validScores[k]
+        }
+        return full
+    }
+
+    /** 异步预热左上下文的步进前缀 KV-Cache，使下一键进入重排时直接命中 `newCtx == 0`。 */
+    @Synchronized
+    fun warmContext(context: String): Boolean {
+        if (context.isEmpty() || !loadReranker()) return false
+        val rv = rerankerVocab ?: return false
+        val env = environment ?: return false
+        val rrSession = rerankerSession ?: return false
+        val splitIdx = context.indexOf(SentenceGuessEngine.RIGHT_CONTEXT_SEPARATOR)
+        val leftCtx = if (splitIdx >= 0) context.substring(0, splitIdx) else context
+        val ctxSimp = HanVariant.toSimplified(leftCtx)
+        val maxCtx = rv.config.contextChars.coerceIn(1, 128)
+        val strided = dev.yunluo.zheguang.core.ModelContext.resolveStridedContext(
+            contextSimplified = ctxSimp,
+            cachedContext = prefixCache?.contextText,
+            maxCtx = maxCtx,
+            stride = KV_EVICT_STRIDE,
+        )
+        if (strided.isEmpty()) return false
+        if (prefixCache?.contextText == strided) return true
+        // 用单字高频词元作为极简探针，仅推进并缓存左侧前缀 KV 状态
+        val probe = if (rv.idOfChar('的') != rv.config.unkId) "的" else "一"
+        return scoreRerankerBatch(env, rrSession, rv, leftCtx, listOf(probe)) != null
     }
 
     /** 使用随包 `lm_step.ort` 对定稿语音文本执行同音/近音后处理纠错（不依赖可选 CSC 大模型）。 */
@@ -183,6 +287,7 @@ internal class SentenceGuessInference(private val context: Context) {
         text: String,
         protectedWords: Set<String>,
         personalPairs: Map<String, List<String>>,
+        initialContext: String = "",
     ): String {
         if (text.length < 3 || !loadReranker()) return text
         val env = environment ?: return text
@@ -195,7 +300,7 @@ internal class SentenceGuessInference(private val context: Context) {
         val corrector = voiceLmCorrector ?: buildVoiceLmCorrector(dict, env, rrSession, rv).also {
             voiceLmCorrector = it
         }
-        return corrector.correct(text, protectedWords, personalPairs)
+        return corrector.correct(text, protectedWords, personalPairs, initialContext)
     }
 
     private fun buildVoiceLmCorrector(
@@ -541,7 +646,13 @@ internal class SentenceGuessInference(private val context: Context) {
         val cfg = rrVocab.config
         val ctxSimp = if (precedingContext.isEmpty()) "" else HanVariant.toSimplified(precedingContext)
         val maxCtx = cfg.contextChars.coerceIn(1, 128)
-        val trimmedCtx = if (ctxSimp.length > maxCtx) ctxSimp.substring(ctxSimp.length - maxCtx) else ctxSimp
+        // 16 字步进式 KV-Cache 窗口对齐：满窗后锚定在末尾 48 字，后续 16 次输入 100% 命中前缀缓存，消除 64 字滑动窗口 5x 延迟悬崖
+        val trimmedCtx = dev.yunluo.zheguang.core.ModelContext.resolveStridedContext(
+            contextSimplified = ctxSimp,
+            cachedContext = prefixCache?.contextText,
+            maxCtx = maxCtx,
+            stride = KV_EVICT_STRIDE,
+        )
         val ctxIds = LongArray(1 + trimmedCtx.length)
         ctxIds[0] = cfg.bosId
         for (i in trimmedCtx.indices) {
@@ -743,7 +854,7 @@ internal class SentenceGuessInference(private val context: Context) {
                                 val nextZ = FloatArray(mLen)
                                 bz.position(0)
                                 bz.get(nextZ, 0, mLen)
-                                prefixCache = PrefixKvCache(ctxIds, nextK, nextV, nextH, nextZ)
+                                prefixCache = PrefixKvCache(trimmedCtx, ctxIds, nextK, nextV, nextH, nextZ)
                             } else if (outLen == totalNodes) {
                                 val nextK = FloatArray(lh * mLen * hd)
                                 val nextV = FloatArray(lh * mLen * hd)
@@ -768,7 +879,7 @@ internal class SentenceGuessInference(private val context: Context) {
                                 bh.get(nextH, common * width, newCtx * width)
                                 bz.position(0)
                                 bz.get(nextZ, common, newCtx)
-                                prefixCache = PrefixKvCache(ctxIds, nextK, nextV, nextH, nextZ)
+                                prefixCache = PrefixKvCache(trimmedCtx, ctxIds, nextK, nextV, nextH, nextZ)
                             }
                         }
                     }
@@ -1006,5 +1117,9 @@ internal class SentenceGuessInference(private val context: Context) {
     private companion object {
         const val INTRA_OP_THREADS = 2
         const val DICT_ASSET_PATH = "rime/zheguang_pinyin_26.dict.yaml"
+        const val KV_EVICT_STRIDE = dev.yunluo.zheguang.core.ModelContext.KV_CACHE_STRIDE
+        const val RIGHT_CONTEXT_WEIGHT = 0.65f
+        const val OOV_SCORE_MARGIN = 2.0f
+        const val OOV_SCORE_FLOOR = -12.0f
     }
 }

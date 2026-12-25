@@ -140,6 +140,34 @@ object BackspaceDemote {
  */
 class BackspaceDemoteTracker {
 
+    /** 最近一次已上屏但可回滚学习的 1 槽位记录。 */
+    data class PendingLearningCommit(
+        val word: String,
+        val code: String,
+        val context: String,
+        val wasTopCandidate: Boolean,
+        val committedAtMs: Long,
+        var remaining: String,
+        var trailing: String,
+        var rolledBack: Boolean = false,
+        val onRollback: (() -> Unit)? = null,
+    )
+
+    /** 退格删除刚上屏误词并改选新词后产出的持久化纠错学习事件。 */
+    data class ReplaceEvent(
+        val context: String,
+        val code: String,
+        val wrongWord: String,
+        val rightWord: String,
+    )
+
+    private class DeletedMistake(
+        val context: String,
+        val code: String,
+        val wrongWord: String,
+        val deletedAtMs: Long,
+    )
+
     private class Pending(
         val word: String,
         var remaining: String,
@@ -149,6 +177,8 @@ class BackspaceDemoteTracker {
     )
 
     private var pending: Pending? = null
+    private var pendingLearning: PendingLearningCommit? = null
+    private var lastDeletedMistake: DeletedMistake? = null
     private var demoted: List<String> = emptyList()
     private var appliedInComposition = false
 
@@ -173,29 +203,92 @@ class BackspaceDemoteTracker {
         }
     }
 
+    /**
+     * 记录可原子回滚的 1 槽位上屏学习：若用户在 [ROLLBACK_WINDOW_MS]（5 秒）内立即退格删掉刚上屏的词，
+     * 自动触发 [onRollback] 撤销错误写入的词对/应用词/学习词，并登记待配对的 [ReplaceEvent]。
+     */
+    fun onCommitWithRollback(
+        word: String,
+        code: String,
+        context: String,
+        wasTopCandidate: Boolean,
+        trailing: String = "",
+        nowMs: Long = System.currentTimeMillis(),
+        onRollback: (() -> Unit)? = null,
+    ) {
+        if (wasTopCandidate) {
+            onTopCommit(word, trailing)
+        } else {
+            onNonTopCommit()
+        }
+        pendingLearning = if (word.isNotEmpty()) {
+            PendingLearningCommit(
+                word = word,
+                code = code,
+                context = context,
+                wasTopCandidate = wasTopCandidate,
+                committedAtMs = nowMs,
+                remaining = word,
+                trailing = trailing,
+                onRollback = onRollback,
+            )
+        } else {
+            null
+        }
+    }
+
+    /**
+     * 消费挂起的「退格删错词 → 重选正确词」配对事件，可直接喂给 [ContextualRegret.recordBackspaceReplace]。
+     */
+    fun consumeReplaceEvent(
+        chosenWord: String,
+        code: String,
+        context: String = "",
+        nowMs: Long = System.currentTimeMillis(),
+    ): ReplaceEvent? {
+        val mistake = lastDeletedMistake ?: return null
+        lastDeletedMistake = null
+        if (chosenWord.isEmpty() || chosenWord == mistake.wrongWord) return null
+        if (nowMs >= mistake.deletedAtMs && nowMs - mistake.deletedAtMs > REPLACE_WINDOW_MS) return null
+        val effectiveCode = code.ifEmpty { mistake.code }
+        if (mistake.code.isNotEmpty() && code.isNotEmpty() && !codesCompatible(mistake.code, code)) {
+            return null
+        }
+        val effectiveCtx = mistake.context.ifEmpty { context }
+        return ReplaceEvent(
+            context = effectiveCtx,
+            code = effectiveCode,
+            wrongWord = mistake.wrongWord,
+            rightWord = chosenWord,
+        )
+    }
+
     /** 同一动作里紧跟在首位词后面自动补上的尾巴（如英文补空格、标点顺带落屏）。 */
     fun appendTrailing(text: String) {
         if (text.isEmpty()) return
-        val current = pending ?: return
-        current.trailing += text
+        pending?.let { it.trailing += text }
+        pendingLearning?.let { it.trailing += text }
     }
 
     /** 非首位候选上屏、直接插字、联想/短语上屏：本轮重打已结束，清空全部临时状态。 */
     fun onNonTopCommit() {
         pending = null
+        pendingLearning = null
         demoted = emptyList()
         appliedInComposition = false
     }
 
-    /** 开始或继续新的组字输入：不再等退格刚上屏的词，但保留已经触发的临时后移给本轮重打用。 */
+    /** 开始或继续新的组字输入：不再等退格刚上屏的词，但保留已经触发的临时后移与待配对纠错记录。 */
     fun onComposingInput() {
         pending = null
+        pendingLearning = null
         appliedInComposition = false
     }
 
     /** 只放下对刚上屏词的退格监听，不动已经触发的临时后移。 */
     fun clearPending() {
         pending = null
+        pendingLearning = null
     }
 
     /**
@@ -203,8 +296,9 @@ class BackspaceDemoteTracker {
      *
      * @return 是否命中了刚上屏首位词本身（只删掉末尾标点/空格、或删的是别处文字时返回 false）
      */
-    fun onBackspaceDeleted(deletedText: String): Boolean {
+    fun onBackspaceDeleted(deletedText: String, nowMs: Long = System.currentTimeMillis()): Boolean {
         if (deletedText.isEmpty()) return false
+        advancePendingLearningDelete(deletedText, nowMs)
         val current = pending ?: return false
         var tail = deletedText
         // 先扣掉紧跟在首位词后面的尾巴（标点 / 空格）
@@ -249,8 +343,9 @@ class BackspaceDemoteTracker {
      *
      * @return 是否扣到了刚上屏首位词本身
      */
-    fun onBackspaceChars(count: Int = 1): Boolean {
+    fun onBackspaceChars(count: Int = 1, nowMs: Long = System.currentTimeMillis()): Boolean {
         if (count <= 0) return false
+        advancePendingLearningChars(count, nowMs)
         val current = pending ?: return false
         var left = count
         if (current.trailing.isNotEmpty()) {
@@ -268,7 +363,11 @@ class BackspaceDemoteTracker {
     }
 
     /** 整词删除（如桌面端 Ctrl+Backspace）：直接把刚上屏的首位词整条视作已退掉。 */
-    fun onBackspaceWholeWord(): Boolean {
+    fun onBackspaceWholeWord(nowMs: Long = System.currentTimeMillis()): Boolean {
+        pendingLearning?.let { pl ->
+            triggerRollbackAndMistake(pl, nowMs)
+            pendingLearning = null
+        }
         val current = pending ?: return false
         current.trailing = ""
         current.deleted = current.remaining + current.deleted
@@ -310,8 +409,92 @@ class BackspaceDemoteTracker {
     /** 清空全部状态（切输入法、换输入框、收键盘、手动挪光标时调）。 */
     fun reset() {
         pending = null
+        pendingLearning = null
+        lastDeletedMistake = null
         demoted = emptyList()
         appliedInComposition = false
+    }
+
+    private fun advancePendingLearningDelete(deletedText: String, nowMs: Long) {
+        val pl = pendingLearning ?: return
+        var tail = deletedText
+        while (pl.trailing.isNotEmpty() && tail.isNotEmpty()) {
+            when {
+                pl.trailing.endsWith(tail) -> {
+                    pl.trailing = pl.trailing.dropLast(tail.length)
+                    tail = ""
+                }
+                tail.endsWith(pl.trailing) -> {
+                    tail = tail.dropLast(pl.trailing.length)
+                    pl.trailing = ""
+                }
+                else -> {
+                    pendingLearning = null
+                    return
+                }
+            }
+        }
+        if (tail.isEmpty()) return
+        when {
+            pl.remaining.endsWith(tail) -> pl.remaining = pl.remaining.dropLast(tail.length)
+            tail.endsWith(pl.remaining) -> pl.remaining = ""
+            else -> {
+                pendingLearning = null
+                return
+            }
+        }
+        if (pl.remaining.isEmpty()) {
+            triggerRollbackAndMistake(pl, nowMs)
+            pendingLearning = null
+        }
+    }
+
+    private fun advancePendingLearningChars(count: Int, nowMs: Long) {
+        val pl = pendingLearning ?: return
+        var left = count
+        if (pl.trailing.isNotEmpty()) {
+            val (rest, removed) = dropLastCodePoints(pl.trailing, left)
+            pl.trailing = rest
+            left -= removed
+        }
+        if (left <= 0) return
+        val (rest, removedText) = takeDroppedLastCodePoints(pl.remaining, left)
+        if (removedText.isEmpty()) return
+        pl.remaining = rest
+        if (pl.remaining.isEmpty()) {
+            triggerRollbackAndMistake(pl, nowMs)
+            pendingLearning = null
+        }
+    }
+
+    private fun triggerRollbackAndMistake(pl: PendingLearningCommit, nowMs: Long) {
+        if (!pl.rolledBack && (nowMs < pl.committedAtMs || nowMs - pl.committedAtMs <= ROLLBACK_WINDOW_MS)) {
+            pl.rolledBack = true
+            pl.onRollback?.invoke()
+        }
+        if (pl.wasTopCandidate) {
+            lastDeletedMistake = DeletedMistake(
+                context = pl.context,
+                code = pl.code,
+                wrongWord = pl.word,
+                deletedAtMs = nowMs,
+            )
+        }
+    }
+
+    private fun codesCompatible(a: String, b: String): Boolean {
+        val ca = a.lowercase().filter { it in 'a'..'z' || it in '0'..'9' || it == ';' }
+        val cb = b.lowercase().filter { it in 'a'..'z' || it in '0'..'9' || it == ';' }
+        if (ca.isEmpty() || cb.isEmpty()) return true
+        return ca == cb || ca.endsWith(cb) || cb.endsWith(ca)
+    }
+
+    companion object {
+        /** 刚上屏后允许自动回滚误学习记录的时间窗口（5 秒）。 */
+        const val ROLLBACK_WINDOW_MS = 5_000L
+
+        /** 退格删除误词后等待用户重选新词以写入持久悔恨表的时间窗口（15 秒）。 */
+        const val REPLACE_WINDOW_MS = 15_000L
     }
 
     private fun activateFrom(current: Pending) {

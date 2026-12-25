@@ -123,4 +123,36 @@ class WordPairsTest {
         assertEquals("一起", top[0])
         assertEquals("出发", top[1])
     }
+
+    @Test
+    fun `支持 45 天衰减、skip-gram、英文三元回退与中英跨语种词对及回滚`() {
+        val pairs = WordPairs.empty()
+        val t0 = 1_700_000_000L
+        repeat(4) { pairs.record("提交", "PR", nowSec = t0) }
+        repeat(2) { pairs.recordSkip("去", "接人", nowSec = t0) }
+        repeat(3) { pairs.recordTrigram("looking", "forward", "to", nowSec = t0) }
+        pairs.record("forward", "this", nowSec = t0)
+
+        // 中英跨语种保留大小写
+        assertEquals(listOf("PR"), pairs.candidates("提交", nowSec = t0))
+        // 45 天半衰期衰减
+        val w0 = pairs.decayedWeightOf("提交", "PR", nowSec = t0)
+        val w45 = pairs.decayedWeightOf("提交", "PR", nowSec = t0 + 45L * 24L * 3600L)
+        assertTrue(w45 in (w0 * 0.45)..(w0 * 0.55))
+
+        // skip-gram 与英文 trigram 回退
+        assertEquals("接人", pairs.skipCandidates("去", nowSec = t0).first().first)
+        val tri = pairs.trigramCandidates("looking", "forward", nowSec = t0)
+        assertEquals("to", tri.first().first)
+        assertTrue(tri.any { it.first == "this" })
+
+        // TSV 序列化往返保持 skip-gram 与词对
+        val restored = WordPairs.parse(pairs.toText(t0), nowSec = t0)
+        assertEquals(listOf("PR"), restored.candidates("提交", nowSec = t0))
+        assertEquals("接人", restored.skipCandidates("去", nowSec = t0).first().first)
+
+        // 原子回滚
+        assertTrue(restored.decrement("提交", "PR", amount = 4.0, nowSec = t0))
+        assertTrue(restored.candidates("提交", nowSec = t0).isEmpty())
+    }
 }

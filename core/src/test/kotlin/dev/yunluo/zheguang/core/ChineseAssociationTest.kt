@@ -78,4 +78,23 @@ class ChineseAssociationTest {
         assertEquals("采购", cascaded.first())
         kotlin.test.assertTrue("部门" in cascaded && "补贴" in cascaded)
     }
+
+    @Test
+    fun `支持中英跨语种词对、skip-gram 与原子回滚`() {
+        val association = ChineseAssociation.empty()
+        val nowMs = System.currentTimeMillis()
+        kotlin.test.assertTrue(association.recordAll(null, "提交", "PR", prevPrev = "准备", nowMs = nowMs))
+        kotlin.test.assertTrue(association.recordAll(null, "用", "Rust", prevPrev = "我们", nowMs = nowMs))
+        kotlin.test.assertTrue(association.recordAll(null, "VSCode", "插件", nowMs = nowMs))
+
+        assertEquals(listOf("PR"), association.candidates("提交"))
+        assertEquals(listOf("Rust"), association.candidates("用"))
+        assertEquals(listOf("插件"), association.candidates("VSCode"))
+
+        val withSkip = association.cascadingScores("一下", limit = 6, nowMs = nowMs, prevPrev = "准备").map { it.first }
+        kotlin.test.assertTrue("PR" in withSkip)
+
+        association.decrement(null, "提交", "PR", nowSec = nowMs / 1000L)
+        kotlin.test.assertTrue(association.candidates("提交").isEmpty())
+    }
 }

@@ -307,4 +307,41 @@ class BackspaceDemoteTest {
         assertFalse(completionUnchanged.applied)
         assertSame(singleWithCompletion, completionUnchanged.items)
     }
+
+    @Test
+    fun `原子 1 槽位学习回滚在 5 秒内退格触发且只执行一次并产出替换事件`() {
+        val tracker = BackspaceDemoteTracker()
+        var rollbackCount = 0
+        val t0 = 1_700_000_000_000L
+        tracker.onCommitWithRollback(
+            word = "遮光",
+            code = "zheguang",
+            context = "调试",
+            wasTopCandidate = true,
+            nowMs = t0,
+        ) { rollbackCount++ }
+
+        assertTrue(tracker.onBackspaceDeleted("光", nowMs = t0 + 500L))
+        assertEquals(0, rollbackCount)
+        assertTrue(tracker.onBackspaceDeleted("遮", nowMs = t0 + 900L))
+        assertEquals(1, rollbackCount)
+
+        // 重选正确词产出 ReplaceEvent
+        val replace = tracker.consumeReplaceEvent("晢珖", code = "zheguang", context = "调试", nowMs = t0 + 2_000L)
+        assertEquals(BackspaceDemoteTracker.ReplaceEvent("调试", "zheguang", "遮光", "晢珖"), replace)
+        // 事件一次性消费，不会重复触发
+        assertEquals(null, tracker.consumeReplaceEvent("晢珖", code = "zheguang", nowMs = t0 + 2_500L))
+
+        // 超过 5 秒窗口后退格不再触发误学习回滚
+        var lateRollback = 0
+        tracker.onCommitWithRollback(
+            word = "事实",
+            code = "shishi",
+            context = "明天",
+            wasTopCandidate = true,
+            nowMs = t0 + 10_000L,
+        ) { lateRollback++ }
+        assertTrue(tracker.onBackspaceDeleted("事实", nowMs = t0 + 20_000L))
+        assertEquals(0, lateRollback)
+    }
 }

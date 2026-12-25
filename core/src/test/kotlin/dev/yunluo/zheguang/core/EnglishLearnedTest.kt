@@ -177,4 +177,22 @@ class EnglishLearnedTest {
         assertNull(tracker.onText("I"))
         assertEquals("API", tracker.flush())
     }
+
+    @Test
+    fun `isSafeTechToken 接纳常见技术词并拦截密钥哈希，matchTechOrAcronym 支持缩写召回`() {
+        for (valid in listOf("GPT-4", "C++", "C#", "Node.js", "k8s", "v2.0", "user_id", "5G", "iPhone16", "gRPC")) {
+            assertTrue(EnglishLearned.isSafeTechToken(valid), "应接受技术词: $valid")
+        }
+        for (secret in listOf("a1b2c3d4e5f6", "sk" + "-9xK2mP7qL4nR8vW1zA3bC5dE", "Ab3Cd5Ef7Gh9", "order12345678", "999999", "foo..bar")) {
+            assertFalse(EnglishLearned.isSafeTechToken(secret), "应拦截疑似密钥/哈希/非法串: $secret")
+        }
+
+        var entries = emptyList<EnglishLearned.Entry>()
+        entries = EnglishLearned.recordTechToken(entries, "GitHub")
+        entries = EnglishLearned.recordTechToken(entries, "ChatGPT")
+        entries = EnglishLearned.recordTechToken(entries, "GPT-4")
+        assertTrue("GitHub" in EnglishLearned.matchTechOrAcronym(entries, "gh"))
+        assertTrue("ChatGPT" in EnglishLearned.matchTechOrAcronym(entries, "cgpt"))
+        assertEquals(listOf("GPT-4"), EnglishLearned.matchTechOrAcronym(entries, "gpt-"))
+    }
 }

@@ -6,8 +6,11 @@ package dev.yunluo.zheguang.core
 import kotlin.math.pow
 
 /**
- * 中文联想自学习：记「上一个词 → 这个词」，并额外记 2-4 字后缀键，
- * 让「中国政府」这类多字词组上屏后，输入「政府」也能接出后继词。
+ * 中文与中英混合联想自学习：
+ * - 记「上一个词 → 这个词」及 2–4 字后缀键，底层采用 45 天半衰期衰减 [WordPairs]；
+ * - 支持中英跨语种词对（如 `提交 → PR`、`用 → Rust`、`VSCode → 插件`）；
+ * - 支持 skip-gram `(w_{t-2}, _, w_t)`（权重 0.45）与原子退格回滚 [decrement]；
+ * - 叠加 30 分钟会话内热启动加权，实现新习惯 1 次上屏即可热身召回。
  */
 class ChineseAssociation private constructor(
     private val pairs: WordPairs,
@@ -18,39 +21,55 @@ class ChineseAssociation private constructor(
     /** 本会话内刚出现过的词对时间戳（毫秒），用于新习惯热启动加权，不落盘。 */
     private val recentSessionPairs = LinkedHashMap<String, HashMap<String, Long>>(64, 0.75f, true)
 
-    /** 记一次中文上屏，两个词都必须是纯汉字。 */
+    /** 记一次上屏（纯汉字词或安全英文/技术词）。 */
     fun record(previous: String, word: String) {
         recordAll(null, previous, word)
     }
 
     /**
-     * 记一次上屏：[context] 与 [previous] 各自的整词和 2-4 字后缀去重后各记一次。
+     * 记一次上屏：[context] 与 [previous] 各自的整词和 2-4 字汉字后缀去重后各记一次，
+     * 并可选记录 skip-gram `(prevPrev, _, word)`。
      *
      * 返回是否真的记下了词对。
      */
-    fun recordAll(context: String?, previous: String?, word: String): Boolean {
-        if (word.isEmpty() || word.length > TypingStats.MAX_WORD_LENGTH) return false
-        if (word.any { it !in '一'..'鿿' }) return false
+    fun recordAll(
+        context: String?,
+        previous: String?,
+        word: String,
+        prevPrev: String? = null,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Boolean {
+        val trimmedWord = word.trim()
+        if (!isValidTargetWord(trimmedWord)) return false
         val keys = LinkedHashSet<String>()
         fun addKeys(text: String?) {
-            if (text.isNullOrEmpty() || text.length > TypingStats.MAX_WORD_LENGTH) return
-            keys.add(text)
-            for (length in 2..minOf(MAX_SUFFIX, text.length - 1)) {
-                keys.add(text.takeLast(length))
+            if (text.isNullOrBlank()) return
+            val t = text.trim()
+            if (isPureHan(t)) {
+                if (t.length > TypingStats.MAX_WORD_LENGTH) return
+                keys.add(t)
+                for (length in 2..minOf(MAX_SUFFIX, t.length - 1)) {
+                    keys.add(t.takeLast(length))
+                }
+            } else if (EnglishLearned.isLearnableToken(t)) {
+                keys.add(t)
             }
         }
         addKeys(context)
         addKeys(previous)
-        if (keys.isEmpty()) return false
-        val now = System.currentTimeMillis()
+        val validSkipPrev = prevPrev?.trim()?.takeIf {
+            (isPureHan(it) && it.length in 1..TypingStats.MAX_WORD_LENGTH) || EnglishLearned.isLearnableToken(it)
+        }
+        if (keys.isEmpty() && validSkipPrev == null) return false
+        val nowSec = nowMs / 1000L
         synchronized(lock) {
             for (key in keys) {
-                pairs.record(key, word)
+                pairs.record(key, trimmedWord, nowSec)
                 val simpKey = HanVariant.toSimplified(key)
-                val simpWord = HanVariant.toSimplified(word)
+                val simpWord = HanVariant.toSimplified(trimmedWord)
                 if (simpKey.isNotEmpty() && simpWord.isNotEmpty() && simpKey != simpWord) {
                     val row = recentSessionPairs.getOrPut(simpKey) { HashMap() }
-                    row[simpWord] = now
+                    row[simpWord] = nowMs
                     if (row.size > WordPairs.MAX_NEXT) {
                         val oldest = row.minByOrNull { it.value }?.key
                         if (oldest != null) row.remove(oldest)
@@ -61,8 +80,47 @@ class ChineseAssociation private constructor(
                     }
                 }
             }
+            if (validSkipPrev != null && validSkipPrev != previous?.trim()) {
+                pairs.recordSkip(validSkipPrev, trimmedWord, nowSec)
+            }
         }
         return true
+    }
+
+    /** 原子回滚刚记录的误上屏词对（配合退格回滚防止误词污染）。 */
+    fun decrement(
+        context: String?,
+        previous: String?,
+        word: String,
+        nowSec: Long = System.currentTimeMillis() / 1000L,
+    ) {
+        val trimmedWord = word.trim()
+        if (trimmedWord.isEmpty()) return
+        val keys = LinkedHashSet<String>()
+        fun addKeys(text: String?) {
+            if (text.isNullOrBlank()) return
+            val t = text.trim()
+            if (isPureHan(t)) {
+                if (t.length > TypingStats.MAX_WORD_LENGTH) return
+                keys.add(t)
+                for (length in 2..minOf(MAX_SUFFIX, t.length - 1)) {
+                    keys.add(t.takeLast(length))
+                }
+            } else if (EnglishLearned.isLearnableToken(t)) {
+                keys.add(t)
+            }
+        }
+        addKeys(context)
+        addKeys(previous)
+        if (keys.isEmpty()) return
+        val simpWord = HanVariant.toSimplified(trimmedWord)
+        synchronized(lock) {
+            for (key in keys) {
+                pairs.decrement(key, trimmedWord, 1.0, nowSec)
+                val simpKey = HanVariant.toSimplified(key)
+                recentSessionPairs[simpKey]?.remove(simpWord)
+            }
+        }
     }
 
     /** 从整词往 1 字后缀回退，返回第一个有结果的后继词表。 */
@@ -78,27 +136,31 @@ class ChineseAssociation private constructor(
     }
 
     /**
-     * 级联后缀回退得分：从整词逐级回退到 1 字后缀，合并多层个人词对并按 Stupid-Backoff 衰减，
-     * 同时叠加当前会话内刚打过词对的热启动奖励，解决长后缀只有 1 条记录时候选过少的问题。
+     * 级联后缀回退得分：从整词逐级回退到 1 字后缀，合并多层 45 天衰减个人词对并按 Stupid-Backoff 衰减，
+     * 同时叠加当前会话内热启动奖励与可选 skip-gram `(prevPrev, _, word)`（权重 0.45）。
      */
     fun cascadingScores(
         previous: String,
         limit: Int = WordPairs.MAX_CANDIDATES,
         nowMs: Long = System.currentTimeMillis(),
+        prevPrev: String? = null,
     ): List<Pair<String, Double>> {
         if (previous.isEmpty() || limit <= 0) return emptyList()
-        val simpPrev = HanVariant.toSimplified(previous)
+        val simpPrev = HanVariant.toSimplified(previous.trim())
+        val nowSec = nowMs / 1000L
         synchronized(lock) {
             val candidateKeys = ArrayList<Pair<String, Int>>(MAX_SUFFIX + 1)
             candidateKeys.add(simpPrev to simpPrev.length)
-            for (length in minOf(MAX_SUFFIX, simpPrev.length - 1) downTo 1) {
-                candidateKeys.add(simpPrev.takeLast(length) to length)
+            if (isPureHan(simpPrev)) {
+                for (length in minOf(MAX_SUFFIX, simpPrev.length - 1) downTo 1) {
+                    candidateKeys.add(simpPrev.takeLast(length) to length)
+                }
             }
             val scores = LinkedHashMap<String, Double>()
             var matchedLongest = -1
             for ((key, len) in candidateKeys) {
-                val total = pairs.observations(key)
-                if (total <= 0) continue
+                val total = pairs.decayedObservations(key, nowSec)
+                if (total <= 0.0) continue
                 if (matchedLongest < 0) matchedLongest = len
                 val dropped = (matchedLongest - len).coerceAtLeast(0)
                 val backoff = if (len == 1 && simpPrev.length > 1) {
@@ -107,9 +169,9 @@ class ChineseAssociation private constructor(
                     SUFFIX_BACKOFF.pow(dropped)
                 }
                 val sessionRow = recentSessionPairs[key]
-                for ((word, count) in pairs.candidatesWithCounts(key, limit)) {
-                    var effectiveCount = count.toDouble()
-                    var effectiveTotal = total.toDouble()
+                for ((word, decayedWeight) in pairs.decayedCandidates(key, limit, nowSec)) {
+                    var effectiveCount = decayedWeight
+                    var effectiveTotal = total
                     val recentAt = sessionRow?.get(word)
                     if (recentAt != null && nowMs >= recentAt && nowMs - recentAt <= SESSION_WINDOW_MS) {
                         val boost = SESSION_HOT_BOOST * 0.5.pow((nowMs - recentAt).toDouble() / SESSION_HALF_LIFE_MS)
@@ -123,6 +185,21 @@ class ChineseAssociation private constructor(
                 }
                 if (scores.size >= limit && len <= 2) break
             }
+
+            // 叠加 skip-gram (w_{t-2}, _, w_t) 信号
+            if (!prevPrev.isNullOrBlank()) {
+                val skipKey = HanVariant.toSimplified(prevPrev.trim())
+                val skipTotal = pairs.skipObservations(skipKey, nowSec)
+                if (skipTotal > 0.0) {
+                    for ((word, w) in pairs.skipCandidates(skipKey, limit, nowSec)) {
+                        val prob = (w / (skipTotal + 1.0)) * WordPairs.SKIP_WEIGHT
+                        if (prob > (scores[word] ?: 0.0)) {
+                            scores[word] = prob
+                        }
+                    }
+                }
+            }
+
             return scores.entries
                 .sortedByDescending { it.value }
                 .take(limit)
@@ -144,7 +221,7 @@ class ChineseAssociation private constructor(
         synchronized(lock) {
             val exact = pairs.countOf(previous, next)
             if (exact > 0) return exact
-            if (previous.length >= 3) {
+            if (previous.length >= 3 && isPureHan(previous)) {
                 return pairs.countOf(previous.takeLast(2), next)
             }
             return 0
@@ -185,11 +262,22 @@ class ChineseAssociation private constructor(
     private fun resolvedKey(previous: String): String? {
         if (previous.isEmpty()) return null
         if (pairs.observations(previous) > 0) return previous
-        for (length in minOf(MAX_SUFFIX, previous.length - 1) downTo 1) {
-            val key = previous.takeLast(length)
-            if (pairs.observations(key) > 0) return key
+        if (isPureHan(previous)) {
+            for (length in minOf(MAX_SUFFIX, previous.length - 1) downTo 1) {
+                val key = previous.takeLast(length)
+                if (pairs.observations(key) > 0) return key
+            }
         }
         return null
+    }
+
+    private fun isPureHan(text: String): Boolean =
+        text.isNotEmpty() && text.all { it in '\u4E00'..'\u9FFF' }
+
+    private fun isValidTargetWord(word: String): Boolean {
+        if (word.isEmpty()) return false
+        if (isPureHan(word)) return word.length <= TypingStats.MAX_WORD_LENGTH
+        return EnglishLearned.isLearnableToken(word)
     }
 
     /** 落盘文本，格式同 [WordPairs]。 */

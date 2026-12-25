@@ -38,6 +38,189 @@ object EnglishLearned {
         return true
     }
 
+    /**
+     * 是不是安全可学习的技术/实体英文词（如 `GPT-4`, `C++`, `Node.js`, `k8s`, `v2.0`, `user_id`, `5G`, `iPhone16`）。
+     *
+     * 严格带密钥/哈希/高熵字符串防护：过滤随机密码、长十六进制串、URL、邮箱与异常高数字占比串。
+     */
+    fun isSafeTechToken(word: String): Boolean {
+        if (word.length !in MIN_LENGTH..MAX_TECH_LENGTH) return false
+        val first = word[0]
+        val last = word[word.lastIndex]
+        // 允许像 5G / 4G / 3D 这类 1-2 位数字起头后紧跟字母的短科技词，其余须以字母开头
+        val startsWithShortDigitPrefix = first in '0'..'9' && word.length in 2..5 &&
+            word.dropWhile { it in '0'..'9' }.let { rest ->
+                rest.isNotEmpty() && rest.length >= word.length - 2 && rest.all { it in 'a'..'z' || it in 'A'..'Z' }
+            }
+        if (first !in 'a'..'z' && first !in 'A'..'Z' && !startsWithShortDigitPrefix) return false
+        // 尾字符只允许字母、数字或 '+' / '#'（如 C++、C#）
+        if (last !in 'a'..'z' && last !in 'A'..'Z' && last !in '0'..'9' && last != '+' && last != '#') return false
+
+        var letters = 0
+        var digits = 0
+        var hexChars = 0
+        var caseFlips = 0
+        var prevUpper: Boolean? = null
+        var prevPunct = false
+        for (i in 0 until word.length) {
+            val ch = word[i]
+            val isLower = ch in 'a'..'z'
+            val isUpper = ch in 'A'..'Z'
+            val isDigit = ch in '0'..'9'
+            val isAllowedPunct = ch == '+' || ch == '.' || ch == '#' || ch == '_' || ch == '-'
+            if (!isLower && !isUpper && !isDigit && !isAllowedPunct) return false
+            if (isAllowedPunct) {
+                // 允许 C++ 连续 '+'，其余标点不允许连续出现
+                if (prevPunct && ch != '+') return false
+                prevPunct = true
+                continue
+            }
+            prevPunct = false
+            if (isLower || isUpper) {
+                letters++
+                if (prevUpper != null && prevUpper != isUpper) caseFlips++
+                prevUpper = isUpper
+                if (ch in 'a'..'f' || ch in 'A'..'F') hexChars++
+            } else if (isDigit) {
+                digits++
+                hexChars++
+            }
+        }
+        if (letters == 0) return false
+        // 拦截 8 位以上纯十六进制串（commit hash / token）
+        if (word.length >= 8 && hexChars == word.length && digits >= 2) return false
+        // 拦截长度 >= 6 且数字占比过高的随机串/订单号
+        if (word.length >= 6 && digits.toDouble() / word.length > 0.55) return false
+        // 拦截典型随机密钥（多次大小写跳变 + 多数字）
+        if (word.length >= 10 && digits >= 3 && caseFlips >= 3) return false
+        // 拦截高熵长串（API Key / Base64 / 密码片段）
+        if (word.length >= 16 && shannonEntropy(word) > 3.8) return false
+        return true
+    }
+
+    /** 是否为可学习的英文或安全技术词。 */
+    fun isLearnableToken(word: String): Boolean = isPureEnglish(word) || isSafeTechToken(word)
+
+    /** 记一次技术词或纯英文词（保留大小写）；仅通过 [isLearnableToken] 校验才收录。 */
+    fun recordTechToken(entries: List<Entry>, word: String): List<Entry> {
+        val trimmed = word.trim()
+        if (!isLearnableToken(trimmed)) return entries
+        val old = entries.firstOrNull { it.word == trimmed }
+        val count = ((old?.count ?: 0) + 1).coerceAtMost(MAX_COUNT)
+        val updated = ArrayList<Entry>(entries.size + 1)
+        updated.add(Entry(trimmed, count))
+        for (entry in entries) {
+            if (entry.word != trimmed) updated.add(entry)
+        }
+        return trim(updated)
+    }
+
+    /** 解析包含纯英文与安全技术词的词表。 */
+    fun parseTechTokens(text: String): List<Entry> {
+        if (text.isEmpty()) return emptyList()
+        val result = ArrayList<Entry>()
+        val indexByWord = HashMap<String, Int>()
+        for (line in text.lineSequence()) {
+            val trimmed = line.trimEnd()
+            if (trimmed.isEmpty() || trimmed.startsWith("#")) continue
+            val tab = trimmed.indexOf('\t')
+            val word = (if (tab < 0) trimmed else trimmed.substring(0, tab)).trim()
+            if (!isLearnableToken(word)) continue
+            val count = if (tab < 0) {
+                1
+            } else {
+                trimmed.substring(tab + 1).trim().toIntOrNull()?.coerceIn(1, MAX_COUNT) ?: 1
+            }
+            val existing = indexByWord[word]
+            if (existing != null) {
+                if (count > result[existing].count) result[existing] = Entry(word, count)
+            } else {
+                indexByWord[word] = result.size
+                result.add(Entry(word, count))
+            }
+        }
+        return trim(result)
+    }
+
+    /** 按前缀或驼峰/缩写子序列（如 `gh` → `GitHub`、`cgpt` → `ChatGPT`）查学过的英文与技术词。 */
+    fun matchTechOrAcronym(
+        entries: List<Entry>,
+        query: String,
+        limit: Int = 12,
+    ): List<String> {
+        if (entries.isEmpty() || query.isEmpty() || limit <= 0) return emptyList()
+        val key = query.lowercase(Locale.ROOT)
+        val matched = ArrayList<IndexedEntry>()
+        for (index in entries.indices) {
+            val entry = entries[index]
+            val lower = entry.word.lowercase(Locale.ROOT)
+            val isPrefix = lower.startsWith(key)
+            val isAcronym = !isPrefix && key.length in 2..6 && matchesCamelAcronym(entry.word, key)
+            if (isPrefix || isAcronym) {
+                // 前缀匹配优先于缩写匹配，利用 count 排序权重
+                val effectiveCount = if (isPrefix) entry.count + 10_000 else entry.count
+                matched.add(IndexedEntry(entry.word, lower, effectiveCount, index))
+            }
+        }
+        if (matched.isEmpty()) return emptyList()
+        matched.sortWith(
+            compareByDescending<IndexedEntry> { it.lower == key }
+                .thenByDescending { it.count }
+                .thenBy { it.order },
+        )
+        return dedupeLower(matched, limit)
+    }
+
+    private fun matchesCamelAcronym(word: String, lowerAbbr: String): Boolean {
+        if (word.length <= lowerAbbr.length) return false
+        val initials = StringBuilder(8)
+        for (i in word.indices) {
+            val ch = word[i]
+            if (i == 0 || ch in 'A'..'Z' || (i > 0 && word[i - 1] in "_-." && ch.isLetterOrDigit())) {
+                initials.append(ch.lowercaseChar())
+            }
+        }
+        val initStr = initials.toString()
+        if (initStr.length < 2) return false
+        if (initStr.startsWith(lowerAbbr)) return true
+        // 也允许首字母后紧跟若干原词字母（如 cgpt -> ChatGPT: c + g + p + t）
+        var qi = 0
+        for (i in word.indices) {
+            if (qi >= lowerAbbr.length) break
+            val ch = word[i]
+            val boundary = i == 0 || ch in 'A'..'Z' || (i > 0 && word[i - 1] in "_-.")
+            if (boundary && ch.lowercaseChar() == lowerAbbr[qi]) {
+                qi++
+            }
+        }
+        return qi == lowerAbbr.length
+    }
+
+    private fun shannonEntropy(text: String): Double {
+        if (text.isEmpty()) return 0.0
+        val counts = IntArray(128)
+        var total = 0
+        for (ch in text) {
+            val code = ch.code
+            if (code < 128) {
+                counts[code]++
+                total++
+            }
+        }
+        if (total <= 1) return 0.0
+        var h = 0.0
+        val invTotal = 1.0 / total
+        for (c in counts) {
+            if (c > 0) {
+                val p = c * invTotal
+                h -= p * (kotlin.math.ln(p) / kotlin.math.ln(2.0))
+            }
+        }
+        return h
+    }
+
+    private const val MAX_TECH_LENGTH: Int = 32
+
     /** 解析 `单词<TAB>次数`，非法行跳过，同名（含大小写）保留首条位置并取较大次数。 */
     fun parse(text: String): List<Entry> {
         if (text.isEmpty()) return emptyList()
