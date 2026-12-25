@@ -130,6 +130,32 @@ bool isTokenPoisonerSym(uint32_t sym) {
   return (sym >= '0' && sym <= '9') || sym == '_' || sym == '@' || sym == '-';
 }
 
+bool isCamelAcronymMatch(const std::string &word, const std::string &lowerQuery) {
+  if (lowerQuery.size() < 2 || word.size() <= lowerQuery.size()) return false;
+  std::string acronym;
+  for (size_t i = 0; i < word.size(); ++i) {
+    const char c = word[i];
+    if (i == 0 || (c >= 'A' && c <= 'Z')) {
+      acronym.push_back((c >= 'A' && c <= 'Z')
+                            ? static_cast<char>(c - 'A' + 'a')
+                            : c);
+    }
+  }
+  if (acronym.size() < 2) return false;
+  if (acronym == lowerQuery) return true;
+  size_t qi = 0;
+  for (size_t i = 0; i < word.size() && qi < lowerQuery.size(); ++i) {
+    const char low = (word[i] >= 'A' && word[i] <= 'Z')
+                         ? static_cast<char>(word[i] - 'A' + 'a')
+                         : word[i];
+    const bool boundary = (i == 0) || (word[i] >= 'A' && word[i] <= 'Z');
+    if (boundary && low == lowerQuery[qi]) {
+      ++qi;
+    }
+  }
+  return qi == lowerQuery.size();
+}
+
 }  // namespace
 
 EnglishLearned &EnglishLearned::instance() {
@@ -307,6 +333,7 @@ std::vector<std::string> EnglishLearned::candidates(const std::string &prefix,
   struct Matched {
     std::string word;
     std::string lower;
+    int matchTier = 0;  // 0 = exact, 1 = prefix, 2 = camelCase acronym
     int count = 0;
     size_t order = 0;
   };
@@ -314,12 +341,14 @@ std::vector<std::string> EnglishLearned::candidates(const std::string &prefix,
   for (size_t i = 0; i < entries_.size(); ++i) {
     const auto &entry = entries_[i];
     const std::string lower = toAsciiLower(entry.word);
-    const bool hit =
-        exactOnly ? (lower == key)
-                  : (lower.size() >= key.size() &&
-                     lower.compare(0, key.size(), key) == 0);
-    if (hit) {
-      matched.push_back(Matched{entry.word, lower, entry.count, i});
+    if (lower == key) {
+      matched.push_back(Matched{entry.word, lower, 0, entry.count, i});
+    } else if (!exactOnly && lower.size() >= key.size() &&
+               lower.compare(0, key.size(), key) == 0) {
+      matched.push_back(Matched{entry.word, lower, 1, entry.count, i});
+    } else if (!exactOnly && key.size() >= 2 &&
+               isCamelAcronymMatch(entry.word, key)) {
+      matched.push_back(Matched{entry.word, lower, 2, entry.count, i});
     }
   }
   if (matched.empty()) {
@@ -327,9 +356,7 @@ std::vector<std::string> EnglishLearned::candidates(const std::string &prefix,
   }
   std::sort(matched.begin(), matched.end(),
             [&](const Matched &a, const Matched &b) {
-              const bool aExact = (a.lower == key);
-              const bool bExact = (b.lower == key);
-              if (aExact != bExact) return aExact;
+              if (a.matchTier != b.matchTier) return a.matchTier < b.matchTier;
               if (a.count != b.count) return a.count > b.count;
               return a.order < b.order;
             });

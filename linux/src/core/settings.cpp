@@ -300,6 +300,8 @@ Settings Settings::load() {
       settings.rareChars = toBool(value, settings.rareChars);
     } else if (key == "mixed_input") {
       settings.mixedInput = toBool(value, settings.mixedInput);
+    } else if (key == "pangu_auto_space") {
+      settings.panguAutoSpace = toBool(value, settings.panguAutoSpace);
     } else if (key == "capital_english_compose") {
       settings.capitalEnglishCompose =
           toBool(value, settings.capitalEnglishCompose);
@@ -506,6 +508,7 @@ bool Settings::save() const {
           normalizeCorrectionStrength(correctionStrength) + "\n";
   data += "rare_chars=" + boolText(rareChars) + "\n";
   data += "mixed_input=" + boolText(mixedInput) + "\n";
+  data += "pangu_auto_space=" + boolText(panguAutoSpace) + "\n";
   data += "capital_english_compose=" + boolText(capitalEnglishCompose) + "\n";
   data += "chinese_punct=" + boolText(chinesePunct) + "\n";
   data += "auto_pair=" + boolText(autoPair) + "\n";

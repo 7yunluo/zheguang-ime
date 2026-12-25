@@ -2,13 +2,14 @@ diff --git a/src/rime/algo/spelling.h b/src/rime/algo/spelling.h
 index 5242f6d..2abbd17 100644
 --- a/src/rime/algo/spelling.h
 +++ b/src/rime/algo/spelling.h
-@@ -27,6 +27,9 @@ struct SpellingProperties {
+@@ -27,6 +27,10 @@ struct SpellingProperties {
    double credibility = 0.0;
    string tips;
    bool is_correction = false;
 +  bool zg_doubled = false;
 +  bool zg_extra = false;
 +  bool zg_no_sentence = false;
++  double zg_corr_weight = 1.0;
  
    // 疊加運算規則, 將運算規則產生的屬性應用到當前拼寫上
    void Compose(const SpellingProperties& delta);
@@ -36,13 +37,14 @@ index b7ed6b7..8bc62ea 100644
    size_t farthest = 0;
    VertexQueue queue;
    queue.push(Vertex{0, kNormalSpelling});  // start
-@@ -65,15 +71,83 @@ int Syllabifier::BuildSyllableGraph(const string& input,
+@@ -65,15 +71,113 @@ int Syllabifier::BuildSyllableGraph(const string& input,
      // see where we can go by advancing a syllable
      vector<Prism::Match> matches;
      set<SyllableId> exact_match_syllables;
 +    set<std::pair<SyllableId, size_t>> doubled;
 +    set<std::pair<SyllableId, size_t>> extra_edges;
 +    set<std::pair<SyllableId, size_t>> no_sentence_edges;
++    map<std::pair<SyllableId, size_t>, double> corr_weights;
      auto current_input = input.substr(begin_pos);
      prism.CommonPrefixSearch(current_input, &matches);
 -    if (corrector_) {
@@ -59,6 +61,34 @@ index b7ed6b7..8bc62ea 100644
 +          if (prism.GetValue(string{current_input.substr(0, length)} + next, &spelled)) {
 +            matches.push_back({spelled, length});
 +            doubled.insert({spelled, length});
++            corr_weights[{spelled, length}] = 1.05;
++          }
++        }
++        // Intra-syllable 1-char omission (zhngguo -> zhongguo, womn -> women, meiwnti -> meiwenti).
++        if (current_input.length() >= 2 &&
++            (matches.empty() || !ReadsInFull(prism, current_input))) {
++          set<size_t> typed_spans;
++          for (const auto& m : matches) typed_spans.insert(m.length);
++          const size_t max_pos = (std::min)(current_input.length(), size_t{4});
++          static const char kOmitChars[] = "aeioun";
++          for (size_t pos = 1; pos <= max_pos; ++pos) {
++            for (const char* ch = kOmitChars; *ch != '\0'; ++ch) {
++              string expanded =
++                  current_input.substr(0, pos) + *ch + current_input.substr(pos);
++              vector<Prism::Match> found;
++              prism.CommonPrefixSearch(expanded, &found);
++              for (const auto& f : found) {
++                if (f.length <= pos || f.length < 3) continue;
++                const size_t orig_len = f.length - 1;
++                if (orig_len < 2 || typed_spans.count(orig_len) ||
++                    doubled.count({f.value, orig_len})) {
++                  continue;
++                }
++                matches.push_back({f.value, orig_len});
++                doubled.insert({f.value, orig_len});
++                corr_weights[{f.value, orig_len}] = 1.25;
++              }
++            }
 +          }
 +        }
 +      }
@@ -85,6 +115,7 @@ index b7ed6b7..8bc62ea 100644
 +            extra_edges.insert({f.value, length});
 +            const bool same_key =
 +                (current_input[k] == current_input[k - 1] || current_input[k] == current_input[k + 1]);
++            corr_weights[{f.value, length}] = same_key ? 0.90 : 1.10;
 +            bool final_particle = false;
 +            SyllableId alone;
 +            if (same_key && begin_pos + length == input.length() && k + 2 == length &&
@@ -123,7 +154,7 @@ index b7ed6b7..8bc62ea 100644
          for (auto accessor = prism.QuerySpelling(m.first);
               !accessor.exhausted(); accessor.Next()) {
            auto props = accessor.properties();
-@@ -83,6 +157,23 @@ int Syllabifier::BuildSyllableGraph(const string& input,
+@@ -83,6 +187,23 @@ int Syllabifier::BuildSyllableGraph(const string& input,
            }
          }
        }
@@ -147,7 +178,7 @@ index b7ed6b7..8bc62ea 100644
      }
  
      size_t leading_gap = begin_pos - current_pos;
-@@ -114,14 +205,22 @@ int Syllabifier::BuildSyllableGraph(const string& input,
+@@ -114,14 +235,28 @@ int Syllabifier::BuildSyllableGraph(const string& input,
              props.end_pos = end_pos;
              // add a syllable with properties to the edge's
              // spelling-to-syllable map
@@ -157,7 +188,14 @@ index b7ed6b7..8bc62ea 100644
 +                                    exact_match_syllables.end() ||
 +                                doubled.count({m.value, m.length}))) {
                props.is_correction = true;
-               props.credibility = kCorrectionCredibility;
+-              props.credibility = kCorrectionCredibility;
++              double edge_weight = corrector_->CorrectionWeight(m.value);
++              auto cw_it = corr_weights.find({m.value, m.length});
++              if (cw_it != corr_weights.end()) {
++                edge_weight = cw_it->second;
++              }
++              props.zg_corr_weight = edge_weight;
++              props.credibility = kCorrectionCredibility * edge_weight;
 +              props.zg_doubled = doubled.count({m.value, m.length}) > 0;
 +              props.zg_extra = extra_edges.count({m.value, m.length}) > 0;
 +              props.zg_no_sentence = no_sentence_edges.count({m.value, m.length}) > 0;
@@ -172,7 +210,7 @@ index b7ed6b7..8bc62ea 100644
              } else {
                it->second.type = (std::min)(it->second.type, props.type);
              }
-@@ -201,6 +300,10 @@ int Syllabifier::BuildSyllableGraph(const string& input,
+@@ -201,6 +336,10 @@ int Syllabifier::BuildSyllableGraph(const string& input,
      good.insert(i);
    }
  
@@ -183,7 +221,7 @@ index b7ed6b7..8bc62ea 100644
    if (enable_completion_ && farthest < input.length()) {
      DLOG(INFO) << "completion enabled";
      const size_t kExpandSearchLimit = 512;
-@@ -304,4 +407,75 @@ void Syllabifier::EnableCorrection(Corrector* corrector) {
+@@ -304,4 +443,75 @@ void Syllabifier::EnableCorrection(Corrector* corrector) {
    corrector_ = corrector;
  }
  
@@ -286,8 +324,9 @@ diff --git a/src/rime/dict/corrector.cc b/src/rime/dict/corrector.cc
 index 85cac5c..9f103ff 100644
 --- a/src/rime/dict/corrector.cc
 +++ b/src/rime/dict/corrector.cc
-@@ -9,6 +9,9 @@
+@@ -9,6 +9,10 @@
  #include <algorithm>
++#include <cstdlib>
  #include <numeric>
  #include <queue>
 +#include <sstream>
@@ -296,7 +335,7 @@ index 85cac5c..9f103ff 100644
  #include <rime/schema.h>
  #include <rime/service.h>
  #include <rime/ticket.h>
-@@ -243,12 +246,100 @@ bool EditDistanceCorrector::Build(const Syllabary& syllabary,
+@@ -243,45 +247,213 @@ bool EditDistanceCorrector::Build(const Syllabary& syllabary,
  EditDistanceCorrector::EditDistanceCorrector(const path& file_path)
      : Prism(file_path) {}
  
@@ -318,6 +357,29 @@ index 85cac5c..9f103ff 100644
 +      for (size_t i = 2; i < entry.size() && set.size() < 6; ++i) {
 +        if (valid_key(entry[i]) && entry[i] != entry[0]) {
 +          set.insert(entry[i]);
++        }
++      }
++    }
++  }
++  const string weights_spec = ctx->get_property("zg_neighbor_weights");
++  if (weights_spec != weights_spec_) {
++    weights_spec_ = weights_spec;
++    neighbor_weights_.clear();
++    const string body = (weights_spec_.compare(0, 2, "~|") == 0)
++                            ? weights_spec_.substr(2)
++                            : weights_spec_;
++    std::istringstream entries(body);
++    string entry;
++    while (std::getline(entries, entry, '|')) {
++      if (entry.size() < 4 || entry[1] != ':') continue;
++      auto& wmap = neighbor_weights_[entry[0]];
++      std::istringstream pairs(entry.substr(2));
++      string item;
++      while (std::getline(pairs, item, ',')) {
++        if (item.size() < 3 || item[1] != '=') continue;
++        double w = std::strtod(item.c_str() + 2, nullptr);
++        if (w >= 0.4 && w <= 2.0) {
++          wmap[item[0]] = w;
 +        }
 +      }
 +    }
@@ -359,7 +421,7 @@ index 85cac5c..9f103ff 100644
 +bool NearSearchCorrector::IsActive() const {
 +  if (!engine_) return true;
 +  if (neighbors_.empty()) return false;
-+  if (double_pinyin_) return allow_neighbor_;
++  if (double_pinyin_) return allow_neighbor_ || allow_transposition_;
 +  return allow_neighbor_ || allow_transposition_ || allow_extra_ || allow_omission_;
 +}
 +
@@ -370,12 +432,18 @@ index 85cac5c..9f103ff 100644
 +  return it != neighbors_.end() && (it->second.count(before) || it->second.count(after));
 +}
 +
++double NearSearchCorrector::CorrectionWeight(SyllableId id) const {
++  auto it = last_weights_.find(id);
++  return it == last_weights_.end() ? 1.0 : it->second;
++}
++
  void NearSearchCorrector::ToleranceSearch(const Prism& prism,
 -                                          const string& key,
 +                                          const string& whole_key,
                                            Corrections* results,
                                            size_t threshold) {
 -  if (key.empty())
++  last_weights_.clear();
 +  if (whole_key.empty())
      return;
 +  if (engine_) {
@@ -395,11 +463,29 @@ index 85cac5c..9f103ff 100644
 +    auto it = adjacent.find(c);
 +    return it == adjacent.end() ? empty : it->second;
 +  };
++  auto weight_of = [&](char orig, char subst) -> double {
++    if (orig == subst) return 1.0;
++    auto it = neighbor_weights_.find(orig);
++    if (it != neighbor_weights_.end()) {
++      auto wit = it->second.find(subst);
++      if (wit != it->second.end()) return wit->second;
++    }
++    return 1.0;
++  };
++  auto record_weight = [&](SyllableId id, double w) {
++    auto it = last_weights_.find(id);
++    if (it == last_weights_.end() || w < it->second) {
++      last_weights_[id] = w;
++    }
++  };
 +  string input = key;
  
    using record = struct {
      size_t node_pos;
-@@ -258,17 +349,45 @@ void NearSearchCorrector::ToleranceSearch(const Prism& prism,
+     size_t idx;
+     size_t distance;
+     char ch;
++    double weight;
    };
  
    std::queue<record> queue;
@@ -408,11 +494,12 @@ index 85cac5c..9f103ff 100644
 +        key[point] == key[point + 1]) {
 +      return;
 +    }
-+    // Only swap when typed letters stop spelling anything within 3 keys;
++    // Only swap when typed letters stop spelling anything within 3 keys (2 for double pinyin);
 +    // avoids corrupting valid spellings like zhong/xian.
 +    size_t typed_node = node, typed_point = point;
 +    bool typed_fails = false;
-+    for (size_t end = point + 1; end <= (std::min)(key.size(), point + 3); ++end) {
++    const size_t probe_span = double_pinyin_ ? 2 : 3;
++    for (size_t end = point + 1; end <= (std::min)(key.size(), point + probe_span); ++end) {
 +      if (prism.trie().traverse(key.c_str(), typed_node, typed_point, end) == -2) {
 +        typed_fails = true;
 +        break;
@@ -424,16 +511,21 @@ index 85cac5c..9f103ff 100644
 +    if (prism.trie().traverse(swapped, node, at, 1) == -2) return;
 +    auto val = prism.trie().traverse(swapped, node, at, 2);
 +    point += 2;
-+    if (val >= 0) results->Alter(val, {distance + 1, val, point});
++    if (val >= 0) {
++      results->Alter(val, {distance + 1, val, point});
++      record_weight(val, 0.85);
++    }
 +    if (val != -2 && point < key.size()) {
-+      queue.push({node, point, distance + 1, key[point]});
++      queue.push({node, point, distance + 1, key[point], 0.85});
 +    }
 +  };
 +
-   queue.push({0, 0, 0, key[0]});
+-  queue.push({0, 0, 0, key[0]});
 -  for (auto subst : keyboard_map[key[0]]) {
+-    queue.push({0, 0, 1, subst});
++  queue.push({0, 0, 0, key[0], 1.0});
 +  for (auto subst : (threshold > 0 ? near(key[0]) : empty)) {
-     queue.push({0, 0, 1, subst});
++    queue.push({0, 0, 1, subst, weight_of(key[0], subst)});
    }
 +  if (threshold > 0) transpose(0, 0, 0);
    for (; !queue.empty(); queue.pop()) {
@@ -448,19 +540,26 @@ index 85cac5c..9f103ff 100644
      std::swap(ch, exchange);
  
      if (val == -2)
-@@ -279,9 +398,10 @@ void NearSearchCorrector::ToleranceSearch(const Prism& prism,
+       continue;
+     if (val >= 0) {
+       results->Alter(val, {rec.distance, val, rec.idx});
++      if (rec.distance > 0) record_weight(val, rec.weight);
+     }
      if (rec.idx < key.size()) {
-       queue.push({rec.node_pos, rec.idx, rec.distance, key[rec.idx]});
+-      queue.push({rec.node_pos, rec.idx, rec.distance, key[rec.idx]});
++      queue.push({rec.node_pos, rec.idx, rec.distance, key[rec.idx], rec.weight});
        if (rec.distance < threshold) {
 -        for (auto subst : keyboard_map[key[rec.idx]]) {
+-          queue.push({rec.node_pos, rec.idx, rec.distance + 1, subst});
 +        for (auto subst : near(key[rec.idx])) {
-           queue.push({rec.node_pos, rec.idx, rec.distance + 1, subst});
++          queue.push({rec.node_pos, rec.idx, rec.distance + 1, subst,
++                      weight_of(key[rec.idx], subst)});
          }
 +        transpose(rec.node_pos, rec.idx, rec.distance);
        }
      }
    }
-@@ -299,6 +419,14 @@ CorrectorComponent::CorrectorComponent()
+@@ -299,6 +471,14 @@ CorrectorComponent::CorrectorComponent()
            {"corrector", "", ".correction.bin"})) {}
  
  Corrector* CorrectorComponent::Create(const Ticket& ticket) noexcept {
@@ -487,7 +586,7 @@ index f363419..b408e75 100644
  
  class SymDeleteCollector {
   public:
-@@ -60,6 +61,19 @@ class Corrector : public Class<Corrector, const Ticket&> {
+@@ -60,6 +61,20 @@ class Corrector : public Class<Corrector, const Ticket&> {
                                          const string& key,
                                          corrector::Corrections* results,
                                          size_t tolerance) = 0;
@@ -502,12 +601,13 @@ index f363419..b408e75 100644
 +  virtual bool IsExtraKeyPress(char /*typed*/, char /*before*/, char /*after*/) const {
 +    return false;
 +  }
++  virtual double CorrectionWeight(SyllableId /*id*/) const { return 1.0; }
 +  virtual double LeadBias() const { return 0.0; }
 +  virtual bool NeverLead() const { return false; }
  };
  
  class CorrectorComponent : public Corrector::Component {
-@@ -114,12 +128,39 @@ class EditDistanceCorrector : public Corrector, public Prism {
+@@ -114,12 +129,43 @@ class EditDistanceCorrector : public Corrector, public Prism {
  
  class RIME_DLL NearSearchCorrector : public Corrector {
   public:
@@ -523,11 +623,12 @@ index f363419..b408e75 100644
 +  bool IsActive() const override;
 +  bool CorrectsOnlyUnreadable() const override { return unreadable_only_; }
 +  bool AllowsNeighbor() const override { return allow_neighbor_; }
-+  bool AllowsTransposition() const override { return allow_transposition_ && !double_pinyin_; }
++  bool AllowsTransposition() const override { return allow_transposition_; }
 +  bool AllowsExtra() const override { return allow_extra_ && !double_pinyin_; }
 +  bool AllowsOmission() const override { return allow_omission_ && !double_pinyin_; }
 +  bool IsDoublePinyin() const override { return double_pinyin_; }
 +  bool IsExtraKeyPress(char typed, char before, char after) const override;
++  double CorrectionWeight(SyllableId id) const override;
 +  double LeadBias() const override { return lead_bias_; }
 +  bool NeverLead() const override { return never_lead_; }
 +
@@ -535,9 +636,12 @@ index f363419..b408e75 100644
 +  Engine* engine_ = nullptr;
 +  bool double_pinyin_ = false;
 +  string geometry_;
++  string weights_spec_;
 +  string flags_;
 +  string lead_;
 +  hash_map<char, hash_set<char>> neighbors_;
++  hash_map<char, hash_map<char, double>> neighbor_weights_;
++  mutable hash_map<SyllableId, double> last_weights_;
 +  bool unreadable_only_ = false;
 +  bool allow_neighbor_ = true;
 +  bool allow_transposition_ = true;

@@ -49,13 +49,15 @@ mkdir -p "$DATA_HOME/shared" "$DATA_HOME/data" "$DATA_HOME/user"
 cp -a "$ROOT/build/rime/." "$DATA_HOME/shared/"
 cp -a "$ROOT/build/runtime/." "$DATA_HOME/shared/rerank/"
 
-# 应用层数据表：繁简、生僻字、常用字
+# 应用层数据表：繁简、生僻字、常用字、符号名与静态搭配表
 for item in \
   "core/src/main/resources/han_t2s.tsv.gz" \
   "core/src/main/resources/han_s2t.tsv.gz" \
   "engine/src/main/resources/rare_chars.tsv.gz" \
   "engine/src/main/resources/common_chars.txt" \
-  "core/src/main/resources/symbol_names.tsv"; do
+  "core/src/main/resources/symbol_names.tsv" \
+  "core/src/main/resources/assoc_zh.tsv.gz" \
+  "core/src/main/resources/assoc_char.tsv.gz"; do
   cp -f "$REPO/$item" "$DATA_HOME/data/"
 done
 

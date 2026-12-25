@@ -544,6 +544,7 @@ void RimeEngine::applyCorrectionProperties(int64_t session,
   }
   if (probe || !settings.correction) {
     setProperty(session, "zg_neighbors", "");
+    setProperty(session, "zg_neighbor_weights", "");
     setProperty(session, "zg_typo_flags", "");
     setProperty(session, "zg_typo_lead", "");
     return;
@@ -555,6 +556,8 @@ void RimeEngine::applyCorrectionProperties(int64_t session,
   if (settings.omission) flags.push_back('o');
   setProperty(session, "zg_neighbors",
               flags.empty() ? std::string() : encodeNeighbors(doublePinyin));
+  setProperty(session, "zg_neighbor_weights",
+              flags.empty() ? std::string() : encodeWeightedNeighbors(doublePinyin));
   setProperty(session, "zg_typo_flags", flags);
   setProperty(session, "zg_typo_lead",
               normalizeCorrectionStrength(settings.correctionStrength));

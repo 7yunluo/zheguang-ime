@@ -168,6 +168,27 @@ std::string extractContextForReranker(
   return out;
 }
 
+std::string extractRightContextForReranker(
+    const std::string &rightContext,
+    bool privateInput,
+    bool noPersonalized,
+    size_t maxChars,
+    const std::function<bool(const std::string &)> &isKnownChar) {
+  if (privateInput || noPersonalized || maxChars == 0 || rightContext.empty()) {
+    return {};
+  }
+  const auto simpChars = utf8Split(toSimplifiedIfLoaded(rightContext));
+  std::string out;
+  size_t count = 0;
+  for (const auto &ch : simpChars) {
+    if (!isCommonHanCp(utf8Codepoint(ch))) break;
+    if (isKnownChar && !isKnownChar(ch)) break;
+    out += ch;
+    if (++count >= maxChars) break;
+  }
+  return out;
+}
+
 std::string normalizeCandidateSpelling(const std::string &spelling) {
   if (spelling.empty()) return {};
   std::string out;
@@ -292,7 +313,9 @@ CandidateGateDecision evaluateCandidateGate(
     const std::unordered_set<std::string> &protectedWords,
     const std::function<bool(const std::string &)> &inVocab,
     size_t maxPool,
-    bool tieredMode) {
+    bool tieredMode,
+    bool allowCrossReading,
+    bool allowZeroContextNBest) {
   CandidateGateDecision out;
   if (evidences.empty()) {
     out.reason = "empty";
@@ -340,7 +363,7 @@ CandidateGateDecision evaluateCandidateGate(
     out.reason = "top_ineligible";
     return out;
   }
-  if (normalizedExpected.empty()) {
+  if (normalizedExpected.empty() && !allowCrossReading) {
     out.lockTopSlot = out.trustedTop;
     out.reason = "missing_reading";
     return out;
@@ -356,8 +379,18 @@ CandidateGateDecision evaluateCandidateGate(
     if (!ev.coversWholeInput || ev.source == CandidateSource::QuickPhrase) {
       continue;
     }
-    if (utf8Length(ev.text) != length) continue;
-    if (normalizeCandidateSpelling(ev.spelling) != normalizedExpected) continue;
+    const size_t evLen = utf8Length(ev.text);
+    if (!allowCrossReading) {
+      if (evLen != length) continue;
+      if (normalizeCandidateSpelling(ev.spelling) != normalizedExpected) continue;
+    } else {
+      // 跨读音模式（简拼 / 模糊音 / 纠错 / N-best 整句）：
+      // 1-3 字短词要求等字长覆盖整码，4+ 字非词典整句允许 ±1 字长度差（如多键/漏键纠错或不同分词路径）
+      const bool sentenceFlex =
+          length >= 4 && !out.trustedTop &&
+          evLen + 1 >= length && evLen <= length + 1;
+      if (evLen != length && !sentenceFlex) continue;
+    }
     if (!isEligibleCandidateText(ev.text, protectedWords, inVocab)) continue;
     out.eligibleIndices.push_back(i);
     if (out.eligibleIndices.size() >= effectiveLimit) break;
@@ -418,10 +451,16 @@ CandidateGateDecision evaluateCandidateGate(
           ? out.eligibleIndices.size() - 1
           : out.eligibleIndices.size();
   const bool enoughNative = movableCount >= 2;
+  const bool zeroCtxNBestReady =
+      allowZeroContextNBest && context.empty() && length >= 4 &&
+      !out.lockTopSlot && out.eligibleIndices.size() >= 2;
   out.shouldCallModel =
-      enoughNative || (out.allowCompletions && !out.eligibleIndices.empty());
-  if (out.shouldCallModel && out.lockTopSlot && out.allowCompletions &&
-      out.collocationOnlyCompletions) {
+      enoughNative || zeroCtxNBestReady ||
+      (out.allowCompletions && !out.eligibleIndices.empty());
+  if (zeroCtxNBestReady && !enoughNative) {
+    out.reason = "rerank_zero_context_nbest";
+  } else if (out.shouldCallModel && out.lockTopSlot && out.allowCompletions &&
+             out.collocationOnlyCompletions) {
     out.reason = "rerank_with_collocation";
   } else if (out.shouldCallModel && out.lockTopSlot) {
     out.reason = "rerank_tail";
@@ -453,7 +492,10 @@ RerankTrace rerankCandidatesWithGate(
     const std::unordered_set<std::string> &protectedWords,
     const std::function<bool(const std::string &)> &inVocab,
     const CandidateCompletionFn &completionFn,
-    bool traditional) {
+    bool traditional,
+    bool allowCrossReading,
+    bool allowZeroContextNBest,
+    const std::unordered_map<std::string, float> &extraBoosts) {
   const auto totalStart = std::chrono::steady_clock::now();
   RerankTrace trace;
   trace.rerankKind = "composition";
@@ -719,12 +761,69 @@ RerankTrace rerankCandidatesWithGate(
 
   // COORDINATED_V1 / COORDINATED_V2
   const bool tiered = (mode == RerankMode::CoordinatedV2);
+  auto lookupBoost = [&](const CandidateEvidence &ev) -> float {
+    if (extraBoosts.empty()) return 0.0f;
+    if (const auto it = extraBoosts.find(ev.text); it != extraBoosts.end()) {
+      return it->second;
+    }
+    const std::string simp = toSimplifiedIfLoaded(ev.text);
+    if (const auto it = extraBoosts.find(simp); it != extraBoosts.end()) {
+      return it->second;
+    }
+    return 0.0f;
+  };
+
+  auto tryBoostOnlyReorder = [&]() -> bool {
+    if (!tiered || extraBoosts.empty() || trace.pinnedTop ||
+        first.source == CandidateSource::QuickPhrase ||
+        evidences.size() < 2) {
+      return false;
+    }
+    const size_t headLen = utf8Length(first.text);
+    std::vector<size_t> slots;
+    const size_t scan = std::min<size_t>(12, evidences.size());
+    for (size_t i = 0; i < scan; ++i) {
+      const auto &ev = evidences[i];
+      if (ev.userPinned) break;
+      if (ev.source == CandidateSource::QuickPhrase) continue;
+      if (i > 0 && headLen > 0 && utf8Length(ev.text) != headLen &&
+          !ev.coversWholeInput) {
+        continue;
+      }
+      slots.push_back(i);
+    }
+    if (slots.size() < 2) return false;
+    const float topB = lookupBoost(evidences[slots[0]]);
+    size_t bestIdx = 0;
+    float bestDiff = 0.85f;  // 需要显著的主题/纠偏/应用词增益（如 1-shot regret 或强 topic）
+    for (size_t k = 1; k < slots.size(); ++k) {
+      const auto &ev = evidences[slots[k]];
+      if (ev.corrected && trace.trustedTop) continue;
+      const float diff = lookupBoost(ev) - topB;
+      if (diff > bestDiff) {
+        bestDiff = diff;
+        bestIdx = k;
+      }
+    }
+    if (bestIdx == 0) return false;
+    std::vector<size_t> order(slots.size());
+    for (size_t i = 0; i < slots.size(); ++i) order[i] = i;
+    const size_t winner = order[bestIdx];
+    for (size_t i = bestIdx; i > 0; --i) order[i] = order[i - 1];
+    order[0] = winner;
+    trace = applySwaps(slots, order, candidates, evidences, 0);
+    trace.modelCalled = false;
+    trace.modelResult = "boost_reordered";
+    return true;
+  };
+
   const auto decision = evaluateCandidateGate(
       evidences, context, expectedReading, protectedWords, inVocab,
-      kRerankerMaxPool, tiered);
+      kRerankerMaxPool, tiered, allowCrossReading, allowZeroContextNBest);
   trace.evidenceUs = elapsedUs(totalStart);
   const auto &slots = decision.eligibleIndices;
   if (!decision.shouldCallModel || slots.empty()) {
+    if (tryBoostOnlyReorder()) return trace;
     return finishUnchanged(slots.size(), false, "skipped");
   }
   std::vector<std::string> texts;
@@ -751,6 +850,7 @@ RerankTrace rerankCandidatesWithGate(
                                                : slots.size();
   if (texts.size() < 2 ||
       (decision.lockTopSlot && movableCount < 2 && addedCompletions == 0)) {
+    if (tryBoostOnlyReorder()) return trace;
     return finishUnchanged(slots.size(), false, "skipped");
   }
 
@@ -758,6 +858,7 @@ RerankTrace rerankCandidatesWithGate(
   const auto scores = scoreFn(context, texts);
   const int64_t modelUs = elapsedUs(modelStart);
   if (scores.empty()) {
+    if (tryBoostOnlyReorder()) return trace;
     return finishUnchanged(slots.size(), true, "timeout", modelUs);
   }
   if (scores.size() != texts.size()) {
@@ -797,7 +898,20 @@ RerankTrace rerankCandidatesWithGate(
 
   std::vector<size_t> order(slots.size());
   for (size_t i = 0; i < slots.size(); ++i) order[i] = i;
-  const size_t startPos = decision.lockTopSlot ? 1 : 0;
+  // 若存在强纠偏/主题信号（例如用户刚退格重选过）且首位非置顶/非保护短语，允许重排首位
+  bool effectiveLockTop = decision.lockTopSlot;
+  if (tiered && effectiveLockTop && !trace.pinnedTop &&
+      first.source != CandidateSource::QuickPhrase &&
+      protectedWords.count(first.text) == 0 && !extraBoosts.empty()) {
+    const float topB = lookupBoost(evidences[slots[0]]);
+    for (size_t k = 1; k < slots.size(); ++k) {
+      if (lookupBoost(evidences[slots[k]]) - topB >= 1.5f) {
+        effectiveLockTop = false;
+        break;
+      }
+    }
+  }
+  const size_t startPos = effectiveLockTop ? 1 : 0;
   const bool hasContext = !context.empty();
   const size_t contextLen = utf8Length(context);
   const size_t maxPos =
@@ -805,35 +919,45 @@ RerankTrace rerankCandidatesWithGate(
   bool changed = false;
   for (size_t pos = startPos; pos < maxPos; ++pos) {
     const auto &topEv = evidences[slots[order[pos]]];
+    const float topBoost = lookupBoost(topEv);
     size_t best = pos;
     float lead = 0.65f;
     if (!hasContext) {
-      lead = tiered ? 1.8f : 1.6f;
+      if (tiered && allowZeroContextNBest && length >= 4 && !trace.trustedTop) {
+        lead = (length >= 5) ? 0.85f : 1.15f;
+      } else {
+        lead = tiered ? 1.8f : 1.6f;
+      }
     } else if (tiered && pos == 0 && trace.trustedTop && contextLen == 1) {
       lead = 1.05f;
     }
     const float penalty = (pos == 0 && hasContext) ? 0.25f : 0.35f;
     for (size_t i = pos + 1; i < slots.size(); ++i) {
       const auto &candEv = evidences[slots[order[i]]];
+      const float candBoost = lookupBoost(candEv);
+      const float boostDelta = candBoost - topBoost;
       // 规则 5：纠错候选只有在原始输入没有可信精确命中时，才允许争夺首位
       if (pos == 0 && candEv.corrected && decision.hasTrustedExactHit) {
         continue;
       }
-      // 保护用户学习词：非学习候选不得把已前移到次选位的学习词或词典外自造首选顶下去
-      if (topEv.userLearned && !candEv.userLearned &&
+      // 保护用户学习词：非学习候选不得把已前移到次选位的学习词或词典外自造首选顶下去（除非用户刚对该词产生强纠偏）
+      if (topEv.userLearned && !candEv.userLearned && boostDelta < 1.5f &&
           (pos > 0 || !topEv.trustedDictionaryHit)) {
         continue;
       }
-      // v2 分级保护：可信词典首位严禁被非可信词典词（如组句碎片）抢占
+      // v2 分级保护：可信词典首位严禁被非可信词典词（如组句碎片）抢占（除非有用户 1-shot 强纠偏）
       if (tiered && pos == 0 && trace.trustedTop &&
-          !candEv.trustedDictionaryHit) {
+          !candEv.trustedDictionaryHit && boostDelta < 1.5f) {
         continue;
       }
       const size_t distance =
           (pos == 0 && length == 1) ? std::min<size_t>(i, 4) : (i - pos);
       float gain = (scores[order[i]] - scores[order[pos]]) *
                        static_cast<float>(length) -
-                   penalty * static_cast<float>(distance);
+                   penalty * static_cast<float>(distance) + boostDelta;
+      if (candEv.corrected && !topEv.corrected) {
+        gain -= 0.85f;
+      }
       if (tiered && pos == 0 && trace.trustedTop &&
           candEv.trustedDictionaryHit) {
         if (topEv.dictionaryWeight > 0 && candEv.dictionaryWeight > 0) {

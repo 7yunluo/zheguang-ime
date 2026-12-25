@@ -9,7 +9,9 @@
 #include <unordered_map>
 #include <utility>
 
+#include "core/han_variant.h"
 #include "core/text.h"
+#include "core/wordset.h"
 
 namespace zg {
 namespace {
@@ -322,14 +324,46 @@ Candidates rankWithLearnedBoost(Candidates items,
     itemIndexByWord.emplace(items[i].text, i);
   }
 
+  // 平滑效用排序：当系统词典已加载且学习词属于词典既有词时，
+  // 防止 1 次偶发误点（count==1 且无近期加权/高分）劫持系统第 1 位（平滑安放到第 2 位）；
+  // 词典外新词（OOV，如 晢珖）或累计 >= 2 次、有近期点击/显式高分的词照常竞争第 1 位。
+  auto canLeadTopSlot = [&](const LearnedInfo &entry) -> bool {
+    const auto found = itemIndexByWord.find(entry.word);
+    if (found == itemIndexByWord.end() || found->second == 0) {
+      return true;
+    }
+    if (entry.count >= 2 || entry.recentAt > 0 || entry.score >= 1.05) {
+      return true;
+    }
+    const auto &dict = WordSet::instance();
+    if (!dict.loaded()) {
+      return true;
+    }
+    const std::string simp =
+        HanVariant::instance().loaded()
+            ? HanVariant::instance().toSimplified(entry.word)
+            : entry.word;
+    return !dict.contains(simp);
+  };
+
+  std::vector<LearnedInfo> leadLearned;
+  std::vector<LearnedInfo> softLearned;
+  for (auto &entry : uniqueLearned) {
+    if (canLeadTopSlot(entry)) {
+      leadLearned.push_back(std::move(entry));
+    } else {
+      softLearned.push_back(std::move(entry));
+    }
+  }
+
   Candidates result;
-  result.reserve(items.size() + uniqueLearned.size());
+  result.reserve(items.size() + leadLearned.size() + softLearned.size());
   std::vector<bool> taken(items.size(), false);
   std::set<std::string> seen;
 
-  for (const auto &entry : uniqueLearned) {
+  auto appendLearned = [&](const LearnedInfo &entry) {
     if (!seen.insert(entry.word).second) {
-      continue;
+      return;
     }
     const auto found = itemIndexByWord.find(entry.word);
     if (found != itemIndexByWord.end() && !taken[found->second]) {
@@ -338,6 +372,19 @@ Candidates rankWithLearnedBoost(Candidates items,
     } else {
       result.push_back(Candidate{entry.word, std::string(), -1, false});
     }
+  };
+
+  for (const auto &entry : leadLearned) {
+    appendLearned(entry);
+  }
+  // 若无强置首学习词，先把原系统首选锚定在槽位 1，再把 1 次轻触学习词放到槽位 2
+  if (result.empty() && !items.empty() && !taken[0]) {
+    taken[0] = true;
+    seen.insert(items[0].text);
+    result.push_back(std::move(items[0]));
+  }
+  for (const auto &entry : softLearned) {
+    appendLearned(entry);
   }
 
   for (size_t i = 0; i < items.size(); ++i) {

@@ -186,6 +186,30 @@ bool readsAsAbbreviation(const std::string &spelling, const std::string &input) 
       pieces[1].size() == 1 && pieces[2].size() == 1) {
     return false;
   }
+  // 含完整音节的输入里，出现「声母简拼 + 鼻韵尾 n/g」（如 meiwnti -> mei w n ti、
+  // jntian -> j n tian、zhngguo -> zh n g guo）且补 1 个元音可合成合法音节时，实为音节内漏键
+  bool hasFullSyllable = false;
+  for (bool abbr : abbreviated) {
+    if (!abbr) {
+      hasFullSyllable = true;
+      break;
+    }
+  }
+  if (hasFullSyllable) {
+    for (size_t position = 0; position + 1 < abbreviated.size(); ++position) {
+      if (!abbreviated[position] || !abbreviated[position + 1]) continue;
+      const std::string &left = pieces[position];
+      const std::string &right = pieces[position + 1];
+      if (left.size() <= 2 && right.size() == 1 &&
+          (right[0] == 'n' || right[0] == 'g')) {
+        for (char v : {'a', 'e', 'i', 'o', 'u'}) {
+          if (isSyllable(left + v + right)) {
+            return false;
+          }
+        }
+      }
+    }
+  }
   // 把一个未成音节的声母+元音硬拆成「声母简拼 + 零声母元音」是打错了
   // （如 zhognguo → zhe ou guan nan guo 的 zh + o、nihap → ni h a p、jintiam → jin ti a m）
   for (size_t position = 0; position + 1 < abbreviated.size(); ++position) {
@@ -274,15 +298,30 @@ bool strictSplits(const std::string &input) {
 }
 
 bool strictDoublePinyin(const std::string &code) {
-  // 双拼两键一个音节，键数必须是偶数，且每两键都能读成一个常规音节
-  const std::string letters = asciiLetters(code);
-  if (letters.empty() || letters.size() % 2 != 0) {
+  return strictDoublePinyin(code, "zheguang_flypy");
+}
+
+bool strictDoublePinyin(const std::string &code, const std::string &schemaId) {
+  const std::string effSchema =
+      (schemaId == "zheguang_ziranma" || schemaId == "zheguang_microsoft" ||
+       schemaId == "zheguang_flypy")
+          ? schemaId
+          : std::string("zheguang_flypy");
+  const bool keepSemi = (effSchema == "zheguang_microsoft");
+  std::string keys;
+  keys.reserve(code.size());
+  for (char raw : code) {
+    char c = raw;
+    if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    if ((c >= 'a' && c <= 'z') || (keepSemi && c == ';')) {
+      keys.push_back(c);
+    }
+  }
+  if (keys.empty() || keys.size() % 2 != 0) {
     return false;
   }
-  for (size_t i = 0; i < letters.size(); i += 2) {
-    const std::string pair = letters.substr(i, 2);
-    // 双拼两键 → 全拼的换算由 syllable 模块给不出来，这里只判「两键能对上一个音节首音」
-    if (pair.empty()) {
+  for (size_t i = 0; i < keys.size(); i += 2) {
+    if (doublePinyinSyllablesOf(keys.substr(i, 2), effSchema).empty()) {
       return false;
     }
   }
@@ -331,14 +370,41 @@ CorrectionPlan planCorrection(const CorrectionGateInputs &inputs) {
     plan.active = false;
     return plan;
   }
-  const bool valid = inputs.doublePinyin ? strictDoublePinyin(inputs.code)
-                                         : strictSplits(inputs.code);
+  const std::string effSchema =
+      (inputs.schema == "zheguang_ziranma" ||
+       inputs.schema == "zheguang_microsoft" ||
+       inputs.schema == "zheguang_flypy")
+          ? inputs.schema
+          : std::string("zheguang_flypy");
+  const bool valid = inputs.doublePinyin
+                         ? strictDoublePinyin(inputs.code, effSchema)
+                         : strictSplits(inputs.code);
+  auto doublePinyinReadsForSchema = [&](const std::string &code) -> bool {
+    const bool keepSemi = (effSchema == "zheguang_microsoft");
+    std::string keys;
+    keys.reserve(code.size());
+    for (char raw : code) {
+      char c = raw;
+      if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+      if ((c >= 'a' && c <= 'z') || (keepSemi && c == ';')) {
+        keys.push_back(c);
+      }
+    }
+    if (keys.empty()) return false;
+    if (keys.size() == 1) return doublePinyinReads(keys);
+    const size_t paired = keys.size() % 2 == 0 ? keys.size() : keys.size() - 1;
+    for (size_t at = 0; at < paired; at += 2) {
+      if (doublePinyinSyllablesOf(keys.substr(at, 2), effSchema).empty()) {
+        return false;
+      }
+    }
+    return true;
+  };
   const bool covered = inputs.doublePinyin
-                           ? doublePinyinReads(inputs.code)
+                           ? doublePinyinReadsForSchema(inputs.code)
                            : readingCovers(inputs.baseReading, inputs.code);
   const bool weak = !inputs.hasBase || (!valid && !covered);
-  const bool repeated =
-      !inputs.doublePinyin && hasSuspiciousRepeat(inputs.code);
+  const bool repeated = hasSuspiciousRepeat(inputs.code);
   // 单音节的邻键变体几乎必然读成另一个合法音节，收益低噪声最大，只抑制邻键
   const bool single = inputs.doublePinyin
                           ? (inputs.code.size() <= 2 ||
@@ -347,13 +413,52 @@ CorrectionPlan planCorrection(const CorrectionGateInputs &inputs) {
   const bool never = (inputs.strength == "never");
   if (inputs.nativeCorrectionActive) {
     // 02-smart-correction 已在 librime 图内处理邻键、多键、交界双连与末位漏 g，
-    // 宿主层只兜底音节中漏键与跨音节顺序倒置
-    if (!inputs.doublePinyin && weak) {
+    // 宿主层只兜底音节中漏键与跨音节顺序倒置（以及双拼倒置/叠键）
+    if (inputs.doublePinyin) {
+      if (weak && inputs.transpositionEnabled && inputs.code.size() >= 4) {
+        plan.kinds.insert(CorrectionKind::Transposition);
+      }
+      if ((weak || repeated) && inputs.extraEnabled && inputs.code.size() >= 3) {
+        plan.kinds.insert(CorrectionKind::Extra);
+      }
+      if (plan.kinds.empty() && !inputs.hasLatinBase && !inputs.baseIsWord &&
+          valid && !repeated && inputs.transpositionEnabled &&
+          inputs.code.size() >= 4 && inputs.code.size() <= 6 && !never) {
+        plan.highFreqKinds.insert(CorrectionKind::Transposition);
+        plan.leadMinRatio = correctionLeadRatio(inputs.strength);
+      }
+    } else if (weak) {
       if (inputs.omissionEnabled) {
         plan.kinds.insert(CorrectionKind::Omission);
       }
       if (inputs.transpositionEnabled) {
         plan.kinds.insert(CorrectionKind::Transposition);
+      }
+      // librime 原生邻键表不含 n->g（键盘距离 1.80），含 nn 连击时补开邻键以恢复 zhonnguo -> zhongguo
+      if (inputs.neighborEnabled &&
+          inputs.code.find("nn") != std::string::npos) {
+        plan.kinds.insert(CorrectionKind::Neighbor);
+      }
+    } else if (!inputs.hasLatinBase && valid && !repeated && !single &&
+               inputs.code.size() >= 4 && !never) {
+      // 原生纠错开启时，伪合法全拼（如 woxihun / xianai / pengou / pengyuo / woshihuan / chengong）
+      // 仍需经高词频倍率通道探测撞车真词，避免原生纠错未覆盖的漏键/倒置/邻键整词落空
+      if (inputs.omissionEnabled) {
+        plan.highFreqKinds.insert(CorrectionKind::Omission);
+      }
+      if (inputs.neighborEnabled) {
+        plan.highFreqKinds.insert(CorrectionKind::Neighbor);
+      }
+      if (!inputs.baseIsWord && inputs.code.size() <= 10) {
+        if (inputs.transpositionEnabled) {
+          plan.highFreqKinds.insert(CorrectionKind::Transposition);
+        }
+        if (inputs.extraEnabled) {
+          plan.highFreqKinds.insert(CorrectionKind::Extra);
+        }
+      }
+      if (!plan.highFreqKinds.empty()) {
+        plan.leadMinRatio = correctionLeadRatio(inputs.strength);
       }
     }
     plan.active = !inputs.hasLatinBase && !plan.kinds.empty();
@@ -364,9 +469,21 @@ CorrectionPlan planCorrection(const CorrectionGateInputs &inputs) {
 
   const bool neighbor = weak && inputs.neighborEnabled && !single;
   if (inputs.doublePinyin) {
-    // 双拼只在读不通时试相邻键
+    // 双拼读不通时同时支持邻键、倒置与叠键塌缩
     if (neighbor) {
       plan.kinds.insert(CorrectionKind::Neighbor);
+    }
+    if (weak && inputs.transpositionEnabled && inputs.code.size() >= 4) {
+      plan.kinds.insert(CorrectionKind::Transposition);
+    }
+    if ((weak || repeated) && inputs.extraEnabled && inputs.code.size() >= 3) {
+      plan.kinds.insert(CorrectionKind::Extra);
+    }
+    if (plan.kinds.empty() && !inputs.hasLatinBase && !inputs.baseIsWord &&
+        valid && !repeated && inputs.transpositionEnabled &&
+        inputs.code.size() >= 4 && inputs.code.size() <= 6 && !never) {
+      plan.highFreqKinds.insert(CorrectionKind::Transposition);
+      plan.leadMinRatio = correctionLeadRatio(inputs.strength);
     }
   } else {
     if (neighbor) {
@@ -383,13 +500,21 @@ CorrectionPlan planCorrection(const CorrectionGateInputs &inputs) {
     }
     if (plan.kinds.empty() && !inputs.hasLatinBase && valid && !repeated &&
         !single && inputs.code.size() >= 4 && !never) {
-      // 未打 librime 补丁时：合法全拼（如 chengong/yijin/fandu）只按高词频倍率通道探测撞车词，
+      // 未打 librime 补丁时：合法全拼（如 chengong/yijin/fandu/xihuna/pengyuo）按高词频倍率通道探测撞车词，
       // 保持 plan.kinds / plan.active 为空，避免对常规全拼词误判为错拼
       if (inputs.omissionEnabled) {
         plan.highFreqKinds.insert(CorrectionKind::Omission);
       }
       if (inputs.neighborEnabled) {
         plan.highFreqKinds.insert(CorrectionKind::Neighbor);
+      }
+      if (!inputs.baseIsWord && inputs.code.size() <= 10) {
+        if (inputs.transpositionEnabled) {
+          plan.highFreqKinds.insert(CorrectionKind::Transposition);
+        }
+        if (inputs.extraEnabled) {
+          plan.highFreqKinds.insert(CorrectionKind::Extra);
+        }
       }
       if (!plan.highFreqKinds.empty()) {
         plan.leadMinRatio = correctionLeadRatio(inputs.strength);

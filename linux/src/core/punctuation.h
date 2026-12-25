@@ -9,6 +9,8 @@
 #include <cstdint>
 #include <string>
 
+#include "core/app_scene.h"
+
 namespace zg {
 
 /** 按输入语言转换标点：中文模式下把半角标点换成中文标点，英文模式原样返回。 */
@@ -22,6 +24,24 @@ bool isClosingPunct(const std::string &text);
 bool isContextAsciiPunct(uint32_t sym);
 /** UTF-8 文本最后一个字符是否为 ASCII 英文字母或数字（A-Z / a-z / 0-9）。 */
 bool endsWithAsciiAlphaNum(const std::string &utf8);
+
+/** 判断光标前是否处于小数、时间、版本号、网址、千分位或代码记号上下文（如 3.14 / 12:30 / v1.2 / https://）。 */
+bool isStructuredAsciiPunctContext(uint32_t sym, const std::string &beforeUTF8);
+
+/** 判断光标两侧是否恰好构成一对空的自动补全标点（如 （|）、“|”、(|)、[|]、{|}|、《|》），便于单次退格成对删除。 */
+bool isEmptyAutoPair(const std::string &beforeUTF8,
+                     const std::string &afterUTF8);
+
+/**
+ * 盘古之白中英/数字自动加空格助手：
+ * - 在中文与英文/数字交界处补单个半角空格；
+ * - 自动跳过百分号/温度/角度等单位（50%、37℃、90°）与标点；
+ * - 在代码/终端/网址/邮箱/密码/数字场景下自动关闭。
+ */
+std::string autoSpaceBetween(const std::string &beforeUTF8,
+                             const std::string &incomingUTF8,
+                             InputScene scene = InputScene::General,
+                             bool enabled = true);
 
 /**
  * 标点前文英数检测与退格恢复跟踪器（Linux fcitx5、Windows TSF、macOS 共用）。
@@ -38,6 +58,17 @@ class SmartPunctTracker {
   bool shouldKeepHalf(uint32_t sym, const std::string &justCommittedUTF8,
                       bool surroundingValid,
                       const std::string &surroundingBeforeUTF8);
+
+  /**
+   * 场景与语境感知版半角标点判定：
+   * - 精准保留小数（3.14）、时间（12:30）、版本号（v1.2）、网址（https:// / www.）与代码环境下的半角标点；
+   * - 中文散文中夹杂英文词后按句末逗号/句号/问号/感叹号时（如「我用Python，」），自动回到中文标点。
+   */
+  bool shouldKeepHalfWithScene(uint32_t sym,
+                               const std::string &justCommittedUTF8,
+                               bool surroundingValid,
+                               const std::string &surroundingBeforeUTF8,
+                               InputScene scene = InputScene::General);
 
   /** 标点上屏或跳过右括号后更新状态。 */
   void onPunctuationCommitted(const std::string &committedUTF8);

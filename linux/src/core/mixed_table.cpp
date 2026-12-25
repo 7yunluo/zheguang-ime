@@ -20,7 +20,7 @@ namespace zg {
 namespace {
 
 /** 表写法的版本，改了写法就抬它，旧表会按新格式重写。 */
-constexpr int kFormat = 1;
+constexpr int kFormat = 2;
 
 /** 混词没有词频来源，统一用这个权重。 */
 constexpr int kMixedWeight = 100;
@@ -89,7 +89,7 @@ bool startsWithHash(const std::string &line) {
   return begin != std::string::npos && line[begin] == '#';
 }
 
-/** 解析 `词<TAB>权重`；拉丁字母块的文本是小写化的编码本身。 */
+/** 解析 `词<TAB>权重`；支持纯英文词与安全技术词（如 k8s / mp4 / utf8）。 */
 std::vector<Entry> parseEnglish(const std::string &content) {
   std::vector<Entry> entries;
   for (const std::string &raw : splitKeepEmpty(content, '\n')) {
@@ -110,7 +110,29 @@ std::vector<Entry> parseEnglish(const std::string &content) {
     if (end == nullptr || *end != '\0') {
       continue;
     }
-    const std::string code = englishCode(word);
+    std::string code = englishCode(word);
+    // 兼容 C++ / C# 与含数字/点号的安全技术词面（k8s / MP4 / 5G / UTF8 / GPT4 / Node.js / H5 / B2B / A4 / PS5 / M4）
+    if (word == "C++" || word == "c++") {
+      code = "cpp";
+    } else if (word == "C#" || word == "c#") {
+      code = "csharp";
+    } else {
+      bool hasDigit = false;
+      std::string alnum;
+      for (char c : word) {
+        if (c >= '0' && c <= '9') {
+          hasDigit = true;
+          alnum.push_back(c);
+        } else if (c >= 'A' && c <= 'Z') {
+          alnum.push_back(static_cast<char>(c - 'A' + 'a'));
+        } else if (c >= 'a' && c <= 'z') {
+          alnum.push_back(c);
+        }
+      }
+      if (hasDigit && !code.empty() && alnum.size() >= 2) {
+        code = alnum;
+      }
+    }
     if (code.size() < 2) {
       continue;
     }
@@ -147,6 +169,16 @@ std::vector<Entry> parseMixed(const std::string &content) {
     }
     Entry entry;
     entry.text = word;
+    if (fields.size() >= 4) {
+      const std::string weightStr = trim(fields[3]);
+      if (!weightStr.empty()) {
+        char *wEnd = nullptr;
+        const long parsedW = std::strtol(weightStr.c_str(), &wEnd, 10);
+        if (wEnd != nullptr && *wEnd == '\0' && parsedW > 0) {
+          entry.weight = static_cast<int>(parsedW);
+        }
+      }
+    }
     for (size_t i = 0; i < pieces.size(); ++i) {
       entry.blocks.push_back(Block{pieces[i], kinds[i] == 'p'});
     }

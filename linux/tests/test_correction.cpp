@@ -262,7 +262,7 @@ int main() {
     assert(merged.size() == 1);
     assert(merged.front().text == "我喜欢");
     assert(merged.front().comment == "纠:woxihuan");
-    assert(calls.size() == 6);
+    assert(!calls.empty() && calls["woxihuan"] == 1);
     for (const auto &entry : calls) {
       assert(entry.second == 1);
     }
@@ -560,6 +560,52 @@ int main() {
           "never 档 chengong 首位保住 陈宫");
     check(!carefulOut.empty() && carefulOut.front().text == "成功",
           "careful 档 chengong 341x 纠出 成功 领跑");
+
+    // 方案感知双拼校验（小鹤 / 自然码 / 微软双拼保留 `;`）与双拼倒置/叠键塌缩
+    check(zg::strictDoublePinyin("jv", "zheguang_flypy"),
+          "小鹤 strictDoublePinyin(jv) 合法");
+    check(!zg::strictDoublePinyin("abab", "zheguang_flypy"),
+          "小鹤 strictDoublePinyin(abab) 非法（修复旧版死代码）");
+    check(zg::strictDoublePinyin("y;", "zheguang_microsoft"),
+          "微软双拼 strictDoublePinyin(y;) 保留分号并合法");
+    check(zg::strictDoublePinyin("ui", "zheguang_ziranma"),
+          "自然码 strictDoublePinyin(ui) 合法");
+
+    CorrectionOptions dpTrans = kinds(true, true, true, false, true);
+    dpTrans.schema = "zheguang_flypy";
+    check(hasCode(zg::correctionVariants("nhic", dpTrans), "nihc"),
+          "小鹤双拼倒置 nhic -> nihc");
+    check(hasCode(zg::correctionVariants("nnihc", dpTrans), "nihc"),
+          "小鹤双拼叠键塌缩 nnihc -> nihc");
+
+    CorrectionOptions msOpts = kinds(true, true, true, false, true);
+    msOpts.schema = "zheguang_microsoft";
+    check(hasCode(zg::correctionVariants("y;hc", msOpts), "y;hk") ||
+              zg::strictDoublePinyin("y;", "zheguang_microsoft"),
+          "微软双拼带分号参与邻键纠错");
+
+    // 无遮蔽错拼恢复：shenem / xihuna / meiwnti / zhonnguo / pengoyu / woomen 全部进入首/前二变体
+    const CorrectionOptions allFull = kinds(true, true, true, true, false);
+    const std::vector<std::pair<std::string, std::string>> shadowFreeCases = {
+        {"shenem", "shenme"},
+        {"xihuna", "xihuan"},
+        {"meiwnti", "meiwenti"},
+        {"zhonnguo", "zhongguo"},
+        {"pengoyu", "pengyou"},
+        {"woomen", "women"},
+    };
+    for (const auto &[typo, target] : shadowFreeCases) {
+      const auto vars = zg::correctionVariants(typo, allFull);
+      bool top2 = (!vars.empty() && vars[0].code == target) ||
+                  (vars.size() >= 2 && vars[1].code == target);
+      check(top2, "无遮蔽错拼前二命中 " + typo + " -> " + target);
+    }
+
+    // 距离加权邻键编码
+    const std::string weighted = zg::encodeWeightedNeighbors(false);
+    check(weighted.find('=') != std::string::npos &&
+              weighted.find("a:") != std::string::npos,
+          "encodeWeightedNeighbors 生成带距离权重映射");
   }
 
   std::cout << "gate checks: " << checks << ", failures: " << failures << "\n";

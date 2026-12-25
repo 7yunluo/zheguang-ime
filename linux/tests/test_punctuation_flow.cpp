@@ -216,6 +216,46 @@ int main() {
     tracker.onPunctuationCommitted("。");
   }
 
+  {  // 语境感知标点（小数/时间/版本号/网址 vs 中文散文夹英文）+ 空配对退格 + 盘古之白自动空格
+    zg::SmartPunctTracker tracker;
+    check("小数 3 后按 . 保持半角",
+          tracker.shouldKeepHalfWithScene('.', "", true, "价格3", zg::InputScene::Chat));
+    tracker.reset();
+    check("时间 12 后按 : 保持半角",
+          tracker.shouldKeepHalfWithScene(':', "", true, "现在12", zg::InputScene::Chat));
+    tracker.reset();
+    check("版本号 v1 后按 . 保持半角",
+          tracker.shouldKeepHalfWithScene('.', "", true, "发布v1", zg::InputScene::Chat));
+    tracker.reset();
+    check("网址 https 后按 : 保持半角",
+          tracker.shouldKeepHalfWithScene(':', "", true, "打开https", zg::InputScene::Chat));
+    tracker.reset();
+    check("中文散文夹英文词后按 , 恢复中文逗号",
+          !tracker.shouldKeepHalfWithScene(',', "", true, "我用Python", zg::InputScene::Chat));
+    tracker.reset();
+    check("CodeTerminal 场景英文词后按 , 保持半角",
+          tracker.shouldKeepHalfWithScene(',', "", true, "我用Python", zg::InputScene::CodeTerminal));
+
+    // 空配对自动退格检测
+    check("空中文括号识别为成对空框", zg::isEmptyAutoPair("测试（", "）后文"));
+    check("空中文双引号识别为成对空框", zg::isEmptyAutoPair("“", "”"));
+    check("空英文括号识别为成对空框", zg::isEmptyAutoPair("fn(", ")"));
+    check("非空括号不误判", !zg::isEmptyAutoPair("（内容", "）"));
+    check("不匹配括号不误判", !zg::isEmptyAutoPair("（", "】"));
+
+    // 盘古之白中英/数字自动空格
+    check("中文接英文自动加空格",
+          zg::autoSpaceBetween("使用", "Python", zg::InputScene::DocsNotes) == " Python");
+    check("英文接中文自动加空格",
+          zg::autoSpaceBetween("Python", "脚本", zg::InputScene::DocsNotes) == " 脚本");
+    check("单位符号不加空格",
+          zg::autoSpaceBetween("增长50", "%", zg::InputScene::DocsNotes) == "%");
+    check("CodeTerminal 不自动加空格",
+          zg::autoSpaceBetween("使用", "Python", zg::InputScene::CodeTerminal) == "Python");
+    check("开关关闭时不自动加空格",
+          zg::autoSpaceBetween("使用", "Python", zg::InputScene::DocsNotes, false) == "Python");
+  }
+
   if (failures == 0) {
     std::puts("OK: 标点输出用例全部通过");
   }

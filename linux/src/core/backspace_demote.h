@@ -34,9 +34,29 @@ Candidates demoteCandidates(Candidates items,
  */
 class BackspaceDemoteTracker {
  public:
+  struct ReplacedCommitInfo {
+    std::string word;
+    std::string code;
+    std::string context;
+  };
+
   /** 上一次以首位上屏了一个候选词；trailing 是同一动作里紧跟在后面的标点或空格。 */
   void onTopCommit(const std::string &word,
                    const std::string &trailing = std::string());
+
+  /** 带编码与上文元数据的首位上屏记录，便于退格重选时写入 ContextualRegret。 */
+  void onTopCommitWithMeta(const std::string &word,
+                           const std::string &code,
+                           const std::string &context,
+                           const std::string &trailing = std::string());
+
+  /** 取走并清空最近一次被整词退格掉的首位提交（用于 1-shot 纠偏配对）。 */
+  std::optional<ReplacedCommitInfo> takeLastReplaced();
+
+  /** 查看最近一次被整词退格掉的首位提交。 */
+  const std::optional<ReplacedCommitInfo> &lastReplaced() const {
+    return lastReplaced_;
+  }
 
   /** 同一动作里紧跟在首位词后面自动补上的尾巴（如标点顺带落屏）。 */
   void appendTrailing(const std::string &text);
@@ -79,6 +99,8 @@ class BackspaceDemoteTracker {
  private:
   struct Pending {
     std::string word;
+    std::string code;
+    std::string context;
     std::string remaining;
     std::string trailing;
     std::string deleted;
@@ -88,6 +110,7 @@ class BackspaceDemoteTracker {
   void activateFrom(Pending &current);
 
   std::optional<Pending> pending_;
+  std::optional<ReplacedCommitInfo> lastReplaced_;
   std::vector<std::string> demoted_;
   bool appliedInComposition_ = false;
 };

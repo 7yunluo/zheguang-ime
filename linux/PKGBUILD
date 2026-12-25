@@ -57,6 +57,8 @@ package() {
     "$_srcdir/engine/src/main/resources/common_chars.txt" \
     "$pkgdir/usr/share/zheguang/data/"
   install -m644 "$_srcdir/core/src/main/resources/symbol_names.tsv" \
+    "$_srcdir/core/src/main/resources/assoc_zh.tsv.gz" \
+    "$_srcdir/core/src/main/resources/assoc_char.tsv.gz" \
     "$pkgdir/usr/share/zheguang/data/"
 
   install -Dm644 "$_srcdir/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"

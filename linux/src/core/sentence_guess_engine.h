@@ -48,13 +48,17 @@ class OnnxSentenceGuessRunner {
   static bool isTextInRerankerVocab(const std::string &text);
   static void clearRerankerKvCache();
   static void setRerankerKvCacheEnabled(bool enabled);
+  /** 预热左上下文 KV-Cache（可选在上屏后异步/空闲时调用，降低下次击键延迟）。 */
+  static void warmRerankerContext(const std::string &context);
   static std::vector<float> rankOrdinaryCandidates(
       const std::string &context,
       const std::vector<std::string> &words,
       int64_t *latencyUsOut = nullptr,
-      bool *cacheHitOut = nullptr);
+      bool *cacheHitOut = nullptr,
+      const std::string &rightContext = {});
   static std::vector<float> rankCandidates(const std::string &context,
-                                           const std::vector<std::string> &words);
+                                           const std::vector<std::string> &words,
+                                           const std::string &rightContext = {});
   /**
    * 使用随包因果语言模型（lm_step.ort）对语音定稿同音纠错候选整句批量打分。
    * 不污染打字候选栏的线程本地缓存；若重排器未加载或含词表外字符则返回空。

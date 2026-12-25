@@ -13,8 +13,10 @@
 #include <utility>
 #include <vector>
 
+#include "core/app_scene.h"
 #include "core/backspace_demote.h"
 #include "core/code_weights.h"
+#include "core/contextual_regret.h"
 #include "core/correction.h"
 #include "core/correction_gate.h"
 #include "core/english_learned.h"
@@ -24,7 +26,9 @@
 #include "core/rare_chars.h"
 #include "core/sentence_guess_engine.h"
 #include "core/sentence_guess_scorer.h"
+#include "core/session_topic_cache.h"
 #include "core/shape.h"
+#include "core/smart_helpers.h"
 #include "core/syllable.h"
 #include "core/symbols.h"
 #include "core/user_words.h"
@@ -39,14 +43,16 @@ bool g_prepared = false;
 
 // 先查上文搭配，再为词库外的短句补一个同音字。三字以上要求完整组合能在词库中查到。
 void appendCompletions(std::vector<std::string> &texts, const Candidates &words,
-                       const std::vector<std::string> &syllables, const AssembleOptions &options,
+                       const std::vector<std::string> &syllables,
+                       const std::string &effectiveContext,
+                       const AssembleOptions &options,
                        size_t limit, bool collocationOnly = false) {
   const size_t n = syllables.size();
   const auto &dict = WordSet::instance();
   const auto &readings = CharReadings::instance();
   const auto &variants = HanVariant::instance();
   const auto original = texts.front();
-  if (n < 2 || n > 6 || options.precedingContext.empty() || texts.size() >= limit ||
+  if (n < 2 || n > 6 || effectiveContext.empty() || texts.size() >= limit ||
       words.front().index < 0 || UserWords::instance().contains(original)) return;
 
   auto add = [&](const std::string &text) {
@@ -60,8 +66,8 @@ void appendCompletions(std::vector<std::string> &texts, const Candidates &words,
     texts.push_back(text);
   };
   const std::string simpCtx =
-      variants.loaded() ? variants.toSimplified(options.precedingContext)
-                        : options.precedingContext;
+      variants.loaded() ? variants.toSimplified(effectiveContext)
+                        : effectiveContext;
   const auto matches = WordPairs::instance().evidenceFor(simpCtx, {});
   for (const auto &[word, score] : matches) {
     const auto parts = utf8Split(word);
@@ -179,8 +185,36 @@ void rankHomophones(Candidates &words, const std::string &code,
     return;
   }
 
-  const std::string rerankerContext =
-      extractContextForReranker(options.precedingContext);
+  const bool isPrivate =
+      options.privateInput ||
+      AppSceneClassifier::isPrivateScope(options.inputScopeFlags);
+  const std::string rerankerContext = extractContextForReranker(
+      options.editorContext, options.precedingContext, options.pickedText,
+      isPrivate, options.noPersonalized);
+  const std::string rightCtx = extractRightContextForReranker(
+      options.rightContext, isPrivate, options.noPersonalized);
+
+  // 聚合跨句主题缓存、1-shot 纠偏、应用专属词与外部附加增益
+  std::unordered_map<std::string, float> mergedBoosts = options.extraBoosts;
+  if (!isPrivate && !options.noPersonalized) {
+    const auto &topicCache = SessionTopicCache::instance();
+    const auto &regret = ContextualRegret::instance();
+    const auto &appWords = AppWords::instance();
+    const size_t boostScan = std::min<size_t>(24, words.size());
+    for (size_t i = 0; i < boostScan; ++i) {
+      const std::string &w = words[i].text;
+      float total = 0.0f;
+      total += topicCache.boostFor(w);
+      total += regret.netDelta(rerankerContext, code, w);
+      if (!options.appId.empty()) {
+        total += appWords.boostFor(options.appId, w);
+      }
+      if (std::fabs(total) > 1e-4f) {
+        mergedBoosts[w] += total;
+      }
+    }
+  }
+
   const auto &first = words.front();
   const auto syllables = split(first.comment, ' ');
   const size_t length = syllables.size();
@@ -203,7 +237,8 @@ void rankHomophones(Candidates &words, const std::string &code,
       }
       const size_t baseSize = seed.size();
       const size_t targetSize = std::min(maxLimit, baseSize + cap);
-      appendCompletions(seed, words, syllables, options, targetSize, collocationOnly);
+      appendCompletions(seed, words, syllables, rerankerContext, options,
+                        targetSize, collocationOnly);
       if (seed.size() <= baseSize) return {};
       return std::vector<std::string>(
           seed.begin() + static_cast<ptrdiff_t>(baseSize), seed.end());
@@ -214,9 +249,10 @@ void rankHomophones(Candidates &words, const std::string &code,
   const CandidateScoreFn scoreFn =
       useCustom
           ? options.customRerankerFn
-          : CandidateScoreFn([](const std::string &ctx,
-                                const std::vector<std::string> &texts) {
-              return OnnxSentenceGuessRunner::rankOrdinaryCandidates(ctx, texts);
+          : CandidateScoreFn([rightCtx](const std::string &ctx,
+                                        const std::vector<std::string> &texts) {
+              return OnnxSentenceGuessRunner::rankOrdinaryCandidates(
+                  ctx, texts, nullptr, nullptr, rightCtx);
             });
   const std::function<bool(const std::string &)> inVocab =
       useCustom
@@ -226,10 +262,16 @@ void rankHomophones(Candidates &words, const std::string &code,
                   return OnnxSentenceGuessRunner::isTextInRerankerVocab(ch);
                 });
 
+  const bool allowCross = (options.rerankMode == RerankMode::CoordinatedV2);
+  // 4+ 字母纯单字母简拼（如 smys / wsmn）无上下文时优先保住 Rime 词频首选，仅在完整拼音/双拼长句启用无上文 N-best 重排
+  const bool isPurePinyinAbbrev =
+      !options.doublePinyin && length >= 2 && code.size() <= length;
+  const bool allowZeroCtx =
+      options.allowZeroContextNBest && !isPurePinyinAbbrev;
   const RerankTrace trace = rerankCandidatesWithGate(
       words, evidences, rerankerContext, expectedReading, options.rerankMode,
       scoreFn, /*protectedWords=*/{}, inVocab, completionFn,
-      options.traditional);
+      options.traditional, allowCross, allowZeroCtx, mergedBoosts);
   if (traceOut != nullptr) {
     *traceOut = trace;
   }
@@ -478,6 +520,267 @@ void addLearnedAlternative(Candidates &words, const std::vector<std::string> &ch
   }
 }
 
+// 长句（5-20 字非词典整句）同音神经 LM 消歧：在严格保持原读音（0 编辑代价）的前提下，
+// 针对 2 字词替换、1 字同音成词（含 3 字词如「早餐店 / 连接池」）与高频易混功能字（在/再、做/作等），
+// 用随包 ONNX 神经语言模型做最多 2 轮贪心精修，并将胜出句置入槽位 #1（保留原句于槽位 #2）。
+void refineLongSentenceWithLm(Candidates &words,
+                              const std::vector<std::string> &initChars,
+                              const std::vector<std::string> &syllables,
+                              const AssembleOptions &options) {
+  if (words.empty() || initChars.size() < 5 ||
+      initChars.size() > static_cast<size_t>(kGuessMaxCandidateChars) ||
+      options.customRerankerFn ||
+      options.rerankMode == RerankMode::BaselineRime ||
+      options.rerankMode == RerankMode::MsimeOff ||
+      !OnnxSentenceGuessRunner::isBundledRerankerLoaded() ||
+      !WordSet::instance().loaded() || !CharReadings::instance().loaded()) {
+    return;
+  }
+  const auto &dict = WordSet::instance();
+  const auto &readings = CharReadings::instance();
+  const auto &variants = HanVariant::instance();
+  const auto &top = words.front();
+
+  auto joinVec = [](const std::vector<std::string> &v) {
+    std::string out;
+    for (const auto &s : v) out += s;
+    return out;
+  };
+
+  std::vector<std::string> curChars = initChars;
+  std::string cur = joinVec(curChars);
+  if (!OnnxSentenceGuessRunner::isTextInRerankerVocab(cur)) {
+    return;
+  }
+
+  const bool isPrivate =
+      options.privateInput ||
+      AppSceneClassifier::isPrivateScope(options.inputScopeFlags);
+  const std::string rerankerContext = extractContextForReranker(
+      options.editorContext, options.precedingContext, options.pickedText,
+      isPrivate, options.noPersonalized);
+  const std::string rightCtx = extractRightContextForReranker(
+      options.rightContext, isPrivate, options.noPersonalized);
+
+  static const std::vector<std::vector<std::string>> kConfusionGroups = {
+      {"在", "再"},       {"做", "作"},       {"他", "她", "它"},
+      {"像", "向"},       {"已", "以"},       {"的", "得", "地"},
+      {"那", "哪"},       {"须", "需"},       {"带", "代"},
+      {"因", "应"},       {"进", "近"},       {"常", "长"},
+      {"清", "轻"},       {"响", "想"},       {"站", "战"},
+      {"坐", "座"},
+  };
+  auto isPronounChar = [](const std::string &ch) {
+    return ch == "他" || ch == "她" || ch == "它";
+  };
+
+  struct Proposal {
+    std::string text;
+    int priority = 3;
+    uint64_t candWeight = 0;
+    uint64_t origSpanWeight = 0;
+    bool pronounOnly = false;
+  };
+
+  const size_t n = curChars.size();
+  for (int round = 0; round < 2; ++round) {
+    const auto locked = computeGuessProtectedMask(curChars);
+    std::unordered_map<std::string, Proposal> propMap;
+
+    auto addProposal = [&](std::string text, int priority, uint64_t candW,
+                           uint64_t origW, bool pronounOnly) {
+      if (text == cur || options.blocked.count(text) > 0) return;
+      auto it = propMap.find(text);
+      if (it == propMap.end() || priority < it->second.priority ||
+          (priority == it->second.priority && candW > it->second.candWeight)) {
+        const std::string key = text;
+        propMap[key] =
+            Proposal{std::move(text), priority, candW, origW, pronounOnly};
+      }
+    };
+
+    auto maxTouchingWeight = [&](size_t start, size_t len) -> uint64_t {
+      uint64_t mx = 0;
+      if (len == 2) {
+        mx = std::max<uint64_t>(
+            mx, static_cast<uint64_t>(
+                    std::max(0, dict.weightOf(curChars[start] + curChars[start + 1]))));
+      }
+      if (start > 0) {
+        mx = std::max<uint64_t>(
+            mx, static_cast<uint64_t>(
+                    std::max(0, dict.weightOf(curChars[start - 1] + curChars[start]))));
+      }
+      if (start + len < n) {
+        mx = std::max<uint64_t>(
+            mx, static_cast<uint64_t>(std::max(
+                    0, dict.weightOf(curChars[start + len - 1] + curChars[start + len]))));
+      }
+      return mx;
+    };
+
+    // 1. 易混同音功能字替换（严格要求与原读音完全一致）
+    for (size_t i = 0; i < n; ++i) {
+      if (locked[i]) continue;
+      for (const auto &grp : kConfusionGroups) {
+        if (std::find(grp.begin(), grp.end(), curChars[i]) == grp.end()) continue;
+        const bool isPron = isPronounChar(curChars[i]);
+        const uint64_t origW = maxTouchingWeight(i, 1);
+        for (const auto &alt : grp) {
+          if (alt == curChars[i]) continue;
+          if (!dict.hasReading(alt, syllables[i]) ||
+              !OnnxSentenceGuessRunner::isTextInRerankerVocab(alt)) {
+            continue;
+          }
+          std::vector<std::string> next = curChars;
+          next[i] = alt;
+          addProposal(joinVec(next), isPron ? 3 : 1, 5000, origW, isPron);
+        }
+      }
+    }
+
+    // 2. 2 字同音词典竞争替换（如 喝水<->和水、由于<->有雨、房价<->放假、一站<->驿站、超市<->超时）
+    for (size_t i = 0; i + 1 < n; ++i) {
+      if (locked[i] && locked[i + 1]) continue;
+      const std::string orig2 = curChars[i] + curChars[i + 1];
+      const uint64_t orig2W = static_cast<uint64_t>(std::max(0, dict.weightOf(orig2)));
+      const std::string key = syllables[i] + " " + syllables[i + 1];
+      for (const auto &alt : readings.wordsForSyllables(key, 4)) {
+        if (alt.word == orig2 || alt.weight < 100) continue;
+        if (orig2W >= 200000 && alt.weight < 300) continue;
+        const auto altChars = utf8Split(alt.word);
+        if (altChars.size() != 2) continue;
+        if (!OnnxSentenceGuessRunner::isTextInRerankerVocab(alt.word)) continue;
+        std::vector<std::string> next = curChars;
+        next[i] = altChars[0];
+        next[i + 1] = altChars[1];
+        const uint64_t touchW = std::max(orig2W, maxTouchingWeight(i, 2));
+        addProposal(joinVec(next), 1, alt.weight, touchW, false);
+      }
+    }
+
+    // 3. 单字同音替换：能与相邻字拼出 2 字或 3 字词典词（如 早餐店 / 连接池 / 穿件 / 听到响），
+    //    以及高词频单字直替（如 方便面喝水->方便面和水、说由于->说有雨），由神经 LM 严苛门槛裁决
+    for (size_t i = 0; i < n; ++i) {
+      if (locked[i]) continue;
+      const uint64_t origW = maxTouchingWeight(i, 1);
+      const auto topChars = readings.topCharsForSyllable(syllables[i], 6);
+      for (size_t rank = 0; rank < topChars.size(); ++rank) {
+        const auto &ch = topChars[rank];
+        if (ch == curChars[i]) continue;
+        uint64_t bestW = 0;
+        bool formed3 = false;
+        if (i >= 2) {
+          const int w3 = dict.weightOf(curChars[i - 2] + curChars[i - 1] + ch);
+          if (w3 >= 200) {
+            bestW = std::max<uint64_t>(bestW, static_cast<uint64_t>(w3));
+            formed3 = true;
+          }
+        }
+        if (i >= 1 && i + 1 < n) {
+          const int w3 = dict.weightOf(curChars[i - 1] + ch + curChars[i + 1]);
+          if (w3 >= 200) {
+            bestW = std::max<uint64_t>(bestW, static_cast<uint64_t>(w3));
+            formed3 = true;
+          }
+        }
+        if (i + 2 < n) {
+          const int w3 = dict.weightOf(ch + curChars[i + 1] + curChars[i + 2]);
+          if (w3 >= 200) {
+            bestW = std::max<uint64_t>(bestW, static_cast<uint64_t>(w3));
+            formed3 = true;
+          }
+        }
+        if (i >= 1) {
+          const int w2 = dict.weightOf(curChars[i - 1] + ch);
+          if (w2 >= 300) bestW = std::max<uint64_t>(bestW, static_cast<uint64_t>(w2));
+        }
+        if (i + 1 < n) {
+          const int w2 = dict.weightOf(ch + curChars[i + 1]);
+          if (w2 >= 300) bestW = std::max<uint64_t>(bestW, static_cast<uint64_t>(w2));
+        }
+        bool bareTopChar = false;
+        if (bestW == 0) {
+          const int chW = dict.weightOf(ch);
+          if (rank < 2 && chW >= 5000) {
+            bestW = static_cast<uint64_t>(chW);
+            bareTopChar = true;
+          } else {
+            continue;
+          }
+        }
+        if (!OnnxSentenceGuessRunner::isTextInRerankerVocab(ch)) continue;
+        std::vector<std::string> next = curChars;
+        next[i] = ch;
+        const int prio = formed3 ? 1 : (bareTopChar ? 3 : 2);
+        const uint64_t spanW = formed3 ? 0 : (bareTopChar ? std::max<uint64_t>(origW, 10000) : origW);
+        addProposal(joinVec(next), prio, bestW, spanW, false);
+      }
+    }
+
+    if (propMap.empty()) break;
+    std::vector<Proposal> ranked;
+    ranked.reserve(propMap.size());
+    for (auto &kv : propMap) ranked.push_back(std::move(kv.second));
+    std::sort(ranked.begin(), ranked.end(), [](const Proposal &a, const Proposal &b) {
+      if (a.priority != b.priority) return a.priority < b.priority;
+      if (a.candWeight != b.candWeight) return a.candWeight > b.candWeight;
+      return a.text < b.text;
+    });
+    if (ranked.size() > 24) ranked.resize(24);
+
+    std::vector<std::string> batch;
+    batch.reserve(1 + ranked.size());
+    batch.push_back(cur);
+    for (const auto &p : ranked) batch.push_back(p.text);
+
+    const auto scores = OnnxSentenceGuessRunner::rankOrdinaryCandidates(
+        rerankerContext, batch, nullptr, nullptr, rightCtx);
+    if (scores.size() != batch.size() || !std::isfinite(scores[0])) break;
+
+    const float baseTotal = scores[0] * static_cast<float>(n);
+    size_t bestIdx = ranked.size();
+    float bestDelta = 0.0f;
+    for (size_t i = 0; i < ranked.size(); ++i) {
+      if (!std::isfinite(scores[i + 1])) continue;
+      const auto &p = ranked[i];
+      const float delta = scores[i + 1] * static_cast<float>(n) - baseTotal;
+      float minDelta = (p.origSpanWeight >= 5000) ? 2.6f : 2.0f;
+      if (p.pronounOnly && rerankerContext.empty()) {
+        minDelta = 4.2f;
+      }
+      if (delta >= minDelta && delta > bestDelta) {
+        bestDelta = delta;
+        bestIdx = i;
+      }
+    }
+    if (bestIdx >= ranked.size()) break;
+    cur = ranked[bestIdx].text;
+    curChars = utf8Split(cur);
+    if (bestDelta < 2.5f) break;
+  }
+
+  const std::string initStr = joinVec(initChars);
+  if (cur == initStr) return;
+
+  const std::string display =
+      (initStr != top.text && variants.loaded()) ? variants.toTraditional(cur) : cur;
+  if (display == top.text || options.blocked.count(display) > 0) return;
+
+  const auto hit = std::find_if(words.begin(), words.end(), [&](const Candidate &item) {
+    return item.text == display;
+  });
+  if (hit != words.end()) {
+    std::rotate(words.begin(), hit, hit + 1);
+  } else {
+    Candidate cand;
+    cand.text = display;
+    cand.comment = top.comment;
+    cand.index = -1;
+    words.insert(words.begin(), std::move(cand));
+  }
+}
+
 void refineSentence(Candidates &words, const std::string &code,
                     const AssembleOptions &options) {
   if (words.empty() || !options.priorityWords.empty() ||
@@ -507,6 +810,9 @@ void refineSentence(Candidates &words, const std::string &code,
       ratio > 0 && correctRarePair(chars, syllables, code, options.schema, ratio);
   if (!corrected && ending.empty()) {
     if (simplified == top.text) addLearnedAlternative(words, chars, syllables);
+    if (syllables.size() >= 5) {
+      refineLongSentenceWithLm(words, chars, syllables, options);
+    }
     return;
   }
 
@@ -582,7 +888,7 @@ double variantPenalty(CorrectionKind kind, const std::string &code,
   return penalty;
 }
 
-/** 按这次该试的错法探测变体，收进来的词标上来源编码与罚分。 */
+/** 按这次该试的错法探测变体，按「词频 - 编辑代价」排序，避免弱单字邻键遮蔽高频顺序/多键/漏键真词。 */
 Candidates correctionCandidates(const std::string &input,
                                 const AssembleOptions &options,
                                 const CorrectionPlan &plan,
@@ -591,7 +897,9 @@ Candidates correctionCandidates(const std::string &input,
                                 int minWeight = 0,
                                 std::string *bestCode = nullptr) {
   struct Bucket {
-    double penalty;
+    int weight = 0;
+    double score = 0.0;
+    double penalty = 0.0;
     std::string code;
     Candidates items;
   };
@@ -602,6 +910,7 @@ Candidates correctionCandidates(const std::string &input,
   correction.extra = options.extra;
   correction.omission = options.omission;
   correction.doublePinyin = options.doublePinyin;
+  correction.schema = options.schema;
   std::set<std::string> known = seen;
   const auto variants = correctionVariants(input, correction);
   int fewestSyllables = expectedSyllables(input, options.doublePinyin);
@@ -616,7 +925,8 @@ Candidates correctionCandidates(const std::string &input,
     if (plan.kinds.count(variant.kind) == 0) {
       continue;
     }
-    if (minWeight > 0 && weights.weightOf(variant.code) < minWeight) {
+    const int codeW = weights.weightOf(variant.code);
+    if (minWeight > 0 && codeW < minWeight) {
       continue;
     }
     Candidates bucket;
@@ -626,6 +936,7 @@ Candidates correctionCandidates(const std::string &input,
         continue;
       }
       candidate.comment = "纠:" + variant.code;
+      candidate.corrected = true;
       candidate.index = -1;
       if (!known.insert(candidate.text).second) {
         continue;
@@ -633,15 +944,43 @@ Candidates correctionCandidates(const std::string &input,
       bucket.push_back(std::move(candidate));
     }
     if (!bucket.empty()) {
+      const double pen = variantPenalty(variant.kind, variant.code,
+                                        fewestSyllables, options.doublePinyin);
+      int bestItemWeight = codeW;
+      if (WordSet::instance().loaded()) {
+        const int varExpected = expectedSyllables(variant.code, options.doublePinyin);
+        for (const auto &cand : bucket) {
+          if (varExpected > 1 &&
+              static_cast<int>(utf8Length(cand.text)) < varExpected) {
+            continue;
+          }
+          const std::string simp =
+              HanVariant::instance().loaded()
+                  ? HanVariant::instance().toSimplified(cand.text)
+                  : cand.text;
+          bestItemWeight =
+              std::max(bestItemWeight, WordSet::instance().weightOf(simp));
+        }
+      }
+      const double logW =
+          bestItemWeight > 0
+              ? std::log10(static_cast<double>(bestItemWeight) + 10.0)
+              : 0.0;
+      const double score = logW - 0.65 * pen;
       collected.push_back(
-          {variantPenalty(variant.kind, variant.code, fewestSyllables,
-                          options.doublePinyin),
-           variant.code, std::move(bucket)});
+          {bestItemWeight, score, pen, variant.code, std::move(bucket)});
     }
   }
-  // 罚分小的变体排在前面，同分保持生成顺序
+  // 命中高词频词典词优先，其次按「词频 - 编辑代价」综合排序，消除弱邻键遮蔽
   std::stable_sort(collected.begin(), collected.end(),
                    [](const Bucket &left, const Bucket &right) {
+                     if ((left.weight > 0) != (right.weight > 0)) {
+                       return left.weight > 0;
+                     }
+                     if (left.weight > 0 && right.weight > 0 &&
+                         std::fabs(left.score - right.score) > 1e-6) {
+                       return left.score > right.score;
+                     }
                      return left.penalty < right.penalty;
                    });
   if (bestCode != nullptr && !collected.empty()) {
@@ -696,6 +1035,10 @@ void preparePipeline(const std::string &dataDir, const std::string &sharedDir) {
   WordPairs::instance().load(resolvedUserDict + "/word_pairs_zh.tsv",
                              dataFile(dataDir, "assoc_zh.tsv.gz"),
                              dataFile(dataDir, "assoc_char.tsv.gz"));
+  ContextualRegret::instance().load(resolvedUserDict + "/contextual_regret.tsv");
+  AppModeMemory::instance().load(resolvedUserDict + "/app_modes.tsv");
+  AppWords::instance().load(resolvedUserDict + "/app_words.tsv");
+  EmailDomainMemory::instance().load(resolvedUserDict + "/email_domains.tsv");
   EnglishDict::instance().load(sharedDir + "/mixed/en.txt");
 }
 
@@ -746,12 +1089,29 @@ Candidates assemble(const Candidates &raw, const std::string &input,
       latin = std::move(rawLatin);
     }
   }
+  const std::string effectiveSchema =
+      !options.schema.empty()
+          ? options.schema
+          : (options.doublePinyin ? "zheguang_flypy" : "zheguang_pinyin");
   // 记录引擎未经长度裁剪的原首选：全拼下若原首选是整串组句（如 nihso -> 你还是哦），
   // 经 shapeByLength 挪走后露出来的残缺前缀词（你还是）不能算「原输入是现成词」，否则纠错会被误关
   const std::string rawTopWord =
       words.empty() ? std::string() : words.front().text;
   const int expected = expectedSyllables(input, options.doublePinyin);
-  words = shapeByLength(std::move(words), expected);
+  int shapeExpected = expected;
+  if (options.doublePinyin && !input.empty() && !words.empty() &&
+      !readsDoublePinyin(input, effectiveSchema)) {
+    // 双拼启用首字母简拼（如 udyx -> 稍等一下、utjk -> 身体健康）时，
+    // 键数即最大音节数，放宽裁剪上限以免把简拼命中挤到末尾
+    const std::string cleanDp =
+        cleanRawCodeForGate(input, true, effectiveSchema);
+    const int keyLen = static_cast<int>(cleanDp.size());
+    const int topHan = hanCount(words.front().text);
+    if (topHan > expected && topHan <= keyLen) {
+      shapeExpected = keyLen;
+    }
+  }
+  words = shapeByLength(std::move(words), shapeExpected);
   const std::string activeCode =
       options.uncommittedInput.empty() ? input : options.uncommittedInput;
   const int activeExpected =
@@ -830,19 +1190,147 @@ Candidates assemble(const Candidates &raw, const std::string &input,
   // 生僻字后置在这里不做：rime 的权重排序已经把它们排在后面，
   // 再按常用字表切一遍会把含生僻字的用户词（自定义短语）也推进末尾
 
-  if (options.correction && !input.empty()) {
+  // 全拼原生图内纠错已产生高频词典整词（如 xihuna -> 喜欢、zhonfguo -> 中国、pengyiu -> 朋友），
+  // 而当前首选只是非词典拼凑词（西湖那 / 中过 / 碰有）或低频误纠词时，按词频优先把高频词典纠错词提至首位。
+  if (options.correction && options.hasNativeCorrection && !options.doublePinyin &&
+      options.correctionStrength != "never" && !words.empty() &&
+      WordSet::instance().loaded()) {
+    const std::string cleanCode =
+        cleanRawCodeForGate(input, false, effectiveSchema);
+    const std::string topSimp =
+        HanVariant::instance().loaded()
+            ? HanVariant::instance().toSimplified(words.front().text)
+            : words.front().text;
+    const int topDictW = WordSet::instance().weightOf(topSimp);
+    const bool topIsProtectedExact =
+        !words.front().corrected &&
+        (userWordSet.count(words.front().text) > 0 ||
+         WordSet::instance().contains(topSimp) ||
+         (CodeWeights::instance().loaded() &&
+          CodeWeights::instance().weightOf(cleanCode) > 0));
+    if (!topIsProtectedExact && !cleanCode.empty()) {
+      const int baseFloor =
+          words.front().corrected
+              ? std::max(2000, topDictW * 3)
+              : std::max(5000, correctionLeadRatio(options.correctionStrength) * 20);
+      std::vector<size_t> promoIdx;
+      for (size_t i = 1; i < words.size(); ++i) {
+        const auto &item = words[i];
+        if (!item.corrected ||
+            item.correctedConsumed != static_cast<int>(cleanCode.size())) {
+          continue;
+        }
+        const std::string simp =
+            HanVariant::instance().loaded()
+                ? HanVariant::instance().toSimplified(item.text)
+                : item.text;
+        if (WordSet::instance().contains(simp) &&
+            WordSet::instance().weightOf(simp) >= baseFloor) {
+          promoIdx.push_back(i);
+        }
+      }
+      if (!promoIdx.empty()) {
+        std::stable_sort(promoIdx.begin(), promoIdx.end(), [&](size_t a, size_t b) {
+          const std::string sa = HanVariant::instance().loaded()
+                                     ? HanVariant::instance().toSimplified(words[a].text)
+                                     : words[a].text;
+          const std::string sb = HanVariant::instance().loaded()
+                                     ? HanVariant::instance().toSimplified(words[b].text)
+                                     : words[b].text;
+          return WordSet::instance().weightOf(sa) > WordSet::instance().weightOf(sb);
+        });
+        std::set<size_t> moved(promoIdx.begin(), promoIdx.end());
+        Candidates reordered;
+        reordered.reserve(words.size());
+        for (size_t idx : promoIdx) {
+          reordered.push_back(std::move(words[idx]));
+        }
+        for (size_t i = 0; i < words.size(); ++i) {
+          if (moved.count(i) == 0) {
+            reordered.push_back(std::move(words[i]));
+          }
+        }
+        words = std::move(reordered);
+      }
+    }
+  }
+
+  // 全拼末位多余单字母韵母 e / o（如 xianzaie / shijiano / meiwentie）：
+  // 启用 4-best 整句生成后，Rime 会把「现在饿/恶/呃/额」排满前 4 槽而把高频 N-1 音节词典前缀「现在」挤到第 5 位以后；
+  // 保留槽位 #1 不动（零伤干净整句），把高频词典前缀提至槽位 #2 兼顾纠错前 5 召回。
+  if (options.correction && !options.doublePinyin && activeExpected >= 3 &&
+      words.size() >= 3 && WordSet::instance().loaded()) {
+    const std::string cleanCode =
+        cleanRawCodeForGate(activeCode, false, effectiveSchema);
+    const char lastCh = cleanCode.empty() ? '\0' : cleanCode.back();
+    if (cleanCode.size() >= 5 && (lastCh == 'e' || lastCh == 'o') &&
+        !words.front().corrected && !words.front().comment.empty()) {
+      const std::string topSimp =
+          HanVariant::instance().loaded()
+              ? HanVariant::instance().toSimplified(words.front().text)
+              : words.front().text;
+      const bool endsWithTailSyl =
+          (lastCh == 'e' && words.front().comment.size() >= 2 &&
+           words.front().comment.compare(words.front().comment.size() - 2, 2, " e") == 0) ||
+          (lastCh == 'o' && words.front().comment.size() >= 2 &&
+           words.front().comment.compare(words.front().comment.size() - 2, 2, " o") == 0);
+      if (endsWithTailSyl && userWordSet.count(words.front().text) == 0 &&
+          !WordSet::instance().contains(topSimp)) {
+        const std::string prefixCode = cleanCode.substr(0, cleanCode.size() - 1);
+        size_t bestIdx = 0;
+        int bestW = 0;
+        const size_t scanLim = std::min<size_t>(words.size(), 16);
+        for (size_t i = 2; i < scanLim; ++i) {
+          const auto &item = words[i];
+          if (item.corrected || item.comment.empty()) continue;
+          if (!candidateCoversWholeInput(item.text,
+                                         normalizeCandidateSpelling(item.comment),
+                                         prefixCode, false, effectiveSchema, false, -1)) {
+            continue;
+          }
+          const std::string simp =
+              HanVariant::instance().loaded()
+                  ? HanVariant::instance().toSimplified(item.text)
+                  : item.text;
+          const int w = WordSet::instance().weightOf(simp);
+          if (WordSet::instance().contains(simp) && w >= 10000 && w > bestW) {
+            bestW = w;
+            bestIdx = i;
+          }
+        }
+        if (bestIdx >= 2) {
+          Candidate picked = std::move(words[bestIdx]);
+          words.erase(words.begin() + static_cast<ptrdiff_t>(bestIdx));
+          words.insert(words.begin() + 1, std::move(picked));
+        }
+      }
+    }
+  }
+
+  if (options.correction && !input.empty() && static_cast<bool>(probe)) {
     CorrectionGateInputs inputs;
-    inputs.code = asciiLetters(input);
+    inputs.code = cleanRawCodeForGate(input, options.doublePinyin, effectiveSchema);
     inputs.baseReading = baseReadingOf(raw);
     inputs.hasBase = !raw.empty();
     // 打的是英文单词（候选里有拉丁词或命中自学习英文词、输入又读不成拼音）时这条输入不纠错
     inputs.hasLatinBase =
         options.mixed && !options.mixedPinyinValid &&
         (hasLatinBase(raw) || !options.learnedEnglish.empty());
-    // 全拼下原首选是词库里的现成词时，原候选可信（组句拼出来的不算，与 Android 端 baseIsWord 一致）
-    inputs.baseIsWord = !options.doublePinyin && !rawTopWord.empty() &&
-                        WordSet::instance().contains(rawTopWord);
+    // 原首选是词库里的现成词时，原候选可信（含双拼首字母简拼命中完整词典词，如 udyx -> 稍等一下）
+    const std::string rawTopSimp =
+        (!rawTopWord.empty() && HanVariant::instance().loaded())
+            ? HanVariant::instance().toSimplified(rawTopWord)
+            : rawTopWord;
+    const bool dpAbbrevWord =
+        options.doublePinyin && !options.mixedPinyinValid &&
+        !rawTopSimp.empty() && WordSet::instance().contains(rawTopSimp) &&
+        hanCount(rawTopSimp) == static_cast<int>(inputs.code.size());
+    inputs.baseIsWord =
+        (!rawTopSimp.empty() && WordSet::instance().contains(rawTopSimp) &&
+         (!options.doublePinyin || dpAbbrevWord ||
+          hanCount(rawTopSimp) == expected));
     inputs.doublePinyin = options.doublePinyin;
+    inputs.schema = effectiveSchema;
     inputs.neighborEnabled = options.neighbor;
     inputs.transpositionEnabled = options.transposition;
     inputs.extraEnabled = options.extra;
@@ -853,40 +1341,163 @@ Candidates assemble(const Candidates &raw, const std::string &input,
     const CorrectionPlan plan = planCorrection(inputs);
     const bool highFreqMode =
         !plan.active && !plan.highFreqKinds.empty() &&
-        CodeWeights::instance().loaded();
+        (options.doublePinyin ? WordSet::instance().loaded()
+                              : CodeWeights::instance().loaded());
     if (plan.active || highFreqMode) {
       CorrectionPlan effectivePlan = plan;
       if (highFreqMode) {
         effectivePlan.kinds = plan.highFreqKinds;
       }
-      const int baseWeight = highFreqMode
-                                 ? std::max(CodeWeights::kMinWeight,
-                                            CodeWeights::instance().weightOf(inputs.code))
-                                 : 0;
-      const int minWeight = highFreqMode ? baseWeight * 20 : 0;
+      const int baseWeight =
+          (highFreqMode && !options.doublePinyin)
+              ? std::max(CodeWeights::kMinWeight,
+                         CodeWeights::instance().weightOf(inputs.code))
+              : 0;
+      const int minWeight =
+          (highFreqMode && !options.doublePinyin &&
+           (inputs.baseIsWord || !WordSet::instance().loaded()))
+              ? baseWeight * 20
+              : 0;
       const bool trust =
           effectivePlan.trustBase ||
           (inputs.strength == "never" && !words.empty());
       std::string bestCode;
       std::set<std::string> seen;
-      if (trust) {
+      if (trust && !highFreqMode) {
         for (const auto &item : words) {
           seen.insert(item.text);
         }
       }
       Candidates corrections = correctionCandidates(
           input, options, effectivePlan, probe, seen, minWeight, &bestCode);
-      const bool promoteHighFreq =
-          highFreqMode &&
-          !corrections.empty() &&
-          effectivePlan.leadMinRatio > 0 &&
-          !words.empty() &&
-          userWordSet.count(words.front().text) == 0 &&
-          CodeWeights::instance().weightOf(bestCode) >=
+      bool promoteHighFreq = false;
+      bool insertHighFreqSlot2 = false;
+      if (highFreqMode && !corrections.empty() && effectivePlan.leadMinRatio > 0 &&
+          !words.empty() && userWordSet.count(words.front().text) == 0) {
+        const std::string corrTopSimp =
+            HanVariant::instance().loaded()
+                ? HanVariant::instance().toSimplified(corrections.front().text)
+                : corrections.front().text;
+        const int corrWordW =
+            WordSet::instance().loaded() ? WordSet::instance().weightOf(corrTopSimp) : 0;
+        const bool corrIsDict =
+            WordSet::instance().loaded() && WordSet::instance().contains(corrTopSimp);
+        if (options.doublePinyin) {
+          const int baseWordW = std::max(
+              1, WordSet::instance().weightOf(rawTopSimp));
+          promoteHighFreq =
+              corrIsDict &&
+              corrWordW >= std::max(5000, baseWordW * effectivePlan.leadMinRatio);
+        } else if (inputs.baseIsWord || !WordSet::instance().loaded()) {
+          promoteHighFreq =
+              CodeWeights::instance().weightOf(bestCode) >=
               static_cast<int>(static_cast<int64_t>(baseWeight) *
                                effectivePlan.leadMinRatio);
-      if (trust && !promoteHighFreq) {
-        words.insert(words.end(), corrections.begin(), corrections.end());
+        } else {
+          // 伪合法非词典输入（如 woxihun / xianai / pengou / pengyuo / woshihuan）：
+          // 仅允许词典真词（WordSet 命中）按高频门槛晋升，避免误改干净长句
+          const int corrBestW =
+              std::max(CodeWeights::instance().weightOf(bestCode), corrWordW);
+          const bool reducesSyllables =
+              !bestCode.empty() &&
+              expectedSyllables(bestCode, false) < expectedSyllables(inputs.code, false);
+          const int promoFloor = reducesSyllables ? 5000 : 10000;
+          if (corrIsDict &&
+              corrBestW >= std::max(promoFloor,
+                                    static_cast<int>(static_cast<int64_t>(baseWeight) *
+                                                     effectivePlan.leadMinRatio))) {
+            promoteHighFreq = true;
+          } else if (corrIsDict && corrWordW >= 5000) {
+            insertHighFreqSlot2 = true;
+          }
+        }
+      }
+      // 防止低权兜底纠错（如 Omission 拼凑出的 0 权碎片「重负哦 / 碰一步」）反压原生图内纠错已找回的高频词典词（中国 / 朋友）
+      bool effectiveTrust = trust;
+      if (!effectiveTrust && !promoteHighFreq && !words.empty() &&
+          !corrections.empty() && WordSet::instance().loaded()) {
+        int bestExistingDictW = 0;
+        const size_t checkN = std::min<size_t>(12, words.size());
+        for (size_t i = 0; i < checkN; ++i) {
+          const auto &w = words[i];
+          const bool fullCov =
+              (w.corrected && w.correctedConsumed == static_cast<int>(inputs.code.size())) ||
+              (!w.corrected && !w.comment.empty() &&
+               candidateCoversWholeInput(w.text, normalizeCandidateSpelling(w.comment),
+                                         inputs.code, options.doublePinyin,
+                                         effectiveSchema, false, -1));
+          if (!fullCov) continue;
+          const std::string simp =
+              HanVariant::instance().loaded()
+                  ? HanVariant::instance().toSimplified(w.text)
+                  : w.text;
+          if (WordSet::instance().contains(simp)) {
+            bestExistingDictW = std::max(bestExistingDictW, WordSet::instance().weightOf(simp));
+          }
+        }
+        int bestCorrDictW = 0;
+        for (const auto &c : corrections) {
+          if (startsWith(c.comment, "纠:")) {
+            const std::string corrCode = c.comment.substr(4);
+            const int varExp = expectedSyllables(corrCode, options.doublePinyin);
+            if (varExp > 1 && static_cast<int>(utf8Length(c.text)) < varExp) {
+              continue;
+            }
+          }
+          const std::string simp =
+              HanVariant::instance().loaded()
+                  ? HanVariant::instance().toSimplified(c.text)
+                  : c.text;
+          if (WordSet::instance().contains(simp)) {
+            bestCorrDictW = std::max(bestCorrDictW, WordSet::instance().weightOf(simp));
+          }
+        }
+        if (bestExistingDictW >= 2000 && bestExistingDictW >= bestCorrDictW) {
+          effectiveTrust = true;
+        }
+      }
+      if (effectiveTrust && !promoteHighFreq) {
+        std::set<std::string> existing;
+        for (const auto &w : words) existing.insert(w.text);
+        if (insertHighFreqSlot2 && !words.empty()) {
+          size_t insertPos = 1;
+          size_t lifted = 0;
+          for (auto &c : corrections) {
+            if (!existing.insert(c.text).second) continue;
+            const std::string simp =
+                HanVariant::instance().loaded()
+                    ? HanVariant::instance().toSimplified(c.text)
+                    : c.text;
+            if (lifted < 2 && WordSet::instance().loaded() &&
+                WordSet::instance().contains(simp) &&
+                WordSet::instance().weightOf(simp) >= 5000) {
+              words.insert(words.begin() + static_cast<ptrdiff_t>(insertPos),
+                           std::move(c));
+              ++insertPos;
+              ++lifted;
+            } else {
+              words.push_back(std::move(c));
+            }
+          }
+        } else if (!highFreqMode || !WordSet::instance().loaded()) {
+          for (auto &c : corrections) {
+            if (existing.insert(c.text).second) {
+              words.push_back(std::move(c));
+            }
+          }
+        } else {
+          // 合法输入的高词频倍率探测未达晋升门槛时，仅保留词典真词兜底，避免把非词典噪声碎片挂到合法句尾
+          for (auto &c : corrections) {
+            const std::string simp =
+                HanVariant::instance().loaded()
+                    ? HanVariant::instance().toSimplified(c.text)
+                    : c.text;
+            if (WordSet::instance().contains(simp) &&
+                existing.insert(c.text).second) {
+              words.push_back(std::move(c));
+            }
+          }
+        }
       } else {
         Candidates merged;
         std::set<std::string> added;
@@ -912,27 +1523,60 @@ Candidates assemble(const Candidates &raw, const std::string &input,
   mixedOptions.pinyinValid = options.mixedPinyinValid;
   mixedOptions.learnedWords.insert(options.learnedEnglish.begin(),
                                    options.learnedEnglish.end());
+  mixedOptions.doublePinyin = options.doublePinyin;
+  mixedOptions.schema = effectiveSchema;
+  mixedOptions.scene =
+      AppSceneClassifier::classify(options.appId, options.inputScopeFlags);
+  if (!words.empty() && !words.front().corrected && WordSet::instance().loaded()) {
+    const std::string topSimp =
+        HanVariant::instance().loaded()
+            ? HanVariant::instance().toSimplified(words.front().text)
+            : words.front().text;
+    const uint64_t w =
+        static_cast<uint64_t>(std::max(0, WordSet::instance().weightOf(topSimp)));
+    mixedOptions.cnTopWeight = w;
+    const bool whole =
+        !words.front().comment.empty() &&
+        candidateCoversWholeInput(words.front().text,
+                                  normalizeCandidateSpelling(words.front().comment),
+                                  activeCode, options.doublePinyin,
+                                  effectiveSchema, false, -1);
+    mixedOptions.hasWholeDictHit =
+        whole && (WordSet::instance().contains(topSimp) || w > 0);
+  }
   words = placeMixed(words, latin, input, mixedOptions);
 
-  const std::string effectiveSchema =
-      !options.schema.empty()
-          ? options.schema
-          : (options.doublePinyin ? "zheguang_flypy" : "zheguang_pinyin");
   const std::vector<std::string> sentenceWords =
       UserWords::instance().sentenceWordsFor(
           activeCode, effectiveSchema, options.fuzzyRules, words, probe);
 
-  // 用户词（含自动学习词、导入用户词库及单字）优先于系统词典候选（可竞争第 1 位）；
+  // 用户词（含自动学习词、导入用户词库、应用专属词及单字）经平滑效用排序软前移；
   // 手动用户词与常用字词参组整句继续最优先置顶，原候选里的同名让位
-  if (!options.learnedCandidates.empty()) {
-    std::vector<LearnedCandidate> learned;
-    learned.reserve(options.learnedCandidates.size());
-    for (const auto &entry : options.learnedCandidates) {
-      if (candidateFitsLength(entry.word, expected)) {
-        learned.push_back(entry);
+  const bool isPrivateScope =
+      options.privateInput ||
+      AppSceneClassifier::isPrivateScope(options.inputScopeFlags);
+  std::vector<LearnedCandidate> mergedLearned;
+  mergedLearned.reserve(options.learnedCandidates.size() + 4);
+  for (const auto &entry : options.learnedCandidates) {
+    if (candidateFitsLength(entry.word, expected)) {
+      mergedLearned.push_back(entry);
+    }
+  }
+  if (!isPrivateScope && !options.noPersonalized && !options.appId.empty() &&
+      !activeCode.empty()) {
+    for (const auto &appWord :
+         AppWords::instance().candidatesFor(options.appId, activeCode, 2)) {
+      if (candidateFitsLength(appWord, expected)) {
+        const std::string display =
+            (options.traditional && HanVariant::instance().loaded())
+                ? HanVariant::instance().toTraditional(appWord)
+                : appWord;
+        mergedLearned.push_back(LearnedCandidate{display, 1, 0, 0.85});
       }
     }
-    words = rankWithLearnedBoost(std::move(words), learned);
+  }
+  if (!mergedLearned.empty()) {
+    words = rankWithLearnedBoost(std::move(words), mergedLearned);
   }
   if (!options.priorityWords.empty() || !sentenceWords.empty()) {
     // 字数比输入音节数还多的词不置顶，否则会顶掉长度裁剪的结果
@@ -985,6 +1629,39 @@ Candidates assemble(const Candidates &raw, const std::string &input,
   Candidates finalWords =
       insertGuessCandidate(insertSymbol(std::move(words), symbol),
                            options.guessCandidate);
+
+  // 智能助手候选（算式求值 / 日期时间 / 大写金额 / 单位进制 / 邮箱后缀）：
+  // 永远放在槽位 #2/#3，绝不抢占槽位 #1（仅当原候选为空时才占首位）
+  if (options.enableSmartHelpers && !isPrivateScope) {
+    std::vector<std::string> topTexts;
+    if (input.size() <= 10) {
+      const size_t nTop = std::min<size_t>(3, finalWords.size());
+      for (size_t i = 0; i < nTop; ++i) {
+        topTexts.push_back(finalWords[i].text);
+      }
+    }
+    const auto helpers = collectSmartHelperCandidates(
+        input, options.editorContext, topTexts, options.nowEpochSec);
+    if (!helpers.empty()) {
+      std::set<std::string> present;
+      for (const auto &c : finalWords) present.insert(c.text);
+      size_t insertPos = finalWords.empty() ? 0 : 1;
+      size_t insertedCount = 0;
+      for (const auto &h : helpers) {
+        if (insertedCount >= 2) break;
+        if (h.text.empty() || !present.insert(h.text).second) continue;
+        Candidate cand;
+        cand.text = h.text;
+        cand.comment = h.label;
+        cand.index = -1;
+        cand.source = CandidateSource::QuickPhrase;
+        finalWords.insert(finalWords.begin() + static_cast<ptrdiff_t>(insertPos),
+                          std::move(cand));
+        ++insertPos;
+        ++insertedCount;
+      }
+    }
+  }
   if (options.evidencesOut != nullptr) {
     options.evidencesOut->clear();
     options.evidencesOut->reserve(finalWords.size());

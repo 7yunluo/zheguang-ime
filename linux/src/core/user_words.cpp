@@ -1038,7 +1038,8 @@ std::string UserWords::pinyinFor(const std::string &word,
 
 double UserWords::personalScoreOf(int count, int64_t lastUsedSec,
                                   int64_t nowSec) {
-  const double base = std::log1p(static_cast<double>(std::max(0, count)));
+  const double c = static_cast<double>(std::max(0, count));
+  const double base = std::log1p(c);
   if (lastUsedSec <= 0 || nowSec <= 0) {
     return base;
   }
@@ -1046,8 +1047,11 @@ double UserWords::personalScoreOf(int count, int64_t lastUsedSec,
   if (age < 0 || age > kWarmMaxAgeSec) {
     return base;
   }
+  // 按累计次数平滑置信阻尼（单次轻触略低于多次确认，避免偶发点击长期霸榜）
+  const double confidence = (c + 0.3) / (c + 0.4);
   const double warm =
-      kWarmBoostMax * std::pow(0.5, static_cast<double>(age) / kWarmHalfLifeSec);
+      kWarmBoostMax * confidence *
+      std::pow(0.5, static_cast<double>(age) / kWarmHalfLifeSec);
   return base + warm;
 }
 

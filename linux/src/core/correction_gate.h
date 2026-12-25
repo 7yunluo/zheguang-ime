@@ -20,6 +20,7 @@ struct CorrectionGateInputs {
   bool hasLatinBase = false;// 候选里有拉丁词，说明可能在打英文
   bool baseIsWord = false;  // 首选候选是现成的词（全拼才判）
   bool doublePinyin = false;
+  std::string schema;       // 双拼方案 id（空串按小鹤 zheguang_flypy 兜底）
   bool neighborEnabled = true;
   bool transpositionEnabled = true;
   bool extraEnabled = true;
@@ -44,8 +45,9 @@ int correctionLeadRatio(const std::string &strength);
 
 /** 严格音节切分：整串都能切成常规音节，单字母乱码（womn）不算读得通。 */
 bool strictSplits(const std::string &input);
-/** 双拼码能否解成完整音节。 */
+/** 双拼码能否解成完整音节（默认小鹤，或按指定方案含微软双拼 `;` 校验）。 */
 bool strictDoublePinyin(const std::string &code);
+bool strictDoublePinyin(const std::string &code, const std::string &schemaId);
 /** 连着两个相同字母（oo / hh）几乎一定是多按了一下；合法的双字母边界不算。 */
 bool hasSuspiciousRepeat(const std::string &input);
 /** 输入能不能按这条读音读出来：末音节打一半、剩余部分能接着读、或按简拼读。 */

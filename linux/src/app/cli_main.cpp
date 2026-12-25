@@ -27,15 +27,25 @@
 #include "core/paths.h"
 #include "core/pipeline.h"
 #include "core/punctuation.h"
+#include "core/session_topic_cache.h"
 #include "core/settings.h"
 #include "core/shortcut.h"
 #include "core/syllable.h"
 #include "core/text.h"
 #include "core/typing_stats.h"
 #include "core/user_words.h"
+#include "core/word_pairs.h"
 #include "engine/rime_engine.h"
 
 namespace {
+
+struct CliTypeOverrides {
+  std::string editorContext;
+  std::string rightContext;
+  std::string appId;
+  bool enableSmartHelpers = true;
+  int mixedOverride = -1;  // -1: follow settings, 0: off, 1: on
+};
 
 bool g_raw = false;
 
@@ -92,6 +102,7 @@ class Probe {
         engine.setOption(session_, "ascii_mode", false);
         engine.setOption(session_, "traditional", traditional_);
         engine.setProperty(session_, "zg_neighbors", "");
+        engine.setProperty(session_, "zg_neighbor_weights", "");
         engine.setProperty(session_, "zg_typo_flags", "");
         engine.setProperty(session_, "zg_typo_lead", "");
       }
@@ -121,7 +132,8 @@ bool isDoublePinyinSchema(const std::string &schema) {
 
 zg::AssembleOptions optionsOf(const zg::Settings &settings,
                               const std::string &schema, bool doublePinyin,
-                              const std::string &input) {
+                              const std::string &input,
+                              const CliTypeOverrides &overrides = {}) {
   zg::AssembleOptions options;
   options.doublePinyin = doublePinyin;
   options.correction = settings.correction;
@@ -131,10 +143,17 @@ zg::AssembleOptions optionsOf(const zg::Settings &settings,
   options.omission = settings.omission;
   options.correctionStrength = settings.correctionStrength;
   options.rareChars = settings.rareChars;
-  options.mixed = settings.mixedInput;
+  options.mixed = (overrides.mixedOverride >= 0) ? (overrides.mixedOverride != 0)
+                                                 : settings.mixedInput;
   options.mixedPinyinValid =
       doublePinyin ? zg::readsDoublePinyin(input, schema)
                    : zg::strictPinyinSplits(zg::asciiLetters(input));
+  options.precedingContext = zg::WordPairs::instance().activeRecentContext();
+  options.editorContext = overrides.editorContext;
+  options.rightContext = overrides.rightContext;
+  options.appId = overrides.appId;
+  options.enableSmartHelpers = overrides.enableSmartHelpers;
+  options.allowZeroContextNBest = true;
   options.blocked.insert(settings.blockedWords.begin(),
                          settings.blockedWords.end());
   return options;
@@ -145,10 +164,11 @@ zg::Candidates assembleSnapshot(const zg::Settings &settings,
                                 const zg::RimeSnapshot &snapshot,
                                 const std::string &input,
                                 const std::string &preedit,
-                                const zg::ProbeFn &probe) {
+                                const zg::ProbeFn &probe,
+                                const CliTypeOverrides &overrides = {}) {
   const bool doublePinyin = isDoublePinyinSchema(schema);
   zg::AssembleOptions options =
-      optionsOf(settings, schema, doublePinyin, input);
+      optionsOf(settings, schema, doublePinyin, input, overrides);
   // 用户词置顶：按气泡里还没选的那段编码查，已选的字不能算进去
   const std::set<std::string> fuzzyIds =
       settings.fuzzyEnabled ? settings.fuzzyRules : std::set<std::string>{};
@@ -169,7 +189,7 @@ zg::Candidates assembleSnapshot(const zg::Settings &settings,
           {entry.word, entry.count, entry.recentAt, entry.personalScore});
     }
   }
-  if (settings.mixedInput) {
+  if (options.mixed) {
     options.learnedEnglish = zg::EnglishLearned::instance().candidates(
         zg::asciiLetters(activeCode));
   }
@@ -375,6 +395,8 @@ int main(int argc, char **argv) {
         settings.rareChars = on;
       } else if (key == "mixed_input") {
         settings.mixedInput = on;
+      } else if (key == "pangu_auto_space") {
+        settings.panguAutoSpace = on;
       } else if (key == "capital_english_compose") {
         settings.capitalEnglishCompose = on;
       } else if (key == "chinese_punct") {
@@ -486,7 +508,7 @@ int main(int argc, char **argv) {
         "schema=%s\nlast_double_schema=%s\ncorrection=%d\ncorrection_neighbor=%d\n"
         "correction_transposition=%d\ncorrection_extra=%d\n"
         "correction_omission=%d\ncorrection_strength=%s\n"
-        "rare_chars=%d\nmixed_input=%d\n"
+        "rare_chars=%d\nmixed_input=%d\npangu_auto_space=%d\n"
         "capital_english_compose=%d\n"
         "chinese_punct=%d\nauto_pair=%d\nshow_pinyin=%d\nembed_preedit=%d\n"
         "switch_behavior=%s\ntraditional=%d\n"
@@ -503,6 +525,7 @@ int main(int argc, char **argv) {
         settings.extra ? 1 : 0, settings.omission ? 1 : 0,
         settings.correctionStrength.c_str(),
         settings.rareChars ? 1 : 0, settings.mixedInput ? 1 : 0,
+        settings.panguAutoSpace ? 1 : 0,
         settings.capitalEnglishCompose ? 1 : 0,
         settings.chinesePunct ? 1 : 0, settings.autoPair ? 1 : 0,
         settings.showPinyin ? 1 : 0, settings.embedPreedit ? 1 : 0,
@@ -562,13 +585,43 @@ int main(int argc, char **argv) {
   }
   if (command == "type") {
     int start = 2;
-    if (argc > 2 && std::strcmp(argv[2], "--raw") == 0) {
-      g_raw = true;
-      start = 3;
+    CliTypeOverrides overrides;
+    while (start < argc) {
+      if (std::strcmp(argv[start], "--raw") == 0) {
+        g_raw = true;
+        ++start;
+      } else if (std::strcmp(argv[start], "--context") == 0 && start + 1 < argc) {
+        overrides.editorContext = argv[start + 1];
+        start += 2;
+      } else if (std::strcmp(argv[start], "--right-context") == 0 && start + 1 < argc) {
+        overrides.rightContext = argv[start + 1];
+        start += 2;
+      } else if (std::strcmp(argv[start], "--app") == 0 && start + 1 < argc) {
+        overrides.appId = argv[start + 1];
+        start += 2;
+      } else if (std::strcmp(argv[start], "--no-smart-helpers") == 0) {
+        overrides.enableSmartHelpers = false;
+        ++start;
+      } else if (std::strcmp(argv[start], "--mixed") == 0) {
+        overrides.mixedOverride = 1;
+        ++start;
+      } else if (std::strcmp(argv[start], "--no-mixed") == 0) {
+        overrides.mixedOverride = 0;
+        ++start;
+      } else {
+        break;
+      }
     }
     if (argc < start + 2) {
-      std::fprintf(stderr, "用法: zheguang-cli type [--raw] <方案> <按键...>\n");
+      std::fprintf(
+          stderr,
+          "用法: zheguang-cli type [--raw] [--context <上文>] [--right-context <下文>] "
+          "[--app <应用>] [--mixed|--no-mixed] [--no-smart-helpers] <方案> <按键...>\n");
       return 2;
+    }
+    if (!overrides.editorContext.empty() || !overrides.rightContext.empty()) {
+      zg::SessionTopicCache::instance().seedFromEditor(
+          overrides.editorContext, overrides.rightContext, false);
     }
     const std::string schema = argv[start];
     const int64_t session = engine.createSession();
@@ -600,7 +653,7 @@ int main(int argc, char **argv) {
         return;
       }
       assembled = assembleSnapshot(settings, effectiveSchema, snapshot, input,
-                                   preedit, probe);
+                                   preedit, probe, overrides);
       printItems(assembled, label, preedit);
     };
 
@@ -633,6 +686,10 @@ int main(int argc, char **argv) {
             std::printf("   => 上屏 \"%s\"\n", committed.c_str());
           }
           if (engine.input(session).empty()) {
+            const std::string finalWord =
+                !committed.empty() ? committed : chosen.text;
+            zg::WordPairs::instance().onCommittedText(finalWord);
+            zg::SessionTopicCache::instance().recordCommitted(finalWord);
             zg::UserWords::instance().learn(chosen.text, beforeInput,
                                             effectiveSchema, slot == 0);
             if (zg::EnglishLearned::isPureEnglish(chosen.text)) {

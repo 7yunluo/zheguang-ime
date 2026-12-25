@@ -58,9 +58,11 @@
 #include <vector>
 
 #include "app/zheguang_config.h"
+#include "core/app_scene.h"
 #include "core/auto_sync.h"
 #include "core/backspace_demote.h"
 #include "core/clipboard_history.h"
+#include "core/contextual_regret.h"
 #include "core/correction.h"
 #include "core/english_learned.h"
 #include "core/fuzzy.h"
@@ -72,6 +74,7 @@
 #include "core/pipeline.h"
 #include "core/punctuation.h"
 #include "core/sentence_guess_engine.h"
+#include "core/session_topic_cache.h"
 #include "core/settings.h"
 #include "core/shape.h"
 #include "core/shortcut.h"
@@ -756,7 +759,50 @@ class ZheGuangEngine : public InputMethodEngineV2 {
     stopClipboardWatcher();
     stopAutoSync();
     zg::WordPairs::instance().flush(/*force=*/true);
+    zg::ContextualRegret::instance().flush(/*force=*/true);
+    zg::AppWords::instance().flush(/*force=*/true);
     flushStats();
+  }
+
+  static uint32_t scopeFlagsOf(InputContext *ic) {
+    if (ic == nullptr) return zg::kScopeNone;
+    const auto caps = ic->capabilityFlags();
+    uint32_t flags = zg::kScopeNone;
+    if (caps.test(CapabilityFlag::Password)) flags |= zg::kScopePassword;
+    if (caps.test(CapabilityFlag::Sensitive)) flags |= zg::kScopePrivate;
+    if (caps.test(CapabilityFlag::Url)) flags |= zg::kScopeUrl;
+    if (caps.test(CapabilityFlag::Email)) flags |= zg::kScopeEmail;
+    if (caps.test(CapabilityFlag::Number) || caps.test(CapabilityFlag::Digit) ||
+        caps.test(CapabilityFlag::Dialable)) {
+      flags |= zg::kScopeNumber;
+    }
+    return flags;
+  }
+
+  static bool isPrivateContext(InputContext *ic) {
+    return zg::AppSceneClassifier::isPrivateScope(scopeFlagsOf(ic));
+  }
+
+  static void extractSurroundingWindow(InputContext *ic,
+                                       std::string *beforeOut,
+                                       std::string *afterOut,
+                                       size_t maxBefore = 64,
+                                       size_t maxAfter = 16) {
+    if (beforeOut) beforeOut->clear();
+    if (afterOut) afterOut->clear();
+    if (ic == nullptr) return;
+    const auto &surrounding = ic->surroundingText();
+    if (!surrounding.isValid()) return;
+    const auto chars = zg::utf8Split(surrounding.text());
+    const size_t cur = std::min<size_t>(surrounding.cursor(), chars.size());
+    if (beforeOut && cur > 0) {
+      const size_t start = cur > maxBefore ? (cur - maxBefore) : 0;
+      for (size_t i = start; i < cur; ++i) *beforeOut += chars[i];
+    }
+    if (afterOut && cur < chars.size()) {
+      const size_t end = std::min(chars.size(), cur + maxAfter);
+      for (size_t i = cur; i < end; ++i) *afterOut += chars[i];
+    }
   }
 
   void keyEvent(const InputMethodEntry &entry, KeyEvent &event) override;
@@ -768,8 +814,20 @@ class ZheGuangEngine : public InputMethodEngineV2 {
     noteActivity();
     auto *ic = event.inputContext();
     auto *state = ic->propertyFor(stateFactory_.get());
+    const std::string appId = ic->program();
+    const uint32_t scopeFlags = scopeFlagsOf(ic);
     if (ensureSession(state)) {
       syncSessionSchema(state, "activate");
+      const bool desiredAscii = zg::AppModeMemory::instance().resolveAsciiMode(
+          appId, scopeFlags, asciiMode_);
+      if (state->session != 0) {
+        engine().setOption(state->session, "ascii_mode", desiredAscii);
+      }
+    }
+    if (!zg::AppSceneClassifier::isPrivateScope(scopeFlags)) {
+      std::string edBefore, edAfter;
+      extractSurroundingWindow(ic, &edBefore, &edAfter);
+      zg::SessionTopicCache::instance().seedFromEditor(edBefore, edAfter, false);
     }
     auto &statusArea = ic->statusArea();
     statusArea.addAction(StatusGroup::InputMethod, modeAction_.get());
@@ -841,6 +899,8 @@ class ZheGuangEngine : public InputMethodEngineV2 {
       if (shouldCommit) {
         zg::WordPairs::instance().clearActiveContext();
         zg::WordPairs::instance().flush(/*force=*/true);
+        zg::ContextualRegret::instance().flush(/*force=*/true);
+        zg::AppWords::instance().flush(/*force=*/true);
       }
     }
     reset(entry, event);
@@ -1373,8 +1433,19 @@ class ZheGuangEngine : public InputMethodEngineV2 {
     return "zheguang_flypy";
   }
 
-  std::string currentModeLabel() const {
-    if (asciiMode_) {
+  bool effectiveAsciiFor(InputContext *ic) {
+    InputContext *target = resolveIc(ic);
+    if (target != nullptr) {
+      if (auto *state = target->propertyFor(stateFactory_.get());
+          state != nullptr && state->session != 0) {
+        return engine().getOption(state->session, "ascii_mode");
+      }
+    }
+    return asciiMode_;
+  }
+
+  std::string currentModeLabel(InputContext *ic = nullptr) {
+    if (effectiveAsciiFor(ic)) {
       return "英文";
     }
     if (settings_.schema == "zheguang_flypy") {
@@ -1424,7 +1495,7 @@ class ZheGuangEngine : public InputMethodEngineV2 {
   }
 
   void toggleDoublePinyinMode(InputContext *ic) {
-    if (!asciiMode_ && doublePinyinSchema_) {
+    if (!effectiveAsciiFor(ic) && doublePinyinSchema_) {
       switchInputMode(ic, /*ascii=*/false, "zheguang_pinyin", "menu:double_toggle");
     } else {
       switchInputMode(ic, /*ascii=*/false, rememberedDoubleSchema(), "menu:double_toggle");
@@ -1438,7 +1509,7 @@ class ZheGuangEngine : public InputMethodEngineV2 {
     modeAsciiAction_ = std::make_unique<ZheGuangAction>(
         [](InputContext *) { return "英文"; },
         [this](InputContext *ic) { switchInputMode(ic, /*ascii=*/true, {}, "menu:ascii"); },
-        [this](InputContext *) { return asciiMode_; });
+        [this](InputContext *ic) { return effectiveAsciiFor(ic); });
     ui.registerAction("zheguang-mode-ascii", modeAsciiAction_.get());
     modeMenu_->addAction(modeAsciiAction_.get());
 
@@ -1447,8 +1518,8 @@ class ZheGuangEngine : public InputMethodEngineV2 {
         [this](InputContext *ic) {
           switchInputMode(ic, /*ascii=*/false, "zheguang_pinyin", "menu:pinyin");
         },
-        [this](InputContext *) {
-          return !asciiMode_ && settings_.schema == "zheguang_pinyin";
+        [this](InputContext *ic) {
+          return !effectiveAsciiFor(ic) && settings_.schema == "zheguang_pinyin";
         });
     ui.registerAction("zheguang-mode-pinyin", modePinyinAction_.get());
     modeMenu_->addAction(modePinyinAction_.get());
@@ -1458,7 +1529,7 @@ class ZheGuangEngine : public InputMethodEngineV2 {
           return doublePinyinSchema_ ? "双拼模式：开启" : "双拼模式：关闭";
         },
         [this](InputContext *ic) { toggleDoublePinyinMode(ic); },
-        [this](InputContext *) { return !asciiMode_ && doublePinyinSchema_; });
+        [this](InputContext *ic) { return !effectiveAsciiFor(ic) && doublePinyinSchema_; });
     ui.registerAction("zheguang-mode-double", modeDoubleToggleAction_.get());
     modeMenu_->addAction(modeDoubleToggleAction_.get());
 
@@ -1467,8 +1538,8 @@ class ZheGuangEngine : public InputMethodEngineV2 {
         [this](InputContext *ic) {
           switchInputMode(ic, /*ascii=*/false, "zheguang_flypy", "menu:flypy");
         },
-        [this](InputContext *) {
-          return !asciiMode_ && settings_.schema == "zheguang_flypy";
+        [this](InputContext *ic) {
+          return !effectiveAsciiFor(ic) && settings_.schema == "zheguang_flypy";
         });
     ui.registerAction("zheguang-mode-flypy", modeFlypyAction_.get());
     modeMenu_->addAction(modeFlypyAction_.get());
@@ -1478,8 +1549,8 @@ class ZheGuangEngine : public InputMethodEngineV2 {
         [this](InputContext *ic) {
           switchInputMode(ic, /*ascii=*/false, "zheguang_ziranma", "menu:ziranma");
         },
-        [this](InputContext *) {
-          return !asciiMode_ && settings_.schema == "zheguang_ziranma";
+        [this](InputContext *ic) {
+          return !effectiveAsciiFor(ic) && settings_.schema == "zheguang_ziranma";
         });
     ui.registerAction("zheguang-mode-ziranma", modeZiranmaAction_.get());
     modeMenu_->addAction(modeZiranmaAction_.get());
@@ -1489,15 +1560,15 @@ class ZheGuangEngine : public InputMethodEngineV2 {
         [this](InputContext *ic) {
           switchInputMode(ic, /*ascii=*/false, "zheguang_microsoft", "menu:microsoft");
         },
-        [this](InputContext *) {
-          return !asciiMode_ && settings_.schema == "zheguang_microsoft";
+        [this](InputContext *ic) {
+          return !effectiveAsciiFor(ic) && settings_.schema == "zheguang_microsoft";
         });
     ui.registerAction("zheguang-mode-microsoft", modeMicrosoftAction_.get());
     modeMenu_->addAction(modeMicrosoftAction_.get());
 
     modeAction_ = std::make_unique<ZheGuangAction>(
-        [this](InputContext *) { return currentModeLabel(); },
-        [this](InputContext *ic) { switchInputMode(ic, !asciiMode_); });
+        [this](InputContext *ic) { return currentModeLabel(ic); },
+        [this](InputContext *ic) { switchInputMode(ic, !effectiveAsciiFor(ic)); });
     modeAction_->setMenu(modeMenu_.get());
     ui.registerAction("zheguang-mode", modeAction_.get());
 
@@ -1921,6 +1992,8 @@ class ZheGuangEngine : public InputMethodEngineV2 {
 
   /** 把 rime 里已经确定的上屏文字交给应用。 */
   void flushCommit(InputContext *ic, ZheGuangState *state);
+  std::string applyPanguAutoSpace(InputContext *ic,
+                                  const std::string &incoming) const;
 
   void handleKeyEvent(KeyEvent &event);
   bool selectSlot(InputContext *ic, ZheGuangState *state, int slot);
@@ -1954,8 +2027,8 @@ class ZheGuangEngine : public InputMethodEngineV2 {
   zg::AssembleOptions assembleOptions(const std::string &input) const;
   static int64_t nowMs();
   void recordKey(const std::string &label, zg::StatsKeyKind kind);
-  void recordKeySym(uint32_t sym);
-  void recordCommit(const std::string &text, bool asWord);
+  void recordKeySym(InputContext *ic, uint32_t sym);
+  void recordCommit(InputContext *ic, const std::string &text, bool asWord);
   void flushStats();
 
   /** 起 15 秒一轮的空闲检查，判据在 core/auto_sync.h。 */
@@ -2164,7 +2237,10 @@ void ZheGuangEngine::recordKey(const std::string &label,
                     settings_.typingAnalysisEnabled);
 }
 
-void ZheGuangEngine::recordKeySym(uint32_t sym) {
+void ZheGuangEngine::recordKeySym(InputContext *ic, uint32_t sym) {
+  if (isPrivateContext(ic)) {
+    return;
+  }
   if (sym == FcitxKey_BackSpace) {
     recordKey("⌫", zg::StatsKeyKind::Delete);
   } else if (sym == FcitxKey_space) {
@@ -2183,13 +2259,15 @@ void ZheGuangEngine::recordKeySym(uint32_t sym) {
   }
 }
 
-void ZheGuangEngine::recordCommit(const std::string &text, bool asWord) {
-  if (text.empty()) {
+void ZheGuangEngine::recordCommit(InputContext *ic, const std::string &text,
+                                  bool asWord) {
+  if (text.empty() || isPrivateContext(ic)) {
     return;
   }
-  // 静默推测：后台静默记录纯汉字词对并按批节流落盘，不弹任何额外上屏联想框
+  // 静默推测：后台静默记录纯汉字/中英词对与跨句主题缓存，按批节流落盘
   zg::WordPairs::instance().onCommittedText(text);
   zg::WordPairs::instance().flush(/*force=*/false);
+  zg::SessionTopicCache::instance().recordCommitted(text);
   if (engine().externalGrammarActive()) {
     ++commitsSinceGrammarTrim_;
     if (commitsSinceGrammarTrim_ >= kGrammarTrimEveryCommits) {
@@ -2704,6 +2782,32 @@ void ZheGuangEngine::stopClipboardWatcher() {
   }
 }
 
+std::string ZheGuangEngine::applyPanguAutoSpace(
+    InputContext *ic, const std::string &incoming) const {
+  if (!settings_.panguAutoSpace || ic == nullptr || incoming.empty() ||
+      isPrivateContext(ic)) {
+    return incoming;
+  }
+  const auto &surrounding = ic->surroundingText();
+  if (!surrounding.isValid()) {
+    return incoming;
+  }
+  const auto chars = zg::utf8Split(surrounding.text());
+  const size_t cursor = std::min<size_t>(surrounding.cursor(), chars.size());
+  if (cursor == 0) {
+    return incoming;
+  }
+  const size_t start = cursor > 16 ? (cursor - 16) : 0;
+  std::string before;
+  for (size_t i = start; i < cursor; ++i) {
+    before += chars[i];
+  }
+  const zg::InputScene scene =
+      zg::AppSceneClassifier::classify(ic->program(), scopeFlagsOf(ic));
+  return zg::autoSpaceBetween(before, incoming, scene,
+                              settings_.panguAutoSpace);
+}
+
 void ZheGuangEngine::flushCommit(InputContext *ic, ZheGuangState *state) {
   // selectCandidate 之后 rime 已经把 input 清空了，词面的音节边界只能用上屏前那份
   const std::string code = state->spelledInput;
@@ -2712,13 +2816,14 @@ void ZheGuangEngine::flushCommit(InputContext *ic, ZheGuangState *state) {
     // 攒下的大写字母按它当初的位置夹进词面
     const std::string out = zg::splitByLiterals(committed, code, state->literals,
                                                 doublePinyinSchema_);
-    ic->commitString(out);
-    state->lastCommittedChunk += out;
+    const std::string spaced = applyPanguAutoSpace(ic, out);
+    ic->commitString(spaced);
+    state->lastCommittedChunk += spaced;
     state->smartPunct.onTextCommitted(out);
-    recordCommit(committed, true);
+    recordCommit(ic, committed, true);
     const std::string litText = zg::literalsText(state->literals);
     if (!litText.empty()) {
-      recordCommit(litText, false);
+      recordCommit(ic, litText, false);
     }
     state->literals.clear();
   }
@@ -2806,6 +2911,16 @@ void ZheGuangEngine::update(InputContext *ic, ZheGuangState *state) {
       }
       zg::AssembleOptions options = assembleOptions(input);
       options.hasNativeCorrection = snapshot.hasNativeCorrection;
+      // 读取编辑器实时前后文、本轮已选片段、前景应用与输入域标志
+      std::string edBefore, edAfter;
+      extractSurroundingWindow(ic, &edBefore, &edAfter);
+      options.editorContext = std::move(edBefore);
+      options.rightContext = std::move(edAfter);
+      options.pickedText = state->pickedText;
+      options.appId = ic->program();
+      options.inputScopeFlags = scopeFlagsOf(ic);
+      options.privateInput =
+          zg::AppSceneClassifier::isPrivateScope(options.inputScopeFlags);
       // 用户词置顶：按气泡里还没选的那段编码查，已选的字不能算进去
       const std::set<std::string> fuzzyIds =
           settings_.fuzzyEnabled ? settings_.fuzzyRules : std::set<std::string>{};
@@ -2817,14 +2932,19 @@ void ZheGuangEngine::update(InputContext *ic, ZheGuangState *state) {
       const auto priorityEntries =
           zg::UserWords::instance().priorityEntriesFor(activeCode, currentSchema,
                                                        fuzzyIds);
+      const bool convertTrad =
+          options.traditional && zg::HanVariant::instance().loaded();
       options.priorityWords.clear();
       options.learnedCandidates.clear();
       for (const auto &entry : priorityEntries) {
+        const std::string displayWord =
+            convertTrad ? zg::HanVariant::instance().toTraditional(entry.word)
+                        : entry.word;
         if (entry.manual) {
-          options.priorityWords.push_back(entry.word);
+          options.priorityWords.push_back(displayWord);
         } else {
           options.learnedCandidates.push_back(
-              {entry.word, entry.count, entry.recentAt, entry.personalScore});
+              {displayWord, entry.count, entry.recentAt, entry.personalScore});
         }
       }
       if (settings_.mixedInput) {
@@ -3083,6 +3203,7 @@ void ZheGuangEngine::commitFirstCandidate(InputContext *ic,
   if (ic == nullptr || state == nullptr) {
     return;
   }
+  const bool commitPrivate = isPrivateContext(ic);
   if (!state->englishWord.empty()) {
     const int pageSize = std::max(1, settings_.pageSize);
     const int slot = state->assembled.empty()
@@ -3094,11 +3215,12 @@ void ZheGuangEngine::commitFirstCandidate(InputContext *ic,
         !state->assembled.empty()
             ? state->assembled[static_cast<size_t>(slot)].text
             : state->englishWord;
-    ic->commitString(text);
-    state->lastCommittedChunk += text;
+    const std::string spaced = applyPanguAutoSpace(ic, text);
+    ic->commitString(spaced);
+    state->lastCommittedChunk += spaced;
     state->smartPunct.onTextCommitted(text);
-    recordCommit(text, true);
-    if (zg::EnglishLearned::isPureEnglish(text)) {
+    recordCommit(ic, text, true);
+    if (!commitPrivate && zg::EnglishLearned::isPureEnglish(text)) {
       zg::EnglishLearned::instance().learn(text);
     }
     state->demote.onNonTopCommit();
@@ -3122,6 +3244,8 @@ void ZheGuangEngine::commitFirstCandidate(InputContext *ic,
   const int slot = std::clamp(state->page * pageSize + state->highlighted, 0,
                               static_cast<int>(state->assembled.size()) - 1);
   const zg::Candidate first = state->assembled[static_cast<size_t>(slot)];
+  const std::string topBeforePick = state->assembled.front().text;
+  const std::string commitCtx = zg::WordPairs::instance().activeRecentContext();
   state->spelledInput = engine().input(state->session);
   const std::string currentSchema = engine().currentSchema(state->session);
   const std::set<std::string> fuzzyIds =
@@ -3145,13 +3269,14 @@ void ZheGuangEngine::commitFirstCandidate(InputContext *ic,
     consumedAll = true;
     // 注入的候选不在 rime 候选里：已选的字和攒下的原文都要跟着出去
     const std::string full = injectedText(state->session, first.text, state->literals);
-    ic->commitString(full);
-    state->lastCommittedChunk += full;
+    const std::string spaced = applyPanguAutoSpace(ic, full);
+    ic->commitString(spaced);
+    state->lastCommittedChunk += spaced;
     state->smartPunct.onTextCommitted(full);
-    recordCommit(first.text, true);
+    recordCommit(ic, first.text, true);
     const std::string litText = zg::literalsText(state->literals);
     if (!litText.empty()) {
-      recordCommit(litText, false);
+      recordCommit(ic, litText, false);
     }
     state->literals.clear();
     engine().clearComposition(state->session);
@@ -3168,41 +3293,64 @@ void ZheGuangEngine::commitFirstCandidate(InputContext *ic,
     }
   }
   const bool hadPicked = !state->pickedText.empty();
-  reviveBlocked(state->pickedText + first.text);
-  if (consumedAll && !first.guessed && !splitWord) {
-    if (hadPicked) {
-      if (!selectedPinyin.empty()) {
-        std::string composed = hv.toSimplified(state->pickedText + first.text);
-        std::string composedPinyin = state->pickedPinyin;
-        if (!composedPinyin.empty()) {
-          composedPinyin.push_back(' ');
+  if (!commitPrivate) {
+    reviveBlocked(state->pickedText + first.text);
+    if (consumedAll && !first.guessed && !splitWord) {
+      if (hadPicked) {
+        if (!selectedPinyin.empty()) {
+          std::string composed = hv.toSimplified(state->pickedText + first.text);
+          std::string composedPinyin = state->pickedPinyin;
+          if (!composedPinyin.empty()) {
+            composedPinyin.push_back(' ');
+          }
+          composedPinyin += selectedPinyin;
+          zg::UserWords::instance().learnPinyin(
+              composed, composedPinyin, /*wasFirstSlot=*/false, /*persist=*/true);
         }
-        composedPinyin += selectedPinyin;
-        zg::UserWords::instance().learnPinyin(
-            composed, composedPinyin, /*wasFirstSlot=*/false, /*persist=*/true);
-      }
-      if (isHanWord(learnFirst) && !selectedPinyin.empty()) {
-        zg::UserWords::instance().learnPinyin(
-            learnFirst, selectedPinyin, slot == 0, true);
-      }
-    } else if (isHanWord(learnFirst) && !selectedPinyin.empty()) {
-      if (!zg::UserWords::instance().learnPinyin(
-              learnFirst, selectedPinyin, slot == 0, true)) {
+        if (isHanWord(learnFirst) && !selectedPinyin.empty()) {
+          zg::UserWords::instance().learnPinyin(
+              learnFirst, selectedPinyin, slot == 0, true);
+        }
+      } else if (isHanWord(learnFirst) && !selectedPinyin.empty()) {
+        if (!zg::UserWords::instance().learnPinyin(
+                learnFirst, selectedPinyin, slot == 0, true)) {
+          zg::UserWords::instance().learn(learnFirst, state->spelledInput,
+                                          currentSchema, slot == 0);
+        }
+      } else {
         zg::UserWords::instance().learn(learnFirst, state->spelledInput,
                                         currentSchema, slot == 0);
       }
-    } else {
-      zg::UserWords::instance().learn(learnFirst, state->spelledInput,
-                                      currentSchema, slot == 0);
+    }
+    if (!splitWord && !hadPicked &&
+        zg::EnglishLearned::isPureEnglish(first.text)) {
+      zg::EnglishLearned::instance().learn(first.text);
     }
   }
-  if (!splitWord && !hadPicked &&
-      zg::EnglishLearned::isPureEnglish(first.text)) {
-    zg::EnglishLearned::instance().learn(first.text);
+  if (!commitPrivate && !splitWord && !first.text.empty()) {
+    if (const auto replaced = state->demote.takeLastReplaced();
+        replaced.has_value() && replaced->word != first.text) {
+      const std::string regCode =
+          !replaced->code.empty() ? replaced->code : state->spelledInput;
+      zg::ContextualRegret::instance().recordBackspaceReplace(
+          replaced->context, regCode, replaced->word, first.text);
+      zg::ContextualRegret::instance().flush(/*force=*/false);
+    } else if (slot > 0 && !topBeforePick.empty() && topBeforePick != first.text) {
+      zg::ContextualRegret::instance().recordSkipTop1(
+          commitCtx, state->spelledInput, topBeforePick, first.text);
+      zg::ContextualRegret::instance().flush(/*force=*/false);
+    } else {
+      zg::ContextualRegret::instance().recordIntentionalPick(
+          commitCtx, state->spelledInput, first.text);
+    }
+    zg::AppWords::instance().record(ic->program(), first.text,
+                                    state->spelledInput);
+    zg::AppWords::instance().flush(/*force=*/false);
   }
   state->directEnglish.reset();
-  if (slot == 0 && !splitWord && !first.text.empty()) {
-    state->demote.onTopCommit(first.text, trailing);
+  if (!commitPrivate && slot == 0 && !splitWord && !first.text.empty()) {
+    state->demote.onTopCommitWithMeta(first.text, state->spelledInput,
+                                      commitCtx, trailing);
   } else {
     state->demote.onNonTopCommit();
   }
@@ -3222,6 +3370,7 @@ bool ZheGuangEngine::selectSlot(InputContext *ic, ZheGuangState *state,
   if (ic == nullptr) {
     return false;
   }
+  const bool slotPrivate = isPrivateContext(ic);
   auto *current = ic->propertyFor(stateFactory_.get());
   ZheGuangState *active = state != nullptr ? state : current;
   if (slot < 0 || slot >= static_cast<int>(active->assembled.size())) {
@@ -3230,11 +3379,12 @@ bool ZheGuangEngine::selectSlot(InputContext *ic, ZheGuangState *state,
   if (!active->englishWord.empty()) {
     const std::string text =
         active->assembled[static_cast<size_t>(slot)].text;
-    ic->commitString(text);
-    active->lastCommittedChunk += text;
+    const std::string spaced = applyPanguAutoSpace(ic, text);
+    ic->commitString(spaced);
+    active->lastCommittedChunk += spaced;
     active->smartPunct.onTextCommitted(text);
-    recordCommit(text, true);
-    if (zg::EnglishLearned::isPureEnglish(text)) {
+    recordCommit(ic, text, true);
+    if (!slotPrivate && zg::EnglishLearned::isPureEnglish(text)) {
       zg::EnglishLearned::instance().learn(text);
     }
     active->demote.onNonTopCommit();
@@ -3254,6 +3404,8 @@ bool ZheGuangEngine::selectSlot(InputContext *ic, ZheGuangState *state,
   }
   // slot 是装配后列表里的绝对序号（按键那边已按当前页换算过）
   const zg::Candidate candidate = active->assembled[static_cast<size_t>(slot)];
+  const std::string topBeforeSlot = active->assembled.front().text;
+  const std::string slotCtx = zg::WordPairs::instance().activeRecentContext();
   cancelStateGuess(active);
   const auto &hv = zg::HanVariant::instance();
   const std::string learnCandidate = hv.toSimplified(candidate.text);
@@ -3277,13 +3429,14 @@ bool ZheGuangEngine::selectSlot(InputContext *ic, ZheGuangState *state,
     // 注入的候选不在 rime 候选里：已选的字和攒下的原文都要跟着出去
     const std::string full =
         injectedText(active->session, candidate.text, active->literals);
-    ic->commitString(full);
-    active->lastCommittedChunk += full;
+    const std::string spaced = applyPanguAutoSpace(ic, full);
+    ic->commitString(spaced);
+    active->lastCommittedChunk += spaced;
     active->smartPunct.onTextCommitted(full);
-    recordCommit(candidate.text, true);
+    recordCommit(ic, candidate.text, true);
     const std::string litText = zg::literalsText(active->literals);
     if (!litText.empty()) {
-      recordCommit(litText, false);
+      recordCommit(ic, litText, false);
     }
     active->literals.clear();
     engine().clearComposition(active->session);
@@ -3291,45 +3444,71 @@ bool ZheGuangEngine::selectSlot(InputContext *ic, ZheGuangState *state,
   flushCommit(ic, active);
   if (engine().input(active->session).empty()) {
     const bool hadPicked = !active->pickedText.empty();
-    reviveBlocked(active->pickedText + candidate.text);
-    if (!candidate.guessed) {
-      if (hadPicked) {
-        if (!selectedPinyin.empty()) {
-          std::string composed = hv.toSimplified(active->pickedText + candidate.text);
-          std::string composedPinyin = active->pickedPinyin;
-          if (!composedPinyin.empty()) {
-            composedPinyin.push_back(' ');
+    if (!slotPrivate) {
+      reviveBlocked(active->pickedText + candidate.text);
+      if (!candidate.guessed) {
+        if (hadPicked) {
+          if (!selectedPinyin.empty()) {
+            std::string composed = hv.toSimplified(active->pickedText + candidate.text);
+            std::string composedPinyin = active->pickedPinyin;
+            if (!composedPinyin.empty()) {
+              composedPinyin.push_back(' ');
+            }
+            composedPinyin += selectedPinyin;
+            zg::UserWords::instance().learnPinyin(
+                composed, composedPinyin, /*wasFirstSlot=*/false, /*persist=*/true);
           }
-          composedPinyin += selectedPinyin;
-          zg::UserWords::instance().learnPinyin(
-              composed, composedPinyin, /*wasFirstSlot=*/false, /*persist=*/true);
-        }
-        if (isHanWord(learnCandidate) && !selectedPinyin.empty()) {
-          zg::UserWords::instance().learnPinyin(
-              learnCandidate, selectedPinyin, slot == 0, true);
-        }
-        clearPicked(active);
-      } else if (isHanWord(learnCandidate) && !selectedPinyin.empty()) {
-        if (!zg::UserWords::instance().learnPinyin(
-                learnCandidate, selectedPinyin, slot == 0, true)) {
-          // 注释不是完整拼音（例如自定义短语只给编码）时退回按输入码解析
+          if (isHanWord(learnCandidate) && !selectedPinyin.empty()) {
+            zg::UserWords::instance().learnPinyin(
+                learnCandidate, selectedPinyin, slot == 0, true);
+          }
+          clearPicked(active);
+        } else if (isHanWord(learnCandidate) && !selectedPinyin.empty()) {
+          if (!zg::UserWords::instance().learnPinyin(
+                  learnCandidate, selectedPinyin, slot == 0, true)) {
+            // 注释不是完整拼音（例如自定义短语只给编码）时退回按输入码解析
+            zg::UserWords::instance().learn(learnCandidate, active->spelledInput,
+                                            currentSchema, slot == 0);
+          }
+        } else {
           zg::UserWords::instance().learn(learnCandidate, active->spelledInput,
                                           currentSchema, slot == 0);
         }
-      } else {
-        zg::UserWords::instance().learn(learnCandidate, active->spelledInput,
-                                        currentSchema, slot == 0);
+      } else if (hadPicked) {
+        clearPicked(active);
+      }
+      if (!splitWord && !hadPicked &&
+          zg::EnglishLearned::isPureEnglish(candidate.text)) {
+        zg::EnglishLearned::instance().learn(candidate.text);
       }
     } else if (hadPicked) {
       clearPicked(active);
     }
-    if (!splitWord && !hadPicked &&
-        zg::EnglishLearned::isPureEnglish(candidate.text)) {
-      zg::EnglishLearned::instance().learn(candidate.text);
+    if (!slotPrivate && !splitWord && !candidate.text.empty()) {
+      if (const auto replaced = active->demote.takeLastReplaced();
+          replaced.has_value() && replaced->word != candidate.text) {
+        const std::string regCode =
+            !replaced->code.empty() ? replaced->code : active->spelledInput;
+        zg::ContextualRegret::instance().recordBackspaceReplace(
+            replaced->context, regCode, replaced->word, candidate.text);
+        zg::ContextualRegret::instance().flush(/*force=*/false);
+      } else if (slot > 0 && !topBeforeSlot.empty() &&
+                 topBeforeSlot != candidate.text) {
+        zg::ContextualRegret::instance().recordSkipTop1(
+            slotCtx, active->spelledInput, topBeforeSlot, candidate.text);
+        zg::ContextualRegret::instance().flush(/*force=*/false);
+      } else {
+        zg::ContextualRegret::instance().recordIntentionalPick(
+            slotCtx, active->spelledInput, candidate.text);
+      }
+      zg::AppWords::instance().record(ic->program(), candidate.text,
+                                      active->spelledInput);
+      zg::AppWords::instance().flush(/*force=*/false);
     }
     active->directEnglish.reset();
-    if (slot == 0 && !splitWord && !candidate.text.empty()) {
-      active->demote.onTopCommit(candidate.text, trailing);
+    if (!slotPrivate && slot == 0 && !splitWord && !candidate.text.empty()) {
+      active->demote.onTopCommitWithMeta(candidate.text, active->spelledInput,
+                                         slotCtx, trailing);
     } else {
       active->demote.onNonTopCommit();
     }
@@ -3344,7 +3523,7 @@ bool ZheGuangEngine::selectSlot(InputContext *ic, ZheGuangState *state,
     ic->updateUserInterface(UserInterfaceComponent::InputPanel);
   } else {
     // 部分选字时先把这段文字与拼音攒起来，整串选完再学成一个词；中途插入非汉字（如 emoji）则打断拼词学习
-    if (isHanWord(learnCandidate) && !selectedPinyin.empty()) {
+    if (!slotPrivate && isHanWord(learnCandidate) && !selectedPinyin.empty()) {
       appendPicked(active, candidate.text, selectedPinyin);
       if (zg::utf8Length(learnCandidate) == 1) {
         zg::UserWords::instance().learnPinyin(
@@ -3396,7 +3575,7 @@ void ZheGuangEngine::commitPlainAndReset(InputContext *ic, ZheGuangState *state,
     engine().clearComposition(state->session);
   }
   insertText(ic, text);
-  recordCommit(text, false);
+  recordCommit(ic, text, false);
   state->demote.onNonTopCommit();
   state->directEnglish.reset();
   state->englishWord.clear();
@@ -3413,10 +3592,11 @@ void ZheGuangEngine::commitPlainAndReset(InputContext *ic, ZheGuangState *state,
 }
 
 void ZheGuangEngine::commitRaw(InputContext *ic, ZheGuangState *state) {
+  const bool isPrivate = isPrivateContext(ic);
   if (!state->englishWord.empty()) {
     const std::string text = state->englishWord;
     state->englishWord.clear();
-    if (zg::EnglishLearned::isPureEnglish(text)) {
+    if (!isPrivate && zg::EnglishLearned::isPureEnglish(text)) {
       zg::EnglishLearned::instance().learn(text);
     }
     commitPlainAndReset(ic, state, text);
@@ -3439,7 +3619,7 @@ void ZheGuangEngine::commitRaw(InputContext *ic, ZheGuangState *state) {
   }
   // 组字原文与攒下的大写按位置一起上屏
   const std::string rawOut = zg::insertLiterals(cleaned, state->literals);
-  if (!hasSelected && state->pickedText.empty()) {
+  if (!isPrivate && !hasSelected && state->pickedText.empty()) {
     const std::string learned = state->directEnglish.consumeWithRaw(rawOut);
     if (!learned.empty()) {
       zg::EnglishLearned::instance().learn(learned);
@@ -3548,22 +3728,29 @@ void ZheGuangEngine::handlePunctuation(InputContext *ic, ZheGuangState *state,
       justCommitted = state->lastCommittedChunk;
     }
   } else if (state != nullptr) {
-    const std::string flushed = state->directEnglish.onKeySym(sym);
-    if (!flushed.empty()) {
-      zg::EnglishLearned::instance().learn(flushed);
+    if (isPrivateContext(ic)) {
+      state->directEnglish.reset();
+    } else {
+      const std::string flushed = state->directEnglish.onKeySym(sym);
+      if (!flushed.empty()) {
+        zg::EnglishLearned::instance().learn(flushed);
+      }
     }
   }
   const std::string symbol(1, static_cast<char>(sym));
   std::vector<std::string> surroundingChars;
   size_t surroundingCursor = 0;
   bool surroundingValid = false;
-  std::string surroundingPrev;
+  std::string surroundingBefore;
   if (const auto &surrounding = ic->surroundingText(); surrounding.isValid()) {
     surroundingValid = true;
     surroundingChars = zg::utf8Split(surrounding.text());
-    surroundingCursor = surrounding.cursor();
-    if (surroundingCursor > 0 && surroundingCursor <= surroundingChars.size()) {
-      surroundingPrev = surroundingChars[surroundingCursor - 1];
+    surroundingCursor = std::min<size_t>(surrounding.cursor(), surroundingChars.size());
+    if (surroundingCursor > 0) {
+      const size_t start = surroundingCursor > 32 ? (surroundingCursor - 32) : 0;
+      for (size_t i = start; i < surroundingCursor; ++i) {
+        surroundingBefore += surroundingChars[i];
+      }
     }
   }
   const std::string jumpTarget =
@@ -3586,20 +3773,23 @@ void ZheGuangEngine::handlePunctuation(InputContext *ic, ZheGuangState *state,
     ic->updateUserInterface(UserInterfaceComponent::InputPanel);
     return;
   }
-  // 英文或数字后的常见标点自动保持半角（如 www. / 11.23 / 1,000 / http:）；
-  // 若用户刚退格删除了自动半角标点，则抑制本次自动转换、恢复中文标点。
+  // 英文或数字后的常见标点自动保持半角（如 www. / 11.23 / 1,000 / http: / v1.2）；
+  // 中文散文中夹杂英文词后按逗号/句号自动回归中文标点；退格后恢复中文标点。
+  const auto punctScene =
+      zg::AppSceneClassifier::classify(ic->program(), scopeFlagsOf(ic));
   const bool suppressQuoteHalf =
       (sym == '\'' && !settings_.autoPair && state != nullptr &&
        state->closeSingleQuote);
   const bool keepHalf =
       !asciiMode && settings_.chinesePunct && !suppressQuoteHalf &&
       (state != nullptr
-           ? state->smartPunct.shouldKeepHalf(sym, justCommitted,
-                                              surroundingValid, surroundingPrev)
+           ? state->smartPunct.shouldKeepHalfWithScene(
+                 sym, justCommitted, surroundingValid, surroundingBefore,
+                 punctScene)
            : (zg::isContextAsciiPunct(sym) &&
               zg::endsWithAsciiAlphaNum(!justCommitted.empty()
                                             ? justCommitted
-                                            : surroundingPrev)));
+                                            : surroundingBefore)));
   zg::PunctuationResult output = zg::punctuationOutput(
       symbol, asciiMode || keepHalf, settings_.chinesePunct, settings_.autoPair);
   if (state != nullptr && !asciiMode && !keepHalf && settings_.chinesePunct &&
@@ -3622,7 +3812,7 @@ void ZheGuangEngine::handlePunctuation(InputContext *ic, ZheGuangState *state,
       state->smartPunct.onPunctuationCommitted(output.text);
     }
   }
-  recordCommit(output.text, false);
+  recordCommit(ic, output.text, false);
   if (state != nullptr) {
     if (committedFirst) {
       state->demote.appendTrailing(output.text);
@@ -3642,6 +3832,10 @@ void ZheGuangEngine::toggleOption(InputContext *ic, ZheGuangState *state,
   engine().setOption(state->session, name, value);
   if (name == "ascii_mode") {
     asciiMode_ = value;
+    const uint32_t flags = scopeFlagsOf(ic);
+    if (!zg::AppModeMemory::instance().isTemporaryAsciiForced(flags)) {
+      zg::AppModeMemory::instance().rememberMode(ic->program(), value);
+    }
     state->demote.reset();
     state->smartPunct.clearSuppression();
   }
@@ -3940,7 +4134,7 @@ void ZheGuangEngine::handleKeyEvent(KeyEvent &event) {
                         : static_cast<char>(sym);
     }
     if (englishWordNow) {
-      recordKeySym(sym);
+      recordKeySym(ic, sym);
       if (sym == FcitxKey_BackSpace) {
         state->englishWord.pop_back();
         state->page = 0;
@@ -3964,7 +4158,7 @@ void ZheGuangEngine::handleKeyEvent(KeyEvent &event) {
     } else if (input.empty() && state->literals.empty() &&
                settings_.capitalEnglishCompose &&
                typedLetter >= 'A' && typedLetter <= 'Z') {
-      recordKeySym(sym);
+      recordKeySym(ic, sym);
       state->englishWord.assign(1, typedLetter);
       state->directEnglish.reset();
       state->demote.onComposingInput();
@@ -3997,7 +4191,7 @@ void ZheGuangEngine::handleKeyEvent(KeyEvent &event) {
     state->demote.onComposingInput();
     state->smartPunct.onComposingInput();
     state->literals.push_back(std::move(literal));
-    recordKeySym(sym);
+    recordKeySym(ic, sym);
     state->page = 0;
     state->highlighted = 0;
     update(ic, state);
@@ -4009,7 +4203,7 @@ void ZheGuangEngine::handleKeyEvent(KeyEvent &event) {
   if (decision.action == zg::KeyAction::Compose && sym == FcitxKey_BackSpace &&
       zg::deletesLiteral(input, state->literals)) {
     state->literals.pop_back();
-    recordKeySym(sym);
+    recordKeySym(ic, sym);
     state->page = 0;
     state->highlighted = 0;
     update(ic, state);
@@ -4017,9 +4211,10 @@ void ZheGuangEngine::handleKeyEvent(KeyEvent &event) {
     return;
   }
 
+  const bool keyPrivate = isPrivateContext(ic);
   switch (decision.action) {
     case zg::KeyAction::Ignore:
-      recordKeySym(sym);
+      recordKeySym(ic, sym);
       if (!probe.composing) {
         if (sym == FcitxKey_BackSpace) {
           state->demote.onBackspaceChars(1);
@@ -4028,9 +4223,13 @@ void ZheGuangEngine::handleKeyEvent(KeyEvent &event) {
         } else if (!isModifierKey(sym)) {
           state->demote.reset();
           state->smartPunct.onPassThroughKey(sym);
-          const std::string flushed = state->directEnglish.onKeySym(sym);
-          if (!flushed.empty()) {
-            zg::EnglishLearned::instance().learn(flushed);
+          if (keyPrivate) {
+            state->directEnglish.reset();
+          } else {
+            const std::string flushed = state->directEnglish.onKeySym(sym);
+            if (!flushed.empty()) {
+              zg::EnglishLearned::instance().learn(flushed);
+            }
           }
         }
       }
@@ -4038,7 +4237,7 @@ void ZheGuangEngine::handleKeyEvent(KeyEvent &event) {
         if (sym == FcitxKey_space) {
           const std::string fw = zg::toFullWidth(" ");
           insertText(ic, fw);
-          recordCommit(fw, false);
+          recordCommit(ic, fw, false);
           event.filterAndAccept();
           return;
         }
@@ -4046,7 +4245,7 @@ void ZheGuangEngine::handleKeyEvent(KeyEvent &event) {
           const std::string fw =
               zg::toFullWidth(std::string(1, static_cast<char>(sym)));
           insertText(ic, fw);
-          recordCommit(fw, false);
+          recordCommit(ic, fw, false);
           event.filterAndAccept();
           return;
         }
@@ -4056,7 +4255,7 @@ void ZheGuangEngine::handleKeyEvent(KeyEvent &event) {
       event.filterAndAccept();
       return;
     case zg::KeyAction::ForwardAscii: {
-      recordKeySym(sym);
+      recordKeySym(ic, sym);
       // 英文模式原样交给应用，大写的键符与 Shift 由 core 算，别传丢
       const Key raw = event.rawKey();
       const zg::AsciiKey out = zg::forwardAsciiKey(
@@ -4070,9 +4269,13 @@ void ZheGuangEngine::handleKeyEvent(KeyEvent &event) {
         } else if (!isModifierKey(sym)) {
           state->demote.reset();
           state->smartPunct.onPassThroughKey(out.sym);
-          const std::string flushed = state->directEnglish.onKeySym(out.sym);
-          if (!flushed.empty()) {
-            zg::EnglishLearned::instance().learn(flushed);
+          if (keyPrivate) {
+            state->directEnglish.reset();
+          } else {
+            const std::string flushed = state->directEnglish.onKeySym(out.sym);
+            if (!flushed.empty()) {
+              zg::EnglishLearned::instance().learn(flushed);
+            }
           }
         }
       }
@@ -4080,7 +4283,7 @@ void ZheGuangEngine::handleKeyEvent(KeyEvent &event) {
         const std::string fw =
             zg::toFullWidth(std::string(1, static_cast<char>(out.sym)));
         insertText(ic, fw);
-        recordCommit(fw, false);
+        recordCommit(ic, fw, false);
         event.filterAndAccept();
         return;
       }
@@ -4094,7 +4297,7 @@ void ZheGuangEngine::handleKeyEvent(KeyEvent &event) {
       return;
     }
     case zg::KeyAction::SelectSlot:
-      recordKeySym(sym);
+      recordKeySym(ic, sym);
       // 每页条数小于 9 时，超出本页的数字键没有对应候选：吃掉，
       // 不能算进下一页去选一条屏幕上没标号的词
       if (decision.slot >= pageSize) {
@@ -4106,7 +4309,7 @@ void ZheGuangEngine::handleKeyEvent(KeyEvent &event) {
       event.filterAndAccept();
       return;
     case zg::KeyAction::CommitRaw:
-      recordKeySym(sym);
+      recordKeySym(ic, sym);
       commitRaw(ic, state);
       event.filterAndAccept();
       return;
@@ -4144,12 +4347,12 @@ void ZheGuangEngine::handleKeyEvent(KeyEvent &event) {
       return;
     }
     case zg::KeyAction::Punctuation:
-      recordKeySym(sym);
+      recordKeySym(ic, sym);
       handlePunctuation(ic, state, sym);
       event.filterAndAccept();
       return;
     case zg::KeyAction::Compose: {
-      recordKeySym(sym);
+      recordKeySym(ic, sym);
       if (sym != FcitxKey_BackSpace) {
         state->demote.onComposingInput();
         state->smartPunct.onComposingInput();

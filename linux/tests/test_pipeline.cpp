@@ -11,10 +11,13 @@
 #include <unordered_set>
 #include <vector>
 
+#include "core/app_scene.h"
 #include "core/candidate_gate.h"
+#include "core/contextual_regret.h"
 #include "core/han_variant.h"
 #include "core/pipeline.h"
 #include "core/sentence_guess_engine.h"
+#include "core/session_topic_cache.h"
 #include "core/text.h"
 #include "core/wordset.h"
 
@@ -432,6 +435,105 @@ void testRealRerankerModel() {
   std::printf("KV_TIMING_64CH uncached_us=%lld cached_hit_us=%lld slide2_us=%lld\n",
               static_cast<long long>(tUncached), static_cast<long long>(tCached),
               static_cast<long long>(tInc));
+  // 步长 16 字 KV-Cache 淘汰应把 slide2_us 压到显著低于 uncached（目标 <= 8ms 或 <= 0.6x uncached）
+  check("步长 16 字 KV-Cache 显著加速 slide2",
+        tInc < tUncached * 6 / 10 || tInc <= 8000,
+        "uncached=" + std::to_string(tUncached) + " slide2=" + std::to_string(tInc));
+
+  // 7) 真实 lm_step.ort 双向右文重排测试：同音词在右侧上下文约束下区分胜出
+  {
+    const auto sNoRight = zg::OnnxSentenceGuessRunner::rankOrdinaryCandidates(
+        "请", {"提交", "提焦"}, nullptr, nullptr, "");
+    const auto sWithRight = zg::OnnxSentenceGuessRunner::rankOrdinaryCandidates(
+        "请", {"提交", "提焦"}, nullptr, nullptr, "代码");
+    check("双向右文打分返回有效分值且正确偏好 提交+代码",
+          sNoRight.size() == 2 && sWithRight.size() == 2 &&
+              std::isfinite(sWithRight[0]) && std::isfinite(sWithRight[1]) &&
+              sWithRight[0] > sWithRight[1]);
+    const auto sRightFile = zg::OnnxSentenceGuessRunner::rankOrdinaryCandidates(
+        "正在", {"打开", "打凯"}, nullptr, nullptr, "文件");
+    check("右文 文件 助推 打开 胜出",
+          sRightFile.size() == 2 && sRightFile[0] > sRightFile[1]);
+  }
+}
+
+void testUpgradedDesktopCoreIntelligence() {
+  // 1) 三源上下文合并（editorContext + precedingContext + pickedText）与右文提取
+  {
+    const std::string ctx = zg::extractContextForReranker(
+        "我们在讨论新的", "新的架构", "方案");
+    check("三源上下文去重合并", ctx == "我们在讨论新的架构方案", ctx);
+    const std::string rctx = zg::extractRightContextForReranker("文件。后文");
+    check("右文提取遇句号截断", rctx == "文件", rctx);
+    check("隐私输入域返回空右文",
+          zg::extractRightContextForReranker("文件", true).empty());
+  }
+
+  // 2) 跨读音竞争 + 无上文 4+ 字 N-best 整句消歧
+  {
+    zg::AssembleOptions opts;
+    opts.correction = false;
+    opts.enableSmartHelpers = false;
+    opts.allowZeroContextNBest = true;
+    opts.customRerankerFn = [](const std::string &,
+                               const std::vector<std::string> &texts) {
+      std::vector<float> s;
+      for (const auto &t : texts) {
+        s.push_back(t == "今天天气不错" ? -1.5f : -4.2f);
+      }
+      return s;
+    };
+    zg::Candidates raw = {
+        {"今天天汽不错", "jin tian tian qi bu cuo", 0},
+        {"今天天气不错", "jin tian tian qi bu cuo", 1},
+    };
+    zg::RerankTrace tr;
+    opts.rerankTraceOut = &tr;
+    const auto out = zg::assemble(raw, "jintiantianqibucuo", opts, {});
+    check("无上文 4+ 字 N-best 整句重排选出更流畅句",
+          !out.empty() && out.front().text == "今天天气不错" && tr.modelCalled);
+  }
+
+  // 3) 1-shot ContextualRegret 在 assemble 中实时生效
+  {
+    zg::SessionTopicCache::instance().reset();
+    zg::ContextualRegret::instance().reset();
+    zg::ContextualRegret::instance().recordBackspaceReplace(
+        "尊重", "shishi", "实施", "事实");
+    zg::AssembleOptions opts;
+    opts.editorContext = "我们要尊重";
+    opts.correction = false;
+    opts.enableSmartHelpers = false;
+    opts.customRerankerFn = [](const std::string &,
+                               const std::vector<std::string> &texts) {
+      return std::vector<float>(texts.size(), -3.0f);
+    };
+    zg::Candidates raw = {
+        {"实施", "shi shi", 0},
+        {"事实", "shi shi", 1},
+    };
+    const auto out = zg::assemble(raw, "shishi", opts, {});
+    check("1-shot ContextualRegret 立即把 事实 推上首位",
+          !out.empty() && out.front().text == "事实");
+    zg::ContextualRegret::instance().reset();
+  }
+
+  // 4) SmartHelpers 接入 pipeline：摆在槽位 #2/#3，绝不抢占槽位 #1
+  {
+    zg::AssembleOptions opts;
+    opts.correction = false;
+    opts.enableSmartHelpers = true;
+    opts.nowEpochSec = 1781533805;
+    zg::Candidates raw = {{"日期", "ri qi", 0}, {"日起", "ri qi", 1}};
+    const auto out = zg::assemble(raw, "rq", opts, {});
+    check("SmartHelpers 在 rq 下保住槽位 #1 并把日期插入槽位 #2",
+          out.size() >= 2 && out[0].text == "日期" &&
+              out[1].text.find("年") != std::string::npos);
+
+    const auto mathOut = zg::assemble({}, "128*3", opts, {});
+    check("SmartHelpers 算式求值 128*3 -> =384",
+          !mathOut.empty() && mathOut[0].text == "=384");
+  }
 }
 
 void testCoordinatedV2Rules() {
@@ -573,6 +675,7 @@ int main() {
   testSharedContextFixtures();
   testCoreInvariantsAndBmpOov();
   testCoordinatedV2Rules();
+  testUpgradedDesktopCoreIntelligence();
   testRealRerankerModel();
 
   if (g_failures == 0) {

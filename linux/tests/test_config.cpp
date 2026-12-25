@@ -71,6 +71,19 @@ int main() {
 
     const zg::Settings defaults = zg::Settings::load();
     check("embed_preedit 默认为 false（显示在输入法框里）", !defaults.embedPreedit);
+    check("pangu_auto_space 默认为 false（默认关闭）", !defaults.panguAutoSpace);
+    {
+      zg::Settings s = defaults;
+      s.panguAutoSpace = true;
+      check("保存 pangu_auto_space=true 成功", s.save());
+      const zg::Settings reloadedOn = zg::Settings::load();
+      check("读取 pangu_auto_space=true 生效", reloadedOn.panguAutoSpace);
+      zg::Settings sOff = reloadedOn;
+      sOff.panguAutoSpace = false;
+      check("保存 pangu_auto_space=false 成功", sOff.save());
+      const zg::Settings reloadedOff = zg::Settings::load();
+      check("读取 pangu_auto_space=false 生效", !reloadedOff.panguAutoSpace);
+    }
 
     zg::Settings enabled = defaults;
     enabled.embedPreedit = true;

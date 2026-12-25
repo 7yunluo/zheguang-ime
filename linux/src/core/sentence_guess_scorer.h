@@ -64,6 +64,7 @@ struct SentenceGuessRequest {
   std::string rawInput;
   std::string reading;
   std::string precedingContext;
+  std::string rightContext;
   std::string schema = "zheguang_pinyin";
   bool doublePinyin = false;
   bool traditional = false;

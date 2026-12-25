@@ -150,22 +150,39 @@ Candidates demoteCandidates(Candidates items,
 
 void BackspaceDemoteTracker::onTopCommit(const std::string &word,
                                          const std::string &trailing) {
+  onTopCommitWithMeta(word, std::string(), std::string(), trailing);
+}
+
+void BackspaceDemoteTracker::onTopCommitWithMeta(const std::string &word,
+                                                 const std::string &code,
+                                                 const std::string &context,
+                                                 const std::string &trailing) {
   std::vector<std::string> chain;
   if (appliedInComposition_) {
     chain = demoted_;
   }
   demoted_.clear();
   appliedInComposition_ = false;
+  lastReplaced_.reset();
   if (word.empty()) {
     pending_.reset();
     return;
   }
   Pending next;
   next.word = word;
+  next.code = code;
+  next.context = context;
   next.remaining = word;
   next.trailing = trailing;
   next.priorDemoted = std::move(chain);
   pending_ = std::move(next);
+}
+
+std::optional<BackspaceDemoteTracker::ReplacedCommitInfo>
+BackspaceDemoteTracker::takeLastReplaced() {
+  auto out = std::move(lastReplaced_);
+  lastReplaced_.reset();
+  return out;
 }
 
 void BackspaceDemoteTracker::appendTrailing(const std::string &text) {
@@ -177,6 +194,7 @@ void BackspaceDemoteTracker::appendTrailing(const std::string &text) {
 
 void BackspaceDemoteTracker::onNonTopCommit() {
   pending_.reset();
+  lastReplaced_.reset();
   demoted_.clear();
   appliedInComposition_ = false;
 }
@@ -270,6 +288,7 @@ void BackspaceDemoteTracker::setApplied(bool applied) {
 
 void BackspaceDemoteTracker::reset() {
   pending_.reset();
+  lastReplaced_.reset();
   demoted_.clear();
   appliedInComposition_ = false;
 }
@@ -278,6 +297,8 @@ void BackspaceDemoteTracker::activateFrom(Pending &current) {
   appliedInComposition_ = false;
   if (current.remaining.empty()) {
     demoted_ = appendUnique(current.priorDemoted, current.word);
+    lastReplaced_ =
+        ReplacedCommitInfo{current.word, current.code, current.context};
     pending_.reset();
   } else if (!current.deleted.empty()) {
     demoted_ = {current.deleted};

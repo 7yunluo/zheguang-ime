@@ -465,6 +465,16 @@ void testHybridPromotionRules() {
   const auto softOut = zg::assemble(raw, "shichang", opts, {});
   CHECK(softOut.size() == 4 && softOut[0].text == "时常" &&
         softOut[1].text == "首选");
+  // 平滑效用防 1 次误点劫持首位：已有候选仅被 1 次轻触（count=1, recentAt=0）时退居第 2 位，不抢走系统首选
+  {
+    zg::AssembleOptions oneClickOpts;
+    oneClickOpts.schema = "zheguang_pinyin";
+    oneClickOpts.correction = false;
+    oneClickOpts.learnedCandidates = {{"时常", 1, 0, 0.0}};
+    const auto guarded = zg::assemble(raw, "shichang", oneClickOpts, {});
+    CHECK(guarded.size() == 4 && guarded[0].text == "首选" &&
+          guarded[1].text == "时常");
+  }
   words.remove("时常", false);
 }
 

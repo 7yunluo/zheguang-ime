@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -52,6 +53,14 @@ std::string extractContextForReranker(
     size_t maxChars = kRerankerMaxContextChars,
     const std::function<bool(const std::string &)> &isKnownChar = nullptr);
 
+/** 提取光标右侧最多 maxChars 个连续简体常见汉字（遇标点/空格/非汉字即停，供双向重排使用）。 */
+std::string extractRightContextForReranker(
+    const std::string &rightContext,
+    bool privateInput = false,
+    bool noPersonalized = false,
+    size_t maxChars = 4,
+    const std::function<bool(const std::string &)> &isKnownChar = nullptr);
+
 /** 规整拼音串为小写、音节以单引号分隔的形式。 */
 std::string normalizeCandidateSpelling(const std::string &spelling);
 
@@ -84,7 +93,7 @@ bool isEligibleCandidateText(
     const std::unordered_set<std::string> &protectedWords = {},
     const std::function<bool(const std::string &)> &inVocab = nullptr);
 
-/** 与 Android `CandidateGate.shouldRerank` 1:1 对齐的门控决策。 */
+/** 与 Android `CandidateGate.shouldRerank` 1:1 对齐的门控决策（v2 支持跨读音与无上文 N-best 整句消歧）。 */
 CandidateGateDecision evaluateCandidateGate(
     const CandidateEvidenceList &evidences,
     const std::string &context,
@@ -92,12 +101,15 @@ CandidateGateDecision evaluateCandidateGate(
     const std::unordered_set<std::string> &protectedWords = {},
     const std::function<bool(const std::string &)> &inVocab = nullptr,
     size_t maxPool = kRerankerMaxPool,
-    bool tieredMode = false);
+    bool tieredMode = false,
+    bool allowCrossReading = false,
+    bool allowZeroContextNBest = false);
 
 /**
  * 基于统一证据与门控策略执行候选重排：
  * - 完整保留移动后每个 Candidate 的原始 `index`（Rime 选词索引）；
- * - 保持与 Android 一致的 4 种模式、Rule 5 纠错首位保护、Rule 10 同分稳定排序及表情锚定。
+ * - 保持与 Android 一致的 4 种模式、Rule 5 纠错首位保护、Rule 10 同分稳定排序及表情锚定；
+ * - 支持跨读音（简拼/模糊音/纠错/N-best 整句）竞争、无上文长句消歧及 Topic/Regret/AppWords 附加增益。
  */
 RerankTrace rerankCandidatesWithGate(
     Candidates &candidates,
@@ -109,7 +121,10 @@ RerankTrace rerankCandidatesWithGate(
     const std::unordered_set<std::string> &protectedWords = {},
     const std::function<bool(const std::string &)> &inVocab = nullptr,
     const CandidateCompletionFn &completionFn = nullptr,
-    bool traditional = false);
+    bool traditional = false,
+    bool allowCrossReading = false,
+    bool allowZeroContextNBest = false,
+    const std::unordered_map<std::string, float> &extraBoosts = {});
 
 }  // namespace zg
 

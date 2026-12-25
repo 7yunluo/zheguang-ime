@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdio>
 #include <map>
 #include <string>
 #include <unordered_map>
@@ -20,8 +21,8 @@ namespace zg {
 namespace {
 
 // 一次纠错最多试几个变体，以及每种错法最多出几个。
-constexpr size_t kProbeLimit = 10;
-constexpr size_t kPerKindLimit = 6;
+constexpr size_t kProbeLimit = 12;
+constexpr size_t kPerKindLimit = 8;
 
 // 各类变体的罚分，越小越可信。
 constexpr double kNeighborPenalty = 1.8;
@@ -42,10 +43,17 @@ constexpr double kNeighborDistance = 1.2;
 const char *const kQwertyRows[] = {"qwertyuiop", "asdfghjkl", "zxcvbnm"};
 const double kQwertyRowOffsets[] = {0.0, 0.25, 0.75};
 
-// 双拼编码用的小鹤声母键。
-const char *const kInitialOrder[] = {"zh", "ch", "sh", "b", "p", "m", "f", "d", "t",
-                                     "n",  "l",  "g",  "k", "h", "j", "q", "x", "r",
-                                     "z",  "c",  "s",  "y", "w"};
+std::string effectiveDoublePinyinSchema(const std::string &schema) {
+  if (schema == "zheguang_ziranma" || schema == "zheguang_microsoft" ||
+      schema == "zheguang_flypy") {
+    return schema;
+  }
+  return "zheguang_flypy";
+}
+
+bool isMicrosoftSchema(const std::string &schema) {
+  return effectiveDoublePinyinSchema(schema) == "zheguang_microsoft";
+}
 
 std::vector<std::string> splitSpaces(const std::string &text) {
   std::vector<std::string> out;
@@ -278,8 +286,9 @@ struct SplitReach {
   std::vector<bool> suffix;
 };
 
-// 26 键标准排布的相邻键表。
-const std::unordered_map<char, std::vector<char>> &neighborTable() {
+// 26 键标准排布（含微软双拼 `;` 键位）的距离与相邻键表。
+const std::unordered_map<char, std::vector<std::pair<char, double>>> &
+neighborDistanceTable() {
   static const auto table = [] {
     struct Position {
       char letter;
@@ -294,206 +303,205 @@ const std::unordered_map<char, std::vector<char>> &neighborTable() {
                              static_cast<double>(index) + kQwertyRowOffsets[row]});
       }
     }
-    std::unordered_map<char, std::vector<char>> out;
+    // 微软双拼 `;` 位于中排 `l` 右侧
+    positions.push_back({';', 1.0, 9.0 + kQwertyRowOffsets[1]});
+
+    std::unordered_map<char, std::vector<std::pair<char, double>>> out;
     for (const Position &origin : positions) {
       std::vector<std::pair<double, char>> near;
       for (const Position &other : positions) {
-        if (other.letter == origin.letter) {
-          continue;
-        }
-        const double distance =
-            std::hypot(std::fabs(other.row - origin.row), std::fabs(other.column - origin.column));
+        if (other.letter == origin.letter) continue;
+        // 仅 a-z 的普通邻键列表不把 `;` 混入非微软场景；`;` 自身邻键照常记录
+        if (origin.letter != ';' && other.letter == ';') continue;
+        const double distance = std::hypot(std::fabs(other.row - origin.row),
+                                           std::fabs(other.column - origin.column));
         if (distance <= kNeighborDistance) {
           near.emplace_back(distance, other.letter);
         }
       }
       std::stable_sort(near.begin(), near.end(),
                        [](const auto &a, const auto &b) { return a.first < b.first; });
-      std::vector<char> letters;
-      letters.reserve(near.size());
+      std::vector<std::pair<char, double>> items;
+      items.reserve(near.size());
       for (const auto &item : near) {
-        letters.push_back(item.second);
+        items.emplace_back(item.second, item.first);
       }
-      out.emplace(origin.letter, std::move(letters));
+      out.emplace(origin.letter, std::move(items));
     }
     return out;
   }();
   return table;
 }
 
-std::string joinSyllables(const std::vector<std::string> &syllables) {
-  std::string text;
-  for (const std::string &syllable : syllables) {
-    text += syllable;
-  }
-  return text;
+const std::unordered_map<char, std::vector<char>> &neighborTable() {
+  static const auto table = [] {
+    std::unordered_map<char, std::vector<char>> out;
+    for (const auto &[ch, list] : neighborDistanceTable()) {
+      std::vector<char> letters;
+      letters.reserve(list.size());
+      for (const auto &p : list) letters.push_back(p.first);
+      out.emplace(ch, std::move(letters));
+    }
+    return out;
+  }();
+  return table;
 }
 
-bool onlyLowerCase(const std::string &input) {
+bool validCodeKeys(const std::string &input, bool doublePinyin,
+                   const std::string &schema) {
+  const bool allowSemi = doublePinyin && isMicrosoftSchema(schema);
   for (char ch : input) {
-    if (ch < 'a' || ch > 'z') {
-      return false;
+    if ((ch >= 'a' && ch <= 'z') || (allowSemi && ch == ';')) {
+      continue;
     }
+    return false;
   }
-  return true;
+  return !input.empty();
 }
 
-// 小鹤双拼的韵母键。
-const std::unordered_map<std::string, std::string> &xiaoheFinals() {
-  static const std::unordered_map<std::string, std::string> table = {
-      {"a", "a"},   {"o", "o"},   {"e", "e"},   {"ai", "d"},  {"ei", "w"},
-      {"ao", "c"},  {"ou", "z"},  {"an", "j"},  {"en", "f"},  {"ang", "h"},
-      {"eng", "g"}, {"er", "r"},  {"i", "i"},   {"ia", "x"},  {"ie", "p"},
-      {"iao", "n"}, {"iu", "q"},  {"ian", "m"}, {"in", "b"},  {"iang", "l"},
-      {"ing", "k"}, {"iong", "s"}, {"u", "u"},  {"ua", "x"},  {"uo", "o"},
-      {"uai", "k"}, {"ui", "v"},  {"uan", "r"}, {"un", "y"},  {"uang", "l"},
-      {"ong", "s"}, {"v", "v"},   {"ue", "t"},  {"ve", "t"},
-  };
-  return table;
-}
-
-// 零声母音节原样当韵母。
-const std::unordered_set<std::string> &zeroInitialSyllables() {
-  static const std::unordered_set<std::string> set = {
-      "a", "ai", "an", "ang", "ao", "e", "ei", "en", "eng", "er", "o", "ou", "m", "n", "ng", "hm",
-  };
-  return set;
-}
-
-// 拆声母韵母；零声母音节返回空声母。
-std::pair<std::string, std::string> splitInitialFinal(const std::string &syllable) {
-  if (zeroInitialSyllables().count(syllable) != 0) {
-    return {"", syllable};
-  }
-  for (const char *initial : kInitialOrder) {
-    const std::string head = initial;
-    if (syllable.size() > head.size() && syllable.compare(0, head.size(), head) == 0) {
-      return {head, syllable.substr(head.size())};
-    }
-  }
-  return {"", syllable};
-}
-
-// 一个音节的小鹤双拼码；只用来建合法码表。
-std::string xiaoheCode(const std::string &syllable) {
-  const auto split = splitInitialFinal(syllable);
-  const auto found = xiaoheFinals().find(split.second);
-  const std::string finalKey = found == xiaoheFinals().end() ? split.second : found->second;
-  if (!split.first.empty()) {
-    std::string initialKey = split.first;
-    if (initialKey == "zh") {
-      initialKey = "v";
-    } else if (initialKey == "ch") {
-      initialKey = "i";
-    } else if (initialKey == "sh") {
-      initialKey = "u";
-    }
-    return initialKey + finalKey;
-  }
-  if (split.second.size() == 1) {
-    return split.second + split.second;
-  }
-  if (split.second.size() == 2) {
-    return split.second;
-  }
-  return split.second.substr(0, 1) + finalKey;
-}
-
-// 两键字符组成的合法双拼码表。
-const std::unordered_set<std::string> &doublePinyinCodes() {
-  static const std::unordered_set<std::string> set = [] {
-    std::unordered_set<std::string> out;
-    for (const std::string &syllable : allSyllables()) {
-      const std::string code = xiaoheCode(syllable);
-      if (code.size() == 2) {
-        out.insert(code);
-      }
-    }
-    return out;
-  }();
-  return set;
-}
-
-// 输入能否被完整切成合法的双拼码：键数是偶数，每一对都在码表里。
-bool doublePinyinValid(const std::string &input) {
+// 按指定双拼方案（小鹤 / 自然码 / 微软双拼，微软保留 `;`）判整串双拼码合法性。
+bool doublePinyinValid(const std::string &input, const std::string &schema) {
+  const std::string effSchema = effectiveDoublePinyinSchema(schema);
+  const bool allowSemi = (effSchema == "zheguang_microsoft");
   std::string codes;
+  codes.reserve(input.size());
   for (char ch : input) {
-    if (ch >= 'a' && ch <= 'z') {
+    if ((ch >= 'a' && ch <= 'z') || (allowSemi && ch == ';')) {
       codes.push_back(ch);
     }
   }
   if (codes.size() < 2 || codes.size() % 2 != 0) {
     return false;
   }
-  const std::unordered_set<std::string> &table = doublePinyinCodes();
-  std::vector<bool> reachable(codes.size() + 1, false);
-  reachable[0] = true;
-  for (size_t index = 0; index + 1 < codes.size(); ++index) {
-    if (!reachable[index]) {
-      continue;
+  for (size_t index = 0; index < codes.size(); index += 2) {
+    if (doublePinyinSyllablesOf(codes.substr(index, 2), effSchema).empty()) {
+      return false;
     }
-    if (table.count(codes.substr(index, 2)) == 0) {
-      continue;
-    }
-    if (index + 2 == codes.size()) {
-      return true;
-    }
-    reachable[index + 2] = true;
   }
-  return false;
+  return true;
 }
 
-// 变体编码是否值得探测：全拼要求音节切得开且不是一堆单字母，双拼要求码表认。
-bool variantValid(const std::string &code, bool doublePinyin) {
-  return doublePinyin ? doublePinyinValid(code) : strictPinyinSplits(code);
+// 变体编码是否值得探测：全拼要求严格音节切分，双拼按当前双拼方案判合法性。
+bool variantValid(const std::string &code, bool doublePinyin,
+                  const std::string &schema) {
+  return doublePinyin ? doublePinyinValid(code, schema)
+                      : strictPinyinSplits(code);
 }
 
-// 一条变体编码、它的来路与罚分。
+// 把双拼变体映射为估算词频：将各两键对解码为代表全拼音节并查 CodeWeights。
+int estimatedVariantWeight(const std::string &code, bool doublePinyin,
+                           const std::string &schema) {
+  const CodeWeights &weights = CodeWeights::instance();
+  if (!weights.loaded()) return 0;
+  if (!doublePinyin) {
+    return weights.weightOf(code);
+  }
+  const std::string effSchema = effectiveDoublePinyinSchema(schema);
+  if (code.size() < 2 || code.size() % 2 != 0) return 0;
+  // 对双拼最多 4 音节尝试首候选全拼拼接查权重，快速估频
+  std::string joined;
+  for (size_t i = 0; i < code.size(); i += 2) {
+    const auto syls = doublePinyinSyllablesOf(code.substr(i, 2), effSchema);
+    if (syls.empty()) return 0;
+    joined += syls.front();
+  }
+  return weights.weightOf(joined);
+}
+
+// 一条变体编码、它的来路、罚分与估频。
 struct ScoredVariant {
   std::string code;
   CorrectionKind kind;
   double penalty;
+  int fillness = 0;
 };
 
-// 相邻键变体：把某个字母换成它附近按键上的字母，靠后的位置优先。
+// 按「命中词频 - 编辑代价」在截断之前统一重排单类变体，避免靠后的低频碎片把高频真词挤掉。
+std::vector<ScoredVariant> rankAndTrimKind(std::vector<ScoredVariant> items,
+                                           size_t limit,
+                                           bool doublePinyin,
+                                           const std::string &schema) {
+  if (items.size() <= limit) return items;
+  std::vector<double> score(items.size(), 0.0);
+  std::vector<int> weight(items.size(), 0);
+  for (size_t i = 0; i < items.size(); ++i) {
+    weight[i] = estimatedVariantWeight(items[i].code, doublePinyin, schema);
+    const double freqBonus =
+        weight[i] > 0 ? std::log10(static_cast<double>(weight[i]) + 10.0) : -2.0;
+    score[i] = freqBonus - 0.65 * items[i].penalty;
+  }
+  std::vector<size_t> order(items.size());
+  for (size_t i = 0; i < order.size(); ++i) order[i] = i;
+  std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+    if ((weight[a] > 0) != (weight[b] > 0)) return weight[a] > 0;
+    if (std::fabs(score[a] - score[b]) > 1e-6) return score[a] > score[b];
+    if (weight[a] != weight[b]) return weight[a] > weight[b];
+    if (items[a].fillness != items[b].fillness) {
+      return items[a].fillness > items[b].fillness;
+    }
+    return items[a].penalty < items[b].penalty;
+  });
+  std::vector<ScoredVariant> out;
+  out.reserve(limit);
+  for (size_t i = 0; i < limit; ++i) {
+    out.push_back(std::move(items[order[i]]));
+  }
+  return out;
+}
+
+// 相邻键变体：生成全部合法邻键替换，按词频 - 距离代价排序后再截断。
 std::vector<ScoredVariant> adjacentVariants(const std::string &input, size_t limit,
-                                            bool doublePinyin) {
+                                            bool doublePinyin,
+                                            const std::string &schema) {
   std::vector<ScoredVariant> result;
-  if (input.size() < 2 || !onlyLowerCase(input)) {
+  if (input.size() < 2 || !validCodeKeys(input, doublePinyin, schema)) {
     return result;
   }
-  const std::unordered_map<char, std::vector<char>> &table = neighborTable();
+  const bool msSchema = doublePinyin && isMicrosoftSchema(schema);
+  const auto &distTable = neighborDistanceTable();
   std::unordered_set<std::string> seen;
   for (size_t index = input.size(); index-- > 0;) {
-    const auto found = table.find(input[index]);
-    if (found == table.end()) {
+    const auto found = distTable.find(input[index]);
+    if (found == distTable.end()) {
       continue;
     }
+    std::vector<std::pair<char, double>> alternates = found->second;
+    // 微软双拼中 `l`/`p`/`o` 紧邻 `;`，补入 `;` 作为合法邻键
+    if (msSchema && (input[index] == 'l' || input[index] == 'p')) {
+      alternates.emplace_back(';', input[index] == 'l' ? 1.0 : 1.03);
+    }
+    // 全拼前后鼻音连击误按（如 zhonnguo -> zhongguo / gonnzuo -> gongzuo / chenngong -> chenggong）：
+    // `nn` 中后一个 `n` 误击替代了 `ng` 的 `g`
+    if (!doublePinyin && input[index] == 'n' && index > 0 &&
+        input[index - 1] == 'n') {
+      alternates.emplace_back('g', 0.95);
+    }
     int rank = 0;
-    for (char alternate : found->second) {
+    for (const auto &[alternate, dist] : alternates) {
       std::string text = input;
       text[index] = alternate;
       if (!seen.insert(text).second) {
         continue;
       }
-      if (!variantValid(text, doublePinyin)) {
+      if (!variantValid(text, doublePinyin, schema)) {
         continue;
       }
-      result.push_back({text, CorrectionKind::Neighbor, kNeighborPenalty + kNeighborStep * rank});
-      if (result.size() >= limit) {
-        return result;
-      }
+      const double distPen = std::clamp((dist - 0.9) * 0.4, 0.0, 0.35);
+      result.push_back(
+          {text, CorrectionKind::Neighbor,
+           kNeighborPenalty + kNeighborStep * rank + distPen, 0});
       ++rank;
     }
   }
-  return result;
+  return rankAndTrimKind(std::move(result), limit, doublePinyin, schema);
 }
 
-// 顺序纠错：相邻两个字母打反，靠后的位置优先。
+// 顺序纠错：相邻两个字母打反，生成全部合法变体后按词频 - 代价排序再截断。
 std::vector<ScoredVariant> transpositionVariants(const std::string &input, size_t limit,
-                                                 bool doublePinyin) {
+                                                 bool doublePinyin,
+                                                 const std::string &schema) {
   std::vector<ScoredVariant> result;
-  if (input.size() < 3 || !onlyLowerCase(input)) {
+  if (input.size() < 3 || !validCodeKeys(input, doublePinyin, schema)) {
     return result;
   }
   std::unordered_set<std::string> seen;
@@ -506,87 +514,89 @@ std::vector<ScoredVariant> transpositionVariants(const std::string &input, size_
     if (!seen.insert(text).second) {
       continue;
     }
-    if (!variantValid(text, doublePinyin)) {
+    if (!variantValid(text, doublePinyin, schema)) {
       continue;
     }
-    result.push_back({text, CorrectionKind::Transposition, kTranspositionPenalty});
-    if (result.size() >= limit) {
-      return result;
-    }
+    result.push_back({text, CorrectionKind::Transposition, kTranspositionPenalty, 0});
   }
-  return result;
+  return rankAndTrimKind(std::move(result), limit, doublePinyin, schema);
 }
 
-// 多键纠错：删掉「像多按的那一个」。禁止删末尾非同键重复字符（保护 shangh/fangf/jintianh）及句尾两连语气元音（保护 dianhuaa）。
+// 多键纠错：删掉「像多按的那一个」（支持全拼与双拼叠键/邻键多按）。
+// 禁止删末尾非同键重复字符（保护 shangh/fangf/jintianh）及句尾两连语气元音（保护 dianhuaa）。
 std::vector<ScoredVariant> extraVariants(const std::string &input, size_t limit,
-                                         bool doublePinyin) {
+                                         bool doublePinyin,
+                                         const std::string &schema) {
   std::vector<ScoredVariant> result;
-  if (input.size() < 3 || !onlyLowerCase(input)) {
+  if (input.size() < 3 || !validCodeKeys(input, doublePinyin, schema)) {
     return result;
   }
   std::unordered_set<std::string> seen;
-  for (size_t index = input.size(); index-- > 1;) {
+  for (size_t index = input.size(); index-- > 0;) {
     const char extra = input[index];
-    const char before = input[index - 1];
+    const char before = (index > 0) ? input[index - 1] : '\0';
     const char after = (index + 1 < input.size()) ? input[index + 1] : '\0';
+    const bool isFirst = (index == 0);
     const bool isLast = (index + 1 == input.size());
-    const bool doubled = (extra == before) || (after != '\0' && extra == after);
+    const bool doubled =
+        (before != '\0' && extra == before) || (after != '\0' && extra == after);
+    // 首键仅允许叠键塌缩（如 nnihc -> nihc），避免删掉合法首声母
+    if (isFirst && !(after != '\0' && extra == after)) {
+      continue;
+    }
     if (isLast) {
-      if (extra != before) {
+      if (before == '\0' || extra != before) {
         continue;
       }
       const bool twoTailVowel =
-          (extra == 'a' || extra == 'o' || extra == 'e') &&
+          !doublePinyin && (extra == 'a' || extra == 'o' || extra == 'e') &&
           !(index >= 2 && input[index - 2] == extra);
       if (twoTailVowel) {
         continue;
       }
-    } else {
-      if (index + 2 == input.size() && after == extra &&
+    } else if (!isFirst) {
+      if (!doublePinyin && index + 2 == input.size() && after == extra &&
           (extra == 'a' || extra == 'o' || extra == 'e') &&
-          input[index - 1] != extra) {
+          before != extra) {
         continue;
       }
-      const bool nearLeft = isNeighborLetter(before, extra);
+      const bool nearLeft = before != '\0' && isNeighborLetter(before, extra);
       const bool nearRight = after != '\0' && isNeighborLetter(after, extra);
       if (!doubled && !nearLeft && !nearRight) {
         continue;
       }
     }
     // 同一个键连着按三下时，删哪一个都一样，只留最靠后的一次
-    if (extra == before && after != '\0' && after == extra) {
+    if (before != '\0' && extra == before && after != '\0' && after == extra) {
       continue;
     }
     const std::string text = input.substr(0, index) + input.substr(index + 1);
     if (!seen.insert(text).second) {
       continue;
     }
-    if (!variantValid(text, doublePinyin)) {
+    if (!variantValid(text, doublePinyin, schema)) {
       continue;
     }
     result.push_back(
-        {text, CorrectionKind::Extra, doubled ? kExtraDoubledPenalty : kExtraNeighborPenalty});
-    if (result.size() >= limit) {
-      return result;
-    }
+        {text, CorrectionKind::Extra,
+         doubled ? kExtraDoubledPenalty : kExtraNeighborPenalty, 0});
   }
-  return result;
+  return rankAndTrimKind(std::move(result), limit, doublePinyin, schema);
 }
 
 // 漏键纠错：少打一个字母。走「音节挖洞」的反查表，叠键漏打、词尾漏 g、跨音节补字母都是同一条规则。
 std::vector<ScoredVariant> omissionVariants(const std::string &input, size_t limit,
-                                            bool doublePinyin) {
+                                            bool doublePinyin,
+                                            const std::string &schema) {
   std::vector<ScoredVariant> result;
   // 漏键按全拼音节表判，双拼码不在这条路上（门禁也只给全拼开漏键）
-  if (doublePinyin || input.size() < 2 || !onlyLowerCase(input)) {
+  if (doublePinyin || input.size() < 2 || !validCodeKeys(input, false, schema)) {
     return result;
   }
   const SplitReach reach(input);
   const auto &holes = holeTable();
   const size_t longest = maxSyllableLength();
   std::unordered_set<std::string> seen;
-  std::vector<int> fillness;
-  // 靠后的位置更像正在打的音节，先试；同一位置左边先取长的
   for (size_t position = input.size() + 1; position-- > 0;) {
     const size_t chunkStart = position > longest - 1 ? position - (longest - 1) : 0;
     for (size_t start = chunkStart; start <= position; ++start) {
@@ -610,47 +620,21 @@ std::vector<ScoredVariant> omissionVariants(const std::string &input, size_t lim
           if (!seen.insert(text).second) {
             continue;
           }
-          result.push_back({text, CorrectionKind::Omission, kOmissionPenalty});
-          fillness.push_back(
-              static_cast<int>(position - start + end - position));
+          result.push_back(
+              {text, CorrectionKind::Omission, kOmissionPenalty,
+               static_cast<int>(position - start + end - position)});
         }
       }
     }
   }
-  if (result.size() <= limit) {
-    return result;
-  }
-  // 词库里有的读音排前面，同词频看洞两边谁更满（hu_a_n 比单补一个 a 靠谱）
-  const CodeWeights &weights = CodeWeights::instance();
-  std::vector<size_t> order(result.size());
-  for (size_t index = 0; index < order.size(); ++index) {
-    order[index] = index;
-  }
-  std::vector<int> weight(result.size());
-  for (size_t index = 0; index < result.size(); ++index) {
-    weight[index] = weights.weightOf(result[index].code);
-  }
-  std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
-    if (weight[a] != weight[b]) {
-      return weight[a] > weight[b];
-    }
-    return fillness[a] > fillness[b];
-  });
-  std::vector<ScoredVariant> sorted;
-  sorted.reserve(std::min(result.size(), limit));
-  for (size_t index : order) {
-    if (sorted.size() >= limit) {
-      break;
-    }
-    sorted.push_back(result[index]);
-  }
-  return sorted;
+  return rankAndTrimKind(std::move(result), limit, false, schema);
 }
 
 // 编码的音节数，纠错变体按它排先后；切不开时按键数算。
-int syllableCountOf(const std::string &code, bool doublePinyin) {
+int syllableCountOf(const std::string &code, bool doublePinyin,
+                    const std::string &schema) {
   if (doublePinyin) {
-    if (doublePinyinValid(code)) {
+    if (doublePinyinValid(code, schema)) {
       return static_cast<int>(code.size() / 2);
     }
     return static_cast<int>(code.size());
@@ -662,36 +646,45 @@ int syllableCountOf(const std::string &code, bool doublePinyin) {
   return static_cast<int>(code.size());
 }
 
-// 按开启的种类汇总变体，去重后按可信度排好取前几条。
+// 按开启的种类汇总变体，去重后按「词频 - 编辑代价」排好取前几条，
+// 同时保证顺序/多键/漏键的高优结果不会被弱邻键变体完全遮蔽。
 std::vector<ScoredVariant> collectedVariants(const std::string &input,
                                              const CorrectionOptions &options) {
   std::vector<ScoredVariant> collected;
   auto append = [&collected](const std::vector<ScoredVariant> &more) {
     collected.insert(collected.end(), more.begin(), more.end());
   };
-  if (options.neighbor) {
-    append(adjacentVariants(input, kPerKindLimit, options.doublePinyin));
-  }
+  // 优先收集顺序/多键/漏键，避免同码去重时被高罚分邻键先占名额
   if (options.transposition) {
-    append(transpositionVariants(input, kPerKindLimit, options.doublePinyin));
+    append(transpositionVariants(input, kPerKindLimit, options.doublePinyin,
+                                 options.schema));
   }
   if (options.extra) {
-    append(extraVariants(input, kPerKindLimit, options.doublePinyin));
+    append(extraVariants(input, kPerKindLimit, options.doublePinyin,
+                         options.schema));
   }
   if (options.omission) {
-    append(omissionVariants(input, kPerKindLimit, options.doublePinyin));
+    append(omissionVariants(input, kPerKindLimit, options.doublePinyin,
+                            options.schema));
   }
-  // 同一个码只留先出现的那条
+  if (options.neighbor) {
+    append(adjacentVariants(input, kPerKindLimit, options.doublePinyin,
+                            options.schema));
+  }
+  // 同一个码保留罚分最低的那条
   std::vector<ScoredVariant> unique;
-  std::unordered_set<std::string> seen;
+  std::unordered_map<std::string, size_t> seenIdx;
   for (const ScoredVariant &variant : collected) {
     if (variant.code == input) {
       continue;
     }
-    if (!seen.insert(variant.code).second) {
-      continue;
+    auto it = seenIdx.find(variant.code);
+    if (it == seenIdx.end()) {
+      seenIdx.emplace(variant.code, unique.size());
+      unique.push_back(variant);
+    } else if (variant.penalty < unique[it->second].penalty) {
+      unique[it->second] = variant;
     }
-    unique.push_back(variant);
   }
   if (unique.empty()) {
     return unique;
@@ -700,27 +693,38 @@ std::vector<ScoredVariant> collectedVariants(const std::string &input,
   counts.reserve(unique.size());
   int fewest = 0;
   for (size_t index = 0; index < unique.size(); ++index) {
-    const int count = syllableCountOf(unique[index].code, options.doublePinyin);
+    const int count =
+        syllableCountOf(unique[index].code, options.doublePinyin, options.schema);
     counts.push_back(count);
     fewest = index == 0 ? count : std::min(fewest, count);
   }
   for (size_t index = 0; index < unique.size(); ++index) {
     unique[index].penalty += kExtraSyllablePenalty * (counts[index] - fewest);
   }
-  // 词库里有的读音排前面（词频大的更靠前），其余按罚分——只看罚分会让「凑巧拼得通」的变体
-  // 把真打对的那个读音挤出探测名额
-  const CodeWeights &weights = CodeWeights::instance();
   std::vector<int> weight(unique.size());
+  std::vector<double> combinedScore(unique.size());
   for (size_t index = 0; index < unique.size(); ++index) {
-    weight[index] = weights.weightOf(unique[index].code);
+    weight[index] = estimatedVariantWeight(unique[index].code,
+                                           options.doublePinyin, options.schema);
+    const double logW =
+        weight[index] > 0
+            ? std::log10(static_cast<double>(weight[index]) + 10.0)
+            : 0.0;
+    combinedScore[index] = logW - 0.55 * unique[index].penalty;
   }
   std::vector<size_t> order(unique.size());
   for (size_t index = 0; index < order.size(); ++index) {
     order[index] = index;
   }
   std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
-    if (weight[a] != weight[b]) {
-      return weight[a] > weight[b];
+    if ((weight[a] > 0) != (weight[b] > 0)) {
+      return weight[a] > 0;
+    }
+    if (weight[a] > 0 && weight[b] > 0) {
+      if (std::fabs(combinedScore[a] - combinedScore[b]) > 1e-6) {
+        return combinedScore[a] > combinedScore[b];
+      }
+      if (weight[a] != weight[b]) return weight[a] > weight[b];
     }
     return unique[a].penalty < unique[b].penalty;
   });
@@ -851,6 +855,28 @@ bool readsAsAbbreviation(const std::string &spelling, const std::string &input) 
       pieces[1].size() == 1 && pieces[2].size() == 1) {
     return false;
   }
+  bool hasFullSyllable = false;
+  for (bool abbr : abbreviated) {
+    if (!abbr) {
+      hasFullSyllable = true;
+      break;
+    }
+  }
+  if (hasFullSyllable) {
+    for (size_t position = 0; position + 1 < abbreviated.size(); ++position) {
+      if (!abbreviated[position] || !abbreviated[position + 1]) continue;
+      const std::string &left = pieces[position];
+      const std::string &right = pieces[position + 1];
+      if (left.size() <= 2 && right.size() == 1 &&
+          (right[0] == 'n' || right[0] == 'g')) {
+        for (char v : {'a', 'e', 'i', 'o', 'u'}) {
+          if (syllableSet().count(left + v + right) != 0) {
+            return false;
+          }
+        }
+      }
+    }
+  }
   // 把一个未成音节的声母+元音硬拆成「声母简拼 + 零声母元音」是打错了
   // （如 zhognguo → zhe ou guan nan guo 的 zh + o、nihap → ni h a p、jintiam → jin ti a m）
   for (size_t position = 0; position + 1 < abbreviated.size(); ++position) {
@@ -886,6 +912,19 @@ const std::vector<char> &neighborKeys(char key) {
 bool isNeighborLetter(char before, char after) {
   const auto &keys = neighborKeys(before);
   return std::find(keys.begin(), keys.end(), after) != keys.end();
+}
+
+double neighborDistancePenalty(char before, char after) {
+  if (before == after) return 0.0;
+  const auto &table = neighborDistanceTable();
+  const auto it = table.find(before);
+  if (it == table.end()) return 2.0;
+  for (const auto &[ch, dist] : it->second) {
+    if (ch == after) {
+      return std::clamp(dist, 0.5, 1.25);
+    }
+  }
+  return 2.0;
 }
 
 bool splitsAsPinyin(const std::string &input) {
@@ -998,6 +1037,31 @@ std::string encodeNeighbors(bool unreadableOnly) {
       out.push_back(near);
     }
   }
+  return out;
+}
+
+std::string encodeWeightedNeighbors(bool unreadableOnly) {
+  const auto &table = neighborDistanceTable();
+  std::string out = unreadableOnly ? "~|" : "";
+  bool first = true;
+  auto emitKey = [&](char ch) {
+    const auto found = table.find(ch);
+    if (found == table.end() || found->second.empty()) return;
+    if (!first) out.push_back('|');
+    first = false;
+    out.push_back(ch);
+    out.push_back(':');
+    bool firstNear = true;
+    for (const auto &[near, dist] : found->second) {
+      if (!firstNear) out.push_back(',');
+      firstNear = false;
+      char buf[16];
+      std::snprintf(buf, sizeof(buf), "%c=%.2f", near, dist);
+      out += buf;
+    }
+  };
+  for (char ch = 'a'; ch <= 'z'; ++ch) emitKey(ch);
+  emitKey(';');
   return out;
 }
 

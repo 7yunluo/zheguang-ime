@@ -5,9 +5,11 @@
 #ifndef ZG_CORE_PIPELINE_H_
 #define ZG_CORE_PIPELINE_H_
 
+#include <cstdint>
 #include <functional>
 #include <set>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "core/candidate_gate.h"
@@ -38,6 +40,17 @@ struct AssembleOptions {
   std::string correctionStrength = "careful";  // 纠错强度：never / careful / standard / eager
   bool hasNativeCorrection = false;  // librime 内核本轮已带 \x02 纠错结果
   std::string precedingContext;      // 本会话刚上屏的连续中文上文（最多末 64 字）
+  std::string editorContext;         // 编辑器光标前实时文本（最多 64 字，与 precedingContext / pickedText 三源合并）
+  std::string pickedText;            // 本轮组字已选中的前段中文文本
+  std::string rightContext;          // 编辑器光标后实时文本（用于 1-4 字双向重排）
+  std::string appId;                 // 前景应用标识（Windows exe / Linux program / macOS bundleId）
+  uint32_t inputScopeFlags = 0;      // 输入域标志（见 app_scene.h InputScopeFlags）
+  bool privateInput = false;         // 隐私/密码输入域：禁止个性化上下文与缓存读取
+  bool noPersonalized = false;       // 禁学习模式
+  bool allowZeroContextNBest = true; // 无上文时放行 4+ 字多整句 N-best 重排
+  bool enableSmartHelpers = true;    // 启用算式/日期/大写金额/单位/邮箱助手（槽位 #2/#3，永不抢占 #1）
+  std::unordered_map<std::string, float> extraBoosts;  // 外部附加增益（与 Topic/Regret/AppWords 累加）
+  int64_t nowEpochSec = 0;           // 可选时钟注入（0 表示系统时间，供单测固定日期/时间）
   std::string guessCandidate;        // 「猜你想打」产出的整句候选（摆在候选二号位）
   bool traditional = false;         // 补出的同音整句按当前字形显示
   RerankMode rerankMode = RerankMode::CoordinatedV2;  // 重排运行模式（默认启用 coordinated_v2，保留其余模式用于回退与对比）

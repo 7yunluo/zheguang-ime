@@ -154,9 +154,16 @@ def add_quick_phrase_translator(text: str) -> str:
     )
 
 
-def strip_abbrev(text: str) -> str:
-    """双拼方案去掉简拼规则：双拼没有简拼这回事，留着会让候选里混进首字母缩写的结果。"""
-    return re.sub(r"(?m)^    - abbrev/.*\n", "", text)
+def ensure_nbest_sentences(text: str) -> str:
+    """保留源 schema 中的 max_sentences（若未显式声明则补为 4，供桌面 N-best 整句重排消歧）。"""
+    if re.search(r"(?m)^  max_sentences:\s*\d+", text):
+        return text
+    return re.sub(
+        r"(?m)^(  spelling_hints:\s*\d+)$",
+        r"\1\n  max_sentences: 4",
+        text,
+        count=1,
+    )
 
 
 def rewrite_schema(
@@ -168,8 +175,9 @@ def rewrite_schema(
     text = add_emoji_switch(text)
     text = normalize_tables(text, mixed_dict)
     text = add_quick_phrase_translator(text)
-    # 与桌面整句预测的 48 字窗口对齐，长句同样保留逐字读音。
+    # 与桌面整句预测的 48 字窗口对齐，长句同样保留逐字读音，并保留 max_sentences / abbrev 规则。
     text = re.sub(r"(?m)^  spelling_hints: \d+$", "  spelling_hints: 48", text)
+    text = ensure_nbest_sentences(text)
     text = re.sub(r"^(\s*)name: .*$", rf"\1name: {name}", text, count=1, flags=re.M)
     text = re.sub(r"^(\s*page_size:) \d+$", r"\1 9", text, flags=re.M)
     return text
@@ -213,8 +221,6 @@ def main() -> int:
             mixed_dict,
             native_correction=args.native_correction,
         )
-        if schema_id in DOUBLE_PINYIN:
-            text = strip_abbrev(text)
         (out / f"{schema_id}.schema.yaml").write_bytes(
             text.replace("\r\n", "\n").encode("utf-8")
         )

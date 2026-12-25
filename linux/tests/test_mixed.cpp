@@ -114,7 +114,7 @@ void testPlace() {
                                   "nihao", options(true, false))),
               "你好,hello", "长英文排在第一条中文之后");
 
-  // 中文候选够多时短英文真的落到排序窗口之后
+  // 废除旧版短英文流放 #33：非拼音短英文（如 cat / code / file / test / git / app / bug / pdf / llm / json / wifi / http）直接进前排！
   zg::Candidates many;
   for (int i = 0; i < 40; ++i) {
     zg::Candidate item;
@@ -123,8 +123,65 @@ void testPlace() {
   }
   const zg::Candidates placed =
       zg::placeMixed(many, candidates({"cat"}), "cat", options(true, false));
-  expectEqual(placed.size() > 32 ? placed[32].text : std::string(),
-              "cat", "短英文落在排序窗口之后");
+  expectTrue(!placed.empty() && (placed[0].text == "cat" || placed[1].text == "cat"),
+             "短英文不再被流放至 #33，进入前两位");
+
+  // 常见短技术词（无中文整词命中时直接前排且精确词压过补全词）
+  for (const char *tok :
+       {"code", "file", "test", "git", "app", "bug", "pdf", "llm", "json", "wifi", "http"}) {
+    const zg::Candidates out = zg::placeMixed(
+        many, candidates({tok, std::string(tok) + "s"}), tok, options(true, false));
+    expectTrue(!out.empty() && out[0].text == tok,
+               std::string("短技术词进入首位且优于补全: ") + tok);
+  }
+
+  // 合法拼音碰撞词（cache/data/demo/time/mode/line/api/gemini/cuda/share/menu）不再 0% 抹杀，安全摆到第 2 位！
+  for (const char *tok :
+       {"cache", "data", "demo", "time", "mode", "line", "api", "gemini", "cuda", "share", "menu"}) {
+    const zg::Candidates out = zg::placeMixed(
+        candidates({"中文首", "中文次"}), candidates({tok}), tok, options(true, true));
+    expectTrue(out.size() >= 2 && out[0].text == "中文首" && out[1].text == tok,
+               std::string("拼音碰撞英文词成功召回至第 2 位: ") + tok);
+  }
+
+  // 合法拼音碰撞的非技术 4+ 字母英文词（date/case/base/page/meta）与精确大写缩写（AI/PR/UX/OS）：
+  // 温和露出至槽位 #3，绝不抢占中文前两位！
+  for (const auto &[code, word] : std::vector<std::pair<std::string, std::string>>{
+           {"ai", "AI"},
+           {"date", "date"},
+           {"base", "base"},
+           {"case", "case"},
+           {"meta", "meta"},
+       }) {
+    const zg::Candidates out = zg::placeMixed(
+        candidates({"中文首", "中文次", "中文三"}), candidates({word}), code,
+        options(true, true));
+    expectTrue(out.size() >= 3 && out[0].text == "中文首" &&
+                   out[1].text == "中文次" && out[2].text == word,
+               std::string("拼音碰撞英文词温和露于槽位 #3 且保住纯中文前两位: ") + word);
+  }
+
+  // 双拼 looksLikePinyin 修复：code 在小鹤双拼下 co/de 为合法键对时仍可在 CodeTerminal/技术词下召回
+  {
+    zg::MixedOptions dpOpts = options(true, true);
+    dpOpts.doublePinyin = true;
+    dpOpts.schema = "zheguang_flypy";
+    const zg::Candidates out = zg::placeMixed(
+        candidates({"测试"}), candidates({"code"}), "code", dpOpts);
+    expectTrue(out.size() >= 2 && out[1].text == "code", "双拼模式下技术词 code 可召回");
+  }
+
+  // 驼峰/缩写匹配（gh -> GitHub, ts -> TypeScript）
+  {
+    expectTrue(zg::matchesCamelOrAcronym("GitHub", "gh"), "gh 匹配 GitHub");
+    expectTrue(zg::matchesCamelOrAcronym("TypeScript", "ts"), "ts 匹配 TypeScript");
+    expectTrue(zg::matchesCamelOrAcronym("ChatGPT", "cgpt"), "cgpt 匹配 ChatGPT");
+    zg::MixedOptions camelOpts = options(true, true);
+    camelOpts.learnedWords.insert("GitHub");
+    const zg::Candidates out = zg::placeMixed(
+        candidates({"更好", "规划"}), candidates({"GitHub"}), "gh", camelOpts);
+    expectTrue(out.size() >= 2 && out[1].text == "GitHub", "驼峰缩写 gh 召回 GitHub");
+  }
 
   // 开关关掉时拉丁候选整批不要
   expectEqual(join(zg::placeMixed(chinese, candidates({"hello"}), "nihao",
@@ -156,8 +213,8 @@ void testTables() {
   zg::ensureDir(shared + "/mixed");
 
   zg::writeFile(shared + "/mixed/en.txt",
-                "# 注释行\nhello\t100\nworld\t90\nhelmet\t80\n");
-  zg::writeFile(shared + "/mixed/cn_en.txt", "看go\tkan go\tpl\n");
+                "# 注释行\nhello\t100\nworld\t90\nhelmet\t80\nk8s\t70\nC++\t60\n");
+  zg::writeFile(shared + "/mixed/cn_en.txt", "看go\tkan go\tpl\t250\n");
 
   expectTrue(zg::ensureMixedTables(user, shared), "混输表生成成功");
   for (const char *file :
@@ -174,11 +231,13 @@ void testTables() {
   expectTrue(hasLine(english, "hello\thello\t100"), "英文表有整码行");
   expectTrue(hasLine(english, "hello\thel\t100"), "英文表有补全行");
   expectTrue(hasLine(english, "helmet\thel\t80"), "同前缀按权重排");
+  expectTrue(hasLine(english, "k8s\tk8s\t70"), "技术词 k8s 保留数字编码");
+  expectTrue(hasLine(english, "C++\tcpp\t60"), "技术词 C++ 编为 cpp");
 
   const std::string full = zg::readFile(user + "/mixed_pinyin.txt");
-  expectTrue(hasLine(full, "看go\tkango\t100"), "混词按全拼编码");
+  expectTrue(hasLine(full, "看go\tkango\t250"), "混词按全拼编码并支持第 4 列权重");
   const std::string flypy = zg::readFile(user + "/mixed_flypy.txt");
-  expectTrue(hasLine(flypy, "看go\tkjgo\t100"), "混词按小鹤编码");
+  expectTrue(hasLine(flypy, "看go\tkjgo\t250"), "混词按小鹤编码并支持第 4 列权重");
 
   // 第二次签名没变，内容不动
   zg::writeFile(user + "/mixed_en.txt", "被改过\n");
@@ -197,7 +256,7 @@ void testTables() {
   expectTrue(zg::writeFile(user + "/mixed_microsoft.txt", ""),
              "清空 mixed_microsoft.txt");
   expectTrue(zg::ensureMixedTables(user, shared), "删表/空表后重建成功");
-  expectTrue(hasLine(zg::readFile(user + "/mixed_flypy.txt"), "看go\tkjgo\t100"),
+  expectTrue(hasLine(zg::readFile(user + "/mixed_flypy.txt"), "看go\tkjgo\t250"),
              "删掉 mixed_flypy.txt 后恢复");
   expectTrue(zg::startsWith(zg::readFile(user + "/mixed_microsoft.txt"),
                             "# Rime table\n"),

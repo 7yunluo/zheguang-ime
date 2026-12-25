@@ -19,14 +19,17 @@ enum class CorrectionKind { Neighbor, Transposition, Extra, Omission };
 /** 标准键盘上与该键相邻的字母，按距离从近到远排列。 */
 const std::vector<char> &neighborKeys(char key);
 bool isNeighborLetter(char before, char after);
+/** 返回两个按键在标准 QWERTY 键盘上的归一化距离罚分（同键 0，近邻 ~0.6..1.1，非邻键 2.0）。 */
+double neighborDistancePenalty(char before, char after);
 
-/** 要试哪几种错法；doublePinyin 表示输入是双拼码，按双拼键位判合法性。 */
+/** 要试哪几种错法；doublePinyin 表示输入是双拼码，按当前双拼方案键位判合法性。 */
 struct CorrectionOptions {
   bool neighbor = true;
   bool transposition = true;
   bool extra = true;
   bool omission = true;
   bool doublePinyin = false;
+  std::string schema;  // 双拼方案 id（空串按小鹤 zheguang_flypy 兜底，兼容旧调用方）
 };
 
 /** 一条要喂给引擎的变体编码与它的来路。 */
@@ -55,6 +58,9 @@ bool spellingReads(const std::string &spelling, const std::string &input);
 
 /** 把 26 键相邻键映射编成给 librime 属性 `zg_neighbors` 使用的串（`|` 分隔，~| 前缀仅纠拼不通）。 */
 std::string encodeNeighbors(bool unreadableOnly = false);
+
+/** 带距离权重的邻键映射编码（`k:n1=0.60,n2=1.00|...`，兼容新版 02-smart-correction.patch）。 */
+std::string encodeWeightedNeighbors(bool unreadableOnly = false);
 
 }  // namespace zg
 

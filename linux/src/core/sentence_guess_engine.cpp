@@ -287,12 +287,19 @@ struct OnnxSentenceGuessRunner::Impl {
     rerankerLoadedStamp = stamp;
   }
 
-  std::vector<float> scoreRerankerBatch(const std::string &precedingContext,
-                                        const std::vector<std::string> &cands) const {
+  std::vector<float> scoreRerankerBatch(
+      const std::string &precedingContext,
+      const std::vector<std::string> &cands,
+      const std::string &rightContext = {}) const {
     if (api == nullptr || rerankerSession == nullptr || memInfo == nullptr ||
         !rerankerVocab.loaded() || cands.empty()) {
       return {};
     }
+    constexpr size_t kKvEvictStride = 16;
+    constexpr size_t kMaxRightContextChars = 4;
+    constexpr float kRightContextWeight = 0.65f;
+    constexpr size_t kMaxPositionsGuard = 250;
+
     const auto &cfg = rerankerVocab.config();
     auto encodeText = [&](const std::string &text) {
       std::vector<int64_t> ids;
@@ -306,48 +313,130 @@ struct OnnxSentenceGuessRunner::Impl {
     if (!ctxSimp.empty() && HanVariant::instance().loaded()) {
       ctxSimp = HanVariant::instance().toSimplified(ctxSimp);
     }
-    std::vector<int64_t> ctx = {cfg.bosId};
+    std::vector<int64_t> rawCi;
     if (!ctxSimp.empty()) {
-      auto ci = encodeText(ctxSimp);
-      const size_t maxCtx = static_cast<size_t>(std::clamp(cfg.contextChars, 1, 128));
-      if (ci.size() > maxCtx) {
-        ci.erase(ci.begin(), ci.end() - static_cast<ptrdiff_t>(maxCtx));
-      }
-      ctx.insert(ctx.end(), ci.begin(), ci.end());
+      rawCi = encodeText(ctxSimp);
     }
-    const size_t M = ctx.size();
+
+    // 提取光标右侧 1..4 个连续简体词表内常用汉字用于同趟双向打分
+    std::vector<int64_t> rightTokens;
+    if (!rightContext.empty()) {
+      std::string rSimp = HanVariant::instance().loaded()
+                              ? HanVariant::instance().toSimplified(rightContext)
+                              : rightContext;
+      for (const auto &ch : utf8Split(rSimp)) {
+        const uint32_t cp = utf8Codepoint(ch);
+        if (cp < 0x4E00 || cp > 0x9FFF) break;
+        const int64_t id = rerankerVocab.idOfChar(ch);
+        if (id == cfg.unkId) break;
+        rightTokens.push_back(id);
+        if (rightTokens.size() >= kMaxRightContextChars) break;
+      }
+    }
 
     std::vector<std::vector<int64_t>> bodies;
     bodies.reserve(cands.size());
-    size_t maxLen = 1;
+    size_t maxCandLen = 1;
     for (const auto &c : cands) {
       auto b = encodeText(c);
       if (b.empty()) b.push_back(cfg.unkId);
-      maxLen = std::max(maxLen, b.size());
+      maxCandLen = std::max(maxCandLen, b.size());
       bodies.push_back(std::move(b));
     }
 
+    std::lock_guard<std::mutex> kvLock(kvMutex);
+    const size_t maxCtx =
+        static_cast<size_t>(std::clamp(cfg.contextChars, 1, 128));
+    const size_t maxStridedCtx = maxCtx + kKvEvictStride;
+    const size_t oldM = kvCache.tokens.size();
+    const bool cacheValid =
+        kvCacheEnabled && oldM > 0 &&
+        kvCache.k.size() ==
+            static_cast<size_t>(cfg.layers) * cfg.heads * oldM * cfg.headDim &&
+        kvCache.v.size() ==
+            static_cast<size_t>(cfg.layers) * cfg.heads * oldM * cfg.headDim &&
+        kvCache.h.size() == oldM * cfg.width &&
+        kvCache.z.size() == oldM;
+
+    // 步长 16 字符 KV-Cache 淘汰策略：
+    // 允许活跃缓存沿增量扩展至 maxCtx + 16（80 字）后再整块淘汰 16 字回到 64 字，
+    // 同时兼容调用方已截断为 64 字的滑动窗口，彻底消除每上屏 1 词就全量重算 64 字的 5x 抖动。
+    std::vector<int64_t> ctx = {cfg.bosId};
+    if (!rawCi.empty()) {
+      bool attachedToCache = false;
+      if (cacheValid && oldM >= 2) {
+        const size_t oldChars = oldM - 1;
+        // 情况 A：新输入未截断且直接延续当前缓存前缀，总长未超过 maxCtx + 16
+        if (rawCi.size() <= maxStridedCtx && rawCi.size() >= oldChars &&
+            std::equal(kvCache.tokens.begin() + 1, kvCache.tokens.end(),
+                       rawCi.begin())) {
+          ctx.insert(ctx.end(), rawCi.begin(), rawCi.end());
+          attachedToCache = true;
+        }
+        // 情况 B：新输入已被截断到滑动窗口（如 64 字），尾部相对于缓存向右平移了 1..16 字
+        if (!attachedToCache && rawCi.size() <= maxCtx && oldChars >= 16) {
+          const size_t maxShift = std::min(kKvEvictStride, oldChars - 1);
+          for (size_t shift = 1; shift <= maxShift; ++shift) {
+            const size_t overlap = oldChars - shift;
+            if (overlap < 16 || overlap > rawCi.size()) continue;
+            if (std::equal(kvCache.tokens.begin() + 1 + static_cast<ptrdiff_t>(shift),
+                           kvCache.tokens.end(), rawCi.begin())) {
+              const size_t tailLen = rawCi.size() - overlap;
+              if (oldChars + tailLen <= maxStridedCtx) {
+                ctx.insert(ctx.end(), kvCache.tokens.begin() + 1,
+                           kvCache.tokens.end());
+                ctx.insert(ctx.end(),
+                           rawCi.begin() + static_cast<ptrdiff_t>(overlap),
+                           rawCi.end());
+                attachedToCache = true;
+              }
+              break;
+            }
+          }
+        }
+      }
+      if (!attachedToCache) {
+        if (rawCi.size() > maxCtx) {
+          rawCi.erase(rawCi.begin(),
+                      rawCi.end() - static_cast<ptrdiff_t>(maxCtx));
+        }
+        ctx.insert(ctx.end(), rawCi.begin(), rawCi.end());
+      }
+    }
+    const size_t M = ctx.size();
+
+    // 防止位置索引超出模型 max_positions (256)
+    while (!rightTokens.empty() && M + maxCandLen + rightTokens.size() > kMaxPositionsGuard) {
+      rightTokens.pop_back();
+    }
+    const bool useRight = !rightTokens.empty();
+    const size_t R = rightTokens.size();
+
     std::map<std::vector<int64_t>, size_t> prefIndex;
     std::vector<std::vector<int64_t>> prefixes;
+    auto registerPrefix = [&](std::vector<int64_t> p) {
+      if (prefIndex.find(p) == prefIndex.end()) {
+        prefIndex[p] = prefixes.size();
+        prefixes.push_back(std::move(p));
+      }
+    };
     for (const auto &b : bodies) {
       for (size_t t = 1; t < b.size(); ++t) {
-        std::vector<int64_t> p(b.begin(), b.begin() + static_cast<ptrdiff_t>(t));
-        if (prefIndex.find(p) == prefIndex.end()) {
-          prefIndex[p] = prefixes.size();
-          prefixes.push_back(std::move(p));
+        registerPrefix(std::vector<int64_t>(
+            b.begin(), b.begin() + static_cast<ptrdiff_t>(t)));
+      }
+      if (useRight) {
+        std::vector<int64_t> ext = b;
+        registerPrefix(ext);
+        for (size_t rt = 0; rt + 1 < R; ++rt) {
+          ext.push_back(rightTokens[rt]);
+          registerPrefix(ext);
         }
       }
     }
     const size_t P = prefixes.size();
 
-    std::lock_guard<std::mutex> kvLock(kvMutex);
-    const size_t oldM = kvCache.tokens.size();
     size_t common = 0;
-    const bool cacheValid = kvCacheEnabled && oldM > 0 &&
-        kvCache.k.size() == static_cast<size_t>(cfg.layers) * cfg.heads * oldM * cfg.headDim &&
-        kvCache.v.size() == static_cast<size_t>(cfg.layers) * cfg.heads * oldM * cfg.headDim &&
-        kvCache.h.size() == oldM * cfg.width &&
-        kvCache.z.size() == oldM;
     if (cacheValid) {
       const size_t maxCommon = std::min(oldM, M);
       while (common < maxCommon && kvCache.tokens[common] == ctx[common]) {
@@ -429,12 +518,13 @@ struct OnnxSentenceGuessRunner::Impl {
       }
     }
 
-    const int64_t B = static_cast<int64_t>(bodies.size());
-    const int64_t Lb = static_cast<int64_t>(maxLen);
+    const int64_t baseB = static_cast<int64_t>(bodies.size());
+    const int64_t B = useRight ? (baseB * 2) : baseB;
+    const int64_t Lb = static_cast<int64_t>(std::max(maxCandLen, R));
     std::vector<int64_t> candMat(static_cast<size_t>(B * Lb), 0);
     std::vector<int64_t> stepsMat(static_cast<size_t>(B * Lb), 0);
     std::vector<int64_t> lengths(static_cast<size_t>(B), 0);
-    for (int64_t i = 0; i < B; ++i) {
+    for (int64_t i = 0; i < baseB; ++i) {
       const auto &b = bodies[static_cast<size_t>(i)];
       lengths[static_cast<size_t>(i)] = static_cast<int64_t>(b.size());
       for (size_t t = 0; t < b.size(); ++t) {
@@ -445,6 +535,18 @@ struct OnnxSentenceGuessRunner::Impl {
                 : static_cast<int64_t>(
                       M + prefIndex[std::vector<int64_t>(
                               b.begin(), b.begin() + static_cast<ptrdiff_t>(t))]);
+      }
+      if (useRight) {
+        const int64_t ri = baseB + i;
+        lengths[static_cast<size_t>(ri)] = static_cast<int64_t>(R);
+        std::vector<int64_t> stepPref = b;
+        for (size_t t = 0; t < R; ++t) {
+          candMat[static_cast<size_t>(ri * Lb + static_cast<int64_t>(t))] =
+              rightTokens[t];
+          stepsMat[static_cast<size_t>(ri * Lb + static_cast<int64_t>(t))] =
+              static_cast<int64_t>(M + prefIndex[stepPref]);
+          stepPref.push_back(rightTokens[t]);
+        }
       }
     }
 
@@ -494,7 +596,19 @@ struct OnnxSentenceGuessRunner::Impl {
         OrtStatus *mst =
             api->GetTensorMutableData(outs[0], reinterpret_cast<void **>(&rawScores));
         if (mst == nullptr && rawScores != nullptr) {
-          scores.assign(rawScores, rawScores + B);
+          if (!useRight) {
+            scores.assign(rawScores, rawScores + baseB);
+          } else {
+            scores.resize(static_cast<size_t>(baseB));
+            const float rLen = static_cast<float>(R);
+            for (int64_t i = 0; i < baseB; ++i) {
+              const float cLen = static_cast<float>(bodies[static_cast<size_t>(i)].size());
+              const float logPc = rawScores[i] * cLen;
+              const float logPr = rawScores[baseB + i] * rLen;
+              scores[static_cast<size_t>(i)] =
+                  (logPc + kRightContextWeight * logPr) / cLen;
+            }
+          }
         } else if (mst != nullptr) {
           api->ReleaseStatus(mst);
         }
@@ -709,11 +823,27 @@ void OnnxSentenceGuessRunner::setRerankerKvCacheEnabled(bool enabled) {
 #endif
 }
 
+void OnnxSentenceGuessRunner::warmRerankerContext(const std::string &context) {
+#if ZG_HAS_ORT_C_API
+  if (context.empty()) return;
+  auto &runner = bundledReranker();
+  {
+    std::lock_guard<std::mutex> lock(g_bundledRerankerMutex);
+    if (!runner.rerankerSession || !runner.rerankerVocab.loaded()) return;
+  }
+  // 使用单字探测推进左上下文 KV-Cache，不影响打字线程局部候选缓存
+  (void)runner.scoreRerankerBatch(context, {"的"});
+#else
+  (void)context;
+#endif
+}
+
 std::vector<float> OnnxSentenceGuessRunner::rankOrdinaryCandidates(
     const std::string &context,
     const std::vector<std::string> &words,
     int64_t *latencyUsOut,
-    bool *cacheHitOut) {
+    bool *cacheHitOut,
+    const std::string &rightContext) {
   if (latencyUsOut) *latencyUsOut = 0;
   if (cacheHitOut) *cacheHitOut = false;
 #if ZG_HAS_ORT_C_API
@@ -732,32 +862,39 @@ std::vector<float> OnnxSentenceGuessRunner::rankOrdinaryCandidates(
   // 同一输入可能在预编辑、翻页和空格确认时重复装配。只缓存当前线程的最后一次结果。
   struct Batch {
     std::string context;
+    std::string rightContext;
     std::vector<std::string> words;
     std::vector<float> scores;
   };
   static thread_local Batch last;
-  if (last.context == context && last.words == words) {
+  if (last.context == context && last.rightContext == rightContext &&
+      last.words == words) {
     if (cacheHitOut) *cacheHitOut = true;
     return last.scores;
   }
   const auto start = std::chrono::steady_clock::now();
-  auto scores = runner.scoreRerankerBatch(context, words);
+  auto scores = runner.scoreRerankerBatch(context, words, rightContext);
   const int64_t elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
                               std::chrono::steady_clock::now() - start)
                               .count();
   if (latencyUsOut) *latencyUsOut = elapsed;
-  if (scores.size() == words.size()) last = {context, words, scores};
+  if (scores.size() == words.size()) {
+    last = {context, rightContext, words, scores};
+  }
   return scores;
 #else
   (void)context;
   (void)words;
+  (void)rightContext;
   return {};
 #endif
 }
 
 std::vector<float> OnnxSentenceGuessRunner::rankCandidates(
-    const std::string &context, const std::vector<std::string> &words) {
-  return rankOrdinaryCandidates(context, words, nullptr, nullptr);
+    const std::string &context,
+    const std::vector<std::string> &words,
+    const std::string &rightContext) {
+  return rankOrdinaryCandidates(context, words, nullptr, nullptr, rightContext);
 }
 
 std::vector<float> OnnxSentenceGuessRunner::scoreVoiceClauses(
@@ -1099,7 +1236,8 @@ std::string OnnxSentenceGuessRunner::run(const SentenceGuessRequest &request) {
     batchCands.push_back(encoded.simplifiedCandidate);
     for (const auto &p : props) batchCands.push_back(p.text);
     const std::vector<float> scores =
-        ranker.scoreRerankerBatch(request.precedingContext, batchCands);
+        ranker.scoreRerankerBatch(request.precedingContext, batchCands,
+                                  request.rightContext);
     return selectBestRerankedGuess(request, props, scores);
   };
 
