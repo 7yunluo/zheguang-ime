@@ -874,17 +874,8 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
     private var prevChineseWord: String? = null
     private var prevEnglishWord: String? = null
 
-    /** 统一轻量级智能撤销栈与撤销胶囊自动隐藏定时器。 */
+    /** 统一轻量级智能退格撤销栈。 */
     private val rollbackStack = RollbackStack()
-    private val undoPillExpireRunnable = Runnable {
-        if (::candidateBar.isInitialized && candidateBar.isUndoPillVisible) {
-            updateCandidates()
-        }
-    }
-
-    /** 语音口语顺滑/自我纠正后的一键还原原话槽位（committedText to originalBeforeClean）。 */
-    private var pendingVoiceRestore: Pair<String, String>? = null
-    private var pendingVoiceRestoreAtMs = 0L
 
     /** 英文智能标点空格收回与双击空格转句号状态。 */
     private var lastAutoEnglishSpace = false
@@ -900,10 +891,6 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
     /** 最近构建的动态语音热词列表（供 OnlineAsrClient 与 VoicePolishClient 复用）。 */
     @Volatile
     private var cachedHotwordsList: List<String> = emptyList()
-
-    /** 当前语音会话中口语顺滑/自我纠正前的原话（原子发布，非空表示发生改写，供 onFinal 弹出还原原话胶囊）。 */
-    @Volatile
-    private var lastVoiceDisfluencyOriginal: String? = null
 
     /** 语音提交后用户手动改错学习器（3 次同音/近音改写自动晋升为个人语音纠错规则）。 */
     private val postVoiceEditLearner = PostVoiceEditLearner()
@@ -4125,11 +4112,9 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         val formulaActive = !composingActive && (formulaPreview != null || beforeCursorSmartPreview != null)
         // 检测到「@」时的常用邮箱后缀同样占这一行
         val emailActive = emailRowActive(composingActive)
-        // 可见撤销胶囊同样占这一行
-        val undoActive = undoPillRowActive(composingActive, pasteActive, inlineActive, formulaActive, emailActive)
         // 手写候选整行顶替，判断与 updateCandidates 用同一个 handwritingBarActive
         val barActive = composingActive || pasteActive || predictionActive || formulaActive ||
-            emailActive || inlineActive || handwritingBarActive || englishGlideBarActive || undoActive
+            emailActive || inlineActive || handwritingBarActive || englishGlideBarActive
         val languageLabel = languageKeyLabel()
         val languageCode = language.code
         val qwertyEditRow by lazy(LazyThreadSafetyMode.NONE) {
@@ -4914,7 +4899,6 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         }
 
         val voiceLeftContext = rerankerContext(includePicked = false)
-        lastVoiceDisfluencyOriginal = null
 
         val onlineConfig = if (mode == SpeechEngineMode.ONLINE_API) {
             val baseOnline = ZgSettings.voiceOnlineAsrConfig(this)
@@ -4967,15 +4951,8 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
                     )
                 }
                 val cleaned = if (!english && !skipPostPunctuation) {
-                    val disfluency = VoiceDisfluencyClean.clean(corrected)
-                    lastVoiceDisfluencyOriginal = if (disfluency.repaired) {
-                        if (traditionalActive) HanVariant.toTraditional(corrected) else corrected
-                    } else {
-                        null
-                    }
-                    disfluency.text
+                    VoiceDisfluencyClean.clean(corrected).text
                 } else {
-                    lastVoiceDisfluencyOriginal = null
                     corrected
                 }
                 val out = if (traditionalActive) HanVariant.toTraditional(cleaned) else cleaned
@@ -5139,21 +5116,14 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
 
     /**
      * 闭合「语音 → 打字」实时学习与上下文回流闭环：
-     * 1) 口语顺滑/自我纠正改写过时展示「还原原话」一键胶囊；
-     * 2) 喂入 `SessionTopicCache`、`recentChinese`、`ChineseAssociation`、`AppWords`、`EnglishLearned`；
-     * 3) 立即刷新下一词联想预测并启动 `PostVoiceEditLearner` 观察窗口。
+     * 1) 喂入 `SessionTopicCache`、`recentChinese`、`ChineseAssociation`、`AppWords`、`EnglishLearned`；
+     * 2) 立即刷新下一词联想预测并启动 `PostVoiceEditLearner` 观察窗口。
      */
     private fun onVoiceFinalCommitted(text: String) {
         val nowUptime = SystemClock.uptimeMillis()
         lastImeCommitUptimeMs = nowUptime
         lastVoiceCommittedText = text
         lastVoiceCommittedAtMs = nowUptime
-        val preDisfluency = lastVoiceDisfluencyOriginal
-        lastVoiceDisfluencyOriginal = null
-        if (!preDisfluency.isNullOrEmpty() && preDisfluency != text) {
-            pendingVoiceRestore = text to preDisfluency
-            pendingVoiceRestoreAtMs = nowUptime
-        }
 
         val options = currentInputEditorInfo?.imeOptions ?: 0
         val noPersonalized = privateInput || activeFieldDecision.disableLearning ||
@@ -7538,10 +7508,8 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
                 val deleted = before.takeLast(count)
                 rememberDeleted(deleted)
                 noteEditorBackspaceDeleted(deleted)
-                val deletedAt = SystemClock.uptimeMillis()
-                lastImeCommitUptimeMs = deletedAt
-                rollbackStack.push(RollbackAction.FastDelete(deleted, deletedAt))
-                updateCandidates()
+                lastImeCommitUptimeMs = SystemClock.uptimeMillis()
+                clearRollbackState()
             } else {
                 ZgTrace.on("backspace") { "左滑连删没生效（编辑器不支持范围删除）" }
             }
@@ -7570,10 +7538,8 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             rememberDeleted(before, after)
             backspaceDemote.reset()
             recallDemoteWord = null
-            val clearedAt = SystemClock.uptimeMillis()
-            lastImeCommitUptimeMs = clearedAt
-            rollbackStack.push(RollbackAction.QuickClear(before, after, clearedAt))
-            updateCandidates()
+            lastImeCommitUptimeMs = SystemClock.uptimeMillis()
+            clearRollbackState()
             ZgTrace.on("backspace") { "清空输入框：删掉光标前 ${before.length}、后 ${after.length} 个字符" }
         } else {
             ZgTrace.on("backspace") { "清空输入框没删动（编辑器不支持范围删除），不记撤销" }
@@ -8962,71 +8928,9 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
 
     private fun clearRollbackState() {
         rollbackStack.clear()
-        pendingVoiceRestore = null
-        pendingVoiceRestoreAtMs = 0L
-        if (::root.isInitialized) root.removeCallbacks(undoPillExpireRunnable)
-        if (::candidateBar.isInitialized && candidateBar.isUndoPillVisible) candidateBar.hideUndoPill()
     }
 
-    private fun activeUndoPillLabel(nowMs: Long): String? {
-        val voiceRestore = pendingVoiceRestore
-        if (voiceRestore != null) {
-            if (nowMs - pendingVoiceRestoreAtMs <= RollbackStack.DEFAULT_PILL_TTL_MS) {
-                return "还原原话"
-            }
-            pendingVoiceRestore = null
-            pendingVoiceRestoreAtMs = 0L
-        }
-        return rollbackStack.activePillLabel(nowMs)
-    }
-
-    private fun undoPillRowActive(
-        composingActive: Boolean,
-        pasteActive: Boolean,
-        inlineActive: Boolean,
-        formulaActive: Boolean,
-        emailActive: Boolean,
-    ): Boolean {
-        if (composingActive || hardwareBar || page != Page.LETTERS || pasteActive || inlineActive ||
-            formulaActive || emailActive || handwritingBarActive || englishGlideBarActive
-        ) {
-            return false
-        }
-        return activeUndoPillLabel(SystemClock.uptimeMillis()) != null
-    }
-
-    private fun scheduleUndoPillExpiry() {
-        if (!::root.isInitialized) return
-        root.removeCallbacks(undoPillExpireRunnable)
-        root.postDelayed(undoPillExpireRunnable, RollbackStack.DEFAULT_PILL_TTL_MS + 100L)
-    }
-
-    private fun performActiveUndoPill() {
-        val nowMs = SystemClock.uptimeMillis()
-        val voiceRestore = pendingVoiceRestore
-        if (voiceRestore != null && nowMs - pendingVoiceRestoreAtMs <= RollbackStack.DEFAULT_PILL_TTL_MS) {
-            pendingVoiceRestore = null
-            pendingVoiceRestoreAtMs = 0L
-            restoreVoiceOriginal(voiceRestore.first, voiceRestore.second)
-            return
-        }
-        val popped = rollbackStack.popForUndoPill(nowMs) ?: run {
-            updateCandidates()
-            return
-        }
-        val connection = targetInputConnection() ?: run {
-            updateCandidates()
-            return
-        }
-        applyRollbackInstruction(connection, popped.first, popped.second)
-    }
-
-    private fun dismissActiveUndoPill() {
-        clearRollbackState()
-        updateCandidates()
-    }
-
-    /** 执行统一撤销栈输出的单步编辑回退指令。 */
+    /** 执行统一退格撤销栈输出的单步编辑回退指令。 */
     private fun applyRollbackInstruction(
         connection: InputConnection,
         action: RollbackAction,
@@ -9034,30 +8938,16 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
     ) {
         lastImeCommitUptimeMs = SystemClock.uptimeMillis()
         feedback.pick(candidateBar)
-        val headBefore = if (instruction.insertAfterCursor.isNotEmpty()) {
-            runCatching { connection.getTextBeforeCursor(CLEAR_INPUT_LIMIT, 0) }.getOrNull()?.length ?: 0
-        } else {
-            0
-        }
         connection.beginBatchEdit()
         try {
             if (instruction.deleteBefore > 0 || instruction.deleteAfter > 0) {
                 connection.deleteSurroundingText(instruction.deleteBefore, instruction.deleteAfter)
             }
-            val combinedInsert = instruction.insertBeforeCursor + instruction.insertAfterCursor
-            if (combinedInsert.isNotEmpty()) {
-                connection.commitText(combinedInsert, 1)
-                if (instruction.insertAfterCursor.isNotEmpty()) {
-                    val caret = (headBefore - instruction.deleteBefore + instruction.insertBeforeCursor.length)
-                        .coerceAtLeast(0)
-                    connection.setSelection(caret, caret)
-                }
+            if (instruction.insertBeforeCursor.isNotEmpty()) {
+                connection.commitText(instruction.insertBeforeCursor, 1)
             }
         } finally {
             connection.endBatchEdit()
-        }
-        if (action is RollbackAction.QuickClear || action is RollbackAction.FastDelete) {
-            deleteUndo = null
         }
         if (action is RollbackAction.GlideCommit) {
             clearEnglishGlideFix(refresh = false)
@@ -9069,26 +8959,6 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         }
         backspaceDemote.reset()
         recallDemoteWord = null
-        updateCandidates()
-    }
-
-    /** 将语音口语顺滑/自我纠正后的定稿文字一键还原为未改写原话。 */
-    private fun restoreVoiceOriginal(committed: String, original: String) {
-        val connection = targetInputConnection() ?: return
-        lastImeCommitUptimeMs = SystemClock.uptimeMillis()
-        val before = runCatching { connection.getTextBeforeCursor(committed.length + 4, 0) }
-            .getOrNull()?.toString().orEmpty()
-        if (!before.endsWith(committed)) {
-            updateCandidates()
-            return
-        }
-        connection.beginBatchEdit()
-        try {
-            connection.deleteSurroundingText(committed.length, 0)
-            connection.commitText(original, 1)
-        } finally {
-            connection.endBatchEdit()
-        }
         updateCandidates()
     }
 
@@ -9881,20 +9751,18 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         val emailActive = emailRowActive(composingActive)
         // 数字页或全键盘上算式/智能转换的实时结果占候选栏那一行
         val formulaActive = !composingActive && (formulaPreview != null || beforeCursorSmartPreview != null)
-        // 可见撤销胶囊占这一行（撤销清空/连删/预测/还原原话）
-        val undoActive = undoPillRowActive(composingActive, pasteActive, inlineActive, formulaActive, emailActive)
         // 组字中不出联想；上屏之后才取，取到的候选显示在工具条那一行。手写还在写的时候也不出
         predictions = if (
             composingActive || page != Page.LETTERS || pasteActive || inlineActive ||
             handwritingActive || handwritingWriting || emailActive || englishGlideActive ||
-            formulaActive || undoActive
+            formulaActive
         ) {
             emptyList()
         } else {
             fetchPredictions()
         }
         val barActive = composingActive || pasteActive || predictions.isNotEmpty() || formulaActive ||
-            emailActive || inlineActive || handwritingActive || englishGlideActive || undoActive
+            emailActive || inlineActive || handwritingActive || englishGlideActive
         val barShown = candidateBar.visibility == View.VISIBLE
         val preeditShown = preeditView.visibility == View.VISIBLE
         // 重出候选的挑拣态只要候选栏，气泡不该跟着出来
@@ -10120,14 +9988,6 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         } else if (inlineActive) {
             // 密码管理器的内联填充气泡，整行居中，点它由它自己完成填充
             candidateBar.bindInline(inlineChips)
-        } else if (undoActive) {
-            val pillLabel = activeUndoPillLabel(SystemClock.uptimeMillis()).orEmpty()
-            candidateBar.showUndoPill(
-                label = pillLabel,
-                onUndo = { performActiveUndoPill() },
-                onDismiss = { dismissActiveUndoPill() },
-            )
-            scheduleUndoPillExpiry()
         } else {
             val rawMarks = if (composingActive) correctionMarksFor(input) else emptySet()
             val marks = if (rawMarks.isNotEmpty()) {

@@ -18,8 +18,7 @@ import kotlin.math.min
 /**
  * 工具栏中间的智能建议胶囊：
  * - 普通/云端剪贴板建议（剪贴板/云朵图标 + 内容预览，点一下粘贴）；
- * - 带意图角标的智能剪贴板卡片（如 `[验证码] 482916`、`[链接]`、`[电话]`、`[单号]`）；
- * - 撤销胶囊模式（`↩ 撤销清空` / `↩ 撤销删除` / `↩ 撤销预测`）。
+ * - 带意图角标的智能剪贴板卡片（如 `[验证码] 482916`、`[链接]`、`[电话]`、`[单号]`）。
  *
  * 与候选药丸同一套配色与圆角，整体居中显示，右端带收起叉。
  */
@@ -29,10 +28,9 @@ class PasteSuggestionView(context: Context) : View(context) {
     enum class IconKind {
         CLIPBOARD,
         CLOUD,
-        UNDO,
     }
 
-    /** 点按胶囊主体（粘贴或撤销）。 */
+    /** 点按胶囊主体，把建议内容粘贴进去。 */
     var onPaste: (() -> Unit)? = null
 
     /** 点右端的叉，收起建议。 */
@@ -96,7 +94,7 @@ class PasteSuggestionView(context: Context) : View(context) {
     init {
         isClickable = true
         setOnClickListener {
-            // 右端那条留给叉，其余地方都是主动作（粘贴或撤销）
+            // 右端那条留给叉，其余地方都是粘贴
             if (lastTouchX >= width - dp(CROSS_HIT_DP)) onDismiss?.invoke() else onPaste?.invoke()
         }
         setOnTouchListener { _, event ->
@@ -116,16 +114,6 @@ class PasteSuggestionView(context: Context) : View(context) {
         this.badge = badge
         iconKind = nextIcon
         contentDescription = if (badge.isNotEmpty()) "$badge：$value" else value
-        invalidate()
-    }
-
-    /** 绑定撤销胶囊（左端绘制 `↩` 撤销箭头，右端保留收起叉）。 */
-    fun bindUndo(label: String) {
-        if (text == label && badge.isEmpty() && iconKind == IconKind.UNDO) return
-        text = label
-        badge = ""
-        iconKind = IconKind.UNDO
-        contentDescription = label
         invalidate()
     }
 
@@ -174,8 +162,8 @@ class PasteSuggestionView(context: Context) : View(context) {
         val top = (height - pillHeight) / 2f
         chip.set(left, top, left + chipWidth, top + pillHeight)
         val radius = min(cornerRadiusDp * density, pillHeight / 2f)
-        val pillTint = if (iconKind == IconKind.UNDO || hasBadge) accentColor else textColor
-        shapePaint.color = withAlpha(pillTint, if (iconKind == IconKind.UNDO) 0x1E else 0x14)
+        val pillTint = if (hasBadge) accentColor else textColor
+        shapePaint.color = withAlpha(pillTint, 0x14)
         canvas.drawRoundRect(chip, radius, radius, shapePaint)
 
         val textStartX = if (hasBadge) {
@@ -194,13 +182,12 @@ class PasteSuggestionView(context: Context) : View(context) {
             val boxTop = top + (pillHeight - iconSize) / 2f
             when (iconKind) {
                 IconKind.CLOUD -> drawCloudIcon(canvas, boxLeft, boxTop, iconSize)
-                IconKind.UNDO -> drawUndoIcon(canvas, boxLeft, boxTop, iconSize)
                 IconKind.CLIPBOARD -> drawClipboardIcon(canvas, left + padH, top, pillHeight, iconSize)
             }
             boxLeft + iconSize + iconGap
         }
 
-        textPaint.color = if (iconKind == IconKind.UNDO) accentColor else textColor
+        textPaint.color = textColor
         val available = (chip.right - padH - textStartX).coerceAtLeast(0f)
         val baseline = chip.centerY() - (textPaint.descent() + textPaint.ascent()) / 2f
         canvas.drawText(ellipsize(text, available), textStartX, baseline, textPaint)
@@ -255,22 +242,6 @@ class PasteSuggestionView(context: Context) : View(context) {
             lineHeight / 2f,
             clipPaint,
         )
-    }
-
-    /** 画 `↩` 撤销箭头矢量图标。 */
-    private fun drawUndoIcon(canvas: Canvas, x: Float, y: Float, size: Float) {
-        fun px(nx: Float) = x + nx * size
-        fun py(ny: Float) = y + ny * size
-        path.reset()
-        path.moveTo(px(0.38f), py(0.22f))
-        path.lineTo(px(0.14f), py(0.45f))
-        path.lineTo(px(0.38f), py(0.68f))
-        path.moveTo(px(0.16f), py(0.45f))
-        path.lineTo(px(0.62f), py(0.45f))
-        path.cubicTo(px(0.84f), py(0.45f), px(0.90f), py(0.60f), px(0.84f), py(0.76f))
-        path.cubicTo(px(0.80f), py(0.84f), px(0.70f), py(0.86f), px(0.56f), py(0.86f))
-        iconPaint.color = accentColor
-        canvas.drawPath(path, iconPaint)
     }
 
     /** 画云朵图标（与剪贴板图标同套淡填充 + 线框风格）。 */

@@ -12,47 +12,17 @@ import kotlin.test.assertTrue
 class RollbackActionTest {
 
     @Test
-    fun `exposes visible undo pill for QuickClear and expires after pill TTL`() {
-        val stack = RollbackStack(pillTtlMs = 6_000L)
-        stack.push(RollbackAction.QuickClear(beforeCursor = "前面的字", afterCursor = "后面的字", createdAtMs = 1_000L))
-
-        assertEquals("撤销清空", stack.activePillLabel(nowMs = 2_500L))
-        // 超过 6 秒自动隐藏胶囊
-        assertNull(stack.activePillLabel(nowMs = 7_500L))
-
-        // 有效期内点击撤销胶囊恢复全部光标前后文字
-        val popped = assertNotNull(stack.popForUndoPill(nowMs = 3_000L))
-        assertEquals("前面的字", popped.second.insertBeforeCursor)
-        assertEquals("后面的字", popped.second.insertAfterCursor)
-        assertTrue(stack.isEmpty)
-    }
-
-    @Test
-    fun `coalesces burst FastDelete actions into a single undo step`() {
-        val stack = RollbackStack()
-        stack.push(RollbackAction.FastDelete(deletedText = "界", createdAtMs = 1_000L))
-        stack.push(RollbackAction.FastDelete(deletedText = "世", createdAtMs = 1_300L))
-        stack.push(RollbackAction.FastDelete(deletedText = "好", createdAtMs = 1_600L))
-        assertEquals(1, stack.size)
-
-        val popped = assertNotNull(stack.popForUndoPill(nowMs = 2_000L))
-        assertEquals("好世界", popped.second.insertBeforeCursor)
-    }
-
-    @Test
     fun `supports 1-tap Backspace rollback for SentenceGuess AutoSpace DoubleSpace AutoPunct and Glide`() {
         val stack = RollbackStack()
 
         // 1. 猜你想打误触：单次退格删掉整句并还原原编码
         stack.push(RollbackAction.SentenceGuessCommit(committedText = "明天去开会", originalComposing = "mingtianqukaihui", createdAtMs = 1_000L))
-        assertEquals("撤销预测", stack.activePillLabel(1_200L))
         val guess = assertNotNull(stack.popForBackspace(1_500L))
         assertEquals(5, guess.second.deleteBefore)
         assertEquals("mingtianqukaihui", guess.second.restoreComposing)
 
         // 2. 自动空格：只撤回自动空格，保留词本身
         stack.push(RollbackAction.AutoSpace(committedWord = "GitHub", leadingSpaceAdded = true, createdAtMs = 2_000L))
-        assertNull(stack.activePillLabel(2_100L)) // 轻量动作不抢占候选栏胶囊
         val space = assertNotNull(stack.popForBackspace(2_200L))
         assertEquals(7, space.second.deleteBefore)
         assertEquals("GitHub", space.second.insertBeforeCursor)
@@ -77,9 +47,18 @@ class RollbackActionTest {
 
         // 6. 滑行上屏整词撤回（含前导空格）
         stack.push(RollbackAction.GlideCommit(committedText = "hello", leadingSpace = true, createdAtMs = 6_000L))
-        assertEquals("撤销滑行", stack.activePillLabel(6_100L))
         val glide = assertNotNull(stack.popForBackspace(6_300L))
         assertEquals(6, glide.second.deleteBefore)
+        assertTrue(stack.isEmpty)
+    }
+
+    @Test
+    fun `expires stale actions beyond Backspace TTL`() {
+        val stack = RollbackStack(backspaceTtlMs = 10_000L)
+        stack.push(RollbackAction.GlideCommit(committedText = "hello", leadingSpace = false, createdAtMs = 1_000L))
+
+        assertNull(stack.popForBackspace(nowMs = 12_000L))
+        assertTrue(stack.isEmpty)
     }
 
     @Test
