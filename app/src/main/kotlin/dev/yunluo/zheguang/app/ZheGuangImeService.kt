@@ -69,11 +69,18 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.inputmethod.InputConnectionCompat
 import androidx.core.view.inputmethod.InputContentInfoCompat
 import androidx.window.layout.WindowLayoutInfo
+import dev.yunluo.zheguang.core.AdaptiveEmailSuffixes
+import dev.yunluo.zheguang.core.AdaptiveHitContext
+import dev.yunluo.zheguang.core.AppLanguageMemory
 import dev.yunluo.zheguang.core.AppearanceScope
+import dev.yunluo.zheguang.core.AutoCapMode
+import dev.yunluo.zheguang.core.AutoSpacing
 import dev.yunluo.zheguang.core.BackspaceDeleteCheck
 import dev.yunluo.zheguang.core.BackspaceDemoteTracker
 import dev.yunluo.zheguang.core.BackspaceRecall
 import dev.yunluo.zheguang.core.CandidateBarBounds
+import dev.yunluo.zheguang.core.ClipboardIntent
+import dev.yunluo.zheguang.core.ContextualRegret
 import dev.yunluo.zheguang.core.CorrectionStrength
 import dev.yunluo.zheguang.core.DeleteVerifyResult
 import dev.yunluo.zheguang.core.DevicePosture
@@ -82,8 +89,29 @@ import dev.yunluo.zheguang.core.DeviceSnapshot
 import dev.yunluo.zheguang.core.EditRow
 import dev.yunluo.zheguang.core.EditRowPreset
 import dev.yunluo.zheguang.core.EmailSuffixes
+import dev.yunluo.zheguang.core.EnglishFluency
+import dev.yunluo.zheguang.core.EnterAction
+import dev.yunluo.zheguang.core.FieldInputDecision
+import dev.yunluo.zheguang.core.FieldInputPolicy
+import dev.yunluo.zheguang.core.FieldPageOverride
 import dev.yunluo.zheguang.core.FormulaCalc
+import dev.yunluo.zheguang.core.HitPriorMode
+import dev.yunluo.zheguang.core.InputScene
+import dev.yunluo.zheguang.core.KeyTouchProfile
+import dev.yunluo.zheguang.core.PostVoiceEditLearner
+import dev.yunluo.zheguang.core.PunctLanguage
+import dev.yunluo.zheguang.core.RollbackAction
+import dev.yunluo.zheguang.core.RollbackInstruction
+import dev.yunluo.zheguang.core.RollbackStack
+import dev.yunluo.zheguang.core.SceneClassifier
+import dev.yunluo.zheguang.core.SceneProfile
+import dev.yunluo.zheguang.core.SessionTopicCache
+import dev.yunluo.zheguang.core.SmartConversions
+import dev.yunluo.zheguang.core.SmartPunctuation
+import dev.yunluo.zheguang.core.TransientLanguage
+import dev.yunluo.zheguang.core.VoiceDisfluencyClean
 import dev.yunluo.zheguang.core.VoicePolishPreset
+import dev.yunluo.zheguang.core.withEnterAction
 import dev.yunluo.zheguang.speech.VoicePolishClient
 import dev.yunluo.zheguang.core.FuzzyPinyinRules
 import dev.yunluo.zheguang.core.FuzzyReadings
@@ -181,6 +209,7 @@ import dev.yunluo.zheguang.engine.Graphemes
 import dev.yunluo.zheguang.engine.HandwritingCandidate
 import dev.yunluo.zheguang.engine.HandwritingCandidates
 import dev.yunluo.zheguang.engine.HandwritingChain
+import dev.yunluo.zheguang.engine.HandwritingContext
 import dev.yunluo.zheguang.engine.HandwritingPhrases
 import dev.yunluo.zheguang.engine.HandwritingSegmenter
 import dev.yunluo.zheguang.engine.HandwritingStackSplitter
@@ -242,6 +271,7 @@ import dev.yunluo.zheguang.settings.update.UpdateNotice
 import java.io.File
 import java.text.SimpleDateFormat
 import java.time.LocalDate
+import java.time.LocalDateTime
 import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
@@ -405,17 +435,27 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         val text: String,
         val stamp: Long,
         val fromCloud: Boolean = false,
+        /** 仅系统标记 `EXTRA_IS_SENSITIVE` 的敏感内容为 true（不写 prefs、不入历史、不上云）。 */
         val sensitive: Boolean = false,
+        val badge: String = "",
+        val ttlMs: Long = ClipboardIntent.NORMAL_TTL_MS,
+        val rawText: String = text,
     )
 
     private var pasteSuggestion: PasteSuggestion? = null
     private var pendingCloudPaste: PasteSuggestion? = null
+    private var pendingSensitivePaste: PasteSuggestion? = null
 
     /** 已经摆过的敏感剪贴板建议的复制时间；只在内存里，不落 prefs。 */
     private var sensitivePasteShown = 0L
 
     /** 当前输入框是密码等隐私输入框，不学习造词、不记统计。 */
     private var privateInput = false
+
+    /** 当前输入框禁止一切个性化学习与统计（密码隐私框、FieldInputPolicy 禁学习或 IME_FLAG_NO_PERSONALIZED_LEARNING）。 */
+    private val learningDisabled: Boolean
+        get() = privateInput || activeFieldDecision.disableLearning ||
+            ((currentInputEditorInfo?.imeOptions ?: 0) and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0
 
     /**
      * 系统密码管理器交来的内联填充气泡，摆在候选栏那一行。
@@ -772,11 +812,103 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         predictionRow = null
     }
 
-    /** 数字页上光标前算式的实时结果（如 `=46`），显示在候选栏里。 */
+    /** 数字页或全键盘上光标前算式的实时结果（如 `=46`），显示在候选栏里。 */
     private var formulaPreview: String? = null
+
+    /** 光标前直接键入的非算式智能转换结果（如 `500rmb`、`100km`、`0xff`）。 */
+    private var beforeCursorSmartPreview: String? = null
+
+    /** 当前候选栏中由 `SmartConversions` 注入的转换候选集合（点选时直接上屏不污染词库）。 */
+    private var smartConversionCandidates: Set<String> = emptySet()
 
     /** 光标前检测到「@」时的常用邮箱后缀候选与已输入前缀。 */
     private var emailSuffixMatch: EmailSuffixes.Match? = null
+
+    /** 自适应个人邮箱后缀记忆（60 天半衰期 + 自定义域名学习）。 */
+    @Volatile
+    private var adaptiveEmailSuffixes: AdaptiveEmailSuffixes? = null
+
+    @Volatile
+    private var adaptiveEmailSuffixesDirty = false
+
+    @Volatile
+    private var adaptiveEmailSuffixesRevision = 0L
+
+    /** 跨句 IDF 加权话题与实体缓存语言模型。 */
+    private val sessionTopicCache = SessionTopicCache()
+
+    /** 持久化 1-Shot 纠错记忆与上下文悔恨表。 */
+    @Volatile
+    private var contextualRegret: ContextualRegret? = null
+
+    @Volatile
+    private var contextualRegretDirty = false
+
+    @Volatile
+    private var contextualRegretRevision = 0L
+
+    /** 按宿主应用记住用户手动切过的语言（不覆盖密码/URL/数字框临时覆盖）。 */
+    @Volatile
+    private var appLanguageMemory: AppLanguageMemory? = null
+
+    @Volatile
+    private var appLanguageMemoryDirty = false
+
+    @Volatile
+    private var appLanguageMemoryRevision = 0L
+
+    /** 当前输入框解析出的场景先验与交互策略。 */
+    private var activeSceneProfile: SceneProfile = SceneClassifier.profileFor(InputScene.GENERAL)
+    private var activeFieldDecision: FieldInputDecision = FieldInputDecision()
+
+    /** 当前语言是否处于字段级临时覆盖态（此时不改写用户全局持久化语言偏好）。 */
+    private var transientLanguageActive = false
+
+    /** 用户全局保存的语言偏好（切回普通输入框时恢复）。 */
+    private var userGlobalLanguage: Language = Language.CHINESE
+
+    /** 光标右侧紧邻简体上下文（最多 4 字），供 MSIME 双向填词重排使用。 */
+    private var rightEditorContext: String? = null
+
+    /** 上上次中文词与上上次英文词，分别供中文 skip-gram 与英文 trigram 预测使用。 */
+    private var prevChineseWord: String? = null
+    private var prevEnglishWord: String? = null
+
+    /** 统一轻量级智能撤销栈与撤销胶囊自动隐藏定时器。 */
+    private val rollbackStack = RollbackStack()
+    private val undoPillExpireRunnable = Runnable {
+        if (::candidateBar.isInitialized && candidateBar.isUndoPillVisible) {
+            updateCandidates()
+        }
+    }
+
+    /** 语音口语顺滑/自我纠正后的一键还原原话槽位（committedText to originalBeforeClean）。 */
+    private var pendingVoiceRestore: Pair<String, String>? = null
+    private var pendingVoiceRestoreAtMs = 0L
+
+    /** 英文智能标点空格收回与双击空格转句号状态。 */
+    private var lastAutoEnglishSpace = false
+    private var lastEnglishSpaceAtMs = 0L
+
+    /** 最近一次由输入法主动提交/回退文本的 uptimeMillis，防止随后异步到达的 onUpdateSelection 误清撤销栈与英文空格态。 */
+    private var lastImeCommitUptimeMs = 0L
+
+    /** 个人拇指落点偏移档案（后台汇总近 7 天 TypingStats，供高斯 MAP 动态热区使用）。 */
+    @Volatile
+    private var cachedTouchProfile: KeyTouchProfile = KeyTouchProfile.EMPTY
+
+    /** 最近构建的动态语音热词列表（供 OnlineAsrClient 与 VoicePolishClient 复用）。 */
+    @Volatile
+    private var cachedHotwordsList: List<String> = emptyList()
+
+    /** 当前语音会话中口语顺滑/自我纠正前的原话（原子发布，非空表示发生改写，供 onFinal 弹出还原原话胶囊）。 */
+    @Volatile
+    private var lastVoiceDisfluencyOriginal: String? = null
+
+    /** 语音提交后用户手动改错学习器（3 次同音/近音改写自动晋升为个人语音纠错规则）。 */
+    private val postVoiceEditLearner = PostVoiceEditLearner()
+    private var lastVoiceCommittedText: String = ""
+    private var lastVoiceCommittedAtMs: Long = 0L
 
     /** 用户手动收起邮箱后缀时的光标前文本签名，避免同一位置再次弹出。 */
     private var emailSuffixDismissedKey: String? = null
@@ -1220,8 +1352,8 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         if (!shapeInput) return
         // 注音走拼音那套置顶，不读这份表
         if (inputMode == InputMode.ZHUYIN) return
-        // 密码等隐私输入框不记，用户关掉「学习输入」也不记
-        if (privateInput || !ZgSettings.learnUserInput(this)) return
+        // 密码/无痕等禁止个性化学习的输入框不记，用户关掉「学习输入」也不记
+        if (learningDisabled || !ZgSettings.learnUserInput(this)) return
         val changed = synchronized(shapeLearnedLock) {
             ShapeLearned.record(shapeLearnedTable(), code, word)
         }
@@ -1424,9 +1556,32 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         handwritingCandidates = emptyList()
     }
 
-    /** 段队列变了以后重算整串候选。 */
+    /** 段队列变了以后重算整串候选（融合左侧上文、个人搭配、用户词库与端侧神经 LM）。 */
     private fun rebuildHandwritingCandidates() {
-        handwritingCandidates = HandwritingPhrases.assemble(handwritingSegments)
+        val ctx = buildHandwritingContext()
+        handwritingCandidates = HandwritingPhrases.assembleScored(handwritingSegments, ctx).map { it.text }
+    }
+
+    /** 构造手写上下文重排器：隐私或禁个性化时返回空上下文，退回纯静态排序。 */
+    private fun buildHandwritingContext(extraPrefix: String = ""): HandwritingContext {
+        val options = currentInputEditorInfo?.imeOptions ?: 0
+        val noPersonalized = privateInput || activeFieldDecision.disableLearning ||
+            (options and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0
+        if (noPersonalized) return HandwritingContext()
+        val baseLeft = rerankerContext(includePicked = false)
+        val combinedLeft = (baseLeft + extraPrefix).takeLast(ModelContext.RERANKER_MAX_CHARS)
+        val lmFn: ((String, List<String>) -> FloatArray?)? =
+            if (chinese && !japanese && !cantonese && SentenceGuessEngine.supportedAbi()) {
+                { ctx, cands -> SentenceGuessEngine.scoreBatch(ctx, cands) }
+            } else {
+                null
+            }
+        return HandwritingContext(
+            leftContext = combinedLeft,
+            personalBigram = { prev, next -> chineseWordPairs().pairCount(prev, next) },
+            personalWordWeight = { w -> if (libraryWord(w) in userWordSet) 10 else 0 },
+            lmScorer = lmFn,
+        )
     }
 
     /** 手写状态变了（撤候选、清墨）以后重排一次，让工具条与候选栏那一行换回去。 */
@@ -1512,7 +1667,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
     /** 学会「这份笔迹写的是这个字」：只在用户主动选了一条候选时调用。 */
     private fun learnHandwritingWord(word: String) {
         if (word.length != 1) return
-        if (privateInput || !ZgSettings.learnUserInput(this)) return
+        if (learningDisabled || !ZgSettings.learnUserInput(this)) return
         val ink = handwritingLastInk
         if (ink.isEmpty()) return
         statsScope.launch { HandwritingEngine.learn(ink, word) }
@@ -1560,7 +1715,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
                 clearEnglishGlideFix()
             }
 
-            numberKeysVisible && formulaPreview != null -> {
+            formulaPreview != null || beforeCursorSmartPreview != null -> {
                 feedback.pick(candidateBar)
                 dismissFormulaPreview()
             }
@@ -1611,8 +1766,8 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
                 if (handwritingCandidates.indexOf(word) > 0) learnHandwritingWord(word)
                 commitHandwriting(word)
             }
-            // 数字页上候选栏里那一条是算式结果
-            numberKeysVisible && formulaPreview != null -> commitFormulaPreview()
+            // 数字页或全键盘上候选栏里那一条是算式/智能转换结果
+            formulaPreview != null || beforeCursorSmartPreview != null -> commitFormulaPreview()
             // 邮箱后缀补全
             emailSuffixMatch != null && composing.isEmpty() -> commitEmailSuffix(word)
             // 组字为空时候选栏里是联想词，上屏要走联想那条路
@@ -1751,10 +1906,15 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
                 withContext(Dispatchers.Main) {
                     if (token != handwritingRevision) return@withContext
                     if (usablePairs.size >= 2) {
+                        var runningPrefix = ""
                         for (index in 0 until usablePairs.lastIndex) {
                             val (batch, cands) = usablePairs[index]
-                            val word = HandwritingCandidates.assemble(cands).firstOrNull().orEmpty()
-                            if (word.isNotEmpty()) commitHandwritingPrefix(word, batch, 0)
+                            val ctx = buildHandwritingContext(runningPrefix)
+                            val word = HandwritingCandidates.assembleWithContext(cands, ctx).firstOrNull().orEmpty()
+                            if (word.isNotEmpty()) {
+                                commitHandwritingPrefix(word, batch, 0)
+                                runningPrefix += word
+                            }
                         }
                         val (lastBatch, lastCands) = usablePairs.last()
                         handwritingLastInk = lastBatch
@@ -1772,6 +1932,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             } else {
                 emptyList()
             }
+            val hwContext = buildHandwritingContext()
             val segments = if (wholeDirect.firstOrNull()?.text?.length ?: 0 >= 2) {
                 listOf(wholeDirect)
             } else {
@@ -1782,6 +1943,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
                     predict = { batch -> recognizeInk(batch, engineMode) },
                     // DP 打分只要首选，走便宜的原序单次识别
                     probe = { batch -> HandwritingEngine.recognize(batch, PROBE_TOP_K, engineMode) },
+                    context = hwContext,
                 ).map { it.candidates }
             }
             HandwritingDebugDump.dump(
@@ -1880,14 +2042,19 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             } else {
                 recognizeInk(prefix, engineMode)
             }
-            val prefixWords = HandwritingCandidates.assemble(prefixRaw)
+            val prefixContext = buildHandwritingContext()
+            val prefixWords = HandwritingCandidates.assembleWithContext(prefixRaw, prefixContext)
             val committedWord = prefixWords.firstOrNull().orEmpty()
             val suffixCandidates = if (livePreview && committedWord.isNotEmpty()) {
                 HandwritingEngine.recognize(suffix, HandwritingCandidates.MAX_CANDIDATES, engineMode)
             } else {
                 emptyList()
             }
-            val suffixPreview = if (livePreview) HandwritingCandidates.assemble(suffixCandidates) else emptyList()
+            val suffixPreview = if (livePreview) {
+                HandwritingCandidates.assembleWithContext(suffixCandidates, buildHandwritingContext(committedWord))
+            } else {
+                emptyList()
+            }
             val suffixScore = suffixCandidates.firstOrNull()?.score ?: 0f
             ZgTrace.on("handwriting") {
                 "叠字切分 cut=${split.splitAt}/${strokes.size} 提交='$committedWord' whole=$wholeText(${"%.2f".format(wholeScore)})"
@@ -1946,8 +2113,9 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             }
             val wholeScore = whole.firstOrNull()?.score ?: 0f
             val wholeText = whole.firstOrNull()?.text.orEmpty()
+            val hwContext = buildHandwritingContext()
             val preview = if (wholeText.length >= 2 || stackEnabled) {
-                HandwritingCandidates.assemble(whole)
+                HandwritingCandidates.assembleWithContext(whole, hwContext)
             } else {
                 val segs = HandwritingChain().segment(
                     strokes,
@@ -1959,11 +2127,12 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
                     probe = { batch ->
                         if (batch == strokes) whole else HandwritingEngine.recognize(batch, PROBE_TOP_K, engineMode)
                     },
+                    context = hwContext,
                 ).map { it.candidates }
                 if (segs.size > 1) {
-                    HandwritingPhrases.assemble(segs)
+                    HandwritingPhrases.assembleScored(segs, hwContext).map { it.text }
                 } else {
-                    HandwritingCandidates.assemble(whole)
+                    HandwritingCandidates.assembleWithContext(whole, hwContext)
                 }
             }
             withContext(Dispatchers.Main) {
@@ -2179,6 +2348,10 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
                 englishWordPairs()
                 chineseWordPairs()
                 loadAppWords()
+                loadContextualRegret()
+                loadAppLanguageMemory()
+                loadAdaptiveEmailSuffixes()
+                refreshTouchProfile()
                 val startedAt = SystemClock.elapsedRealtime()
                 ContinuationTable.warm()
                 // 静态表是并行的第四路，不再只是「连续表缺失时的回落」，必须一起预热
@@ -2309,6 +2482,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
                 lastTouchKey = key
                 recordTouch(key.spec, fx, fy)
             }
+            adaptiveHitContextProvider = { buildAdaptiveHitContext() }
             onBubbleChoice = { spec, cell -> commitBubbleChoice(spec, cell) }
             // 退格左滑：组字气泡有内容时先清空组字，空着才连续删
             preeditContentProvider = { !composition.isEmpty }
@@ -2676,6 +2850,11 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         // 抢在用户手指落到第一键之前完成（内部按 RIME_PREFETCH_INTERVAL_MS 节流，onWindowShown 不会重复跑）
         prefetchRimeSchema()
         privateInput = isPrivateInputType(info?.inputType ?: 0)
+        activeSceneProfile = SceneClassifier.classify(
+            packageOrAppId = info?.packageName,
+            inputType = info?.inputType ?: 0,
+            imeOptions = info?.imeOptions ?: 0,
+        )
         if (privateInput) clearPredictionContext()
         // 实体键盘的第一个字母唤起了窗口时，这一下已经进了组字，不能清掉；
         // 同一个输入框自己重起输入视图（应用侧 restartInput）也不算换框，正在打的编码同样留着
@@ -2705,6 +2884,12 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         predictionsSuppressed = true
         pasteSuggestion = null
         pendingCloudPaste = null
+        pendingSensitivePaste = null
+        clearRollbackState()
+        lastAutoEnglishSpace = false
+        lastEnglishSpaceAtMs = 0L
+        formulaPreview = null
+        beforeCursorSmartPreview = null
         emailSuffixMatch = null
         emailSuffixDismissedKey = null
         emailSuffixBeforeKey = null
@@ -2726,13 +2911,49 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         }
         applyTransparentWindowBackground()
         applyModeFromSettings()
+        userGlobalLanguage = language
+        val rememberedAppLang = loadAppLanguageMemory().get(info?.packageName)
+        val fieldDecision = FieldInputPolicy.resolve(
+            inputType = info?.inputType ?: 0,
+            imeOptions = info?.imeOptions ?: 0,
+            packageName = info?.packageName,
+            userLanguage = userGlobalLanguage.code,
+            rememberedAppLanguage = rememberedAppLang,
+            enableAppLanguageMemory = true,
+        )
+        activeFieldDecision = fieldDecision
+        if (fieldDecision.isPrivate) {
+            privateInput = true
+            clearPredictionContext()
+        }
+        val effectiveNoLearn = learningDisabled
+        sessionTopicCache.setPrivateMode(effectiveNoLearn, clearOnPrivate = privateInput)
+        // 只要当前输入框因临时策略（密码/URL/数字）、代码终端或按应用记忆切离了全局语言，
+        // 均置位 transientLanguageActive，确保 persistMode() 永不覆盖用户的全局语言偏好
+        transientLanguageActive = fieldDecision.transientLanguage != TransientLanguage.NONE ||
+            fieldDecision.isCodeOrTerminal ||
+            fieldDecision.effectiveLanguage != userGlobalLanguage.code
+        // 即使 restarting == true（Chrome/WebView/Compose 频繁 restartInput），也必须重新施加字段策略，
+        // 避免上面的 applyModeFromSettings() 把密码/URL/数字框弹回中文全键盘
+        if (!keepComposing && fieldDecision.pageOverride == FieldPageOverride.NUMBER_PAD && !hardwareBar) {
+            page = Page.NUMBER
+        }
+        val targetLang = Language.entries.firstOrNull {
+            it.code == fieldDecision.effectiveLanguage &&
+                it.code in enabledLanguages &&
+                LanguagePackDownloads.available(this, it.code)
+        }
+        if (targetLang != null && targetLang != language) {
+            applyTransientOrFieldLanguage(targetLang)
+        }
         settingsChanged = false
         if (voiceMode) warmupSpeechEngine()
         if (chinese && !privateInput) SentenceGuessEngine.warmupRanking(this)
         if (ZgSettings.sentenceGuessEnabled(this)) SentenceGuessEngine.warmup(this)
-        // 输入框里可能本来就有字：开键盘时读一次上文，光标停在已有内容后面也能接着联想
-        refreshEditorContext(force = true)
+        // 输入框里可能本来就有字：开键盘时读一次上文并预热话题缓存，光标停在已有内容后面也能接着联想
+        refreshEditorContext(force = true, seedTopicCache = !effectiveNoLearn)
         predictionsSuppressed = editorContext.isNullOrEmpty()
+        maybeAutoCapitalizeEnglish(rebuild = false)
         // 换到新输入框或空输入框时，同步清空 Rime 会话里上一处残留的 commit_history
         if (!keepComposing && (!restarting || editorContext.isNullOrEmpty())) {
             clearRimeContextHistoryIfReady()
@@ -3468,6 +3689,11 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         predictionsSuppressed = false
         pasteSuggestion = null
         pendingCloudPaste = null
+        pendingSensitivePaste = null
+        clearRollbackState()
+        lastAutoEnglishSpace = false
+        lastEnglishSpaceAtMs = 0L
+        beforeCursorSmartPreview = null
         // 收键盘就把退格重出候选的上下文一起放下，下次开键盘从新输入算起
         recallSteps = emptyList()
         noCorrectionCode = null
@@ -3492,9 +3718,11 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         dropTuningOverlay()
         dismissLanguagePicker(animated = false)
         flushStats()
+        refreshTouchProfileAsync()
         flushEnglishPairs()
         flushChinesePairs()
         flushAppWords()
+        flushPersonalIntel()
         // 收键盘是空闲点，把攒下的用户词库一次推给 rime，并按需做一次 leveldb 权重保鲜
         syncUserDictionary()
         refreshUserWordsIfStale()
@@ -3699,6 +3927,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         flushEnglishPairs(blocking = true)
         flushChinesePairs(blocking = true)
         flushAppWords(blocking = true)
+        flushPersonalIntel(blocking = true)
         // 联想反馈跟着一起补写，别让最后几十秒的曝光/点击随进程一起丢
         runBlocking { writePredictionFeedback() }
         // 攒着的字形置顶表在停掉统计作用域之前补写一次
@@ -3892,13 +4121,15 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         val pasteActive = !composingActive && page == Page.LETTERS && pasteSuggestion != null
         // 密码管理器的内联填充气泡同样占这一行，判断与 updateCandidates 逐字对齐
         val inlineActive = inlineRowActive(composingActive)
-        // 数字页上算式的实时结果同样占这一行
-        val formulaActive = !composingActive && numberKeysVisible && formulaPreview != null
+        // 数字页或全键盘上算式/智能转换的实时结果同样占这一行
+        val formulaActive = !composingActive && (formulaPreview != null || beforeCursorSmartPreview != null)
         // 检测到「@」时的常用邮箱后缀同样占这一行
         val emailActive = emailRowActive(composingActive)
+        // 可见撤销胶囊同样占这一行
+        val undoActive = undoPillRowActive(composingActive, pasteActive, inlineActive, formulaActive, emailActive)
         // 手写候选整行顶替，判断与 updateCandidates 用同一个 handwritingBarActive
         val barActive = composingActive || pasteActive || predictionActive || formulaActive ||
-            emailActive || inlineActive || handwritingBarActive || englishGlideBarActive
+            emailActive || inlineActive || handwritingBarActive || englishGlideBarActive || undoActive
         val languageLabel = languageKeyLabel()
         val languageCode = language.code
         val qwertyEditRow by lazy(LazyThreadSafetyMode.NONE) {
@@ -4030,6 +4261,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             gestureController.glideNineKeyMode = inputMode == InputMode.NINE
         }
         val layout = baseLayout
+            .withEnterAction(activeFieldDecision.enterAction)
             .withToolNoticeDot(updateNoticeDot)
             .withToolState(currentToolState())
             .withActiveTools(activeTools)
@@ -4681,8 +4913,17 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             else -> "auto"
         }
 
+        val voiceLeftContext = rerankerContext(includePicked = false)
+        lastVoiceDisfluencyOriginal = null
+
         val onlineConfig = if (mode == SpeechEngineMode.ONLINE_API) {
-            ZgSettings.voiceOnlineAsrConfig(this)
+            val baseOnline = ZgSettings.voiceOnlineAsrConfig(this)
+            val prompt = VoiceHotwords.buildOnlineAsrPrompt(
+                hotwords = cachedHotwordsList,
+                leftContext = voiceLeftContext,
+                userPrompt = baseOnline.prompt,
+            )
+            if (prompt != baseOnline.prompt) baseOnline.copy(prompt = prompt) else baseOnline
         } else {
             null
         }
@@ -4692,6 +4933,9 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         val polishActive = polishConfig.enabled && polishConfig.isConfigured()
         activeVoicePolishEnabled = polishActive
         val skipPostPunctuation = polishActive && polishConfig.preset == VoicePolishPreset.ZH2EN
+        val voiceProtectedTerms = (cachedVoiceCorrector.personalProtectedWords.take(24) + cachedHotwordsList.take(24))
+            .distinct()
+            .take(32)
 
         SpeechEngineClient.startListening(
             context = this,
@@ -4703,7 +4947,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             onlineConfig = onlineConfig,
             textCorrector = { raw ->
                 val normalized = if (!traditionalActive) HanVariant.toSimplified(raw) else raw
-                val corrected = cachedVoiceCorrector.apply(normalized)
+                val corrected = cachedVoiceCorrector.apply(normalized, initialContext = voiceLeftContext)
                 val out = if (traditionalActive) HanVariant.toTraditional(corrected) else corrected
                 if (raw.isNotEmpty() && out != raw) {
                     Log.i("ZgSpeech", "voice corrected: '$raw' -> '$out'")
@@ -4712,16 +4956,29 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             },
             finalTextCorrector = { raw ->
                 val normalized = if (!traditionalActive) HanVariant.toSimplified(raw) else raw
-                val corrected = cachedVoiceCorrector.apply(normalized) { afterDict, protWords ->
+                val corrected = cachedVoiceCorrector.apply(normalized, initialContext = voiceLeftContext) { afterDict, protWords ->
                     val personalPairs = chineseWordPairs().relevantTwoCharPairsForText(afterDict)
                     SentenceGuessEngine.correctVoiceText(
                         context = this@ZheGuangImeService,
                         text = afterDict,
                         protectedWords = protWords,
                         personalPairs = personalPairs,
+                        initialContext = voiceLeftContext,
                     )
                 }
-                val out = if (traditionalActive) HanVariant.toTraditional(corrected) else corrected
+                val cleaned = if (!english && !skipPostPunctuation) {
+                    val disfluency = VoiceDisfluencyClean.clean(corrected)
+                    lastVoiceDisfluencyOriginal = if (disfluency.repaired) {
+                        if (traditionalActive) HanVariant.toTraditional(corrected) else corrected
+                    } else {
+                        null
+                    }
+                    disfluency.text
+                } else {
+                    lastVoiceDisfluencyOriginal = null
+                    corrected
+                }
+                val out = if (traditionalActive) HanVariant.toTraditional(cleaned) else cleaned
                 if (raw.isNotEmpty() && out != raw) {
                     Log.i("ZgSpeech", "voice final corrected: '$raw' -> '$out'")
                 }
@@ -4735,6 +4992,8 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
                         text = input,
                         cancelFlag = cancelFlag,
                         onConnectionOpened = onConn,
+                        protectedTerms = voiceProtectedTerms,
+                        precedingContext = voiceLeftContext,
                     )
                     if (traditionalActive && polishConfig.preset != VoicePolishPreset.ZH2EN) {
                         HanVariant.toTraditional(polished)
@@ -4795,6 +5054,9 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
                         streamingVoiceText.update(ic, text)
                     }
                     endVoiceUi()
+                    if (text.isNotEmpty()) {
+                        onVoiceFinalCommitted(text)
+                    }
                 }
 
                 override fun onError(message: String) {
@@ -4875,6 +5137,72 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         }
     }
 
+    /**
+     * 闭合「语音 → 打字」实时学习与上下文回流闭环：
+     * 1) 口语顺滑/自我纠正改写过时展示「还原原话」一键胶囊；
+     * 2) 喂入 `SessionTopicCache`、`recentChinese`、`ChineseAssociation`、`AppWords`、`EnglishLearned`；
+     * 3) 立即刷新下一词联想预测并启动 `PostVoiceEditLearner` 观察窗口。
+     */
+    private fun onVoiceFinalCommitted(text: String) {
+        val nowUptime = SystemClock.uptimeMillis()
+        lastImeCommitUptimeMs = nowUptime
+        lastVoiceCommittedText = text
+        lastVoiceCommittedAtMs = nowUptime
+        val preDisfluency = lastVoiceDisfluencyOriginal
+        lastVoiceDisfluencyOriginal = null
+        if (!preDisfluency.isNullOrEmpty() && preDisfluency != text) {
+            pendingVoiceRestore = text to preDisfluency
+            pendingVoiceRestoreAtMs = nowUptime
+        }
+
+        val options = currentInputEditorInfo?.imeOptions ?: 0
+        val noPersonalized = privateInput || activeFieldDecision.disableLearning ||
+            (options and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0
+        if (!noPersonalized) {
+            val nowMs = System.currentTimeMillis()
+            sessionTopicCache.recordCommit(text, nowMs = nowMs, privateInput = false)
+            val tailHan = SessionContext.tailOf(text, maxChars = RERANKER_RECENT_CHINESE_CHARS)
+            if (tailHan.isNotEmpty()) {
+                recentChinese = (recentChinese + tailHan).takeLast(RERANKER_RECENT_CHINESE_CHARS)
+                lastChineseText = tailHan.takeLast(minOf(4, tailHan.length))
+                editorContext = null
+                rerankerEditorContext = null
+            }
+            if (ZgSettings.learnUserInput(this)) {
+                val pkg = currentInputEditorInfo?.packageName
+                val assoc = chineseWordPairs()
+                val hanRuns = Regex("[\\u4E00-\\u9FFF]{2,}").findAll(text).map { it.value }.toList()
+                var prevRun: String? = null
+                for (run in hanRuns) {
+                    val piece = run.takeLast(minOf(4, run.length))
+                    if (prevRun != null) {
+                        if (assoc.recordAll(prevRun, prevRun, piece)) {
+                            chinesePairsDirty = true
+                            chinesePairsRevision++
+                        }
+                    }
+                    if (!pkg.isNullOrBlank() && piece.length in 2..TypingStats.MAX_WORD_LENGTH) {
+                        loadAppWords().recordWithCode(pkg, piece)
+                        appWordsDirty = true
+                        appWordsRevision++
+                    }
+                    prevRun = piece
+                }
+                for (match in Regex("[A-Za-z][A-Za-z0-9_+.#-]{1,23}").findAll(text)) {
+                    val token = match.value
+                    if (EnglishLearned.isPureEnglish(token)) learnEnglishWord(token)
+                }
+                schedulePairFlush()
+            }
+            if (chinese && !japanese && !cantonese && SentenceGuessEngine.supportedAbi()) {
+                val warmCtx = rerankerContext(includePicked = false)
+                if (warmCtx.isNotEmpty()) SentenceGuessEngine.warmContext(warmCtx)
+            }
+        }
+        predictionsSuppressed = false
+        updateCandidates()
+    }
+
     /** 根据通讯录、用户词库、近期打字热度、个人上下词搭配与英文历史构建同音纠错器及热词表。 */
     private fun refreshVoiceCorrector() {
         val rulesText = ZgSettings.voiceCorrectionRules(this)
@@ -4890,7 +5218,20 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         val pairsRev = chinesePairsRevision
         val engRev = englishLearnedRevision
         val recentCount = lastUsedSecMap.size
-        val key = "$dictVersion|$recentCount|$pairsRev|$engRev|$hasContacts|${contactNames.size}|$rulesText|${phrases.size}|${userFuzzy.sorted().joinToString(",")}"
+        val noLearn = learningDisabled
+        val clipTexts = if (noLearn) emptyList() else {
+            runCatching { clipboardRepository.items.take(5).mapNotNull { it.text } }.getOrDefault(emptyList())
+        }
+        val clipHotwords = VoiceHotwords.extractClipboardHotwords(clipTexts, maxCount = 12)
+        val topicHotwords = if (noLearn) emptyList() else {
+            sessionTopicCache.matchingTerms({ it.length in 2..8 }, limit = 12).map { it.word }
+        }
+        val combinedClipHotwords = (clipHotwords + topicHotwords).distinct().take(16)
+        val currentAppWords = if (noLearn) emptyList() else {
+            loadAppWords().top(currentInputEditorInfo?.packageName, limit = 20, minCount = 2)
+        }
+        val dynamicSig = "${combinedClipHotwords.hashCode()}|${currentAppWords.hashCode()}"
+        val key = "$dictVersion|$recentCount|$pairsRev|$engRev|$hasContacts|${contactNames.size}|$rulesText|${phrases.size}|${userFuzzy.sorted().joinToString(",")}|$dynamicSig"
         if (key == cachedVoiceCorrectorKey) return
 
         val nowSec = System.currentTimeMillis() / 1000L
@@ -4986,7 +5327,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         val englishCaseMap = VoiceCorrector.buildEnglishCaseMap(englishEntries)
         cachedVoiceCorrector = VoiceCorrector(dictCorrector, rules, englishCaseMap)
         cachedVoiceCorrectorKey = key
-        val hotwordsVersion = "$dictVersion|$recentCount|$engRev|$hasContacts|${contactNames.size}|${phrases.size}"
+        val hotwordsVersion = "$dictVersion|$recentCount|$engRev|$hasContacts|${contactNames.size}|${phrases.size}|$dynamicSig"
         prepareVoiceHotwordsPath(
             contactNames = contactNames,
             base = base,
@@ -4995,6 +5336,8 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             imported = imported,
             lastUsedSec = lastUsedSec,
             englishEntries = englishEntries,
+            clipboardWords = combinedClipHotwords,
+            appWords = currentAppWords,
             nowSec = nowSec,
             version = hotwordsVersion,
         )
@@ -5006,7 +5349,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         return cachedHotwordsPath
     }
 
-    /** 为 X-ASR 写出中英混合热词清单（联系人 > 手动词 > 快捷短语 > 近期+高频个人词 > 英文专有词）。 */
+    /** 为 X-ASR 写出中英混合热词清单（联系人 > 剪贴板/话题/应用热词 > 手动词 > 快捷短语 > 近期+高频个人词 > 英文专有词）。 */
     private fun prepareVoiceHotwordsPath(
         contactNames: List<String>,
         base: List<UserWordEntry>,
@@ -5015,6 +5358,8 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         imported: List<UserWordEntry>,
         lastUsedSec: Map<String, Long>,
         englishEntries: List<EnglishLearned.Entry>,
+        clipboardWords: List<String> = emptyList(),
+        appWords: List<String> = emptyList(),
         nowSec: Long,
         version: String,
     ): String {
@@ -5031,7 +5376,10 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             englishEntries = englishEntries,
             nowSec = nowSec,
             maxWords = 200,
+            clipboardWords = clipboardWords,
+            appWords = appWords,
         )
+        cachedHotwordsList = words
 
         val dir = File(filesDir, "speech").apply { mkdirs() }
         val hotwordsFile = File(dir, "hotwords.txt")
@@ -5128,7 +5476,16 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             !recallPicking &&
             !(::panelHost.isInitialized && panelHost.isPanelVisible)
         val readings = if (visible) {
-            NineKeySyllables.readings(rest = rest, fuzzy = fuzzyReadingIds)
+            val topAtSlot = topSpelling.split(PreeditText.SEPARATOR)
+                .filter { it.isNotEmpty() }
+                .getOrNull(fixed.size)
+            NineKeySyllables.readings(
+                rest = rest,
+                fuzzy = fuzzyReadingIds,
+                prevSyllable = fixed.lastOrNull()?.letters,
+                bigram = SyllableBigram,
+                topReading = topAtSlot,
+            )
         } else {
             emptyList()
         }
@@ -5202,11 +5559,16 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         rimeEngine?.invalidatePredictions()
         recordCommit(mark)
         recordChineseText(mark)
-        commitPunctuationText(text, hadComposition)
+        if (convert) {
+            commitSmartPunctuationText(mark, hadComposition = hadComposition, desktopExtras = false)
+        } else {
+            commitPunctuationText(text, hadComposition)
+        }
         updateCandidates()
-        // 数字页左列的符号条插完就重算一次算式结果
+        // 符号条插完就重算一次算式结果与英文自动大写
         scheduleFormulaPreview()
         scheduleEmailSuffixes()
+        maybeAutoCapitalizeEnglish()
     }
 
     /** 把键盘背景与键区同步给调节浮层：遮罩铺满键盘背景，边框与手柄只描键区。 */
@@ -5358,8 +5720,8 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             KeyAction.ENTER, KeyAction.SEND -> handleReturn()
 
             KeyAction.SPACE -> {
-                if (numberKeysVisible && formulaPreview != null) {
-                    // 算式的实时结果摆在候选栏里，空格跟上屏第一条候选一样把它上屏
+                if (formulaPreview != null || beforeCursorSmartPreview != null) {
+                    // 算式或智能转换的实时结果摆在候选栏里，空格跟上屏第一条候选一样把它上屏
                     commitFormulaPreview()
                 } else if (japanese && composing.isNotEmpty()) {
                     cycleJapaneseConversion()
@@ -5377,14 +5739,52 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
                         // 补的空格只用来断句，不记进词对
                         recordChineseText(" ")
                         targetInputConnection()?.commitText(" ", 1)
+                        lastAutoEnglishSpace = true
+                        lastEnglishSpaceAtMs = SystemClock.uptimeMillis()
+                        lastImeCommitUptimeMs = lastEnglishSpaceAtMs
                         backspaceDemote.appendTrailing(" ")
                     }
                 } else {
                     // 空格直接上屏只用来断句，不记进词对；但之前逐键直出的纯英文词在这里结算学习
                     directEnglishTracker.flush()?.let { learnEnglishWord(it) }
-                    recordChineseText(" ")
-                    backspaceDemote.onNonTopCommit()
-                    targetInputConnection()?.commitText(" ", 1)
+                    val nowMs = SystemClock.uptimeMillis()
+                    val conn = targetInputConnection()
+                    val doubleSpace = if (english && !privateInput && !activeFieldDecision.disableAutoSpace && conn != null) {
+                        val before = runCatching { conn.getTextBeforeCursor(4, 0) }.getOrNull()?.toString().orEmpty()
+                        EnglishFluency.tryDoubleSpacePeriod(
+                            beforeCursor = before,
+                            elapsedSincePrevSpaceMs = if (lastEnglishSpaceAtMs > 0L) nowMs - lastEnglishSpaceAtMs else -1L,
+                            nowMs = nowMs,
+                            enabled = true,
+                        )
+                    } else {
+                        null
+                    }
+                    if (doubleSpace != null && conn != null) {
+                        lastImeCommitUptimeMs = nowMs
+                        conn.beginBatchEdit()
+                        try {
+                            if (doubleSpace.deleteBefore > 0) conn.deleteSurroundingText(doubleSpace.deleteBefore, 0)
+                            conn.commitText(doubleSpace.insertText, 1)
+                        } finally {
+                            conn.endBatchEdit()
+                        }
+                        rollbackStack.push(doubleSpace.rollback)
+                        lastEnglishSpaceAtMs = 0L
+                        lastAutoEnglishSpace = false
+                        recordChineseText(". ")
+                        backspaceDemote.onNonTopCommit()
+                        maybeAutoCapitalizeEnglish()
+                    } else {
+                        clearRollbackState()
+                        lastImeCommitUptimeMs = nowMs
+                        recordChineseText(" ")
+                        backspaceDemote.onNonTopCommit()
+                        conn?.commitText(" ", 1)
+                        lastAutoEnglishSpace = false
+                        lastEnglishSpaceAtMs = if (english) nowMs else 0L
+                        maybeAutoCapitalizeEnglish()
+                    }
                 }
             }
 
@@ -5464,17 +5864,40 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         commitQuickPunctuation(raw)
     }
 
-    /** 快捷标点（上下滑或长按气泡选中）经当前语言转换后上屏。 */
+    /** 快捷标点（上下滑或长按气泡选中）经上下文智能标点解析后上屏。 */
     private fun commitQuickPunctuation(raw: String) {
         lastKeyAt = SystemClock.elapsedRealtime()
         dismissPasteSuggestion()
         dismissPredictions()
         clearEnglishGlideFix(refresh = false)
+        if (raw.isEmpty()) return
         val value = Punctuation.convert(raw, chineseLike, japanese)
         if (value.isEmpty()) return
-        // 组字中只有大写字母留在气泡里；滑出来的符号先把当前组字上屏再直接提交
+        // 组字中只有大写字母留在气泡里；滑出来的符号先把当前组字上屏再走智能标点提交
         if (queueLiteral(value)) return
-        commitAfterComposition(value)
+        if (recallPicking) cancelRecallPicking()
+        val hadComposition = !composition.isEmpty
+        if (!commitCompositionForText()) return
+        val committedText = commitSmartPunctuationText(raw, hadComposition = hadComposition, desktopExtras = false)
+        if (hadComposition) {
+            backspaceDemote.appendTrailing(committedText)
+        } else {
+            backspaceDemote.onNonTopCommit()
+            recallDemoteWord = null
+        }
+        recordCommit(committedText)
+        recordChineseText(committedText)
+        recordEnglishWord(committedText)
+        if (!hadComposition) {
+            directEnglishTracker.onText(committedText)?.let { learnEnglishWord(it) }
+        } else {
+            directEnglishTracker.reset()
+        }
+        rimeEngine?.invalidatePredictions()
+        if (hadComposition) updateCandidates()
+        scheduleFormulaPreview()
+        scheduleEmailSuffixes()
+        maybeAutoCapitalizeEnglish()
     }
 
     override fun onKeyTap(spec: KeySpec) {
@@ -5586,6 +6009,15 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         englishGlideFixWord = bestWord
         englishGlideLeadingSpace = needsLeading
         englishGlideCandidates = formatted
+        val glideCommittedAt = SystemClock.uptimeMillis()
+        lastImeCommitUptimeMs = glideCommittedAt
+        rollbackStack.push(
+            RollbackAction.GlideCommit(
+                committedText = bestWord,
+                leadingSpace = needsLeading,
+                createdAtMs = glideCommittedAt,
+            ),
+        )
         backspaceDemote.onNonTopCommit()
         recallDemoteWord = null
         recordCommit(bestWord, asWord = true)
@@ -5726,6 +6158,10 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             editorSelectionEnd = -1
             // 换了输入框，上一个框里的算式不算数
             formulaPreview = null
+            beforeCursorSmartPreview = null
+            clearRollbackState()
+            lastAutoEnglishSpace = false
+            lastEnglishSpaceAtMs = 0L
             emailSuffixMatch = null
             emailSuffixDismissedKey = null
             emailSuffixBeforeKey = null
@@ -5764,6 +6200,15 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         }
         editorSelectionStart = newSelStart
         editorSelectionEnd = newSelEnd
+        val selectionNow = SystemClock.uptimeMillis()
+        // 用户主动挪动光标或框选文本时清空撤销栈，防止退格按旧字符数误删别处文字
+        if ((oldSelStart != newSelStart || oldSelEnd != newSelEnd) &&
+            (newSelStart != newSelEnd || lastImeCommitUptimeMs <= 0L || selectionNow - lastImeCommitUptimeMs > 200L)
+        ) {
+            clearRollbackState()
+            lastAutoEnglishSpace = false
+            lastEnglishSpaceAtMs = 0L
+        }
         // 手写的组字预览被应用那边结束了（点了别处、输入框重置）：预览字撤掉，别当正文留在框里
         if (handwritingPreviewFresh) {
             handwritingPreviewFresh = false
@@ -6193,30 +6638,79 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
     }
 
     /**
-     * 上屏一个实体键盘字符：组字中只有大写字母留在气泡里，其余字符先把当前组字上屏再直接提交。
+     * 上屏一个实体键盘字符：组字中只有大写字母留在气泡里，其余字符先把当前组字上屏再走上下文智能标点提交。
      *
      * [force] 为 false 时字符不需要转换就交还给应用自己输入。
      */
     private fun commitHardwareChar(char: Char, force: Boolean): Boolean {
-        val text = if (char.isLetterOrDigit()) char.toString() else hardwarePunctuation(char)
-        if (!force && text == char.toString()) return false
-        if (queueLiteral(text)) return true
+        if (char.isLetterOrDigit()) {
+            val text = char.toString()
+            if (!force) return false
+            if (queueLiteral(text)) return true
+            val hadComposition = !composition.isEmpty
+            if (!commitCompositionForText()) return true
+            commitDirectText(text, hadComposition)
+            updateCandidates()
+            return true
+        }
+        val rawStr = char.toString()
+        val before = if (privateInput) "" else runCatching {
+            targetInputConnection()?.getTextBeforeCursor(64, 0)
+        }.getOrNull()?.toString().orEmpty()
+        val after = if (privateInput) "" else runCatching {
+            targetInputConnection()?.getTextAfterCursor(1, 0)
+        }.getOrNull()?.toString().orEmpty()
+        val autoPair = !privateInput && ZgSettings.autoPairPunctuation(this)
+        val resolved = SmartPunctuation.resolve(
+            raw = rawStr,
+            language = currentPunctLanguage(),
+            beforeCursor = before,
+            afterCursor = after,
+            quoteState = hardwareQuotes,
+            autoPair = autoPair,
+            englishAutoPair = autoPair,
+            hasAutoTrailingSpace = lastAutoEnglishSpace,
+            desktopExtras = true,
+        )
+        val needsCustomAction = resolved.text != rawStr || resolved.skipClosing ||
+            resolved.deleteBefore > 0 || resolved.cursorOffsetFromEnd > 0
+        if (!force && !needsCustomAction) return false
+        if (queueLiteral(resolved.text)) return true
         val hadComposition = !composition.isEmpty
         if (!commitCompositionForText()) return true
-        // 直接提交给编辑器的字符，rime 那边没有提交记录
-        commitDirectText(text, hadComposition)
+        val committedText = commitSmartPunctuationText(rawStr, hadComposition = hadComposition, desktopExtras = true)
+        if (hadComposition) {
+            backspaceDemote.appendTrailing(committedText)
+        } else {
+            backspaceDemote.onNonTopCommit()
+            recallDemoteWord = null
+        }
+        recordCommit(committedText)
+        recordChineseText(committedText)
+        recordEnglishWord(committedText)
+        rimeEngine?.invalidatePredictions()
         updateCandidates()
+        scheduleFormulaPreview()
+        scheduleEmailSuffixes()
         return true
     }
 
-    /** 实体键盘标点在中日文下的写法；数字后面的点号逗号冒号保持半角。 */
+    /** 实体键盘标点在中日文下的写法（委托 [SmartPunctuation] 统一处理数字/URL/版本号与平衡引号）。 */
     private fun hardwarePunctuation(char: Char): String {
-        val afterDigit = char in HALF_WIDTH_AFTER_DIGIT && runCatching {
-            targetInputConnection()?.getTextBeforeCursor(1, 0)
-        }.getOrNull()?.lastOrNull()?.let { it in '0'..'9' } == true
-        val (text, quotes) = HardwareKeys.punctuation(char, japanese, afterDigit, hardwareQuotes)
-        hardwareQuotes = quotes
-        return text
+        val before = if (privateInput) "" else runCatching {
+            targetInputConnection()?.getTextBeforeCursor(64, 0)
+        }.getOrNull()?.toString().orEmpty()
+        val res = SmartPunctuation.resolve(
+            raw = char.toString(),
+            language = currentPunctLanguage(),
+            beforeCursor = before,
+            quoteState = hardwareQuotes,
+            autoPair = false,
+            englishAutoPair = false,
+            desktopExtras = true,
+        )
+        hardwareQuotes = res.nextQuoteState
+        return res.text
     }
 
     /** 点或按数字选中实体键盘候选栏里的一条；组字为空时那一行是联想。 */
@@ -6502,8 +6996,12 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             return
         }
         directEnglishTracker.flush()?.let { learnEnglishWord(it) }
+        clearRollbackState()
+        lastAutoEnglishSpace = false
+        lastEnglishSpaceAtMs = 0L
         if (!sendDefaultEditorAction(true)) {
             commitDirectText("\n")
+            maybeAutoCapitalizeEnglish()
         } else {
             backspaceDemote.reset()
             recallDemoteWord = null
@@ -6557,6 +7055,9 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
 
     private fun handleText(text: String) {
         pendingSpace = null
+        clearRollbackState()
+        lastAutoEnglishSpace = false
+        lastEnglishSpaceAtMs = 0L
         // 不经 onKey 进来的字符（气泡、滑动）也不能接在重出候选的编码后面
         if (recallPicking) cancelRecallPicking()
         val isLetter = text.length == 1 && text[0].isLetter()
@@ -6671,6 +7172,8 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
 
     private fun handleBackspace() {
         pendingSpace = null
+        lastAutoEnglishSpace = false
+        lastEnglishSpaceAtMs = 0L
         // 正在写字：另一只手指按到退格不删宿主文字
         if (handwritingPenDown) return
         // 手写板上有墨：只清画板
@@ -6732,6 +7235,24 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         if (recallCandidates()) return
         val connection = targetInputConnection() ?: return
         val selected = runCatching { connection.getSelectedText(0) }.getOrNull()?.toString().orEmpty()
+        if (selected.isEmpty()) {
+            // 智能动作单次退格回退（猜你想打恢复组字、盘古自动空格撤回、双击空格句号还原、智能标点回退）
+            val popped = rollbackStack.popForBackspace(SystemClock.uptimeMillis())
+            if (popped != null) {
+                applyRollbackInstruction(connection, popped.first, popped.second)
+                return
+            }
+            // 成对空标点退格一并删掉（如 `（|）`、`“|”`、`(|)`）
+            if (!privateInput && ZgSettings.autoPairPunctuation(this)) {
+                val before2 = readBeforeCursor(connection, 2).orEmpty()
+                val after2 = runCatching { connection.getTextAfterCursor(2, 0) }.getOrNull()?.toString().orEmpty()
+                if (SmartPunctuation.shouldDeleteEmptyPair(before2, after2)) {
+                    connection.deleteSurroundingText(1, 1)
+                    backspaceDemote.clearPending()
+                    return
+                }
+            }
+        }
         if (selected.isNotEmpty()) {
             directEnglishTracker.reset()
             connection.commitText("", 1)
@@ -7017,6 +7538,10 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
                 val deleted = before.takeLast(count)
                 rememberDeleted(deleted)
                 noteEditorBackspaceDeleted(deleted)
+                val deletedAt = SystemClock.uptimeMillis()
+                lastImeCommitUptimeMs = deletedAt
+                rollbackStack.push(RollbackAction.FastDelete(deleted, deletedAt))
+                updateCandidates()
             } else {
                 ZgTrace.on("backspace") { "左滑连删没生效（编辑器不支持范围删除）" }
             }
@@ -7045,6 +7570,10 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             rememberDeleted(before, after)
             backspaceDemote.reset()
             recallDemoteWord = null
+            val clearedAt = SystemClock.uptimeMillis()
+            lastImeCommitUptimeMs = clearedAt
+            rollbackStack.push(RollbackAction.QuickClear(before, after, clearedAt))
+            updateCandidates()
             ZgTrace.on("backspace") { "清空输入框：删掉光标前 ${before.length}、后 ${after.length} 个字符" }
         } else {
             ZgTrace.on("backspace") { "清空输入框没删动（编辑器不支持范围删除），不记撤销" }
@@ -7095,8 +7624,11 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
     /** 插入一段文字：结束当前组字与联想，再把候选栏收回工具条；[learn] 为假时只上屏不学习。 */
     private fun insertText(text: String, learn: Boolean = true) {
         dismissPredictions()
-        // 又插了别的文字，之前删掉的那段不再撤销回来
+        // 又插了别的文字，之前删掉或自动插入的那段不再撤销回来
         deleteUndo = null
+        clearRollbackState()
+        lastAutoEnglishSpace = false
+        lastEnglishSpaceAtMs = 0L
         commitCompositionNow()
         // 插入的文字没经过 rime 提交
         rimeEngine?.invalidatePredictions()
@@ -7109,6 +7641,13 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             recordEnglishWord(text)
             recordChineseText(text)
             recordAppWord(text)
+            if (text.contains('@') && !privateInput && !activeFieldDecision.disableLearning && ZgSettings.learnUserInput(this)) {
+                if (loadAdaptiveEmailSuffixes().recordFromEmail(text)) {
+                    adaptiveEmailSuffixesDirty = true
+                    adaptiveEmailSuffixesRevision++
+                    schedulePairFlush()
+                }
+            }
         } else {
             clearPredictionContext()
         }
@@ -7118,9 +7657,16 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         scheduleEmailSuffixes()
     }
 
-    /** 插入符页选中的符号：原样上屏，不做中英文标点转换。 */
+    /** 插入符页选中的符号：原样上屏，不做中英文标点转换，按上下文补右半边配对符号。 */
     private fun insertPunctuation(text: String) {
-        val close = pairClosingOf(text)
+        val before = if (privateInput) "" else runCatching {
+            targetInputConnection()?.getTextBeforeCursor(32, 0)
+        }.getOrNull()?.toString().orEmpty()
+        val close = if (!privateInput && ZgSettings.autoPairPunctuation(this)) {
+            PunctuationPairs.closingOf(text, includeSymmetricQuotes = !chineseLike, beforeCursor = before)
+        } else {
+            null
+        }
         if (close == null) {
             insertText(text)
             return
@@ -7241,29 +7787,30 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         ZgTrace.on("backspace") { "退掉气泡里的原文，剩 '${composition.literalsText}'" }
     }
 
-    /** 底行逗号句号：组字中先把当前组字上屏，再插入标点。 */
+    /** 底行逗号句号：组字中先把当前组字上屏，再走上下文智能标点提交（处理 3.14/12:30/https:// 与英文空格收回）。 */
     private fun commitPunctuation(mark: String) {
         if (queueLiteral(mark)) return
         val hadComposition = !composition.isEmpty
         if (!commitCompositionForText()) return
         // 标点是直接提交给编辑器的，rime 那边没有提交记录，联想要重新起
         rimeEngine?.invalidatePredictions()
-        recordCommit(mark)
-        recordEnglishWord(mark)
-        recordChineseText(mark)
+        val committedText = commitSmartPunctuationText(mark, hadComposition = hadComposition, desktopExtras = false)
+        recordCommit(committedText)
+        recordEnglishWord(committedText)
+        recordChineseText(committedText)
         if (!hadComposition) {
-            directEnglishTracker.onText(mark)?.let { learnEnglishWord(it) }
+            directEnglishTracker.onText(committedText)?.let { learnEnglishWord(it) }
         } else {
             directEnglishTracker.reset()
         }
-        commitPunctuationText(mark, hadComposition)
         if (hadComposition) {
-            backspaceDemote.appendTrailing(mark)
+            backspaceDemote.appendTrailing(committedText)
         } else {
             backspaceDemote.onNonTopCommit()
             recallDemoteWord = null
         }
         if (hadComposition) updateCandidates()
+        maybeAutoCapitalizeEnglish()
     }
 
     /** 不能留在气泡里的字符：先把当前组字上屏，再提交字符并按需刷新候选栏。 */
@@ -7376,51 +7923,62 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
     private val emailSuffixRunnable = Runnable { refreshEmailSuffixes() }
 
     private fun scheduleFormulaPreview() {
-        if (!numberKeysVisible && formulaPreview == null) return
+        if (privateInput && formulaPreview == null && beforeCursorSmartPreview == null) return
         if (!::root.isInitialized) return
         root.removeCallbacks(formulaPreviewRunnable)
         root.post(formulaPreviewRunnable)
     }
 
-    /** 按光标前的算式刷新候选栏里的结果；数字页之外、组字中、没算式时就收起。 */
+    /** 按光标前的算式或单位/金额/进制转换刷新候选栏里的结果；支持数字页、全键盘与实体键盘。 */
     private fun refreshFormulaPreview() {
         // 隐私输入框里不读光标前文本：密码片段不能出现在候选栏上
-        val next = if (
-            !numberKeysVisible || hardwareBar || privateInput ||
-            !composition.isEmpty ||
-            !ZgSettings.formulaCalcEnabled(this)
-        ) {
-            null
+        val eligible = !privateInput && composition.isEmpty && (page == Page.LETTERS || page == Page.NUMBER)
+        val before = if (eligible) {
+            runCatching { targetInputConnection()?.getTextBeforeCursor(FormulaCalc.MAX_SCAN, 0) }
+                .getOrNull()?.toString().orEmpty()
         } else {
-            formulaPreviewOf()
+            ""
         }
-        if (next == formulaPreview) return
-        formulaPreview = next
+        val nextFormula = if (eligible && before.isNotEmpty() && ZgSettings.formulaCalcEnabled(this)) {
+            if (numberKeysVisible) {
+                FormulaCalc.preview(before, truncated = before.length >= FormulaCalc.MAX_SCAN)
+            } else {
+                FormulaCalc.previewAnywhere(
+                    before = before,
+                    truncated = before.length >= FormulaCalc.MAX_SCAN,
+                    requireExplicitEquals = false,
+                )
+            }
+        } else {
+            null
+        }
+        val nextSmart = if (eligible && nextFormula == null && before.isNotEmpty()) {
+            SmartConversions.forBeforeCursor(before, LocalDateTime.now()).firstOrNull()
+        } else {
+            null
+        }
+        if (nextFormula == formulaPreview && nextSmart == beforeCursorSmartPreview) return
+        formulaPreview = nextFormula
+        beforeCursorSmartPreview = nextSmart
         updateCandidates()
     }
 
-    /** 光标前那段算式在候选栏里该显示的样子；没有算式时返回 null。 */
-    private fun formulaPreviewOf(): String? {
-        val before = runCatching { targetInputConnection()?.getTextBeforeCursor(FormulaCalc.MAX_SCAN, 0) }
-            .getOrNull()?.toString().orEmpty()
-        if (before.isEmpty()) return null
-        return FormulaCalc.preview(before, truncated = before.length >= FormulaCalc.MAX_SCAN)
-    }
-
-    /** 把候选栏里那条算式结果上屏。 */
+    /** 把候选栏里那条算式或智能转换结果上屏。 */
     private fun commitFormulaPreview() {
-        val text = formulaPreview ?: return
+        val text = formulaPreview ?: beforeCursorSmartPreview ?: return
         formulaPreview = null
+        beforeCursorSmartPreview = null
         deleteUndo = null
         dismissPredictions()
         commitDirectText(text)
         updateCandidates()
     }
 
-    /** 收起候选栏里的算式结果，等算式变了再出来。 */
+    /** 收起候选栏里的算式或智能转换结果，等输入变了再出来。 */
     private fun dismissFormulaPreview() {
-        if (formulaPreview == null) return
+        if (formulaPreview == null && beforeCursorSmartPreview == null) return
         formulaPreview = null
+        beforeCursorSmartPreview = null
         updateCandidates()
     }
 
@@ -7432,7 +7990,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             emailSuffixMatch != null &&
             !inlineRowActive(composingActive) &&
             !(!hardwareBar && page == Page.LETTERS && pasteSuggestion != null) &&
-            !(numberKeysVisible && formulaPreview != null) &&
+            !(formulaPreview != null || beforeCursorSmartPreview != null) &&
             !handwritingBarActive
 
     /** 按键落定或光标变化后重算光标前的邮箱后缀候选。 */
@@ -7463,14 +8021,14 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
                 emailSuffixDismissedKey = null
             }
             emailSuffixBeforeKey = before
-            if (emailSuffixDismissedKey == before) null else EmailSuffixes.match(before)
+            if (emailSuffixDismissedKey == before) null else loadAdaptiveEmailSuffixes().match(before)
         }
         if (next == emailSuffixMatch) return
         emailSuffixMatch = next
         updateCandidates()
     }
 
-    /** 选中候选栏里的邮箱后缀：补全剩余域名并上屏。 */
+    /** 选中候选栏里的邮箱后缀：补全剩余域名并记住个人偏好域名。 */
     private fun commitEmailSuffix(suffix: String) {
         val match = emailSuffixMatch ?: return
         val completion = EmailSuffixes.completion(match.prefix, suffix)
@@ -7479,6 +8037,13 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         emailSuffixBeforeKey = null
         deleteUndo = null
         dismissPredictions()
+        if (!privateInput && !activeFieldDecision.disableLearning && ZgSettings.learnUserInput(this)) {
+            if (loadAdaptiveEmailSuffixes().recordDomain(suffix)) {
+                adaptiveEmailSuffixesDirty = true
+                adaptiveEmailSuffixesRevision++
+                schedulePairFlush()
+            }
+        }
         val connection = targetInputConnection()
         if (completion.deleteBefore > 0 && connection != null) {
             connection.beginBatchEdit()
@@ -7657,7 +8222,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         connection.sendKeyEvent(KeyEvent(0L, 0L, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_Z, 0, KeyEvent.META_CTRL_ON))
     }
 
-    /** 剪贴板出现新内容：键盘开着就摆到工具栏上，关着就等下次开键盘时补上。 */
+    /** 剪贴板出现新内容：提取意图卡片（验证码/URL/电话/单号）并喂给话题缓存，键盘开着就摆到工具栏上。 */
     private fun offerClipboardText(text: String, stamp: Long, fromCloud: Boolean = false) {
         if (text.isBlank()) return
         val handled = if (fromCloud) {
@@ -7666,6 +8231,25 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             clipboardRepository.isHandled(text, stamp)
         }
         if (handled) return
+        val nowMs = System.currentTimeMillis()
+        val intent = ClipboardIntent.extract(
+            text = text,
+            nowMs = nowMs,
+            copyStampMs = stamp,
+            isSystemSensitive = false,
+        ) ?: return
+        val noPersonalized = privateInput || activeFieldDecision.disableLearning ||
+            ((currentInputEditorInfo?.imeOptions ?: 0) and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0
+        // 验证码允许复制与云同步，但不喂入打字话题缓存（避免 6 位验证码污染联想/实体记忆）
+        if (!intent.sensitive && !noPersonalized) {
+            sessionTopicCache.ingestClipboard(
+                text = text,
+                copiedAtMs = if (stamp > 0L) stamp else nowMs,
+                nowMs = nowMs,
+                privateInput = false,
+                sensitive = false,
+            )
+        }
         // 隐私输入框里不把剪贴板内容摆出来
         if (privateInput) return
         if (!::keyboardView.isInitialized || !isInputViewShown) return
@@ -7673,13 +8257,23 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         if (hardwareBar) return
         // 面板已经盖住工具条这一行，粘贴在面板里点就行
         if (::panelHost.isInitialized && panelHost.isPanelVisible) return
-        // 异步拉回的云端建议不打断正在打的字；组字结束后自动补摆出来
+        // 普通/云端剪贴板（含短信/聊天验证码）已入历史并支持云同步：
+        // 保留智能提取的 `[验证码 482916]` 胶囊与 2 分钟 TTL，并走正常的已读/云端已读标记（仅 EXTRA_IS_SENSITIVE 才标 sensitive=true）
+        val candidate = PasteSuggestion(
+            text = intent.primaryText,
+            stamp = stamp,
+            fromCloud = fromCloud,
+            sensitive = false,
+            badge = intent.badge,
+            ttlMs = intent.ttlMs,
+            rawText = text,
+        )
         val existingSuggestion = pasteSuggestion
         if (fromCloud) {
             if (!composition.isEmpty) {
                 val prevPending = pendingCloudPaste
                 if (prevPending == null || stamp >= prevPending.stamp) {
-                    pendingCloudPaste = PasteSuggestion(text, stamp, fromCloud = true)
+                    pendingCloudPaste = candidate
                 }
                 return
             }
@@ -7689,14 +8283,15 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         }
         // 云端建议顶上来了，挂起的那条就不必再接上
         if (fromCloud) pendingCloudPaste = null
-        pasteSuggestion = PasteSuggestion(text, stamp, fromCloud)
+        pasteSuggestion = candidate
         ZgTrace.on("clipboard") {
-            "${if (fromCloud) "云端剪贴板建议" else "剪贴板建议"} '${text.take(24)}' 共 ${text.length} 字"
+            val preview = if (intent.sensitive) "len=${intent.primaryText.length}" else "'${intent.primaryText.take(24)}'"
+            "${if (fromCloud) "云端剪贴板建议" else "剪贴板建议"} badge='${intent.badge}' $preview 共 ${text.length} 字"
         }
         updateCandidates()
     }
 
-    /** 敏感剪贴板（验证码这类）只摆一次性提示：不查不写已提示标记，内容也不进历史、不上云。 */
+    /** 系统标记 `EXTRA_IS_SENSITIVE` 的敏感剪贴板只摆一次性提示：组字中先挂起等待本轮结束，不静默丢弃；不上云、不入历史。 */
     private fun offerSensitivePaste(text: String, stamp: Long) {
         if (text.isBlank()) return
         if (stamp > 0L && stamp == sensitivePasteShown) return
@@ -7705,10 +8300,29 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         if (!::keyboardView.isInitialized || !isInputViewShown) return
         if (hardwareBar) return
         if (::panelHost.isInitialized && panelHost.isPanelVisible) return
-        // 组字中这一行归候选，这条不留到后面，等用户再复制
-        if (!composition.isEmpty) return
-        pasteSuggestion = PasteSuggestion(text, stamp, fromCloud = false, sensitive = true)
-        ZgTrace.on("clipboard") { "敏感剪贴板建议 '${text.take(4)}…' 共 ${text.length} 字" }
+        val nowMs = System.currentTimeMillis()
+        val intent = ClipboardIntent.extract(
+            text = text,
+            nowMs = nowMs,
+            copyStampMs = stamp,
+            isSystemSensitive = true,
+        ) ?: return
+        val suggestion = PasteSuggestion(
+            text = intent.primaryText,
+            stamp = stamp,
+            fromCloud = false,
+            sensitive = true,
+            badge = intent.badge,
+            ttlMs = intent.ttlMs,
+            rawText = intent.rawText,
+        )
+        // 组字中先挂起，组字结束后自动展示（2 分钟 TTL 内有效）
+        if (!composition.isEmpty) {
+            pendingSensitivePaste = suggestion
+            return
+        }
+        pasteSuggestion = suggestion
+        ZgTrace.on("clipboard") { "敏感剪贴板建议 badge='${intent.badge}' '${intent.primaryText.take(4)}…' 共 ${text.length} 字" }
         updateCandidates()
     }
 
@@ -7719,16 +8333,17 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             if (suggestion.stamp > 0L) sensitivePasteShown = suggestion.stamp
             return
         }
+        val raw = suggestion.rawText
         val handled = if (suggestion.fromCloud) {
-            clipboardRepository.isCloudHandled(suggestion.text, suggestion.stamp)
+            clipboardRepository.isCloudHandled(raw, suggestion.stamp)
         } else {
-            clipboardRepository.isHandled(suggestion.text, suggestion.stamp)
+            clipboardRepository.isHandled(raw, suggestion.stamp)
         }
         if (handled) return
         if (suggestion.fromCloud) {
-            clipboardRepository.markCloudHandled(suggestion.text, suggestion.stamp)
+            clipboardRepository.markCloudHandled(raw, suggestion.stamp)
         } else {
-            clipboardRepository.markHandled(suggestion.text, suggestion.stamp)
+            clipboardRepository.markHandled(raw, suggestion.stamp)
         }
     }
 
@@ -7754,16 +8369,12 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             updateCandidates()
             return
         }
-        commitClipEntry(
-            ClipEntry(
-                key = suggestion.text,
-                text = suggestion.text,
-                uri = null,
-                mime = "text/plain",
-                time = suggestion.stamp,
-                fromCloud = suggestion.fromCloud,
-            ),
-        )
+        if (suggestion.fromCloud) {
+            clipboardRepository.markCloudHandled(suggestion.rawText, suggestion.stamp)
+        } else if (clipboardRepository.currentText() == suggestion.rawText) {
+            clipboardRepository.markHandled(suggestion.rawText, clipboardRepository.currentStamp())
+        }
+        insertText(suggestion.text, learn = false)
         updateCandidates()
     }
 
@@ -7827,6 +8438,11 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             commitQuickPhrase(text)
             return
         }
+        // 这条候选是智能日期/农历/金额/单位/进制转换：编码本身不上屏，直接插入转换结果不污染词典
+        if (word in smartConversionCandidates) {
+            commitSmartConversion(word)
+            return
+        }
         // 这条候选是符号名打出来的符号：编码本身不上屏，只把符号写进输入框
         if (symbolCandidate != null && word == symbolCandidate) {
             commitSymbol(word)
@@ -7840,6 +8456,9 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         clearSentenceGuess()
         // 选了候选就是往前走了，之前删掉的那段不再撤销回来
         deleteUndo = null
+        clearRollbackState()
+        lastAutoEnglishSpace = false
+        lastEnglishSpaceAtMs = 0L
         // 多音节里只选了一部分：先留在气泡里，等整串编码都选完再一起上屏
         val rest = when {
             chinese -> remainderAfter(word)
@@ -7863,7 +8482,18 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         val fullText = pending + splitByLiterals(word, currentInput)
         // 字形输入：这段码选中了这个字，下次同样几笔就排在前面
         recordShapeLearned(currentInput, word)
-        val wasTopCandidate = candidates.firstOrNull() == word
+        val topCandidateAtCommit = candidates.firstOrNull()
+        val wasTopCandidate = topCandidateAtCommit == word
+        val commitContext = rerankerContext(includePicked = true)
+        val commitCode = priorityInputCode(currentInput).orEmpty()
+        val prevChineseAtCommit = lastChineseText
+        val prevEnglishAtCommit = lastEnglishWord
+        val prevContextAtCommit = recentChinese.takeLast(4)
+        val pkgAtCommit = currentInputEditorInfo?.packageName
+        val commitNowMs = System.currentTimeMillis()
+        val commitNowSec = commitNowMs / 1000L
+        val noPersonalized = privateInput || activeFieldDecision.disableLearning ||
+            ((currentInputEditorInfo?.imeOptions ?: 0) and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0
         // 原文全部落在编码末尾（如 shishi, → 事实，）时，删完尾巴再删词本身也算退格原词
         val totalKeys = keyCount()
         val tailOnlyLiterals = composition.literals.isEmpty() ||
@@ -7897,16 +8527,45 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         if (japanese && !literalsSplitWord()) learnJapaneseWord(word, currentInput)
         // 粤拼的词库是粤语用字，只按输入码记下选过的词
         if (cantonese && !literalsSplitWord()) learnCantoneseWord(word, currentInput)
+        // 中英/数字混排盘古之白自动空格（默认关闭，仅在用户开启设置且处于安全非代码/非密码场景时启用，并压入撤销栈支持单键退格撤回）
+        val panguAutoSpace = ZgSettings.panguAutoSpaceEnabled(this)
+        val autoSpaceAllowed = panguAutoSpace && !privateInput && !activeFieldDecision.disableAutoSpace &&
+            !activeSceneProfile.preferAscii && chineseLike && !japanese && !shapeInput
+        val autoSpacePlan = if (autoSpaceAllowed) {
+            val before16 = runCatching { connection.getTextBeforeCursor(16, 0) }.getOrNull()?.toString().orEmpty()
+            val after4 = runCatching { connection.getTextAfterCursor(4, 0) }.getOrNull()?.toString().orEmpty()
+            AutoSpacing.plan(
+                beforeCursor = before16,
+                inserting = fullText,
+                afterCursor = after4,
+                enabled = panguAutoSpace,
+                sceneDisabled = activeFieldDecision.disableAutoSpace,
+            )
+        } else {
+            dev.yunluo.zheguang.core.AutoSpaceResult(fullText)
+        }
         // 应用没接下这次上屏就保留组字，别把它清掉
-        if (!connection.commitText(fullText, 1)) {
-            ZgTrace.on("commit") { "commitText('$fullText') 返回 false" }
+        val commitUptime = SystemClock.uptimeMillis()
+        lastImeCommitUptimeMs = commitUptime
+        if (!connection.commitText(autoSpacePlan.text, 1)) {
+            ZgTrace.on("commit") { "commitText('${autoSpacePlan.text}') 返回 false" }
             return
+        }
+        if (autoSpacePlan.anySpaceAdded) {
+            rollbackStack.push(
+                RollbackAction.AutoSpace(
+                    committedWord = fullText,
+                    leadingSpaceAdded = autoSpacePlan.leadingSpaceAdded,
+                    trailingSpaceAdded = autoSpacePlan.trailingSpaceAdded,
+                    createdAtMs = commitUptime,
+                ),
+            )
         }
         recordCommit(composed, asWord = true)
         // 联想上文与按应用常用词都是按普通话语料建的，粤拼不参与
         if (!cantonese) {
             recordChineseText(composed)
-            recordAppWord(composed)
+            recordAppWord(composed, explicitCode = commitCode.ifEmpty { null })
         }
         // 攒下的原文单独记：它不属于词面，也不会进词频与联想词对
         if (literals.isNotEmpty()) {
@@ -7969,17 +8628,86 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
                 }
             }
         }
-        if (wasTopCandidate && tailOnlyLiterals) {
-            backspaceDemote.onTopCommit(word, trailing = literals)
-        } else {
-            backspaceDemote.onNonTopCommit()
+        // 1-Shot 纠错记忆与 5 秒原子学习回滚
+        val trailingForDemote = if (autoSpacePlan.trailingSpaceAdded) "$literals " else literals
+        val canLearn = !noPersonalized && ZgSettings.learnUserInput(this)
+        if (canLearn && chinese && !shapeInput && commitCode.isNotEmpty()) {
+            val regret = loadContextualRegret()
+            val replaceEvent = backspaceDemote.consumeReplaceEvent(
+                chosenWord = word,
+                code = commitCode,
+                context = commitContext,
+                nowMs = commitNowMs,
+            )
+            when {
+                replaceEvent != null -> regret.recordBackspaceReplace(
+                    context = replaceEvent.context,
+                    code = replaceEvent.code,
+                    wrongWord = replaceEvent.wrongWord,
+                    rightWord = replaceEvent.rightWord,
+                    nowSec = commitNowSec,
+                )
+                !wasTopCandidate && !topCandidateAtCommit.isNullOrEmpty() && topCandidateAtCommit != word ->
+                    regret.recordSkipTop1(
+                        context = commitContext,
+                        code = commitCode,
+                        skippedTop1 = topCandidateAtCommit,
+                        chosenWord = word,
+                        nowSec = commitNowSec,
+                    )
+                else -> regret.recordIntentionalPick(
+                    context = commitContext,
+                    code = commitCode,
+                    word = word,
+                    nowSec = commitNowSec,
+                )
+            }
+            contextualRegretDirty = true
+            contextualRegretRevision++
+            schedulePairFlush()
         }
+        backspaceDemote.onCommitWithRollback(
+            word = word,
+            code = commitCode,
+            context = commitContext,
+            wasTopCandidate = wasTopCandidate && tailOnlyLiterals,
+            trailing = trailingForDemote,
+            nowMs = commitNowMs,
+            onRollback = if (canLearn) {
+                {
+                    if (!cantonese) {
+                        chineseWordPairs().decrement(prevContextAtCommit, prevChineseAtCommit, composed)
+                        chinesePairsDirty = true
+                        chinesePairsRevision++
+                    }
+                    if (!prevEnglishAtCommit.isNullOrBlank() && ENGLISH_WORD.matches(composed.trim())) {
+                        englishWordPairs().decrement(prevEnglishAtCommit, composed.trim())
+                        englishPairsDirty = true
+                        englishPairsRevision++
+                    }
+                    if (!pkgAtCommit.isNullOrBlank()) {
+                        loadAppWords().decrement(pkgAtCommit, composed)
+                        appWordsDirty = true
+                        appWordsRevision++
+                    }
+                    schedulePairFlush()
+                }
+            } else {
+                null
+            },
+        )
         composition.clearAll()
         resetJapaneseConversion()
         candidates = emptyList()
         // 新上屏的词重新开一轮联想
         predictionsSuppressed = false
         recordEnglishWord(composed)
+        maybeLearnPostVoiceEdit()
+        // 提交新词后低优先级异步预热端侧 KV-Cache，让下一轮组字首键零重算命中前缀
+        if (chinese && !japanese && !cantonese && !noPersonalized && SentenceGuessEngine.supportedAbi()) {
+            val warmCtx = rerankerContext(includePicked = false)
+            if (warmCtx.isNotEmpty()) SentenceGuessEngine.warmContext(warmCtx)
+        }
         updateCandidates()
     }
 
@@ -8074,6 +8802,324 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         clearSentenceGuess()
         rimeEngine?.reset()
         insertText(fullText, learn = false)
+        val guessCommittedAt = SystemClock.uptimeMillis()
+        lastImeCommitUptimeMs = guessCommittedAt
+        rollbackStack.push(
+            RollbackAction.SentenceGuessCommit(
+                committedText = fullText,
+                originalComposing = currentInput,
+                createdAtMs = guessCommittedAt,
+            ),
+        )
+        updateCandidates()
+    }
+
+    /** 点选智能日期/农历/金额/单位/进制转换候选：直接插入结果，不污染用户拼音词典。 */
+    private fun commitSmartConversion(text: String) {
+        ZgTrace.on("commit") { "智能转换 composing=$composing 结果='$text'" }
+        deleteUndo = null
+        clearRollbackState()
+        composition.clearAll()
+        candidates = emptyList()
+        smartConversionCandidates = emptySet()
+        recallPicking = false
+        recallSteps = emptyList()
+        noCorrectionCode = null
+        symbolCandidate = null
+        clearSentenceGuess()
+        rimeEngine?.reset()
+        insertText(text, learn = false)
+    }
+
+    /** 将 `SmartConversions.forComposing(...)` 注入 2/3 号位（永不抢占第 1 位正常候选）。 */
+    private fun injectSmartConversions(input: String, ordered: List<String>): List<String> {
+        if (privateInput || !chineseLike || shapeInput || input.isEmpty() || ordered.isEmpty()) {
+            smartConversionCandidates = emptySet()
+            return ordered
+        }
+        val conversions = SmartConversions.forComposing(
+            input = input,
+            topCandidates = ordered.take(6),
+            now = LocalDateTime.now(),
+        )
+        if (conversions.isEmpty()) {
+            smartConversionCandidates = emptySet()
+            return ordered
+        }
+        val existing = ordered.toHashSet()
+        val toInsert = conversions.filter { it !in existing }.take(2)
+        if (toInsert.isEmpty()) {
+            smartConversionCandidates = emptySet()
+            return ordered
+        }
+        smartConversionCandidates = toInsert.toHashSet()
+        val out = ArrayList<String>(ordered.size + toInsert.size)
+        out.add(ordered[0])
+        out.addAll(toInsert)
+        for (i in 1 until ordered.size) out.add(ordered[i])
+        return out
+    }
+
+    private fun currentPunctLanguage(): PunctLanguage = when {
+        japanese -> PunctLanguage.JAPANESE
+        chineseLike -> PunctLanguage.CHINESE
+        else -> PunctLanguage.ENGLISH
+    }
+
+    /**
+     * 统一上下文智能标点上屏：支持数字/URL/版本号半角保持、中文平衡引号、自动配对、
+     * 跳过重复右标点与英文自动尾空格收回，并把可回退动作压入 [rollbackStack]。
+     */
+    private fun commitSmartPunctuationText(
+        raw: String,
+        hadComposition: Boolean = false,
+        desktopExtras: Boolean = false,
+    ): String {
+        val connection = targetInputConnection() ?: return raw
+        val before = if (privateInput) "" else runCatching {
+            connection.getTextBeforeCursor(64, 0)
+        }.getOrNull()?.toString().orEmpty()
+        val after = if (privateInput) "" else runCatching {
+            connection.getTextAfterCursor(1, 0)
+        }.getOrNull()?.toString().orEmpty()
+        val autoPair = !privateInput && ZgSettings.autoPairPunctuation(this)
+        val result = SmartPunctuation.resolve(
+            raw = raw,
+            language = currentPunctLanguage(),
+            beforeCursor = before,
+            afterCursor = after,
+            quoteState = hardwareQuotes,
+            autoPair = autoPair,
+            englishAutoPair = autoPair,
+            hasAutoTrailingSpace = lastAutoEnglishSpace,
+            desktopExtras = desktopExtras,
+        )
+        hardwareQuotes = result.nextQuoteState
+        lastAutoEnglishSpace = false
+        lastEnglishSpaceAtMs = 0L
+
+        if (result.skipClosing) {
+            val targetCaret = if (hadComposition) null else caretOffset(connection)?.plus(1 - result.deleteBefore)
+            connection.beginBatchEdit()
+            try {
+                if (result.deleteBefore > 0) connection.deleteSurroundingText(result.deleteBefore, 0)
+                setCaretOrKey(connection, targetCaret, 1)
+            } finally {
+                connection.endBatchEdit()
+            }
+            return raw
+        }
+
+        val caret = if (hadComposition || result.cursorOffsetFromEnd <= 0) null else caretOffset(connection)
+        val punctUptime = SystemClock.uptimeMillis()
+        lastImeCommitUptimeMs = punctUptime
+        connection.beginBatchEdit()
+        try {
+            if (result.deleteBefore > 0) connection.deleteSurroundingText(result.deleteBefore, 0)
+            if (result.text.isNotEmpty()) connection.commitText(result.text, 1)
+            if (result.cursorOffsetFromEnd > 0) {
+                val target = caret?.let { it - result.deleteBefore + result.text.length - result.cursorOffsetFromEnd }
+                setCaretOrKey(connection, target, -result.cursorOffsetFromEnd)
+            }
+        } finally {
+            connection.endBatchEdit()
+        }
+        if (result.autoPairedClose != null || result.retractedSpace || result.rollbackOriginal != null) {
+            rollbackStack.push(
+                RollbackAction.AutoPunct(
+                    committedText = result.text,
+                    originalText = result.rollbackOriginal ?: raw,
+                    autoPairedClose = result.autoPairedClose,
+                    retractedSpace = result.retractedSpace,
+                    createdAtMs = punctUptime,
+                ),
+            )
+        }
+        return result.text.ifEmpty { raw }
+    }
+
+    /** 英文句首/词首/全大写自动 Shift（智能避开 Mr./Dr./e.g. 等缩写，密码/URL/代码框自动禁用）。 */
+    private fun maybeAutoCapitalizeEnglish(rebuild: Boolean = true) {
+        if (!english || page != Page.LETTERS || shiftState != ShiftState.OFF ||
+            privateInput || activeFieldDecision.disableAdaptiveHitTest || hardwareBar
+        ) {
+            return
+        }
+        val mode = when {
+            activeFieldDecision.autoCapMode != AutoCapMode.NONE -> activeFieldDecision.autoCapMode
+            activeFieldDecision.isUrlOrEmail || activeFieldDecision.isCodeOrTerminal -> AutoCapMode.NONE
+            else -> AutoCapMode.SENTENCES
+        }
+        if (mode == AutoCapMode.NONE) return
+        val before = runCatching {
+            targetInputConnection()?.getTextBeforeCursor(32, 0)
+        }.getOrNull()?.toString().orEmpty()
+        if (EnglishFluency.shouldAutoCapitalize(before, mode)) {
+            shiftState = ShiftState.ONCE
+            if (rebuild && ::keyboardView.isInitialized) rebuildLayout("英文句首大写")
+        }
+    }
+
+    private fun clearRollbackState() {
+        rollbackStack.clear()
+        pendingVoiceRestore = null
+        pendingVoiceRestoreAtMs = 0L
+        if (::root.isInitialized) root.removeCallbacks(undoPillExpireRunnable)
+        if (::candidateBar.isInitialized && candidateBar.isUndoPillVisible) candidateBar.hideUndoPill()
+    }
+
+    private fun activeUndoPillLabel(nowMs: Long): String? {
+        val voiceRestore = pendingVoiceRestore
+        if (voiceRestore != null) {
+            if (nowMs - pendingVoiceRestoreAtMs <= RollbackStack.DEFAULT_PILL_TTL_MS) {
+                return "还原原话"
+            }
+            pendingVoiceRestore = null
+            pendingVoiceRestoreAtMs = 0L
+        }
+        return rollbackStack.activePillLabel(nowMs)
+    }
+
+    private fun undoPillRowActive(
+        composingActive: Boolean,
+        pasteActive: Boolean,
+        inlineActive: Boolean,
+        formulaActive: Boolean,
+        emailActive: Boolean,
+    ): Boolean {
+        if (composingActive || hardwareBar || page != Page.LETTERS || pasteActive || inlineActive ||
+            formulaActive || emailActive || handwritingBarActive || englishGlideBarActive
+        ) {
+            return false
+        }
+        return activeUndoPillLabel(SystemClock.uptimeMillis()) != null
+    }
+
+    private fun scheduleUndoPillExpiry() {
+        if (!::root.isInitialized) return
+        root.removeCallbacks(undoPillExpireRunnable)
+        root.postDelayed(undoPillExpireRunnable, RollbackStack.DEFAULT_PILL_TTL_MS + 100L)
+    }
+
+    private fun performActiveUndoPill() {
+        val nowMs = SystemClock.uptimeMillis()
+        val voiceRestore = pendingVoiceRestore
+        if (voiceRestore != null && nowMs - pendingVoiceRestoreAtMs <= RollbackStack.DEFAULT_PILL_TTL_MS) {
+            pendingVoiceRestore = null
+            pendingVoiceRestoreAtMs = 0L
+            restoreVoiceOriginal(voiceRestore.first, voiceRestore.second)
+            return
+        }
+        val popped = rollbackStack.popForUndoPill(nowMs) ?: run {
+            updateCandidates()
+            return
+        }
+        val connection = targetInputConnection() ?: run {
+            updateCandidates()
+            return
+        }
+        applyRollbackInstruction(connection, popped.first, popped.second)
+    }
+
+    private fun dismissActiveUndoPill() {
+        clearRollbackState()
+        updateCandidates()
+    }
+
+    /** 执行统一撤销栈输出的单步编辑回退指令。 */
+    private fun applyRollbackInstruction(
+        connection: InputConnection,
+        action: RollbackAction,
+        instruction: RollbackInstruction,
+    ) {
+        lastImeCommitUptimeMs = SystemClock.uptimeMillis()
+        feedback.pick(candidateBar)
+        val headBefore = if (instruction.insertAfterCursor.isNotEmpty()) {
+            runCatching { connection.getTextBeforeCursor(CLEAR_INPUT_LIMIT, 0) }.getOrNull()?.length ?: 0
+        } else {
+            0
+        }
+        connection.beginBatchEdit()
+        try {
+            if (instruction.deleteBefore > 0 || instruction.deleteAfter > 0) {
+                connection.deleteSurroundingText(instruction.deleteBefore, instruction.deleteAfter)
+            }
+            val combinedInsert = instruction.insertBeforeCursor + instruction.insertAfterCursor
+            if (combinedInsert.isNotEmpty()) {
+                connection.commitText(combinedInsert, 1)
+                if (instruction.insertAfterCursor.isNotEmpty()) {
+                    val caret = (headBefore - instruction.deleteBefore + instruction.insertBeforeCursor.length)
+                        .coerceAtLeast(0)
+                    connection.setSelection(caret, caret)
+                }
+            }
+        } finally {
+            connection.endBatchEdit()
+        }
+        if (action is RollbackAction.QuickClear || action is RollbackAction.FastDelete) {
+            deleteUndo = null
+        }
+        if (action is RollbackAction.GlideCommit) {
+            clearEnglishGlideFix(refresh = false)
+        }
+        if (instruction.restoreComposing.isNotEmpty()) {
+            composition.clearAll()
+            composing.append(instruction.restoreComposing)
+            correctedCacheKey = ""
+        }
+        backspaceDemote.reset()
+        recallDemoteWord = null
+        updateCandidates()
+    }
+
+    /** 将语音口语顺滑/自我纠正后的定稿文字一键还原为未改写原话。 */
+    private fun restoreVoiceOriginal(committed: String, original: String) {
+        val connection = targetInputConnection() ?: return
+        lastImeCommitUptimeMs = SystemClock.uptimeMillis()
+        val before = runCatching { connection.getTextBeforeCursor(committed.length + 4, 0) }
+            .getOrNull()?.toString().orEmpty()
+        if (!before.endsWith(committed)) {
+            updateCandidates()
+            return
+        }
+        connection.beginBatchEdit()
+        try {
+            connection.deleteSurroundingText(committed.length, 0)
+            connection.commitText(original, 1)
+        } finally {
+            connection.endBatchEdit()
+        }
+        updateCandidates()
+    }
+
+    /** 监测语音定稿后 20 秒内用户的手动改错，累积 3 次自动晋升为持久化语音纠错规则。 */
+    private fun maybeLearnPostVoiceEdit() {
+        val original = lastVoiceCommittedText
+        if (original.isEmpty() || privateInput || activeFieldDecision.disableLearning) return
+        val elapsed = SystemClock.uptimeMillis() - lastVoiceCommittedAtMs
+        if (elapsed > 20_000L) {
+            lastVoiceCommittedText = ""
+            return
+        }
+        val before = runCatching {
+            targetInputConnection()?.getTextBeforeCursor(original.length + 16, 0)
+        }.getOrNull()?.toString().orEmpty()
+        if (before.length < original.length) return
+        val edited = before.takeLast(original.length)
+        if (edited == original) return
+        val observation = postVoiceEditLearner.recordPostVoiceEdit(original, edited) ?: return
+        lastVoiceCommittedText = edited
+        lastVoiceCommittedAtMs = SystemClock.uptimeMillis()
+        if (observation.shouldPromote) {
+            val ruleLine = observation.formatRuleLine()
+            val existing = ZgSettings.voiceCorrectionRules(this)
+            if (existing.lineSequence().none { it.trim() == ruleLine }) {
+                val updated = if (existing.isBlank()) ruleLine else "${existing.trimEnd()}\n$ruleLine"
+                ZgSettings.setVoiceCorrectionRules(this, updated)
+                scope.launch(Dispatchers.IO) { refreshVoiceCorrector() }
+                ZgTrace.on("voice") { "自动晋升语音纠错规则: $ruleLine" }
+            }
+        }
     }
 
     /** 输入停顿约 200ms 后在独立 `:inference` 进程中异步执行「猜你想打」。 */
@@ -8317,7 +9363,11 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         if (inputMode == InputMode.NINE) {
             // 数字码本身就能拆出读法：已确认的音节照抄，剩下的数字按音节表切，别去借别的候选的切分
             val fixed = composition.fixed
-            val tail = NineKeySyllables.spellDigits(nineRestDigits(rawInput, fixed))
+            val tail = NineKeySyllables.spellDigits(
+                digits = nineRestDigits(rawInput, fixed),
+                prevSyllable = fixed.lastOrNull()?.letters,
+                bigram = SyllableBigram,
+            )
                 .split(PreeditText.SEPARATOR)
                 .filter { part -> part.isNotEmpty() }
             val decoded = fixed.map { it.letters } + tail
@@ -8511,8 +9561,8 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
      * 避免学一个词就重建整张短语表。
      */
     private fun learnUserWord(word: String, pinyin: String) {
-        // 用户在设置 > 词库关掉了「学习输入」，或者这里是密码等隐私输入框
-        if (privateInput || !ZgSettings.learnUserInput(this)) return
+        // 用户在设置 > 词库关掉了「学习输入」，或者这里是密码/无痕等禁学习输入框
+        if (learningDisabled || !ZgSettings.learnUserInput(this)) return
         val normalized = UserWords.normalizePinyin(pinyin)
         // 词库统一存简体，繁体模式下学会的词也按简体记，切回简体不会再冒出来一份繁体
         val target = libraryWord(word)
@@ -8791,12 +9841,32 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         latinPreedit = false
         // 只有已选文字、还没打下一段时，候选栏与气泡也要留着
         val composingActive = !composition.isEmpty
-        if (!composingActive && pendingCloudPaste != null && !privateInput && !hardwareBar &&
+        val nowMs = System.currentTimeMillis()
+        // 过期剪贴板建议自动退场，不再打扰
+        pasteSuggestion?.let { cur ->
+            if (ClipboardIntent.isExpired(cur.ttlMs, cur.stamp, nowMs)) {
+                pasteSuggestion = null
+            }
+        }
+        if (!composingActive && pendingSensitivePaste != null && !privateInput && !hardwareBar &&
+            page == Page.LETTERS && !(::panelHost.isInitialized && panelHost.isPanelVisible)
+        ) {
+            val pending = pendingSensitivePaste!!
+            pendingSensitivePaste = null
+            if (!ClipboardIntent.isExpired(pending.ttlMs, pending.stamp, nowMs) &&
+                (pending.stamp <= 0L || pending.stamp != sensitivePasteShown)
+            ) {
+                pasteSuggestion = pending
+            }
+        }
+        if (!composingActive && pendingCloudPaste != null && pasteSuggestion == null && !privateInput && !hardwareBar &&
             page == Page.LETTERS && !(::panelHost.isInitialized && panelHost.isPanelVisible)
         ) {
             val pending = pendingCloudPaste!!
             pendingCloudPaste = null
-            if (!clipboardRepository.isCloudHandled(pending.text, pending.stamp)) {
+            if (!ClipboardIntent.isExpired(pending.ttlMs, pending.stamp, nowMs) &&
+                !clipboardRepository.isCloudHandled(pending.rawText, pending.stamp)
+            ) {
                 pasteSuggestion = pending
             }
         }
@@ -8809,19 +9879,22 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         val englishGlideActive = englishGlideBarActive
         // 检测到「@」时的邮箱后缀补全
         val emailActive = emailRowActive(composingActive)
+        // 数字页或全键盘上算式/智能转换的实时结果占候选栏那一行
+        val formulaActive = !composingActive && (formulaPreview != null || beforeCursorSmartPreview != null)
+        // 可见撤销胶囊占这一行（撤销清空/连删/预测/还原原话）
+        val undoActive = undoPillRowActive(composingActive, pasteActive, inlineActive, formulaActive, emailActive)
         // 组字中不出联想；上屏之后才取，取到的候选显示在工具条那一行。手写还在写的时候也不出
         predictions = if (
             composingActive || page != Page.LETTERS || pasteActive || inlineActive ||
-            handwritingActive || handwritingWriting || emailActive || englishGlideActive
+            handwritingActive || handwritingWriting || emailActive || englishGlideActive ||
+            formulaActive || undoActive
         ) {
             emptyList()
         } else {
             fetchPredictions()
         }
-        // 数字页上算式的实时结果占候选栏那一行
-        val formulaActive = !composingActive && numberKeysVisible && formulaPreview != null
         val barActive = composingActive || pasteActive || predictions.isNotEmpty() || formulaActive ||
-            emailActive || inlineActive || handwritingActive || englishGlideActive
+            emailActive || inlineActive || handwritingActive || englishGlideActive || undoActive
         val barShown = candidateBar.visibility == View.VISIBLE
         val preeditShown = preeditView.visibility == View.VISIBLE
         // 重出候选的挑拣态只要候选栏，气泡不该跟着出来
@@ -8850,8 +9923,9 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         }
         if (input.isEmpty()) resetJapaneseConversion()
         fullPanelLoadedInput = ""
-        // 快速打符号只在中文候选这一路给，日英与空组字一律收掉
+        // 快速打符号与智能转换只在中文/英文组字这一路给，空组字一律收掉
         symbolCandidate = null
+        smartConversionCandidates = emptySet()
         candidateEmojiByWord = emptyMap()
         candidates = when {
             // 组字清空要同时收掉引擎会话里的组字，否则下一次打字会叠在残留上。
@@ -8914,8 +9988,8 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
                 prioritySpellings = priority.associate {
                     it.word to it.pinyin.replace(" ", PreeditText.SEPARATOR)
                 }
-                // 中英混输：拉丁候选按输入能不能读成拼音摆位置
-                val mixed = mixedContext(input)
+                // 中英混输：拉丁候选按概率化中英竞争模型摆位置
+                val mixed = mixedContext(input, raw)
                 val learnedEnglish = if (mixed != null) learnedEnglishForMixed(input) else emptyList()
                 // 粤拼的音节表与普通话不同，音节数自己算
                 val yueSyllables = if (cantonese) YueSyllables.syllableCountOf(input) else 0
@@ -8923,6 +9997,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
                 val symbol = symbolFor(input, raw)
                 symbolCandidate = symbol
                 candidateEmojiByWord = CandidateOrder.splitEmoji(raw).second
+                val dpScheme = activeDoublePinyinScheme()
                 val assembled = BarCandidates.assemble(
                     raw = raw,
                     input = candidateLengthBasis.ifEmpty { input },
@@ -8946,13 +10021,15 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
                     learnedCandidates = priority.filterNot { it.manual }.map {
                         CandidateOrder.LearnedCandidate(it.word, it.count, it.recentAt, it.score)
                     },
+                    doublePinyinScheme = dpScheme,
                 )
                 // 按上文补齐并重排覆盖完整编码的同音候选
                 // 再把刚退格掉的上次首位候选临时往后挪 1 位
                 val refined = refineSentenceCandidates(assembled, input, priority)
                 val builtEvidences = buildCandidateEvidences(refined, input, priority)
                 val (reranked, rerankedEvs) = rankCandidatesWithEvidence(refined, input, builtEvidences)
-                val ordered = applyBackspaceDemote(reranked, pinnedSecond = symbol)
+                val demoted = applyBackspaceDemote(reranked, pinnedSecond = symbol)
+                val ordered = injectSmartConversions(input, demoted)
                 candidateEvidences = if (ordered === reranked) rerankedEvs else buildCandidateEvidences(ordered, input, priority)
                 latinPreedit = mixed != null && !mixed.pinyinValid && !nineDigitMode() &&
                     ordered.firstOrNull()?.let { MixedCandidates.isLatin(it) } == true
@@ -8995,7 +10072,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             handwritingActive -> handwritingCandidates
             englishGlideActive -> englishGlideCandidates
             composingActive -> candidateViews
-            formulaActive -> listOfNotNull(formulaPreview)
+            formulaActive -> listOfNotNull(formulaPreview ?: beforeCursorSmartPreview)
             emailActive -> emailSuffixMatch?.suffixes.orEmpty()
             else -> predictions
         }
@@ -9036,12 +10113,21 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
                 pastePreviewOf(suggestion?.text.orEmpty()),
                 skin.candidateText,
                 fromCloud = suggestion?.fromCloud == true,
+                badge = suggestion?.badge.orEmpty(),
             )
             // 真的摆到这一行上才算提示过
             suggestion?.let(::markPasteSuggestionShown)
         } else if (inlineActive) {
             // 密码管理器的内联填充气泡，整行居中，点它由它自己完成填充
             candidateBar.bindInline(inlineChips)
+        } else if (undoActive) {
+            val pillLabel = activeUndoPillLabel(SystemClock.uptimeMillis()).orEmpty()
+            candidateBar.showUndoPill(
+                label = pillLabel,
+                onUndo = { performActiveUndoPill() },
+                onDismiss = { dismissActiveUndoPill() },
+            )
+            scheduleUndoPillExpiry()
         } else {
             val rawMarks = if (composingActive) correctionMarksFor(input) else emptySet()
             val marks = if (rawMarks.isNotEmpty()) {
@@ -9392,7 +10478,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
      * 假名候选本来就摆最前，不记；「学习输入」关掉或隐私输入框里也不记。
      */
     private fun learnJapaneseWord(word: String, code: String) {
-        if (privateInput || !ZgSettings.learnUserInput(this)) return
+        if (learningDisabled || !ZgSettings.learnUserInput(this)) return
         if (code.isEmpty() || word.isEmpty()) return
         if (JapaneseRomaji.candidates(code).contains(word)) return
         loadJapaneseLearned()
@@ -9429,7 +10515,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
      * 「学习输入」关掉或隐私输入框里不记。
      */
     private fun learnCantoneseWord(word: String, code: String) {
-        if (privateInput || !ZgSettings.learnUserInput(this)) return
+        if (learningDisabled || !ZgSettings.learnUserInput(this)) return
         if (code.isEmpty() || word.isEmpty()) return
         loadCantoneseLearned()
         cantoneseLearned = CantoneseLearned.add(cantoneseLearned, code, word)
@@ -9488,12 +10574,13 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             warmUpEnglishDictionary()
             emptyList()
         }
-        return EnglishLearned.mergeWordModeCandidates(
+        val merged = EnglishLearned.mergeWordModeCandidates(
             input = input,
             learned = learned,
             staticMatches = staticMatches,
             limit = ENGLISH_CANDIDATE_LIMIT,
         )
+        return EnglishFluency.enhanceCandidates(input, merged)
     }
 
     /** 自学习英文词表所在文件。 */
@@ -9517,9 +10604,9 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         }
     }
 
-    /** 记一次纯英文词（保留大小写）；关掉「学习输入」或隐私输入框里不记。 */
+    /** 记一次纯英文词（保留大小写）；关掉「学习输入」或密码/无痕输入框里不记。 */
     private fun learnEnglishWord(word: String) {
-        if (privateInput || !ZgSettings.learnUserInput(this)) return
+        if (learningDisabled || !ZgSettings.learnUserInput(this)) return
         val trimmed = word.trim()
         if (!EnglishLearned.isPureEnglish(trimmed)) return
         val updated = synchronized(englishLearnedLock) {
@@ -9577,19 +10664,31 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         return EnglishLearned.candidatesWithCounts(englishLearned)
     }
 
-    /** 中文模式下命中的自学习英文词：26 键按前缀查，九键按数字码整码查。 */
+    /** 中文模式下命中的自学习英文词与驼峰/首字母缩写匹配：26 键按前缀+缩写查，九键按数字码整码查。 */
     private fun learnedEnglishForMixed(input: String): List<String> {
         loadEnglishLearned()
-        if (englishLearned.isEmpty() || input.isEmpty()) return emptyList()
+        if (input.isEmpty()) return emptyList()
         val code = engineInput(input)
         if (code.isEmpty()) return emptyList()
         if (nineDigitMode()) {
+            if (englishLearned.isEmpty()) return emptyList()
             val digits = UserWordCode.digitsOfNineInput(code) ?: return emptyList()
             return EnglishLearned.nineKeyCandidates(englishLearned, digits, limit = 8)
         }
         val clean = code.replace(PreeditText.SEPARATOR, "")
         if (clean.isEmpty()) return emptyList()
-        return EnglishLearned.candidates(englishLearned, clean, limit = 8)
+        val direct = if (englishLearned.isEmpty()) emptyList() else EnglishLearned.candidates(englishLearned, clean, limit = 8)
+        if (clean.length < 2) return direct
+        val vocab = LinkedHashSet<String>(englishLearned.size + 16)
+        for (entry in englishLearned) vocab.add(entry.word)
+        if (!learningDisabled) {
+            for (term in sessionTopicCache.matchingTerms({ MixedCandidates.isLatin(it) }, limit = 16)) {
+                vocab.add(term.word)
+            }
+        }
+        val acronyms = if (vocab.isEmpty()) emptyList() else MixedCandidates.matchCamelOrAcronym(clean, vocab, limit = 4)
+        if (acronyms.isEmpty()) return direct
+        return (direct + acronyms).distinct().take(8)
     }
 
     /** 把当前 rime 方案的词库表、prism 与语法/联想文件交给内核预读。 */
@@ -9649,33 +10748,43 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
      */
     private fun englishPredictions(): List<String> {
         val previous = lastEnglishWord ?: return emptyList()
-        val learned = englishWordPairs().candidatesWithCounts(previous)
+        val pairs = englishWordPairs()
+        val learned = pairs.candidatesWithCounts(previous)
+        val learnedTrigram = prevEnglishWord?.let { prev2 ->
+            pairs.trigramCandidates(prev2, previous).map { (word, weight) ->
+                word to kotlin.math.ceil(weight).toInt().coerceAtLeast(1)
+            }
+        }.orEmpty()
         if (!englishDictionaryReady) {
             warmUpEnglishDictionary()
-            return learned.map { it.first }
+            return (learnedTrigram.map { it.first } + learned.map { it.first }).distinct().take(EnglishScore.DEFAULT_LIMIT)
         }
         return EnglishScore.fuse(
             bigram = englishBigram?.nextWords(previous).orEmpty(),
             learned = learned,
             frequency = englishDictionary::frequencyOf,
             topFrequency = englishDictionary.topFrequency,
+            learnedTrigram = learnedTrigram,
         )
     }
 
-    /** 记一遍英文词对；标点与单字母（字母模式逐键上屏）算断句，下一句重新开始。 */
+    /** 记一遍英文词对（含三元组回退）；标点与单字母（字母模式逐键上屏）算断句，下一句重新开始。 */
     @Synchronized
     private fun recordEnglishWord(text: String) {
-        // 隐私输入框里的英文不进词对
-        if (privateInput || !english) return
+        // 隐私或无痕输入框里的英文不进词对
+        if (learningDisabled || !english) return
         val word = text.trim()
         if (word.length < 2 || !ENGLISH_WORD.matches(word)) {
+            prevEnglishWord = null
             lastEnglishWord = null
             return
         }
+        val prev2 = prevEnglishWord
         val previous = lastEnglishWord
+        prevEnglishWord = previous
         lastEnglishWord = word
         if (previous == null) return
-        englishWordPairs().record(previous, word)
+        englishWordPairs().recordTrigram(prev2, previous, word)
         englishPairsDirty = true
         englishPairsRevision++
         schedulePairFlush()
@@ -9686,7 +10795,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
      * 把英文词与词对补学一遍，联想行才有内容可出。
      */
     private fun syncEnglishEditorWords() {
-        if (!english || !hardwareBar || privateInput) return
+        if (!english || !hardwareBar || learningDisabled) return
         englishSyncJob?.cancel()
         englishSyncJob = statsScope.launch {
             val before = runCatching {
@@ -9766,6 +10875,8 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         clearPredictionRow()
         val feedback = loadPredictionFeedback()
         val hasClicks = primary.isNotEmpty() && feedback.hasAnyClick(primary)
+        val noPersonalized = privateInput || activeFieldDecision.disableLearning ||
+            ((currentInputEditorInfo?.imeOptions ?: 0) and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0
         val fusion = PredictionFusion.mergeDetailed(
             contexts = contexts,
             rime = rime,
@@ -9778,6 +10889,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
                 if (!hasClicks) 1.0 else feedback.multiplier(primary, word).coerceAtLeast(UNCLICKED_PREDICTION_FLOOR)
             },
             config = PREDICTION_CONFIG,
+            topicCache = if (noPersonalized) null else sessionTopicCache,
         )
         val candidates = fusion.candidates
         val sourceCounts = fusion.sourceCounts
@@ -9911,7 +11023,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             chineseWordPairs().candidateScores(context)
 
         override fun cascadingScores(context: String, limit: Int): List<Pair<String, Double>> =
-            chineseWordPairs().cascadingScores(context, limit)
+            chineseWordPairs().cascadingScores(context, limit, prevPrev = prevChineseWord)
     }
 
     /** 能当联想起点的几串文字：本会话刚打的在前，输入框里光标前的在后。 */
@@ -9944,6 +11056,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         val learnedSet = priority.filterNot { it.manual }.mapTo(HashSet()) { it.word }
         val correctedSet = correctionMarksFor(input)
         val sourceMap = if (correctionSourcesInput == input) correctionSources else emptyMap()
+        val activeFuzzy = if (ZgSettings.fuzzyPinyinEnabled(this)) fuzzyReadingIds else emptySet()
         return CandidateGate.buildEvidences(
             words = words,
             rawInput = priorityInputCode(input).orEmpty(),
@@ -9957,6 +11070,8 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             correctedWords = correctedSet,
             correctionSourceOf = { word -> sourceMap[word].orEmpty() },
             dictionary = engine?.sentenceLexicon,
+            fuzzyIds = activeFuzzy,
+            allowAbbreviation = true,
         )
     }
 
@@ -9990,43 +11105,61 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         val first = words.first()
         val corrected = correctionMarksFor(input)
         val firstPinned = evidences.firstOrNull()?.userPinned ?: (first in prioritySpellings)
-        if (code.length < 2 || first in corrected || firstPinned ||
+        if (code.length < 2 || firstPinned ||
             first in quickPhraseText || first.length !in 1..SentenceGuessModels.MAX_CANDIDATE_CHARS
         ) return words to evidences
         val reading = nineSpellingOf(first)
-        if (reading.isEmpty()) return words to evidences
-        val syllables = reading.split(PreeditText.SEPARATOR)
-        if (syllables.size != first.length || syllables.any { it.isEmpty() }) return words to evidences
-        val encoded = when {
-            nineDigitMode() -> UserWordCode.nineDigits(syllables)
-            fullPinyinInput() -> UserWordCode.full(syllables)
-            else -> DoublePinyin.encode(syllables, pinyinEngineScheme())
+        val inputKind = when {
+            nineDigitMode() -> GuessInputKind.NINE_KEY
+            fullPinyinInput() -> GuessInputKind.FULL_PINYIN
+            else -> GuessInputKind.DOUBLE_PINYIN
         }
-        if (encoded != code) return words to evidences
+        val activeFuzzy = if (ZgSettings.fuzzyPinyinEnabled(this)) fuzzyReadingIds else emptySet()
+        val scheme = pinyinEngineScheme()
         val preceding = rerankerContext(includePicked = true)
+        val rightCtx = rightContextForReranker()
         val effectiveEvidences = if (evidences.size == words.size) evidences else {
             val engine = rimeEngine
             val sourceMap = if (correctionSourcesInput == input) correctionSources else emptyMap()
-            val inputKind = when {
-                nineDigitMode() -> GuessInputKind.NINE_KEY
-                fullPinyinInput() -> GuessInputKind.FULL_PINYIN
-                else -> GuessInputKind.DOUBLE_PINYIN
-            }
             CandidateGate.buildEvidences(
                 words = words,
                 rawInput = code,
                 inputKind = inputKind,
-                doublePinyinScheme = pinyinEngineScheme(),
+                doublePinyinScheme = scheme,
                 rawRecordOf = { word -> engine?.lastCandidateRecordOf(word) },
                 spellingOf = { word ->
-                    if (word in corrected || word in quickPhraseText) "" else nineSpellingOf(word)
+                    if (word in quickPhraseText) "" else nineSpellingOf(word)
                 },
                 pinnedWords = prioritySpellings.keys,
                 quickPhrases = quickPhraseText.keys,
                 correctedWords = corrected,
                 correctionSourceOf = { word -> sourceMap[word].orEmpty() },
                 dictionary = engine?.sentenceLexicon,
+                fuzzyIds = activeFuzzy,
+                allowAbbreviation = true,
             )
+        }
+        val nowMs = System.currentTimeMillis()
+        val nowSec = nowMs / 1000L
+        val noPersonalized = privateInput || activeFieldDecision.disableLearning ||
+            ((currentInputEditorInfo?.imeOptions ?: 0) and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0
+        val extraBoosts = HashMap<String, Float>()
+        if (!noPersonalized) {
+            val pool = words.take(24)
+            for ((w, b) in sessionTopicCache.buildExtraBoosts(pool, nowMs, privateInput = false)) {
+                extraBoosts[w] = (extraBoosts[w] ?: 0f) + b
+            }
+            for ((w, b) in loadContextualRegret().buildExtraBoosts(preceding, code, pool, nowSec)) {
+                extraBoosts[w] = (extraBoosts[w] ?: 0f) + b
+            }
+            val pkg = currentInputEditorInfo?.packageName
+            if (!pkg.isNullOrBlank()) {
+                val aw = loadAppWords()
+                for (w in pool) {
+                    val ab = aw.boostFor(pkg, w, nowSec = nowSec)
+                    if (ab > 0f) extraBoosts[w] = (extraBoosts[w] ?: 0f) + ab
+                }
+            }
         }
         val dictionary = rimeEngine?.sentenceLexicon?.takeUnless {
             first == sentenceReadingWord || libraryWord(first) in userWordSet
@@ -10040,16 +11173,55 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             protectedWords = protectedSentenceWords(first),
             allowed = { it !in blockedWords && it !in deletedUserWords && displayWord(it) !in blockedWords },
             display = ::displayWord,
-            score = SentenceGuessEngine::rank,
+            rawInput = code,
+            inputKind = inputKind,
+            doublePinyinScheme = scheme,
+            fuzzyIds = activeFuzzy,
+            allowCrossReading = true,
+            allowZeroContextRerank = true,
+            allowLatticeOverTrusted = true,
+            allowAbbreviation = true,
+            extraBoosts = extraBoosts,
+            score = { ctx, batch -> SentenceGuessEngine.rank(ctx, batch, rightCtx) },
         )
         ZgTrace.on("rerank") { result.trace.toTraceString() }
-        val ranked = result.words
+        var ranked = result.words
+        var outEvidences = result.evidences
+        // 当神经重排跳过/未就绪/超时时，仍保证 1-Shot 纠错悔恨表即时生效
+        val modelActive = result.trace.modelCalled &&
+            result.trace.modelResult !in setOf("skipped", "unavailable", "timeout", "invalid")
+        if (!modelActive && !noPersonalized && ranked.size >= 2) {
+            val regretReranked = loadContextualRegret().rerank(preceding, code, ranked, nowSec)
+            if (regretReranked != ranked) {
+                ranked = regretReranked
+                val evByText = outEvidences.associateBy { it.text }
+                outEvidences = ranked.mapNotNull { evByText[it] }
+            }
+        }
         if (ranked.size > words.size) {
             sentenceReadingInput = input
             sentenceReadingWord = ranked.first()
             sentenceReading = reading
         }
-        return ranked to result.evidences
+        return ranked to outEvidences
+    }
+
+    /** 提取光标右侧紧邻的最多 4 个简体常见汉字，供 MSIME 双向填词重排使用。 */
+    private fun rightContextForReranker(): String {
+        val options = currentInputEditorInfo?.imeOptions ?: 0
+        val noPersonalized = privateInput || activeFieldDecision.disableLearning ||
+            (options and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0
+        if (noPersonalized) return ""
+        val cached = rightEditorContext
+        if (cached != null) return cached
+        val after = runCatching {
+            targetInputConnection()?.getTextAfterCursor(8, 0)
+        }.getOrNull()
+        return ModelContext.extractRightContext(
+            textAfterCursor = after,
+            privateInput = privateInput,
+            noPersonalizedLearning = noPersonalized,
+        )
     }
 
     /** 清掉联想的上文：换输入框、收键盘与切语言时用。 */
@@ -10057,64 +11229,94 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         clearPredictionRow()
         SentenceGuessEngine.clearRanking()
         lastChineseText = null
+        prevChineseWord = null
         recentChinese = ""
         editorContext = null
         rerankerEditorContext = null
+        rightEditorContext = null
         editorContextReadAt = 0L
         lastShownKey = null
         lastPredictionContext = ""
         lastShownPredictions = emptySet()
         lastEnglishWord = null
+        prevEnglishWord = null
         // 换了输入框 / 断了句，实体键盘那份光标前快照也作废
         englishSyncedBefore = null
         clearRimeContextHistoryIfReady()
     }
 
     /**
-     * 读一次输入框里光标前的汉字当补充上文，读不到就留空。
+     * 读一次输入框里光标前后的汉字当补充上文，读不到就留空；可选预热跨句话题缓存。
      *
      * 光标每动一下都读一次太贵，[force] 为假时按 [EDITOR_CONTEXT_INTERVAL_MS] 节流；
      * 隐私输入框与明确要求不做个性化的输入框一个字符都不读。
      */
-    private fun refreshEditorContext(force: Boolean = false) {
+    private fun refreshEditorContext(force: Boolean = false, seedTopicCache: Boolean = false) {
         if (privateInput || !chinese || japanese) {
             editorContext = null
             rerankerEditorContext = null
+            rightEditorContext = null
             return
         }
         val options = currentInputEditorInfo?.imeOptions ?: 0
-        if (options and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING != 0) {
+        if (options and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING != 0 || activeFieldDecision.disableLearning) {
             editorContext = null
             rerankerEditorContext = null
+            rightEditorContext = null
             return
         }
         val now = SystemClock.elapsedRealtime()
         if (!force && now - editorContextReadAt < EDITOR_CONTEXT_INTERVAL_MS) return
         editorContextReadAt = now
+        val beforeLimit = if (seedTopicCache) SessionTopicCache.MAX_EDITOR_BEFORE_CHARS else EDITOR_CONTEXT_LOOKBEHIND
+        val afterLimit = if (seedTopicCache) SessionTopicCache.MAX_EDITOR_AFTER_CHARS else 8
         val before = runCatching {
-            currentInputConnection?.getTextBeforeCursor(EDITOR_CONTEXT_LOOKBEHIND, 0)
+            currentInputConnection?.getTextBeforeCursor(beforeLimit, 0)
+        }.getOrNull()
+        val after = runCatching {
+            currentInputConnection?.getTextAfterCursor(afterLimit, 0)
         }.getOrNull()
         editorContext = SessionContext.tailOf(before).ifEmpty { null }
         rerankerEditorContext = ModelContext.extractRawTail(before, EDITOR_CONTEXT_LOOKBEHIND).ifEmpty { null }
+        rightEditorContext = ModelContext.extractRightContext(
+            textAfterCursor = after,
+            privateInput = false,
+            noPersonalizedLearning = false,
+        ).ifEmpty { null }
+        if (seedTopicCache) {
+            sessionTopicCache.seedFromEditor(
+                textBeforeCursor = before,
+                textAfterCursor = after,
+                nowMs = System.currentTimeMillis(),
+                privateInput = false,
+            )
+        }
     }
 
-    /** 记一遍中文词对；含非汉字的内容（标点、英文、表情）算断句。 */
+    /** 记一遍中文词对（含 skip-gram）；含非汉字的内容（标点、英文、表情）算断句但绝不清空跨句话题缓存。 */
     @Synchronized
     private fun recordChineseText(text: String) {
         if (privateInput) {
             clearPredictionContext()
             return
         }
+        val noPersonalized = activeFieldDecision.disableLearning ||
+            ((currentInputEditorInfo?.imeOptions ?: 0) and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0
+        if (!noPersonalized && text.isNotBlank()) {
+            sessionTopicCache.recordCommit(text, nowMs = System.currentTimeMillis(), privateInput = false)
+        }
         if (!chinese || japanese) return
         val word = text.trim()
         if (word.isEmpty() || word.any { it !in '一'..'鿿' }) {
             lastChineseText = null
+            prevChineseWord = null
             recentChinese = ""
             editorContext = null
             rerankerEditorContext = null
             clearRimeContextHistoryIfReady()
             return
         }
+        val prevPrev = prevChineseWord
         val previous = lastChineseText
         val context = recentChinese.takeLast(4)
         val shownCtx = lastPredictionContext
@@ -10125,18 +11327,20 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         editorContext = null
         rerankerEditorContext = null
         if (word.length > TypingStats.MAX_WORD_LENGTH) {
+            prevChineseWord = previous
             lastChineseText = null
             return
         }
+        prevChineseWord = previous
         lastChineseText = word
-        if (!ZgSettings.learnUserInput(this)) return
+        if (!ZgSettings.learnUserInput(this) || noPersonalized) return
         if (matchedShownPrediction) {
             // 用户虽未伸手点击预测栏，但紧接着用键盘打出了预测栏已猜中的词，记作一次隐式正反馈防止被曝光惩罚误杀
             loadPredictionFeedback().recordClick(shownCtx, word)
             predictionFeedbackDirty = true
         }
         val association = chineseWordPairs()
-        if (association.recordAll(context, previous, word)) {
+        if (association.recordAll(context, previous, word, prevPrev = prevPrev)) {
             chinesePairsDirty = true
             chinesePairsRevision++
             schedulePairFlush()
@@ -10191,15 +11395,15 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         return words
     }
 
-    /** 记一条按应用词频；隐私输入框、非中文与关闭学习时不记。 */
+    /** 记一条按应用词频（含编码索引，支持汉字与安全英文/技术词）；隐私输入框与关闭学习时不记。 */
     @Synchronized
-    private fun recordAppWord(text: String) {
-        if (privateInput || !chinese || japanese) return
+    private fun recordAppWord(text: String, explicitCode: String? = null) {
+        if (privateInput || activeFieldDecision.disableLearning || japanese) return
         if (!ZgSettings.learnUserInput(this)) return
         val word = text.trim()
         if (word.length !in 2..TypingStats.MAX_WORD_LENGTH) return
         val packageName = currentInputEditorInfo?.packageName ?: return
-        loadAppWords().record(packageName, word)
+        loadAppWords().recordWithCode(packageName, word, explicitCode = explicitCode)
         appWordsDirty = true
         appWordsRevision++
         schedulePairFlush()
@@ -10211,9 +11415,16 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         return loadAppWords().top(packageName, AppWords.MAX_CANDIDATES, minCount = AppWords.MIN_PROMOTE_COUNT)
     }
 
-    /** 当前应用里常打、且正好吃完整串输入的那些词。 */
+    /** 当前应用里常打、且按 PMI/Lift 编码索引或全码匹配的专属词。 */
     private fun appBoostWordsFor(input: String, raw: List<String>): List<String> {
-        val boosted = appBoostWords()
+        val packageName = currentInputEditorInfo?.packageName ?: return emptyList()
+        val code = priorityInputCode(input).orEmpty()
+        val byCode = if (code.length >= 2) {
+            loadAppWords().lookupByCode(packageName, code, limit = 6).map { it.word }
+        } else {
+            emptyList()
+        }
+        val boosted = (byCode + appBoostWords()).distinct()
         if (boosted.isEmpty()) return emptyList()
         val total = input.count { it != PreeditText.SEPARATOR[0] }
         if (total <= 0) return emptyList()
@@ -10225,9 +11436,10 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             if (lib in boostSet) byLibraryWord.putIfAbsent(lib, candidate)
         }
         if (byLibraryWord.isEmpty()) return emptyList()
+        val byCodeSet = byCode.toHashSet()
         return boosted.mapNotNull { word ->
             val candidate = byLibraryWord[word] ?: return@mapNotNull null
-            candidate.takeIf { consumesWholeInput(it, input, total) }
+            if (word in byCodeSet || consumesWholeInput(candidate, input, total)) candidate else null
         }
     }
 
@@ -10284,7 +11496,131 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             writeAppWords()
             writeEnglishPairs()
             writePredictionFeedback()
+            writePersonalIntel()
         }
+    }
+
+    private fun personalIntelDir(): File = File(filesDir, "personal_intel")
+    private fun contextualRegretFile(): File = File(personalIntelDir(), "regret_zh.tsv")
+    private fun appLanguageMemoryFile(): File = File(personalIntelDir(), "app_language.tsv")
+    private fun adaptiveEmailSuffixesFile(): File = File(personalIntelDir(), "email_suffixes.tsv")
+
+    @Synchronized
+    private fun loadContextualRegret(): ContextualRegret {
+        contextualRegret?.let { return it }
+        val text = runCatching {
+            contextualRegretFile().takeIf { it.isFile }?.readText(Charsets.UTF_8).orEmpty()
+        }.onFailure { Log.w(TAG, "read contextual regret failed", it) }.getOrDefault("")
+        return ContextualRegret.parse(text).also { contextualRegret = it }
+    }
+
+    @Synchronized
+    private fun loadAppLanguageMemory(): AppLanguageMemory {
+        appLanguageMemory?.let { return it }
+        val text = runCatching {
+            appLanguageMemoryFile().takeIf { it.isFile }?.readText(Charsets.UTF_8).orEmpty()
+        }.onFailure { Log.w(TAG, "read app language memory failed", it) }.getOrDefault("")
+        return AppLanguageMemory.decode(text).also { appLanguageMemory = it }
+    }
+
+    @Synchronized
+    private fun loadAdaptiveEmailSuffixes(): AdaptiveEmailSuffixes {
+        adaptiveEmailSuffixes?.let { return it }
+        val text = runCatching {
+            adaptiveEmailSuffixesFile().takeIf { it.isFile }?.readText(Charsets.UTF_8).orEmpty()
+        }.onFailure { Log.w(TAG, "read adaptive email suffixes failed", it) }.getOrDefault("")
+        return AdaptiveEmailSuffixes.parse(text).also { adaptiveEmailSuffixes = it }
+    }
+
+    private fun flushPersonalIntel(blocking: Boolean = false) {
+        if (blocking) {
+            runBlocking { writePersonalIntel() }
+        } else {
+            statsScope.launch { writePersonalIntel() }
+        }
+    }
+
+    private suspend fun writePersonalIntel() {
+        val regretSnap = synchronized(this) {
+            if (contextualRegretDirty) contextualRegret?.let { it to contextualRegretRevision } else null
+        }
+        val appLangSnap = synchronized(this) {
+            if (appLanguageMemoryDirty) appLanguageMemory?.let { it to appLanguageMemoryRevision } else null
+        }
+        val emailSnap = synchronized(this) {
+            if (adaptiveEmailSuffixesDirty) adaptiveEmailSuffixes?.let { it to adaptiveEmailSuffixesRevision } else null
+        }
+        if (regretSnap == null && appLangSnap == null && emailSnap == null) return
+        pairFlushMutex.withLock {
+            withContext(Dispatchers.IO) {
+                val dir = personalIntelDir()
+                dir.mkdirs()
+                if (regretSnap != null) {
+                    runCatching {
+                        writePairsAtomically(contextualRegretFile(), regretSnap.first.toText())
+                    }.onSuccess {
+                        synchronized(this@ZheGuangImeService) {
+                            if (contextualRegretRevision == regretSnap.second) contextualRegretDirty = false
+                        }
+                    }.onFailure { Log.w(TAG, "write contextual regret failed", it) }
+                }
+                if (appLangSnap != null) {
+                    runCatching {
+                        writePairsAtomically(appLanguageMemoryFile(), appLangSnap.first.encode())
+                    }.onSuccess {
+                        synchronized(this@ZheGuangImeService) {
+                            if (appLanguageMemoryRevision == appLangSnap.second) appLanguageMemoryDirty = false
+                        }
+                    }.onFailure { Log.w(TAG, "write app language memory failed", it) }
+                }
+                if (emailSnap != null) {
+                    runCatching {
+                        writePairsAtomically(adaptiveEmailSuffixesFile(), emailSnap.first.toText())
+                    }.onSuccess {
+                        synchronized(this@ZheGuangImeService) {
+                            if (adaptiveEmailSuffixesRevision == emailSnap.second) adaptiveEmailSuffixesDirty = false
+                        }
+                    }.onFailure { Log.w(TAG, "write adaptive email suffixes failed", it) }
+                }
+            }
+        }
+    }
+
+    /** 汇总近 7 天个人按键落点统计，构建高斯 MAP 自适应热区档案。 */
+    private fun refreshTouchProfile() {
+        runCatching {
+            val recentDates = statsRepository.dates().takeLast(7)
+            var merged = TypingStats()
+            for (date in recentDates) {
+                merged = merged.plus(statsRepository.read(date))
+            }
+            cachedTouchProfile = KeyTouchProfile.fromStats(merged)
+        }.onFailure { Log.w(TAG, "refresh touch profile failed", it) }
+    }
+
+    private fun refreshTouchProfileAsync() {
+        statsScope.launch { refreshTouchProfile() }
+    }
+
+    /** 构造当前落指的动态热区上下文（隐私/URL/邮箱/代码/数字/九键/手写/滑行中一律禁用）。 */
+    private fun buildAdaptiveHitContext(): AdaptiveHitContext? {
+        if (privateInput || activeFieldDecision.disableAdaptiveHitTest || page != Page.LETTERS ||
+            inputMode == InputMode.NINE || inputMode == InputMode.HANDWRITING || inputMode == InputMode.VOICE ||
+            shapeInput || japanese || glideSessionActive
+        ) {
+            return null
+        }
+        val mode = when {
+            english -> HitPriorMode.ENGLISH
+            fullPinyinInput() -> HitPriorMode.PINYIN_FULL
+            else -> HitPriorMode.DOUBLE_PINYIN
+        }
+        return AdaptiveHitContext(
+            mode = mode,
+            composing = composing.toString(),
+            touchProfile = cachedTouchProfile,
+            disabled = false,
+        )
     }
 
     /** 先写临时文件再改名，进程中途被杀不会留下半份词表。 */
@@ -10510,7 +11846,13 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
                 if (spelling.isNotEmpty() && spelling !in this) add(spelling)
             }
         }
-        return NineKeySyllables.restSpelling(rest, spellings, fixed.size)
+        return NineKeySyllables.restSpelling(
+            rest = rest,
+            spellings = spellings,
+            fixedCount = fixed.size,
+            prevSyllable = fixed.lastOrNull()?.letters,
+            bigram = SyllableBigram,
+        )
     }
 
     /** 九键与 26 键全拼都按全拼串取候选、算长度、做模糊音。 */
@@ -10529,19 +11871,64 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         return if (rest.isEmpty()) head else head + PreeditText.SEPARATOR + rest
     }
 
+    /** 当前是否处于双拼方案，若是则返回对应 [DoublePinyinScheme]。 */
+    private fun activeDoublePinyinScheme(): DoublePinyinScheme? =
+        if (chinese && !fullPinyinInput() && !shapeInput && !cantonese && !japanese) pinyinEngineScheme() else null
+
     /**
-     * 中英混输的摆放参数：输入能不能切成合法拼音。
+     * 中英混输的摆放参数：构建完整概率化中英竞争上下文。
      *
      * 开关关掉或不在中文模式时返回 null，拉丁候选整批不出现。
      */
-    private fun mixedContext(input: String): MixedContext? {
+    private fun mixedContext(input: String, raw: List<String> = emptyList()): MixedContext? {
         // 字形输入与粤拼的码都不是拼音，混输摆位不适用
         if (!chinese || japanese || cantonese || shapeInput || !usesRime() || !ZgSettings.mixedInputEnabled(this)) return null
         val code = engineInput(input)
+        val inputKind = when {
+            nineDigitMode() -> GuessInputKind.NINE_KEY
+            fullPinyinInput() -> GuessInputKind.FULL_PINYIN
+            else -> GuessInputKind.DOUBLE_PINYIN
+        }
+        val scheme = pinyinEngineScheme()
         // 手打的分隔符不算编码本身，判合法性时去掉
-        val valid = nineDigitMode() ||
-            validInput(if (fullPinyinInput()) code.replace(PreeditText.SEPARATOR, "") else code)
-        return MixedContext(valid)
+        val cleanCode = if (fullPinyinInput()) code.replace(PreeditText.SEPARATOR, "") else code
+        val valid = nineDigitMode() || validInput(cleanCode)
+        val firstCn = raw.firstOrNull { !MixedCandidates.isLatin(it) && !CandidateOrder.isEmoji(it) }
+        val dict = rimeEngine?.sentenceLexicon
+        val libCn = firstCn?.let(::libraryWord).orEmpty()
+        val cnDictWeight = if (libCn.isNotEmpty() && dict != null) dict.weightOf(libCn) else 0L
+        val hasWholeDictHit = if (firstCn == null) {
+            false
+        } else {
+            val sp = nineSpellingOf(firstCn)
+            val covers = if (sp.isNotEmpty()) {
+                CandidateGate.coversWholeInput(
+                    candidateText = firstCn,
+                    spelling = sp,
+                    rawInput = cleanCode,
+                    inputKind = inputKind,
+                    doublePinyinScheme = scheme,
+                )
+            } else {
+                false
+            }
+            covers && (cnDictWeight > 0L || rimeEngine?.isDictionaryWord(libCn) == true)
+        }
+        val sceneBonus = when (activeSceneProfile.scene) {
+            InputScene.CODE_TERMINAL -> 2.0
+            InputScene.URL_BROWSER, InputScene.EMAIL -> 1.6
+            InputScene.SEARCH -> 0.5
+            else -> 0.0
+        }
+        return MixedContext(
+            pinyinValid = valid,
+            inputKind = inputKind,
+            doublePinyinScheme = scheme,
+            hasWholeDictHit = hasWholeDictHit,
+            cnDictWeight = cnDictWeight,
+            englishSceneBonus = sceneBonus,
+            englishWeightOf = if (englishDictionaryReady) englishDictionary::frequencyOf else null,
+        )
     }
 
     /** 候选栏个人排序使用的一条用户词，显式手动词强置顶，学习词与导入词走次选位个人排序。 */
@@ -10910,8 +12297,10 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
     private fun completeCode(input: String): Boolean {
         if (input.isEmpty()) return false
         if (inputMode == InputMode.NINE) {
-            return NineKeySyllables.spellDigits(input.replace(PreeditText.SEPARATOR, ""))
-                .isNotEmpty()
+            return NineKeySyllables.spellDigits(
+                digits = input.replace(PreeditText.SEPARATOR, ""),
+                bigram = SyllableBigram,
+            ).isNotEmpty()
         }
         return validInput(input)
     }
@@ -10990,7 +12379,10 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         val digits = input.replace(PreeditText.SEPARATOR, "")
         var cut = digits.length
         while (cut > 0) {
-            val spelled = NineKeySyllables.spellDigits(digits.substring(0, cut))
+            val spelled = NineKeySyllables.spellDigits(
+                digits = digits.substring(0, cut),
+                bigram = SyllableBigram,
+            )
             if (spelled.isNotEmpty()) return spelled.replace(PreeditText.SEPARATOR, "")
             cut--
         }
@@ -11053,7 +12445,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             priority.filter { it.manual }.map { it.word } + appBoostWordsFor(input, ranked).filter { word ->
                 chain.isEmpty() || nineSpellingOf(word).startsWith(chain)
             },
-            mixedContext(input),
+            mixedContext(input, ranked),
             rareCharsFor(input),
             blockedWords,
             quickPhraseCandidates(input),
@@ -11062,6 +12454,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             learnedCandidates = priority.filterNot { it.manual }.map {
                 CandidateOrder.LearnedCandidate(it.word, it.count, it.recentAt, it.score)
             },
+            doublePinyinScheme = activeDoublePinyinScheme(),
         )
         fullPanelLoadedInput = code
         val refined = refineSentenceCandidates(assembled, input, priority)
@@ -11154,10 +12547,17 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         }
         syncRimeCorrectionConfig(code, engine)
         var base = engine.candidates(code, barCandidateLimit)
+        val dpScheme = activeDoublePinyinScheme()
         // 这一档裁完长度剩得太少时接着往后读，免得候选栏退回未裁剪的原表
         while (base.size >= barCandidateLimit && barCandidateLimit < CANDIDATE_LIMIT &&
-            BarCandidates.shapedCount(base, input, fullPinyinInput(), nineDigitMode(), chinese) <
-            BarCandidates.FILL_TARGET
+            BarCandidates.shapedCount(
+                base,
+                input,
+                fullPinyinInput(),
+                nineDigitMode(),
+                chinese,
+                doublePinyinScheme = dpScheme,
+            ) < BarCandidates.FILL_TARGET
         ) {
             barCandidateLimit = minOf(barCandidateLimit * 2, CANDIDATE_LIMIT)
             base = engine.candidates(code, barCandidateLimit)
@@ -11232,10 +12632,22 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             base.any { MixedCandidates.isLatin(it) } ||
                 (ZgSettings.mixedInputEnabled(this) && learnedEnglishForMixed(input).isNotEmpty())
             )
-        // 邻键、多键、叠键漏打、词尾漏 g 与局部对调由内核 librime 在图内直接完成；
-        // 外层只在全拼读不通且内核尚未纠出词时，停顿后补查通用音节内漏键（如 womn）与跨音节对调（如 nhiao）。
-        val fallbackKinds = if (fullPinyinInput() && !latinBase && weak && code.length >= 3 && nativeMarks.isEmpty()) {
-            correctionKinds(weak, code)
+        // 使用 Correction.shouldRunFallbackProbe 替代 nativeMarks.isEmpty() 遮蔽判断，
+        // 同时支持全拼与双拼的兜底错字探测（避免 Rime 单字碎片或误标遮蔽外层纠错）。
+        val baseTopWord = base.firstOrNull { !MixedCandidates.isLatin(it) && !CandidateOrder.isEmoji(it) }.orEmpty()
+        val baseTopWeight = if (baseTopWord.isNotEmpty()) {
+            (engine as? RimeEngine)?.sentenceLexicon?.weightOf(libraryWord(baseTopWord)) ?: 0L
+        } else {
+            0L
+        }
+        val shouldFallback = !latinBase && Correction.shouldRunFallbackProbe(
+            baseTopWord = baseTopWord,
+            baseValid = valid || covered,
+            baseTopWeight = baseTopWeight,
+            inputLength = code.length,
+        )
+        val fallbackKinds = if (shouldFallback && ((fullPinyinInput() && code.length >= 3) || (!fullPinyinInput() && code.length >= 2))) {
+            correctionKinds(weak || shouldFallback, code)
         } else {
             emptySet()
         }
@@ -11290,14 +12702,23 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
     }
 
     /**
-     * 停顿后补查用的纠错种类：仅通用漏键与跨音节顺序对调。
-     *
-     * 邻键、多键、局部对调、叠键漏打与词尾漏 g 均已在 librime 音节图内实时完成。
+     * 停顿后补查用的纠错种类：
+     * - 全拼：补查通用漏键、跨音节对调，弱单字兜底时也补查邻键与多键；
+     * - 双拼：支持邻键、对调、多键与漏键变体（交给 [Correction.doublePinyinTypoVariants]）。
      */
     private fun correctionKinds(weak: Boolean, code: String): Set<TypoKind> = buildSet {
-        if (!weak || inputMode != InputMode.FULL) return@buildSet
-        if (ZgSettings.correctionTranspositionEnabled(this@ZheGuangImeService)) add(TypoKind.TRANSPOSITION)
-        if (ZgSettings.correctionOmissionEnabled(this@ZheGuangImeService)) add(TypoKind.OMISSION)
+        if (!weak || inputMode == InputMode.NINE) return@buildSet
+        if (inputMode == InputMode.FULL) {
+            if (ZgSettings.correctionTranspositionEnabled(this@ZheGuangImeService)) add(TypoKind.TRANSPOSITION)
+            if (ZgSettings.correctionOmissionEnabled(this@ZheGuangImeService)) add(TypoKind.OMISSION)
+            if (ZgSettings.correctionNeighborEnabled(this@ZheGuangImeService)) add(TypoKind.NEIGHBOR)
+            if (ZgSettings.correctionExtraEnabled(this@ZheGuangImeService)) add(TypoKind.EXTRA)
+        } else {
+            if (ZgSettings.correctionNeighborEnabled(this@ZheGuangImeService)) add(TypoKind.NEIGHBOR)
+            if (ZgSettings.correctionTranspositionEnabled(this@ZheGuangImeService)) add(TypoKind.TRANSPOSITION)
+            if (ZgSettings.correctionExtraEnabled(this@ZheGuangImeService)) add(TypoKind.EXTRA)
+            if (ZgSettings.correctionOmissionEnabled(this@ZheGuangImeService)) add(TypoKind.OMISSION)
+        }
     }
 
     /** 这一轮输入只够一个音节：双拼两键就是一个音节，全拼按切分与长度。 */
@@ -11345,19 +12766,33 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             correctedCacheKey = key
             return
         }
+        val isDoublePinyin = !fullPinyinInput()
+        val dpScheme = pinyinEngineScheme()
         correctionProbeJob = statsScope.launch {
             delay(PAUSE_PROBE_DELAY_MS)
             if (generation != correctionGeneration) return@launch
-            val typo = Correction.typoVariants(
-                code,
-                kinds,
-                limit = if (weak) PROBE_TYPO_WEAK_LIMIT else PROBE_TYPO_LIMIT,
-                perKind = if (weak) PROBE_TYPO_PER_KIND_WEAK else PROBE_TYPO_PER_KIND,
-                neighbors = correctionNeighbors.ifEmpty { Correction.defaultNeighbors },
-                isValid = { validInput(it) },
-                syllableCount = { syllableCountOf(it) },
-                weightOf = { (engine as? RimeEngine)?.codeWeight(it) ?: 0 },
-            )
+            val typo = if (isDoublePinyin) {
+                Correction.doublePinyinTypoVariants(
+                    input = code,
+                    scheme = dpScheme,
+                    kinds = kinds,
+                    limit = if (weak) PROBE_TYPO_WEAK_LIMIT else PROBE_TYPO_LIMIT,
+                    perKind = if (weak) PROBE_TYPO_PER_KIND_WEAK else PROBE_TYPO_PER_KIND,
+                    neighbors = correctionNeighbors.ifEmpty { Correction.defaultNeighborsFor(dpScheme) },
+                    weightOf = { (engine as? RimeEngine)?.codeWeight(it) ?: 0 },
+                )
+            } else {
+                Correction.typoVariants(
+                    code,
+                    kinds,
+                    limit = if (weak) PROBE_TYPO_WEAK_LIMIT else PROBE_TYPO_LIMIT,
+                    perKind = if (weak) PROBE_TYPO_PER_KIND_WEAK else PROBE_TYPO_PER_KIND,
+                    neighbors = correctionNeighbors.ifEmpty { Correction.defaultNeighbors },
+                    isValid = { validInput(it) },
+                    syllableCount = { syllableCountOf(it) },
+                    weightOf = { (engine as? RimeEngine)?.codeWeight(it) ?: 0 },
+                )
+            }
             if (typo.isEmpty()) {
                 scope.launch {
                     if (generation != correctionGeneration) return@launch
@@ -11365,7 +12800,15 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
                 }
                 return@launch
             }
-            val probe = CorrectionProbe(emptyList(), typo, TYPO_PENALTY_SPREAD)
+            val probe = CorrectionProbe(
+                fuzzy = emptyList(),
+                typo = typo,
+                spread = TYPO_PENALTY_SPREAD,
+                isStrongHit = { list ->
+                    val top = list.firstOrNull()
+                    top != null && top.length >= 2 && isKnownWord(top)
+                },
+            )
             val ask: (String) -> List<String> = { variant ->
                 val list = engine.probe(variant).filterNot { MixedCandidates.isLatin(it) }
                 if (wordsOnly && list.isNotEmpty() && !isKnownWord(list.first())) {
@@ -13760,9 +15203,51 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         if (next == Language.JAPANESE || next == Language.CANTONESE) syncOptionalAssets()
         applyEngineMode()
         if (english) warmUpEnglishDictionary()
+        if (activeFieldDecision.transientLanguage == TransientLanguage.NONE) {
+            if (!learningDisabled) {
+                loadAppLanguageMemory().remember(currentInputEditorInfo?.packageName, next.code)
+                appLanguageMemoryDirty = true
+                appLanguageMemoryRevision++
+                schedulePairFlush()
+            }
+            if (activeFieldDecision.isCodeOrTerminal) {
+                // 代码/终端内手动切语言仅记住该应用，不覆盖全局语言偏好
+                transientLanguageActive = true
+            } else {
+                transientLanguageActive = false
+                userGlobalLanguage = next
+            }
+        }
         persistMode()
+        maybeAutoCapitalizeEnglish(rebuild = false)
         rebuildLayout("切换语言")
         if (voiceMode) warmupSpeechEngine()
+    }
+
+    /** 字段策略临时切语言（如密码/URL/数字/代码框或应用记忆）：不改写用户全局语言设置。 */
+    private fun applyTransientOrFieldLanguage(target: Language) {
+        if (target == language) return
+        val wasNine = inputMode == InputMode.NINE
+        val wasHandwriting = inputMode == InputMode.HANDWRITING
+        val wasVoice = inputMode == InputMode.VOICE
+        language = target
+        when {
+            target == Language.JAPANESE || target == Language.CANTONESE -> {
+                if (wasNine) languageFromNine = true
+                inputMode = InputMode.FULL
+            }
+            target == Language.ENGLISH && (wasNine || wasHandwriting || wasVoice || inputMode in shapeModes) -> {
+                if (wasNine) languageFromNine = true
+                if (inputMode in shapeModes) lastShapeLayout = shapeLayoutCode(inputMode)
+                inputMode = lastQwertyMode.takeIf { it != InputMode.NINE } ?: InputMode.FULL
+            }
+            target == Language.CHINESE && !wasNine && languageFromNine && !hardwareBar -> {
+                languageFromNine = false
+                inputMode = InputMode.NINE
+            }
+        }
+        applyEngineMode()
+        if (english) warmUpEnglishDictionary()
     }
 
     /** 按语言代码切换，供语言滑块使用。 */
@@ -13859,15 +15344,16 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
     }
 
     private fun persistMode() {
+        val persistedLangCode = if (transientLanguageActive) userGlobalLanguage.code else language.code
         // 手写布局在英文/日语与实体键盘期间只是临时换成 26 键，落盘仍然写手写
         if (handwritingLayout) {
             ZgSettings.setInputLayout(this, ZgSettingsKeys.LAYOUT_HANDWRITING)
-            ZgSettings.setInputLanguage(this, language.code)
+            ZgSettings.setInputLanguage(this, persistedLangCode)
             return
         }
         if (voiceLayout) {
             ZgSettings.setInputLayout(this, ZgSettingsKeys.LAYOUT_VOICE)
-            ZgSettings.setInputLanguage(this, language.code)
+            ZgSettings.setInputLanguage(this, persistedLangCode)
             return
         }
         val nine = inputMode == InputMode.NINE || hardwareFromNine || (!chinese && languageFromNine)
@@ -13877,7 +15363,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             this,
             shape ?: if (nine) ZgSettingsKeys.LAYOUT_NINE else ZgSettingsKeys.LAYOUT_QWERTY,
         )
-        ZgSettings.setInputLanguage(this, language.code)
+        ZgSettings.setInputLanguage(this, persistedLangCode)
         // 字形方案不是双拼，别用它覆盖记着的双拼方案
         if (shape != null) return
         // 英文/日语下 inputMode 只是占位，别用它覆盖用户选的双拼方案
@@ -14175,8 +15661,8 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
 
     /** 记一次按键，只统计打字用的键。 */
     private fun recordKey(spec: KeySpec) {
-        // 隐私输入框里的按键不进统计
-        if (privateInput) return
+        // 隐私或无痕输入框里的按键不进统计
+        if (learningDisabled) return
         if (spec.action !in TYPING_ACTIONS) return
         val kind = when {
             spec.action == KeyAction.BACKSPACE -> KeyKind.DELETE
@@ -14192,7 +15678,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
 
     /** 记一次字母键的落点。 */
     private fun recordTouch(spec: KeySpec, fx: Float, fy: Float) {
-        if (privateInput) return
+        if (learningDisabled) return
         if (!isLetterKey(spec)) return
         if (!ZgSettings.typingAnalysisEnabled(this)) return
         statsSession.touch(spec.label, fx, fy)
@@ -14204,8 +15690,8 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
 
     /** 记一次上屏，粘贴、剪贴板这类长文本不算打字，只有选词上屏才算进词频。 */
     private fun recordCommit(text: String, asWord: Boolean = false) {
-        // 隐私输入框里的上屏不进统计
-        if (privateInput) return
+        // 隐私或无痕输入框里的上屏不进统计
+        if (learningDisabled) return
         if (text.isEmpty() || text.length > STATS_MAX_COMMIT) return
         // 词频、今日输入各有各的开关，都关掉就什么也不记
         val trackWord = asWord && ZgSettings.typingWordsEnabled(this)
