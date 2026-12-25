@@ -25,12 +25,26 @@ object FuzzySchema {
         "sh_s" -> listOf("derive/^sh/s/", "derive/^s([^h])/sh\$1/")
         "n_l" -> listOf("derive/^n/l/", "derive/^l/n/")
         "f_h" -> listOf("derive/^f/h/", "derive/^h/f/")
+        "f_hu" -> listOf(
+            "derive/^f(a|an|ang|o)\$/hu\$1/",
+            "derive/^hu(a|an|ang|o)\$/f\$1/",
+            "derive/^fei\$/hui/",
+            "derive/^hui\$/fei/",
+            "derive/^fen\$/hun/",
+            "derive/^hun\$/fen/",
+            "derive/^fu\$/hu/",
+            "derive/^hu\$/fu/",
+        )
         "r_l" -> listOf("derive/^r/l/", "derive/^l/r/")
         "ang_an" -> listOf("derive/(^|[^iu])ang\$/\$1an/", "derive/(^|[^iu])an\$/\$1ang/")
         "eng_en" -> listOf("derive/eng\$/en/", "derive/en\$/eng/")
         "ing_in" -> listOf("derive/ing\$/in/", "derive/in\$/ing/")
         "iang_ian" -> listOf("derive/iang\$/ian/", "derive/ian\$/iang/")
         "uang_uan" -> listOf("derive/uang\$/uan/", "derive/uan\$/uang/")
+        "v_u" -> listOf(
+            "derive/^([nl])v(e?)\$/\$1u\$2/",
+            "derive/^([nl])u(e?)\$/\$1v\$2/",
+        )
         else -> emptyList()
     }
 

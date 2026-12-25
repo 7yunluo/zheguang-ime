@@ -124,8 +124,9 @@ class BarCandidatesTest {
             ),
         )
 
-        assertEquals("低频学习", once[0])
-        assertEquals("首选", once[1])
+        // 偶发 1 次非近期历史选中不劫持系统首位，落第 2 位；>=2 次真实个人词稳进首位
+        assertEquals("首选", once[0])
+        assertEquals("低频学习", once[1])
         assertEquals("高频学习", both[0])
         assertEquals("低频学习", both[1])
         assertEquals("首选", both[2])
@@ -147,7 +148,7 @@ class BarCandidatesTest {
     }
 
     @Test
-    fun `短英文不占候选首位`() {
+    fun `短英文不占中文整词首位但精确词排在长补全之前且不被流放到末尾`() {
         val raw = listOf("soy", "soybean", "所以", "所有", "索引")
         val result = BarCandidates.assemble(
             raw,
@@ -157,7 +158,7 @@ class BarCandidatesTest {
             chinese = true,
             mixed = MixedContext(pinyinValid = false),
         )
-        assertEquals(listOf("所以", "soybean", "所有", "索引", "soy"), result)
+        assertEquals(listOf("所以", "soy", "soybean", "所有", "索引"), result)
     }
 
     @Test

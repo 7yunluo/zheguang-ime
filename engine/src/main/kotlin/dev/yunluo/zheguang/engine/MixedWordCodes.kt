@@ -46,7 +46,7 @@ object MixedWordCodes {
         return entries
     }
 
-    /** 解析 `词<TAB>块 块 …<TAB>块类型`；类型串与块数对不上的行跳过。 */
+    /** 解析 `词<TAB>块 块 …<TAB>块类型[<TAB>权重]`；类型串与块数对不上的行跳过。 */
     fun parseMixed(text: String): List<Entry> {
         val entries = ArrayList<Entry>()
         text.lineSequence().forEach { line ->
@@ -58,8 +58,9 @@ object MixedWordCodes {
             val blocks = fields[1].trim().split(' ').filter { it.isNotEmpty() }
             val kinds = fields[2].trim()
             if (word.isEmpty() || blocks.isEmpty() || kinds.length != blocks.size) return@forEach
+            val weight = fields.getOrNull(3)?.trim()?.toIntOrNull()?.takeIf { it > 0 } ?: MIXED_WEIGHT
             val parsed = blocks.mapIndexed { index, block -> Block(block, kinds[index] == 'p') }
-            entries.add(Entry(word, MIXED_WEIGHT, parsed))
+            entries.add(Entry(word, weight, parsed))
         }
         return entries
     }
@@ -131,10 +132,80 @@ object MixedWordCodes {
         return NineKeySyllables.code(full).ifEmpty { null }
     }
 
-    /** 英文词面的编码：转小写后只留 a-z。 */
-    fun englishCode(word: String): String = buildString(word.length) {
-        for (char in word.lowercase()) {
-            if (char in 'a'..'z') append(char)
+    /**
+     * 英文/技术词面的编码：转小写后保留 `a-z`；含 ASCII 字母的词同时保留 `0-9`
+     *（如 `k8s` → `k8s`、`GPT-4` → `gpt4`、`5G` → `5g`、`H264` → `h264`、`Node.js` → `nodejs`、`C++` → `cpp`、`C#` → `csharp`）。
+     */
+    fun englishCode(word: String): String {
+        val trimmed = word.trim()
+        if (trimmed.equals("c++", ignoreCase = true)) return "cpp"
+        if (trimmed.equals("c#", ignoreCase = true)) return "csharp"
+        var hasLetter = false
+        for (char in trimmed) {
+            if (char in 'a'..'z' || char in 'A'..'Z') {
+                hasLetter = true
+                break
+            }
         }
+        if (!hasLetter) return ""
+        return buildString(trimmed.length) {
+            for (char in trimmed) {
+                val lower = char.lowercaseChar()
+                if (lower in 'a'..'z' || lower in '0'..'9') append(lower)
+            }
+        }
+    }
+
+    /** 是否为含字母与数字的纯拉丁技术词（如 `k8s`、`5G`、`GPT4`、`MP4`、`H264`、`Vue3`）。 */
+    fun isAlnumTechToken(word: String): Boolean {
+        if (word.isEmpty() || CandidateOrder.hasHan(word)) return false
+        var hasLetter = false
+        var hasDigit = false
+        for (char in word) {
+            when {
+                char in 'a'..'z' || char in 'A'..'Z' -> hasLetter = true
+                char in '0'..'9' -> hasDigit = true
+            }
+        }
+        return hasLetter && hasDigit
+    }
+
+    /**
+     * 提取驼峰 / 帕斯卡 / 分隔符词的首字母缩写，供 `gh`→`GitHub`、`ts`→`TypeScript`、
+     * `rv`→`RecyclerView`、`gubi`→`getUserById` 子序列匹配使用。
+     */
+    fun camelAcronym(word: String): String {
+        if (word.length < 2 || CandidateOrder.hasHan(word)) return ""
+        val sb = StringBuilder(8)
+        var prevLower = false
+        var prevSep = true
+        for (i in word.indices) {
+            val ch = word[i]
+            when {
+                ch in 'A'..'Z' -> {
+                    val nextLower = i + 1 < word.length && word[i + 1] in 'a'..'z'
+                    if (prevSep || prevLower || nextLower) {
+                        sb.append(ch.lowercaseChar())
+                    }
+                    prevLower = false
+                    prevSep = false
+                }
+                ch in 'a'..'z' -> {
+                    if (prevSep) sb.append(ch)
+                    prevLower = true
+                    prevSep = false
+                }
+                ch in '0'..'9' -> {
+                    sb.append(ch)
+                    prevLower = false
+                    prevSep = false
+                }
+                else -> {
+                    prevLower = false
+                    prevSep = true
+                }
+            }
+        }
+        return sb.toString()
     }
 }

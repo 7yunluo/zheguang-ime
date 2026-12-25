@@ -95,19 +95,19 @@ object GlideTrail {
     /** 强折返拐角（弧度，约 95°）。 */
     private const val SHARP_CORNER_RAD = 1.65f
 
-    /** 判断按键是否可作为滑行输入的起点/路径键。 */
+    /** 判断按键是否可作为滑行输入的起点/路径键（26 键方案含微软双拼 `;` 键）。 */
     fun isGlideKey(spec: KeySpec, nineKey: Boolean = false): Boolean {
         if (spec.action != KeyAction.TEXT || spec.text.length != 1) return false
         val ch = spec.text[0].lowercaseChar()
-        return if (nineKey) ch in '2'..'9' else ch in 'a'..'z'
+        return if (nineKey) ch in '2'..'9' else (ch in 'a'..'z' || ch == ';')
     }
 
-    /** 从键盘测量结果中提取 26 键字母键（保留分体键盘的双键）。 */
+    /** 从键盘测量结果中提取 26 键字母键（保留分体键盘双键与微软双拼 `;` 键）。 */
     fun letterKeys(metrics: KeyboardMetrics): List<GlideKey> =
         metrics.keys.mapNotNull { rect ->
             if (rect.spec.action != KeyAction.TEXT || rect.spec.text.length != 1) return@mapNotNull null
             val ch = rect.spec.text[0].lowercaseChar()
-            if (ch !in 'a'..'z' || rect.width <= 0f || rect.height <= 0f) return@mapNotNull null
+            if ((ch !in 'a'..'z' && ch != ';') || rect.width <= 0f || rect.height <= 0f) return@mapNotNull null
             GlideKey(
                 code = ch,
                 centerX = (rect.left + rect.right) * 0.5f,

@@ -16,6 +16,11 @@ object CandidateReranker {
     const val MAX_POOL = 8
     const val MAX_COMPLETIONS = 2
     private const val TIE_EPSILON = 1e-4f
+    private const val EDIT_COST_PENALTY = 1.6f
+    private const val FUZZY_MATCH_PENALTY = 0.35f
+    private const val LATTICE_OVER_TRUSTED_MIN_GAIN = 2.2f
+    private const val EDIT_OVER_TRUSTED_MIN_GAIN = 2.2f
+    private const val ZERO_CONTEXT_NBEST_LEAD = 1.1f
 
     data class RerankResult(
         val words: List<String>,
@@ -210,6 +215,15 @@ object CandidateReranker {
         inVocab: ((Char) -> Boolean)? = null,
         allowed: (String) -> Boolean = { true },
         display: (String) -> String = { it },
+        rawInput: String = "",
+        inputKind: GuessInputKind = GuessInputKind.FULL_PINYIN,
+        doublePinyinScheme: DoublePinyinScheme = DoublePinyinScheme.XIAOHE,
+        fuzzyIds: Set<String> = emptySet(),
+        allowCrossReading: Boolean? = null,
+        allowZeroContextRerank: Boolean = false,
+        allowLatticeOverTrusted: Boolean = false,
+        allowAbbreviation: Boolean = false,
+        extraBoosts: Map<String, Float> = emptyMap(),
         score: (String, List<String>) -> FloatArray?,
     ): List<String> = rankWithEvidence(
         evidences = evidences,
@@ -221,6 +235,15 @@ object CandidateReranker {
         inVocab = inVocab,
         allowed = allowed,
         display = display,
+        rawInput = rawInput,
+        inputKind = inputKind,
+        doublePinyinScheme = doublePinyinScheme,
+        fuzzyIds = fuzzyIds,
+        allowCrossReading = allowCrossReading,
+        allowZeroContextRerank = allowZeroContextRerank,
+        allowLatticeOverTrusted = allowLatticeOverTrusted,
+        allowAbbreviation = allowAbbreviation,
+        extraBoosts = extraBoosts,
         score = score,
     ).words
 
@@ -235,6 +258,15 @@ object CandidateReranker {
         inVocab: ((Char) -> Boolean)? = null,
         allowed: (String) -> Boolean = { true },
         display: (String) -> String = { it },
+        rawInput: String = "",
+        inputKind: GuessInputKind = GuessInputKind.FULL_PINYIN,
+        doublePinyinScheme: DoublePinyinScheme = DoublePinyinScheme.XIAOHE,
+        fuzzyIds: Set<String> = emptySet(),
+        allowCrossReading: Boolean? = null,
+        allowZeroContextRerank: Boolean = false,
+        allowLatticeOverTrusted: Boolean = false,
+        allowAbbreviation: Boolean = false,
+        extraBoosts: Map<String, Float> = emptyMap(),
         score: (String, List<String>) -> FloatArray?,
     ): RerankResult {
         val totalStartNs = System.nanoTime()
@@ -310,7 +342,7 @@ object CandidateReranker {
             if (allowComp) {
                 val syllables = normalizedReading.split(PreeditText.SEPARATOR)
                 if (syllables.size == length && syllables.none { it.isEmpty() }) {
-                    appendCompletions(texts, limit, context, syllables, dictionary!!) {
+                    appendCompletions(texts, limit, context, syllables, dictionary) {
                         allowed(it) && display(it) !in words
                     }
                 }
@@ -410,6 +442,16 @@ object CandidateReranker {
 
         // COORDINATED_V1 / COORDINATED_V2
         val tiered = mode == RerankMode.COORDINATED_V2
+        val resolvedCrossReading = allowCrossReading ?: (
+            tiered && (
+                inputKind == GuessInputKind.NINE_KEY ||
+                    fuzzyIds.isNotEmpty() ||
+                    rawInput.isNotEmpty() ||
+                    evidences.any {
+                        it.editCost > 0f || it.fuzzyMatched || it.source == CandidateSource.KEYBOARD_LATTICE
+                    }
+                )
+            )
         val decision = CandidateGate.shouldRerank(
             evidences = evidences,
             context = context,
@@ -418,6 +460,14 @@ object CandidateReranker {
             inVocab = inVocab,
             maxPool = MAX_POOL,
             tieredMode = tiered,
+            rawInput = rawInput,
+            inputKind = inputKind,
+            doublePinyinScheme = doublePinyinScheme,
+            fuzzyIds = fuzzyIds,
+            allowCrossReading = resolvedCrossReading,
+            allowZeroContextRerank = allowZeroContextRerank,
+            allowLatticeOverTrusted = allowLatticeOverTrusted,
+            allowAbbreviation = allowAbbreviation,
         )
         val slots = decision.eligibleIndices
         if (!decision.shouldCallModel || slots.isEmpty()) {
@@ -430,7 +480,9 @@ object CandidateReranker {
             texts.add(HanVariant.toSimplified(evidences[idx].text))
         }
         var addedCompletions = 0
-        if (decision.allowCompletions && dictionary != null && length in 2..6 && slots.size < MAX_POOL) {
+        if (decision.allowCompletions && dictionary != null && length in 2..6 && slots.size < MAX_POOL &&
+            normalizedReading.isNotEmpty()
+        ) {
             val syllables = normalizedReading.split(PreeditText.SEPARATOR)
             if (syllables.size == length && syllables.none { it.isEmpty() }) {
                 val cap = minOf(MAX_COMPLETIONS, MAX_POOL - slots.size)
@@ -514,14 +566,17 @@ object CandidateReranker {
             }
         }
 
+        val zeroContextNBest = allowZeroContextRerank && context.isEmpty() && length >= 4
         val order = IntArray(slots.size) { it }
         val startPos = if (decision.lockTopSlot) 1 else 0
-        val maxPos = if (context.isEmpty()) 1 else minOf(3, slots.size - 1)
+        val maxPos = if (context.isEmpty() && !zeroContextNBest) 1 else minOf(3, slots.size - 1)
         var changed = false
         for (pos in startPos until maxPos) {
             val topEv = evidences[slots[order[pos]]]
+            val topExtra = extraBoostOf(extraBoosts, topEv.text)
             var best = pos
             var lead = when {
+                zeroContextNBest -> ZERO_CONTEXT_NBEST_LEAD
                 context.isEmpty() -> if (tiered) 1.8f else 1.6f
                 tiered && pos == 0 && trustedTop && context.length == 1 -> 1.05f
                 else -> 0.65f
@@ -529,15 +584,28 @@ object CandidateReranker {
             val penalty = if (pos == 0 && context.isNotEmpty()) 0.25f else 0.35f
             for (i in pos + 1 until slots.size) {
                 val candEv = evidences[slots[order[i]]]
-                // 规则 5：纠错候选只有在原始输入没有可信精确命中时，才允许争夺首位
-                if (pos == 0 && candEv.corrected && decision.hasTrustedExactHit) continue
+                val isScoredEditChallenge = tiered && decision.crossReadingEnabled &&
+                    (candEv.corrected || candEv.source == CandidateSource.KEYBOARD_LATTICE) &&
+                    candEv.editCost > 0f
+                // 规则 5：无显式 editCost 的纠错候选在存在可信精确命中时禁止抢首位；携带 editCost 时按严格门槛竞争
+                if (pos == 0 && candEv.corrected && decision.hasTrustedExactHit && !isScoredEditChallenge) continue
                 // 保护用户学习词：非学习候选不得把已前移到次选位的学习词或词典外自造首选顶下去
                 if (topEv.userLearned && !candEv.userLearned && (pos > 0 || !topEv.trustedDictionaryHit)) continue
-                // v2 分级保护：可信词典首位严禁被非可信词典词（如组句碎片）抢占
-                if (tiered && pos == 0 && trustedTop && !candEv.trustedDictionaryHit) continue
+                // v2 分级保护：可信词典首位默认不被非可信组句抢占，除非满足 3+ 字高置信多词 RIME_LATTICE 或显式 editCost 挑战条件
+                val isLatticeOverTrusted = tiered && pos == 0 && trustedTop && !candEv.trustedDictionaryHit &&
+                    decision.allowLatticeChallenge && candEv.source == CandidateSource.RIME_LATTICE && !candEv.corrected
+                if (tiered && pos == 0 && trustedTop && !candEv.trustedDictionaryHit &&
+                    !isLatticeOverTrusted && !isScoredEditChallenge
+                ) {
+                    continue
+                }
                 val distance = if (pos == 0 && length == 1) minOf(i, 4) else i - pos
                 val scoreDiff = scores[order[i]] - scores[order[pos]]
-                var gain = scoreDiff * length - penalty * distance
+                val candExtra = extraBoostOf(extraBoosts, candEv.text)
+                val editDelta = (candEv.editCost - topEv.editCost) * EDIT_COST_PENALTY
+                val fuzzyDelta = (if (candEv.fuzzyMatched) FUZZY_MATCH_PENALTY else 0f) -
+                    (if (topEv.fuzzyMatched) FUZZY_MATCH_PENALTY else 0f)
+                var gain = scoreDiff * length + (candExtra - topExtra) - penalty * distance - editDelta - fuzzyDelta
                 if (tiered && pos == 0 && trustedTop && candEv.trustedDictionaryHit) {
                     if (topEv.dictionaryWeight > 0L && candEv.dictionaryWeight > 0L) {
                         val logRatio = kotlin.math.ln(
@@ -549,10 +617,16 @@ object CandidateReranker {
                         (if (candEv.userLearned) 0.25f else 0f)
                     gain -= learnedAdj
                 }
-                if (gain > lead) {
+                val requiredLead = when {
+                    isLatticeOverTrusted -> maxOf(lead, LATTICE_OVER_TRUSTED_MIN_GAIN)
+                    isScoredEditChallenge && pos == 0 && decision.hasTrustedExactHit ->
+                        maxOf(lead, EDIT_OVER_TRUSTED_MIN_GAIN)
+                    else -> lead
+                }
+                if (gain > requiredLead) {
                     lead = gain
                     best = i
-                } else if (kotlin.math.abs(gain - lead) <= TIE_EPSILON && best != pos) {
+                } else if (kotlin.math.abs(gain - lead) <= TIE_EPSILON && best != pos && gain >= requiredLead) {
                     // 规则 10：同分稳定排序（学习词 > 词库权重 > 原始下标）
                     if (isTiePreferred(candEv, evidences[slots[order[best]]])) {
                         best = i
@@ -580,6 +654,16 @@ object CandidateReranker {
             modelNs = modelNs,
             totalStartNs = totalStartNs,
         )
+    }
+
+    private fun extraBoostOf(extraBoosts: Map<String, Float>, text: String): Float {
+        if (extraBoosts.isEmpty()) return 0f
+        extraBoosts[text]?.let { if (it.isFinite()) return it }
+        val simplified = HanVariant.toSimplified(text)
+        if (simplified != text) {
+            extraBoosts[simplified]?.let { if (it.isFinite()) return it }
+        }
+        return 0f
     }
 
     private fun isTiePreferred(candidate: CandidateEvidence, incumbent: CandidateEvidence): Boolean {

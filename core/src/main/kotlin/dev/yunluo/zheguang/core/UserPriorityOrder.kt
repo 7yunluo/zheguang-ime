@@ -39,7 +39,63 @@ object UserPriorityOrder {
     const val WARM_BOOST_MAX = 4.0
     const val WARM_HALF_LIFE_SEC = 14.0 * 24.0 * 3600.0
     const val WARM_MAX_AGE_SEC = 90L * 24L * 3600L
+
+    /** 系统已有词仅凭非近期历史学习升至第 1 位所需的最低稳定选词次数（1 次偶发误选落第 2 位）。 */
+    const val ONE_OFF_GUARD_MIN_COUNT = 2
+
+    /** 偶发 1 次词在具备强余温/上下文分时破格竞争第 1 位的最低得分门槛。 */
+    const val ONE_OFF_TOP1_SCORE_THRESHOLD = 2.5
+
     private const val SCORE_EPSILON = 1e-9
+
+    /**
+     * 判断一条学习候选是否有资格抢占候选第 1 位（否则降落到第 2 位，防止单次偶发误选永久劫持系统首选）。
+     *
+     * 满足以下任一条件即可竞争首位：
+     * - 词典外新造词（不在原系统候选中）；
+     * - 累计选中达到 [ONE_OFF_GUARD_MIN_COUNT]（≥2 次）的真实个人高频词；
+     * - 位于 30 分钟近期热窗口内（[recentAt] > 0）；
+     * - 综合余温/上下文得分达到 [ONE_OFF_TOP1_SCORE_THRESHOLD]。
+     */
+    fun canClaimTopSlot(
+        count: Int,
+        recentAt: Long,
+        score: Double,
+        inSystemCandidates: Boolean,
+    ): Boolean {
+        if (!inSystemCandidates) return true
+        if (count >= ONE_OFF_GUARD_MIN_COUNT) return true
+        if (recentAt > 0L) return true
+        return score >= ONE_OFF_TOP1_SCORE_THRESHOLD
+    }
+
+    /**
+     * 个人先验与系统词典权重的平滑对数几率效用函数，用于统一度量个人词与系统首选的相对胜率。
+     *
+     * `count == 1` 且无近期热槽时按置信度系数 `n / (n + 1) = 0.5` 衰减，避免盖过超高频系统词；
+     * `count >= 2` 或近期热槽迅速抬升，稳定让真实个人偏好进入首位。
+     */
+    fun combinedUtility(
+        systemWeight: Long,
+        systemRank: Int,
+        personalCount: Int,
+        recentAt: Long = 0L,
+        personalScore: Double = 0.0,
+    ): Double {
+        val systemPrior = if (systemWeight > 0L) {
+            ln(1.0 + systemWeight.toDouble()) * 0.45
+        } else {
+            (4.5 - ln(1.0 + systemRank.coerceAtLeast(0).toDouble()) * 1.15).coerceAtLeast(0.0)
+        }
+        val times = personalCount.coerceAtLeast(0)
+        if (times == 0 && recentAt <= 0L && personalScore <= 0.0) return systemPrior
+        val effScore = if (personalScore > 0.0) personalScore else ln(1.0 + times.toDouble())
+        val confidence = if (times > 0) times.toDouble() / (times + 1.0) else 0.5
+        val recencyBonus = if (recentAt > 0L) 3.5 else 0.0
+        val establishedBonus = if (times >= ONE_OFF_GUARD_MIN_COUNT) 2.0 else 0.0
+        val personalUtility = effScore * 1.35 * confidence + recencyBonus + establishedBonus
+        return systemPrior + personalUtility
+    }
 
     /**
      * 判断一条用户词是否参与候选栏的永久个人排序。

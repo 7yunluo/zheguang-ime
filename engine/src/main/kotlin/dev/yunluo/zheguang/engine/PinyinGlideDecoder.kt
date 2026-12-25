@@ -204,22 +204,40 @@ object PinyinGlideDecoder {
     }
 
     private fun syllableTransitionCost(
-        lastSyllable: String?,
+        prevSyllables: List<String>,
         nextSyllable: String,
         weightOf: (String) -> Int,
     ): Double {
+        val lastSyllable = prevSyllables.lastOrNull()
         val bg = SyllableBigram.transition(lastSyllable, nextSyllable)
         val singleTax = if (nextSyllable.length == 1) 1.25 else 0.0
-        // 词级加分：若前一个音节与当前音节在词典中构成常见双字词（如 jintian / tianqi / ruhe / nihao），
-        // 在束搜索内部直接降低转移代价，使长句多词滑行同样能精准锁定词边界
-        val pairBonus = if (lastSyllable != null) {
-            val w = weightOf(lastSyllable + nextSyllable)
-            if (w > 0) (ln(1.0 + w) * 0.12).coerceAtMost(1.35) else 0.0
-        } else {
-            0.0
+        // 词级加分：支持 2/3/4 音节词组（如 jintian / weishenme / buhaoyisi / shenmeshihou），
+        // 在束搜索内部直接奖励常见多音节词与四字成语，避免长词在束剪枝阶段被淘汰
+        var phraseBonus = 0.0
+        val count = prevSyllables.size
+        if (count >= 1) {
+            val s2 = prevSyllables[count - 1] + nextSyllable
+            val w2 = weightOf(s2)
+            if (w2 > 0) {
+                phraseBonus = maxOf(phraseBonus, (ln(1.0 + w2) * 0.12).coerceAtMost(1.35))
+            }
         }
-        val baseCost = 1.48 + singleTax + (BIGRAM_REF_MAX - bg).coerceAtLeast(0.0) * 0.14 - pairBonus
-        return baseCost.coerceAtLeast(0.45)
+        if (count >= 2) {
+            val s3 = prevSyllables[count - 2] + prevSyllables[count - 1] + nextSyllable
+            val w3 = weightOf(s3)
+            if (w3 > 0) {
+                phraseBonus = maxOf(phraseBonus, (ln(1.0 + w3) * 0.15).coerceAtMost(1.75))
+            }
+        }
+        if (count >= 3) {
+            val s4 = prevSyllables[count - 3] + prevSyllables[count - 2] + prevSyllables[count - 1] + nextSyllable
+            val w4 = weightOf(s4)
+            if (w4 > 0) {
+                phraseBonus = maxOf(phraseBonus, (ln(1.0 + w4) * 0.18).coerceAtMost(2.05))
+            }
+        }
+        val baseCost = 1.48 + singleTax + (BIGRAM_REF_MAX - bg).coerceAtLeast(0.0) * 0.14 - phraseBonus
+        return baseCost.coerceAtLeast(0.30)
     }
 
     private fun advanceAndBranch(
@@ -264,7 +282,7 @@ object PinyinGlideDecoder {
         // 分支 B：到达合法音节终点，完成该音节并回到根节点
         val syl = nodes[nextNode].syllable
         if (syl != null) {
-            val completedCost = newCost + syllableTransitionCost(base.lastSyllable, syl, weightOf)
+            val completedCost = newCost + syllableTransitionCost(base.syllables, syl, weightOf)
             val completed = BeamState(
                 node = 0,
                 code = newCode,

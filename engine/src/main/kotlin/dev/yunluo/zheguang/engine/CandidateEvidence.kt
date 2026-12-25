@@ -65,6 +65,8 @@ data class CandidateEvidence(
     val userPinned: Boolean = false,
     val userLearned: Boolean = false,
     val completion: Boolean = false,
+    val editCost: Float = 0f,
+    val fuzzyMatched: Boolean = false,
 )
 
 /** 单次重排的结构化 trace（生产环境仅在诊断开关打开时格式化输出）。 */

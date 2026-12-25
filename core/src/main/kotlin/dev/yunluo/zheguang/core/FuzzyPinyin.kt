@@ -20,8 +20,8 @@ data class FuzzyPinyinRule(
 /**
  * 模糊音规则表，每条可在设置里单独开关。
  *
- * 组与规则照 CyIME / 雾凇拼音的常用集：`zh/z`、`ch/c`、`sh/s`、`n/l`、`f/h`、`r/l` 六个声母组，
- * `an/ang`、`en/eng`、`in/ing`、`ian/iang`、`uan/uang` 五个韵母组。
+ * 覆盖常用声母组（`zh/z`、`ch/c`、`sh/s`、`n/l`、`f/h`、`f/hu`、`r/l` 共 7 组）
+ * 与韵母组（`an/ang`、`en/eng`、`in/ing`、`ian/iang`、`uan/uang`、`v/u` 共 6 组）。
  */
 object FuzzyPinyinRules {
 
@@ -31,12 +31,14 @@ object FuzzyPinyinRules {
         FuzzyPinyinRule("sh_s", "sh", "s", true),
         FuzzyPinyinRule("n_l", "n", "l", true),
         FuzzyPinyinRule("f_h", "f", "h", true),
+        FuzzyPinyinRule("f_hu", "f", "hu", true),
         FuzzyPinyinRule("r_l", "r", "l", true),
         FuzzyPinyinRule("ang_an", "ang", "an", false),
         FuzzyPinyinRule("eng_en", "eng", "en", false),
         FuzzyPinyinRule("ing_in", "ing", "in", false),
         FuzzyPinyinRule("iang_ian", "iang", "ian", false),
         FuzzyPinyinRule("uang_uan", "uang", "uan", false),
+        FuzzyPinyinRule("v_u", "v", "u", false),
     )
 
     /** 声母规则。 */

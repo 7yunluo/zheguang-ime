@@ -66,7 +66,13 @@ object NineKeySyllables {
      * 只显示这些数字对应的拼音字母；末尾还没打完的音节取它的前几个字母。
      * 一条都没覆盖到的尾巴由 [spellDigits] 按音节表自己拆，拆不动才退回数字。
      */
-    fun restSpelling(rest: String, spellings: List<String>, fixedCount: Int = 0): String {
+    fun restSpelling(
+        rest: String,
+        spellings: List<String>,
+        fixedCount: Int = 0,
+        prevSyllable: String? = null,
+        bigram: SyllableBigram? = null,
+    ): String {
         val maxKeys = rest.count { it != PreeditText.SEPARATOR[0] }
         if (maxKeys <= 0) return rest
         val digits = rest.filter { it != PreeditText.SEPARATOR[0] }
@@ -118,16 +124,27 @@ object NineKeySyllables {
         if (best.isEmpty()) return rest
         // 前缀之外没被覆盖的尾巴按音节表补上，补不出来就照原样给数字
         val leftover = digits.substring(bestKeys)
-        return best + PreeditText.SEPARATOR + spellDigits(leftover).ifEmpty { leftover }
+        val tailPrev = best.substringAfterLast(PreeditText.SEPARATOR).ifEmpty { prevSyllable }
+        return best + PreeditText.SEPARATOR + spellDigits(leftover, tailPrev, bigram).ifEmpty { leftover }
     }
 
     /**
      * 一串数字拆成音节字母，给候选拼写没覆盖到的尾巴用。
      *
-     * 每个位置优先取最长的音节；整串切不成音节时返回空串，调用方退回数字。
+     * 默认保持按最长音节的确定性拆法；传入 [bigram] 或 [prevSyllable] 时用 Viterbi 动态规划
+     * 按「最少音节数 > 音节转移 bigram 总分 > 一元词频」选出最自然读音（如 `64426` → `ni'hao`）。
      */
-    fun spellDigits(digits: String): String {
+    fun spellDigits(
+        digits: String,
+        prevSyllable: String? = null,
+        bigram: SyllableBigram? = null,
+    ): String {
         if (digits.isEmpty()) return ""
+        val activeBigram = bigram?.takeIf { it.available }
+            ?: SyllableBigram.takeIf { prevSyllable != null && it.available }
+        if (activeBigram != null) {
+            return spellDigitsWithBigram(digits, prevSyllable?.trim()?.lowercase()?.ifEmpty { null }, activeBigram)
+        }
         val tail = arrayOfNulls<String>(digits.length + 1)
         tail[digits.length] = ""
         for (index in digits.length - 1 downTo 0) {
@@ -146,6 +163,27 @@ object NineKeySyllables {
         .mapNotNull { syllable -> CODES[syllable]?.takeIf { it.isNotEmpty() }?.let { syllable to it } }
         .sortedWith(compareByDescending<Pair<String, String>> { it.second.length }.thenBy { it.first })
 
+    /** 按数字码索引的有效音节列表，供 Viterbi 音节解码快速查表。 */
+    private val SYLLABLES_BY_CODE: Map<String, List<String>> = ACTIVE_SYLLABLES
+        .mapNotNull { syllable -> CODES[syllable]?.takeIf { it.isNotEmpty() }?.let { it to syllable } }
+        .groupBy({ it.first }, { it.second })
+
+    private val MAX_CODE_LEN: Int = ACTIVE_CODE_SET.maxOfOrNull { it.length } ?: 6
+
+    /** 从 [SyllableBigram] 汇总出的音节一元频次先验（仅在首次使用 bigram 排序时惰性计算一次）。 */
+    private val SYLLABLE_UNIGRAM: Map<String, Double> by lazy {
+        if (!SyllableBigram.available) return@lazy emptyMap()
+        val totals = HashMap<String, Double>(ACTIVE_SYLLABLES.size * 2)
+        for (syl in ACTIVE_SYLLABLES) {
+            var sum = SyllableBigram.transition(null, syl) * 2.0
+            for (prev in ACTIVE_SYLLABLES) {
+                sum += SyllableBigram.transition(prev, syl)
+            }
+            totals[syl] = sum
+        }
+        totals
+    }
+
     /**
      * 当前位置可以放的读音，按整体切分匹配度排序。
      *
@@ -153,16 +191,40 @@ object NineKeySyllables {
      * 末尾还没打完的音节按前缀算。用户手打的分词符是硬边界，读法只在第一个分词符之前那一段里切。
      *
      * 排序优先级：整段切分所需音节数更少者在前，同音节数下能完整切完的优先于带未打完尾巴的，
-     * 再按当前读音占用位数从长到短、最后按字母序（如 `9826` 时 `xuan/yuan/zuan` 排在 `wu/xu/yu/zu` 前）。
+     * 再按当前读音占用位数从长到短；传入 [topReading]/[prevSyllable]/[bigram] 时，同档内按
+     * `Rime 首选读音 > SyllableBigram.transition(prev, cand) > 一元音节频次 > 字母序` 排序，
+     * 不传时保持字母序兼容旧行为。
      *
      * [fuzzy] 是开启的模糊音规则：打出来的数字对上某个音的近音读法时，把那个音本来的读音也列出来，
      * 标记成 [Reading.near] 按同一整体匹配度接在打准的读音后面。点它就把近音读法钉进切分，等于按近音查词。
      */
-    fun readings(rest: String, fuzzy: Set<String> = emptySet()): List<Reading> {
+    fun readings(
+        rest: String,
+        fuzzy: Set<String> = emptySet(),
+        prevSyllable: String? = null,
+        bigram: SyllableBigram? = null,
+        topReading: String? = null,
+    ): List<Reading> {
         val digits = rest.substringBefore(PreeditText.SEPARATOR)
         if (digits.isEmpty()) return emptyList()
         val dp = computeTailDP(digits)
-        val order = dp.comparator()
+        val useSemanticOrder = bigram != null || prevSyllable != null || !topReading.isNullOrBlank()
+        val activeBigram = when {
+            bigram != null -> bigram.takeIf { it.available }
+            prevSyllable != null || !topReading.isNullOrBlank() -> SyllableBigram.takeIf { it.available }
+            else -> null
+        }
+        val normalizedPrev = prevSyllable?.trim()?.lowercase()?.ifEmpty { null }
+        val normalizedTop = topReading?.trim()?.lowercase()?.ifEmpty { null }
+        val order = if (!useSemanticOrder) {
+            dp.comparator()
+        } else {
+            dp.semanticComparator(
+                topReading = normalizedTop,
+                prevSyllable = normalizedPrev,
+                bigram = activeBigram,
+            )
+        }
         val exact = ACTIVE_SYLLABLES
             .asSequence()
             .mapNotNull { letters ->
@@ -180,6 +242,56 @@ object NineKeySyllables {
             .sortedWith(order)
             .filter { seen.add(it.letters) }
         return exact + near
+    }
+
+    /** 供外部及测试查询某音节在语料中的一元频次先验分（bigram 不可用时为 0.0）。 */
+    fun syllableUnigramScore(syllable: String): Double = SYLLABLE_UNIGRAM[syllable] ?: 0.0
+
+    private fun spellDigitsWithBigram(
+        digits: String,
+        prevSyllable: String?,
+        bigram: SyllableBigram,
+    ): String {
+        val n = digits.length
+        // 状态：pos -> (lastSyllable -> (segments, score, path))
+        data class State(val segments: Int, val score: Double, val path: List<String>)
+
+        val layers = Array(n + 1) { HashMap<String, State>() }
+        layers[0][prevSyllable.orEmpty()] = State(0, 0.0, emptyList())
+        for (pos in 0 until n) {
+            val current = layers[pos]
+            if (current.isEmpty()) continue
+            val maxLen = minOf(MAX_CODE_LEN, n - pos)
+            for (len in 1..maxLen) {
+                val sub = digits.substring(pos, pos + len)
+                val candidates = SYLLABLES_BY_CODE[sub] ?: continue
+                val nextLayer = layers[pos + len]
+                for ((prevKey, state) in current) {
+                    val prev = prevKey.ifEmpty { null }
+                    val nextSeg = state.segments + 1
+                    for (syl in candidates) {
+                        val trans = bigram.transition(prev, syl)
+                        val uni = (SYLLABLE_UNIGRAM[syl] ?: 0.0) * 0.002
+                        val nextScore = state.score + trans + uni
+                        val existing = nextLayer[syl]
+                        val better = existing == null ||
+                            nextSeg < existing.segments ||
+                            (nextSeg == existing.segments && nextScore > existing.score)
+                        if (better) {
+                            nextLayer[syl] = State(nextSeg, nextScore, state.path + syl)
+                        }
+                    }
+                }
+            }
+        }
+        val finals = layers[n]
+        if (finals.isEmpty()) return ""
+        val best = finals.values.minWithOrNull(
+            compareBy<State> { it.segments }
+                .thenByDescending { it.score }
+                .thenBy { it.path.joinToString(PreeditText.SEPARATOR) },
+        ) ?: return ""
+        return best.path.joinToString(PreeditText.SEPARATOR)
     }
 
     /** 近音读法：数字串对上了某个音的近音写法时，列出那个音本身。 */
@@ -227,6 +339,20 @@ object NineKeySyllables {
             { segments[it.digits] },
             { unfinished[it.digits] },
             { -it.digits },
+            { it.letters },
+        )
+
+        fun semanticComparator(
+            topReading: String?,
+            prevSyllable: String?,
+            bigram: SyllableBigram?,
+        ): Comparator<Reading> = compareBy(
+            { segments[it.digits] },
+            { unfinished[it.digits] },
+            { -it.digits },
+            { if (topReading != null && it.letters == topReading) 0 else 1 },
+            { -(bigram?.transition(prevSyllable, it.letters) ?: 0.0) },
+            { -(if (bigram != null) SYLLABLE_UNIGRAM[it.letters] ?: 0.0 else 0.0) },
             { it.letters },
         )
     }

@@ -16,16 +16,19 @@ data class CorrectionResult(
 /**
  * 纠错探测：先模糊音、再错字纠正，按可信度一个一个向引擎查，可以分几段查完。
  *
- * 错字纠正比第一条查到候选的变体多出 [spread] 罚分的就不再查。
+ * 错字纠正比已命中强候选罚分超出 [spread] 的单条变体会跳过，但不再误截断后续更低罚分的高词频变体；
+ * 可通过 [isStrongHit] 防止弱单字兜底锁死探测窗口、遮蔽后续更优的纠错结果。
  */
 class CorrectionProbe(
     private val fuzzy: List<InputVariant>,
     private val typo: List<InputVariant>,
     private val spread: Double,
+    private val isStrongHit: ((List<String>) -> Boolean)? = null,
 ) {
     private val variants = ArrayList<Pair<InputVariant, List<String>>>()
     private val typoInputs = HashSet<String>()
     private var reading = ""
+    private var readingStrong = false
     private var fuzzyIndex = 0
     private var typoIndex = 0
     private var best = Double.NaN
@@ -45,13 +48,19 @@ class CorrectionProbe(
         if (typoIndex >= typo.size) return false
         val variant = typo[typoIndex++]
         if (!best.isNaN() && variant.penalty > best + spread) {
-            typoIndex = typo.size
+            // 仅跳过当前超阈变体，避免权重优先排序下误截断后面更低罚分的变体
             return true
         }
         val list = probe(variant.input)
         if (list.isEmpty()) return true
-        if (best.isNaN()) {
-            best = variant.penalty
+        val strong = isStrongHit?.invoke(list) ?: true
+        if (strong) {
+            if (best.isNaN() || variant.penalty < best) {
+                best = variant.penalty
+                reading = variant.input
+                readingStrong = true
+            }
+        } else if (reading.isEmpty() && !readingStrong) {
             reading = variant.input
         }
         variants.add(variant to list)

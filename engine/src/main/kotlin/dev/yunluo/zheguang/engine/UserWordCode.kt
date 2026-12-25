@@ -248,7 +248,7 @@ object UserWordCode {
         }
     }
 
-    private const val MAX_FUZZY_SYLLABLES = 3
+    private const val MAX_FUZZY_SYLLABLES = 6
     private const val MAX_FUZZY_CODES = 64
 
     private data class InitialPair(val ruleId: String, val left: String, val right: String)
@@ -259,6 +259,7 @@ object UserWordCode {
         InitialPair("sh_s", "sh", "s"),
         InitialPair("n_l", "n", "l"),
         InitialPair("f_h", "f", "h"),
+        InitialPair("f_hu", "f", "h"),
         InitialPair("r_l", "r", "l"),
     )
 
@@ -268,6 +269,7 @@ object UserWordCode {
         InitialPair("sh_s", "u", "s"),
         InitialPair("n_l", "n", "l"),
         InitialPair("f_h", "f", "h"),
+        InitialPair("f_hu", "f", "h"),
         InitialPair("r_l", "r", "l"),
     )
 

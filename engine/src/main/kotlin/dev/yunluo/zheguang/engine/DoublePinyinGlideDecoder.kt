@@ -79,9 +79,10 @@ object DoublePinyinGlideDecoder {
                     push(state.copy(cost = state.cost + skipPenalty))
                 }
 
-                // 2. 消费当前锚点的候选键
+                // 2. 消费当前锚点的候选键（微软双拼额外允许 `;`）
                 for (hit in anchor.hits) {
                     val ch = hit.code
+                    if (ch !in 'a'..'z' && !(scheme == DoublePinyinScheme.MICROSOFT && ch == ';')) continue
                     val hitCost = hit.distance * (if (anchor.corner) 0.85 else 1.15) +
                         (if (anchor.corner) 0.0 else 0.90)
 
@@ -99,7 +100,7 @@ object DoublePinyinGlideDecoder {
                         val doubledCode = "$ch$ch"
                         val doubledSyllables = DoublePinyin.syllablesOf(doubledCode, scheme)
                         for (syl in doubledSyllables) {
-                            val transCost = syllableTransitionCost(state.lastSyllable, syl, weightOf)
+                            val transCost = syllableTransitionCost(state.syllables, syl, weightOf)
                             val completedCost = state.cost + hitCost + transCost + 0.85
                             push(
                                 BeamState(
@@ -116,7 +117,7 @@ object DoublePinyinGlideDecoder {
                         val pairCode = "$initial$ch"
                         val matchedSyllables = DoublePinyin.syllablesOf(pairCode, scheme)
                         for (syl in matchedSyllables) {
-                            val transCost = syllableTransitionCost(state.lastSyllable, syl, weightOf)
+                            val transCost = syllableTransitionCost(state.syllables, syl, weightOf)
                             val completedCost = state.cost + hitCost + transCost
                             val completed = BeamState(
                                 pendingInitial = null,
@@ -161,7 +162,11 @@ object DoublePinyinGlideDecoder {
             val centers = idealCenters(skeleton, trail) ?: continue
             val polyErr = GlideTrail.polylineError(trail, centers)
             val idealLen = polylineLength(centers)
-            val lenDiff = abs(idealLen - trail.pathLength) / max(trail.pathLength, trail.keyWidth * 2f)
+            val lenDiff = if (centers.size == 1 && state.code.length > 1) {
+                0.25f
+            } else {
+                abs(idealLen - trail.pathLength) / max(trail.pathLength, trail.keyWidth * 2f)
+            }
 
             val fullReading = state.syllables.joinToString("")
             val dictWeight = if (fullReading.isNotEmpty()) weightOf(fullReading) else 0
@@ -206,19 +211,28 @@ object DoublePinyinGlideDecoder {
     }
 
     private fun syllableTransitionCost(
-        lastSyllable: String?,
+        prevSyllables: List<String>,
         nextSyllable: String,
         weightOf: (String) -> Int,
     ): Double {
+        val lastSyllable = prevSyllables.lastOrNull()
         val bg = SyllableBigram.transition(lastSyllable, nextSyllable)
         val singleTax = if (nextSyllable.length == 1) 1.10 else 0.0
-        val pairBonus = if (lastSyllable != null) {
-            val w = weightOf(lastSyllable + nextSyllable)
-            if (w > 0) (ln(1.0 + w) * 0.12).coerceAtMost(1.35) else 0.0
-        } else {
-            0.0
+        var phraseBonus = 0.0
+        val count = prevSyllables.size
+        if (count >= 1) {
+            val w2 = weightOf(prevSyllables[count - 1] + nextSyllable)
+            if (w2 > 0) phraseBonus = maxOf(phraseBonus, (ln(1.0 + w2) * 0.12).coerceAtMost(1.35))
         }
-        return (1.50 + singleTax + (BIGRAM_REF_MAX - bg).coerceAtLeast(0.0) * 0.14 - pairBonus).coerceAtLeast(0.45)
+        if (count >= 2) {
+            val w3 = weightOf(prevSyllables[count - 2] + prevSyllables[count - 1] + nextSyllable)
+            if (w3 > 0) phraseBonus = maxOf(phraseBonus, (ln(1.0 + w3) * 0.15).coerceAtMost(1.75))
+        }
+        if (count >= 3) {
+            val w4 = weightOf(prevSyllables[count - 3] + prevSyllables[count - 2] + prevSyllables[count - 1] + nextSyllable)
+            if (w4 > 0) phraseBonus = maxOf(phraseBonus, (ln(1.0 + w4) * 0.18).coerceAtMost(2.05))
+        }
+        return (1.50 + singleTax + (BIGRAM_REF_MAX - bg).coerceAtLeast(0.0) * 0.14 - phraseBonus).coerceAtLeast(0.30)
     }
 
     private fun idealCenters(

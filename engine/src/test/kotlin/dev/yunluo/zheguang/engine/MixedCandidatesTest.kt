@@ -80,7 +80,7 @@ class MixedCandidatesTest {
     }
 
     @Test
-    fun `读不成拼音时长补全排第二位短补全靠后`() {
+    fun `读不成拼音时精确短英文排第二位且永远压过前缀补全`() {
         val latin = listOf("hello", "help", "helm", "helmet", "hell")
         val result = MixedCandidates.place(
             chinese,
@@ -89,9 +89,9 @@ class MixedCandidatesTest {
             nineDigits = false,
             context = MixedContext(pinyinValid = false),
         )
-        // hello 是长补全；hell/help/helm 是四字母，helmet 超出补全上限
+        // 精确词 hell 排在前缀补全 hello/help/helm 之前，绝不流放到末尾；helmet 超出补全上限接在最后
         assertEquals(
-            listOf("和乐", "hello", "喝了", "合", "河", "hell", "help", "helm", "helmet"),
+            listOf("和乐", "hell", "hello", "help", "helm", "喝了", "合", "河", "helmet"),
             result,
         )
     }
@@ -135,7 +135,7 @@ class MixedCandidatesTest {
     }
 
     @Test
-    fun `四字母整码英文不再置顶`() {
+    fun `四字母整码英文排在长补全之前且留在第二位`() {
         val result = MixedCandidates.place(
             chinese,
             latin = listOf("hell", "hello"),
@@ -143,12 +143,11 @@ class MixedCandidatesTest {
             nineDigits = false,
             context = MixedContext(pinyinValid = false),
         )
-        // hello 是长补全排第二位，hell 是四字母整码靠后
-        assertEquals(listOf("和乐", "hello", "喝了", "合", "河", "hell"), result)
+        assertEquals(listOf("和乐", "hell", "hello", "喝了", "合", "河"), result)
     }
 
     @Test
-    fun `三字母整码英文让到中文后面`() {
+    fun `三字母整码英文留在第二位且长补全被过滤`() {
         val result = MixedCandidates.place(
             listOf("木马", "木门", "牧民"),
             latin = listOf("mum", "mummy", "Mumbai"),
@@ -156,8 +155,8 @@ class MixedCandidatesTest {
             nineDigits = false,
             context = MixedContext(pinyinValid = false),
         )
-        // mummy/Mumbai 比输入长太多，不出现
-        assertEquals(listOf("木马", "木门", "牧民", "mum"), result)
+        // mummy/Mumbai 在像拼音的 3 键输入下不出现，精确词 mum 留在第二位
+        assertEquals(listOf("木马", "mum", "木门", "牧民"), result)
     }
 
     @Test
@@ -197,7 +196,7 @@ class MixedCandidatesTest {
     }
 
     @Test
-    fun `两字母整码英文也让到中文后面`() {
+    fun `两字母整码英文留在第二位，两键补全仍接在最后`() {
         val result = MixedCandidates.place(
             chinese,
             latin = listOf("hi", "him", "his"),
@@ -205,7 +204,7 @@ class MixedCandidatesTest {
             nineDigits = false,
             context = MixedContext(pinyinValid = false),
         )
-        assertEquals(listOf("和乐", "喝了", "合", "河", "hi", "him", "his"), result)
+        assertEquals(listOf("和乐", "hi", "喝了", "合", "河", "him", "his"), result)
     }
 
     @Test
@@ -293,7 +292,7 @@ class MixedCandidatesTest {
     }
 
     @Test
-    fun `三字母整码英文不置顶长补全排第二位`() {
+    fun `三字母整码英文不抢中文首位但排在长补全之前`() {
         val result = MixedCandidates.place(
             listOf("所以", "所有", "索引"),
             latin = listOf("soy", "soybean"),
@@ -301,7 +300,7 @@ class MixedCandidatesTest {
             nineDigits = false,
             context = MixedContext(pinyinValid = false),
         )
-        assertEquals(listOf("所以", "soybean", "所有", "索引", "soy"), result)
+        assertEquals(listOf("所以", "soy", "soybean", "所有", "索引"), result)
     }
 
     @Test

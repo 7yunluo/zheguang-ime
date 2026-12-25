@@ -29,6 +29,7 @@ object EnglishGlideDecoder {
 
     private class IndexedWord(
         val word: String,
+        val display: String,
         val skeleton: String,
         val frequency: Int,
     )
@@ -43,7 +44,7 @@ object EnglishGlideDecoder {
         synchronized(indexCache) {
             indexCache[dictionary]?.let { return it }
             val rawBuckets = Array(26 * 26) { ArrayList<IndexedWord>() }
-            val seen = HashSet<String>(dictionary.size)
+            val seen = HashSet<String>(dictionary.size + EnglishDictionary.CONTRACTIONS.size)
             for (word in dictionary.vocabulary) {
                 if (word.length < 2 || !seen.add(word)) continue
                 val first = word.first() - 'a'
@@ -54,8 +55,25 @@ object EnglishGlideDecoder {
                 rawBuckets[first * 26 + last].add(
                     IndexedWord(
                         word = word,
+                        display = word,
                         skeleton = collapseRepeats(word),
                         frequency = freq,
+                    ),
+                )
+            }
+            // 把常见无撇号缩写（如 dont→don't、cant→can't、youre→you're）也纳入滑行索引
+            val contractionFreq = (dictionary.topFrequency / 8).coerceAtLeast(100)
+            for ((key, contraction) in EnglishDictionary.CONTRACTIONS) {
+                if (key.length < 2 || !key.all { it in 'a'..'z' }) continue
+                val first = key.first() - 'a'
+                val last = key.last() - 'a'
+                if (first !in 0..25 || last !in 0..25) continue
+                rawBuckets[first * 26 + last].add(
+                    IndexedWord(
+                        word = key,
+                        display = contraction,
+                        skeleton = collapseRepeats(key),
+                        frequency = contractionFreq,
                     ),
                 )
             }
@@ -121,7 +139,8 @@ object EnglishGlideDecoder {
         }
 
         val interiorCorners = trail.anchors.drop(1).dropLast(1).count { it.corner }
-        val minSkeletonLen = (interiorCorners + 1).coerceAtLeast(1)
+        // 放宽短词骨架长度剪枝下限，避免短轨迹上 1–2 个抖动拐点把 2–3 字母常见词（the/you/and）误剪掉
+        val minSkeletonLen = (interiorCorners - 1).coerceAtLeast(1)
 
         data class Scored(val word: String, val score: Float)
         val candidates = ArrayList<Scored>(128)
@@ -182,10 +201,14 @@ object EnglishGlideDecoder {
                 for (entry in bucket) {
                     if (checked >= MAX_PER_BUCKET) break
                     if (entry.skeleton.length < minSkeletonLen) continue
-                    if (!evaluated.add(entry.word)) continue
+                    val outputWord = if (entry.display != entry.word) {
+                        entry.display
+                    } else {
+                        learnedCaseMap[entry.word] ?: entry.word
+                    }
+                    if (!evaluated.add(outputWord)) continue
 
                     val lwCount = learnedCountMap[entry.word] ?: 0
-                    val outputWord = learnedCaseMap[entry.word] ?: entry.word
                     val unigram = EnglishScore.unigramScore(entry.frequency, dictionary.topFrequency)
                     if (scoreCandidate(entry.word, outputWord, entry.skeleton, unigram, endpointPenalty, lwCount)) {
                         checked++
@@ -263,11 +286,12 @@ object EnglishGlideDecoder {
     }
 
     /**
-     * 计算单词骨架与轨迹锚点的单调对齐误差：
-     * 1. 单词中的每个字母按序在轨迹锚点上找到最近位置；
+     * 计算单词骨架与轨迹锚点的单调对齐误差（O(k * m) 单调动态规划 / DTW）：
+     * 1. 用精确单调 DP 求所有骨架字母到轨迹锚点的全局最优单调匹配，彻底修复贪心匹配在重复字母词
+     *    （如 `remember`、`tomorrow`、`banana`、`minimum`）上误跳到尾端锚点的问题；
      * 2. 轨迹上的强拐点若离单词匹配的字母都很远，则施加未解释拐点惩罚。
      */
-    private fun anchorAlignmentError(
+    internal fun anchorAlignmentError(
         skeleton: String,
         trail: AnalyzedGlideTrail,
     ): Float {
@@ -284,26 +308,42 @@ object EnglishGlideDecoder {
             return hypot((anchor.x - key.centerX) * invW, (anchor.y - key.centerY) * invH)
         }
 
-        // 1. 每个字母在对应进度窗口内的最小锚点距离
-        var letterCost = 0f
-        var minAnchorIdx = 0
-        for (j in 0 until k) {
-            val ch = skeleton[j]
-            val maxAnchorIdx = if (j == k - 1) m - 1 else m - 1
-            var bestDist = Float.MAX_VALUE
-            var bestIdx = minAnchorIdx
-            for (i in minAnchorIdx..maxAnchorIdx) {
-                val d = distToChar(anchors[i], ch)
-                if (d < bestDist) {
-                    bestDist = d
-                    bestIdx = i
-                }
-            }
-            val weight = if (j == 0 || j == k - 1) 1.2f else 0.75f
-            letterCost += bestDist * weight
-            minAnchorIdx = bestIdx
+        // 1. O(k * m) 单调 DTW：dp[j][i] 表示骨架前 j+1 个字母对齐到锚点 i 的最小加权距离
+        var prevRow = FloatArray(m)
+        var curRow = FloatArray(m)
+        val startWeight = 1.2f
+        val firstCh = skeleton[0]
+        for (i in 0 until m) {
+            // 首字母靠近起点锚点更可信，给过晚对齐施加温和位移罚分
+            prevRow[i] = distToChar(anchors[i], firstCh) * startWeight + i * 0.14f
         }
-        val avgLetterCost = letterCost / k
+        val prefixMin = FloatArray(m)
+        for (j in 1 until k) {
+            val ch = skeleton[j]
+            val weight = if (j == k - 1) 1.2f else 0.75f
+            var runningMin = Float.POSITIVE_INFINITY
+            for (i in 0 until m) {
+                val p = prevRow[i]
+                if (p < runningMin) runningMin = p
+                prefixMin[i] = runningMin
+            }
+            for (i in 0 until m) {
+                val advanceBest = if (i > 0) prefixMin[i - 1] else Float.POSITIVE_INFINITY
+                // 允许相邻不同字母共用同一锚点（快滑跳过中间锚点时），但施加轻微驻留罚分优先前进
+                val stayBest = prevRow[i] + 0.18f
+                val basePrev = min(advanceBest, stayBest)
+                curRow[i] = basePrev + distToChar(anchors[i], ch) * weight
+            }
+            val tmp = prevRow
+            prevRow = curRow
+            curRow = tmp
+        }
+        // 末字母对齐到终点锚点（容忍末尾 1 个抖动锚点，轻微罚分）
+        var bestEndCost = prevRow[m - 1]
+        if (m >= 2) {
+            bestEndCost = min(bestEndCost, prevRow[m - 2] + 0.25f)
+        }
+        val avgLetterCost = bestEndCost / k
 
         // 2. 检查轨迹上的强拐点是否都能被单词骨架中的某个字母解释
         var unexplainedCornerCost = 0f

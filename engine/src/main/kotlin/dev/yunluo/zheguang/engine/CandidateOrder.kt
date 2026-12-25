@@ -125,15 +125,17 @@ object CandidateOrder {
     }
 
     /**
-     * 按个人使用记录调整候选顺序。
+     * 按个人使用记录调整候选顺序，采用防单次劫持的平滑对数几率排序。
      *
-     * 所有命中的用户词（包括自动学习词、导入用户词库及单字）均优先于系统词典候选，
-     * 按近期热槽、对数词频+余温、累计次数与输入顺序降序排在最前（可竞争第 1 位）；
-     * 若系统原始候选也在用户词中，则按其自身用户使用记录同台竞争，其余系统候选依次跟在后面。
+     * - 真实个人词（`count >= 2`、近期热槽 `recentAt > 0`、强余温分 `score >= 2.5`、或词典外自造新词）可竞争第 1 位；
+     * - 系统已有词仅有 1 次非近期历史选中（`count == 1 && recentAt == 0`）时不抢占未学习系统首选的第 1 位，
+     *   平滑落在第 2 位；
+     * - 传入 [systemWeightOf] 时按 [UserPriorityOrder.combinedUtility] 在前窗内统一做平滑对数几率竞争。
      */
     fun rankWithLearnedBoost(
         candidates: List<String>,
         learned: List<LearnedCandidate>,
+        systemWeightOf: ((String) -> Long)? = null,
     ): List<String> {
         if (learned.isEmpty()) return candidates
 
@@ -175,14 +177,118 @@ object CandidateOrder {
             return boostedWords.map { it.word }
         }
 
+        val candidateSet = candidates.toHashSet()
+        val systemTop = candidates.first()
+
+        if (systemWeightOf != null) {
+            return rankWithSmoothLogOdds(candidates, candidateSet, boostedWords, learnedByWord, systemWeightOf)
+        }
+
+        val topEligible = ArrayList<LearnedCandidate>(boostedWords.size)
+        val guardedOneOffs = ArrayList<LearnedCandidate>()
+        for (item in boostedWords) {
+            val inSystem = item.word in candidateSet
+            val canTop = item.word == systemTop || UserPriorityOrder.canClaimTopSlot(
+                count = item.count,
+                recentAt = item.recentAt,
+                score = item.score,
+                inSystemCandidates = inSystem,
+            )
+            if (canTop) {
+                topEligible.add(item)
+            } else {
+                guardedOneOffs.add(item)
+            }
+        }
+
         val result = ArrayList<String>(candidates.size + boostedWords.size)
         val seen = HashSet<String>(candidates.size + boostedWords.size)
-        for (item in boostedWords) {
-            if (seen.add(item.word)) result.add(item.word)
+        if (topEligible.isEmpty() && guardedOneOffs.isNotEmpty()) {
+            // 仅有偶发 1 次非近期学习词时保留系统首选在第 1 位，把学习词平滑放在第 2 位
+            if (seen.add(systemTop)) result.add(systemTop)
+            for (item in guardedOneOffs) {
+                if (seen.add(item.word)) result.add(item.word)
+            }
+        } else {
+            for (item in topEligible) {
+                if (seen.add(item.word)) result.add(item.word)
+            }
+            for (item in guardedOneOffs) {
+                if (seen.add(item.word)) result.add(item.word)
+            }
         }
         for (word in candidates) {
             if (seen.add(word)) result.add(word)
         }
+        return result
+    }
+
+    private fun rankWithSmoothLogOdds(
+        candidates: List<String>,
+        candidateSet: Set<String>,
+        boostedWords: List<LearnedCandidate>,
+        learnedByWord: Map<String, LearnedCandidate>,
+        systemWeightOf: (String) -> Long,
+    ): List<String> {
+        val rankOf = HashMap<String, Int>(candidates.size)
+        for (i in candidates.indices) {
+            rankOf.putIfAbsent(candidates[i], i)
+        }
+        val systemTop = candidates.first()
+        val oovLearned = boostedWords.filter { it.word !in candidateSet }
+        val inSystemLearned = boostedWords.filter { it.word in candidateSet }
+        if (inSystemLearned.isEmpty()) {
+            val result = ArrayList<String>(candidates.size + oovLearned.size)
+            val seen = HashSet<String>(candidates.size + oovLearned.size)
+            for (item in oovLearned) if (seen.add(item.word)) result.add(item.word)
+            for (word in candidates) if (seen.add(word)) result.add(word)
+            return result
+        }
+
+        val topLearned = learnedByWord[systemTop]
+        val topWeight = systemWeightOf(systemTop)
+        val topUtility = UserPriorityOrder.combinedUtility(
+            systemWeight = topWeight,
+            systemRank = 0,
+            personalCount = topLearned?.count ?: 0,
+            recentAt = topLearned?.recentAt ?: 0L,
+            personalScore = topLearned?.score ?: 0.0,
+        )
+
+        val aboveTop = ArrayList<Pair<LearnedCandidate, Double>>()
+        val belowTop = ArrayList<Pair<LearnedCandidate, Double>>()
+        for (item in inSystemLearned) {
+            if (item.word == systemTop) continue
+            val rank = rankOf[item.word] ?: candidates.size
+            val util = UserPriorityOrder.combinedUtility(
+                systemWeight = systemWeightOf(item.word),
+                systemRank = rank,
+                personalCount = item.count,
+                recentAt = item.recentAt,
+                personalScore = item.score,
+            )
+            val canTop = UserPriorityOrder.canClaimTopSlot(
+                count = item.count,
+                recentAt = item.recentAt,
+                score = item.score,
+                inSystemCandidates = true,
+            )
+            if (canTop && util > topUtility) {
+                aboveTop.add(item to util)
+            } else {
+                belowTop.add(item to util)
+            }
+        }
+        aboveTop.sortByDescending { it.second }
+        belowTop.sortByDescending { it.second }
+
+        val result = ArrayList<String>(candidates.size + oovLearned.size)
+        val seen = HashSet<String>(candidates.size + oovLearned.size)
+        for (item in oovLearned) if (seen.add(item.word)) result.add(item.word)
+        for ((item, _) in aboveTop) if (seen.add(item.word)) result.add(item.word)
+        if (seen.add(systemTop)) result.add(systemTop)
+        for ((item, _) in belowTop) if (seen.add(item.word)) result.add(item.word)
+        for (word in candidates) if (seen.add(word)) result.add(word)
         return result
     }
 

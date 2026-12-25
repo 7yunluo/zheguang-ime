@@ -191,8 +191,9 @@ class CandidateOrderTest {
             ),
         )
 
-        assertEquals("靠后词", once[0])
-        assertEquals("首选", once[1])
+        // 仅 1 次非近期偶发选中不劫持系统首位，平滑落到第 2 位；多次选中稳定进入首位
+        assertEquals("首选", once[0])
+        assertEquals("靠后词", once[1])
         assertEquals("学习词", multi[0])
         assertEquals("靠后词", multi[1])
         assertEquals("首选", multi[2])

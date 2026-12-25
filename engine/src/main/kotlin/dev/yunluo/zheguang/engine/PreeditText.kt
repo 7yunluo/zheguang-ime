@@ -36,6 +36,23 @@ object PreeditText {
     /** 全拼：按音节与简拼动态规划切分，末尾还不成音节的前缀原样保留。 */
     fun fullPinyin(input: String): String = eachSegment(input) { FullPinyinSplitter.format(it) }
 
+    /**
+     * 全拼切分后的非空段列表（小写），供长度统计与简拼二义性展开复用。
+     *
+     * 展示上仍把 `zh`/`ch`/`sh` 合并为一段，但像 `smsh`（`s'm's'h` 什么时候）、`zsh`（`z's'h` 这时候）
+     * 在候选长度上限计算时可展开为 2 个单字母声母。
+     */
+    fun fullPinyinTokens(input: String): List<String> {
+        val text = input.trim().lowercase()
+        if (text.isEmpty()) return emptyList()
+        val formatted = fullPinyin(text)
+        return formatted.split(SEPARATOR).filter { it.isNotEmpty() }
+    }
+
+    /** 是否为可在简拼中二义性拆成两个单声母（`z'h`/`c'h`/`s'h`）的裸双字母声母段。 */
+    fun isBareDigraphInitial(token: String): Boolean =
+        token == "zh" || token == "ch" || token == "sh"
+
     /** 粤拼：按粤拼音节切分（含末尾声调键），末尾还不成音节的输入原样保留。 */
     fun jyutping(input: String): String = eachSegment(input) { jyutpingSplitter.format(it) }
 

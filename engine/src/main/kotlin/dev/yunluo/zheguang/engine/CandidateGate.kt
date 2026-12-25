@@ -4,11 +4,16 @@
 package dev.yunluo.zheguang.engine
 
 import dev.yunluo.zheguang.core.BertVocab
+import dev.yunluo.zheguang.core.FuzzyPinyinRules
+import dev.yunluo.zheguang.core.FuzzyReadings
 import dev.yunluo.zheguang.core.HanVariant
 import dev.yunluo.zheguang.core.SentenceGuessModels
 
 /** 候选重排纯门控函数集合：覆盖判断、可信词典命中判定、证据装配与重排准入决策。 */
 object CandidateGate {
+
+    /** 3 字及以上高权专名/高频整词的默认硬锁阈值（如 50000 权重的专名）；显式放开时仍允许高置信组句翻盘。 */
+    const val HIGH_WEIGHT_PROPER_NOUN_LOCK = 10_000L
 
     data class GateDecision(
         val shouldCallModel: Boolean,
@@ -21,6 +26,8 @@ object CandidateGate {
         val reason: String,
         val hardLockTop: Boolean = lockTopSlot,
         val collocationOnlyCompletions: Boolean = false,
+        val allowLatticeChallenge: Boolean = false,
+        val crossReadingEnabled: Boolean = false,
     )
 
     /** 将 Rime/用户词拼音规整为小写、音节以 [PreeditText.SEPARATOR] 分隔的形式。 */
@@ -77,7 +84,12 @@ object CandidateGate {
         return sb.toString()
     }
 
-    /** 判断候选是否完整覆盖当前输入编码：严格基于候选真实拼写和原始输入编码，不使用字数近似。 */
+    /**
+     * 判断候选是否完整覆盖当前输入编码：严格基于候选真实拼写和原始输入编码，不使用字数近似。
+     *
+     * 支持全拼精确、全拼/双拼简拼首字母（[allowAbbreviation]）、开启模糊音等价读法（[fuzzyIds]）、
+     * 九键同数字串及显式纠错覆盖。
+     */
     fun coversWholeInput(
         candidateText: String,
         spelling: String,
@@ -87,6 +99,8 @@ object CandidateGate {
         corrected: Boolean = false,
         correctedConsumedKeys: Int = -1,
         correctedSourceCode: String = "",
+        fuzzyIds: Set<String> = emptySet(),
+        allowAbbreviation: Boolean = false,
     ): Boolean {
         if (candidateText.isEmpty()) return false
         val cleanRaw = cleanRawInput(rawInput, inputKind, doublePinyinScheme)
@@ -103,16 +117,106 @@ object CandidateGate {
             GuessInputKind.OTHER -> return false
         }
         if (encoded.isEmpty()) return false
-        return if (!corrected) {
-            encoded == cleanRaw
-        } else {
-            when {
+        if (corrected) {
+            return when {
                 correctedConsumedKeys > 0 -> correctedConsumedKeys == cleanRaw.length
                 correctedSourceCode.isNotEmpty() ->
                     encoded == cleanRawInput(correctedSourceCode, inputKind, doublePinyinScheme)
                 else -> encoded == cleanRaw
             }
         }
+        if (encoded == cleanRaw) return true
+        val activeFuzzy = if (fuzzyIds.isEmpty()) emptySet() else FuzzyPinyinRules.normalize(fuzzyIds)
+        if (activeFuzzy.isEmpty() && !allowAbbreviation) return false
+        return when (inputKind) {
+            GuessInputKind.FULL_PINYIN -> matchesFullPinyinInput(
+                cleanRaw = cleanRaw,
+                syllables = syllables,
+                activeFuzzy = activeFuzzy,
+                allowAbbreviation = allowAbbreviation,
+            )
+            GuessInputKind.DOUBLE_PINYIN -> matchesDoublePinyinInput(
+                cleanRaw = cleanRaw,
+                syllables = syllables,
+                scheme = doublePinyinScheme,
+                activeFuzzy = activeFuzzy,
+                allowAbbreviation = allowAbbreviation,
+            )
+            GuessInputKind.NINE_KEY -> activeFuzzy.isNotEmpty() && matchesNineKeyFuzzy(
+                cleanRaw = cleanRaw,
+                syllables = syllables,
+                activeFuzzy = activeFuzzy,
+            )
+            GuessInputKind.OTHER -> false
+        }
+    }
+
+    /**
+     * 跨读音输入等价门控：判断候选是否与当前输入在同输入编码下等价竞争，
+     * 覆盖 (a) 精确全拼同音、(b) 简拼首字母、(c) 激活模糊音等价读法、(d) 九键同数字多读音、
+     * 以及 (e) 携带显式 [CandidateEvidence.editCost] 的纠错/滑行候选。
+     */
+    fun matchesInputEquivalence(
+        ev: CandidateEvidence,
+        normalizedExpected: String,
+        rawInput: String = "",
+        inputKind: GuessInputKind = GuessInputKind.FULL_PINYIN,
+        doublePinyinScheme: DoublePinyinScheme = DoublePinyinScheme.XIAOHE,
+        fuzzyIds: Set<String> = emptySet(),
+        allowCrossReading: Boolean = false,
+        allowAbbreviation: Boolean = false,
+    ): Boolean {
+        val candSpelling = normalizeSpelling(ev.spelling)
+        if (normalizedExpected.isNotEmpty() && candSpelling == normalizedExpected) return true
+        if (!allowCrossReading) return false
+
+        // (e) 携带显式 editCost 的纠错/滑行候选（已通过整串覆盖检查）
+        if ((ev.corrected || ev.source == CandidateSource.KEYBOARD_LATTICE || ev.editCost > 0f) &&
+            ev.coversWholeInput
+        ) {
+            return true
+        }
+        // (c) 模糊音等价读法
+        if (ev.fuzzyMatched && ev.coversWholeInput) return true
+        if (fuzzyIds.isNotEmpty() && normalizedExpected.isNotEmpty() && candSpelling.isNotEmpty()) {
+            if (FuzzyReadings.spellingsRelated(candSpelling, normalizedExpected, fuzzyIds, PreeditText.SEPARATOR[0])) {
+                return true
+            }
+        }
+        // (a/b/c/d) 给定原始输入编码时直接按统一输入等价校验（全拼简拼、双拼简拼、模糊音、九键同数字）
+        if (rawInput.isNotEmpty()) {
+            if (candSpelling.isEmpty()) return ev.coversWholeInput
+            return coversWholeInput(
+                candidateText = ev.text,
+                spelling = candSpelling,
+                rawInput = rawInput,
+                inputKind = inputKind,
+                doublePinyinScheme = doublePinyinScheme,
+                corrected = ev.corrected,
+                fuzzyIds = fuzzyIds,
+                allowAbbreviation = allowAbbreviation ||
+                    inputKind == GuessInputKind.FULL_PINYIN ||
+                    inputKind == GuessInputKind.DOUBLE_PINYIN,
+            )
+        }
+        // 未传入 rawInput 时的九键同数字 / 简拼首字母回退判定
+        if (candSpelling.isEmpty() || normalizedExpected.isEmpty()) return false
+        val candSyllables = candSpelling.split(PreeditText.SEPARATOR)
+        val expSyllables = normalizedExpected.split(PreeditText.SEPARATOR)
+        if (candSyllables.size != expSyllables.size) return false
+        if (inputKind == GuessInputKind.NINE_KEY) {
+            val candDigits = UserWordCode.nineDigits(candSyllables)
+            val expDigits = UserWordCode.nineDigits(expSyllables)
+            if (candDigits.isNotEmpty() && candDigits == expDigits) return true
+        }
+        if (allowAbbreviation) {
+            val sameInitials = candSyllables.indices.all { i ->
+                candSyllables[i].isNotEmpty() && expSyllables[i].isNotEmpty() &&
+                    candSyllables[i][0] == expSyllables[i][0]
+            }
+            if (sameInitials) return true
+        }
+        return false
     }
 
     /** 可信词典命中：完整覆盖输入、未经纠错、非补词且命中词典。 */
@@ -171,6 +275,21 @@ object CandidateGate {
         inVocab: ((Char) -> Boolean)? = null,
         maxPool: Int = 8,
         tieredMode: Boolean = false,
+        rawInput: String = "",
+        inputKind: GuessInputKind = GuessInputKind.FULL_PINYIN,
+        doublePinyinScheme: DoublePinyinScheme = DoublePinyinScheme.XIAOHE,
+        fuzzyIds: Set<String> = emptySet(),
+        allowCrossReading: Boolean = tieredMode && (
+            inputKind == GuessInputKind.NINE_KEY ||
+                fuzzyIds.isNotEmpty() ||
+                rawInput.isNotEmpty() ||
+                evidences.any {
+                    it.editCost > 0f || it.fuzzyMatched || it.source == CandidateSource.KEYBOARD_LATTICE
+                }
+            ),
+        allowZeroContextRerank: Boolean = false,
+        allowLatticeOverTrusted: Boolean = false,
+        allowAbbreviation: Boolean = false,
     ): GateDecision {
         if (evidences.isEmpty()) {
             return GateDecision(false, false, false, emptyList(), false, false, false, "empty")
@@ -205,7 +324,7 @@ object CandidateGate {
         if (!topEligible) {
             return GateDecision(false, false, false, emptyList(), trustedTop, false, hasTrustedExactHit, "top_ineligible")
         }
-        if (normalizedExpected.isEmpty()) {
+        if (normalizedExpected.isEmpty() && !(allowCrossReading && rawInput.isNotEmpty())) {
             return GateDecision(false, trustedTop, false, emptyList(), trustedTop, false, hasTrustedExactHit, "missing_reading")
         }
         val effectiveLimit = minOf(maxPool.coerceAtLeast(2), (64 / length).coerceIn(2, 8))
@@ -216,7 +335,19 @@ object CandidateGate {
             if (ev.userPinned) break
             if (!ev.coversWholeInput || ev.source == CandidateSource.QUICK_PHRASE) continue
             if (ev.text.length != length) continue
-            if (normalizeSpelling(ev.spelling) != normalizedExpected) continue
+            if (!matchesInputEquivalence(
+                    ev = ev,
+                    normalizedExpected = normalizedExpected,
+                    rawInput = rawInput,
+                    inputKind = inputKind,
+                    doublePinyinScheme = doublePinyinScheme,
+                    fuzzyIds = fuzzyIds,
+                    allowCrossReading = allowCrossReading,
+                    allowAbbreviation = allowAbbreviation,
+                )
+            ) {
+                continue
+            }
             if (!isEligibleText(ev.text, protectedWords, inVocab)) continue
             eligible.add(i)
             if (eligible.size >= effectiveLimit) break
@@ -239,6 +370,30 @@ object CandidateGate {
         } else {
             false
         }
+        val hasLatticeChallenger = if (eligible.size > 1) {
+            eligible.subList(1, eligible.size).any { idx ->
+                val ev = evidences[idx]
+                ev.source == CandidateSource.RIME_LATTICE && !ev.corrected && ev.coversWholeInput
+            }
+        } else {
+            false
+        }
+        val hasScoredEditChallenger = if (allowCrossReading && eligible.size > 1) {
+            eligible.subList(1, eligible.size).any { idx ->
+                val ev = evidences[idx]
+                (ev.corrected || ev.source == CandidateSource.KEYBOARD_LATTICE) && ev.editCost > 0f
+            }
+        } else {
+            false
+        }
+        val allowLatticeChallenge = tieredMode &&
+            length >= 3 &&
+            trustedTop &&
+            !pinnedTop &&
+            first.source != CandidateSource.QUICK_PHRASE &&
+            !isProtectedTop &&
+            hasLatticeChallenger &&
+            (allowLatticeOverTrusted || first.dictionaryWeight < HIGH_WEIGHT_PROPER_NOUN_LOCK)
         val strongUniqueLong = length >= 3 && trustedTop && first.dictionaryWeight >= 300L && !hasOtherStrongTrusted
         val lockTopSlot: Boolean
         val allowCompletions: Boolean
@@ -250,8 +405,9 @@ object CandidateGate {
             collocationOnly = false
         } else {
             val uniqueTrusted = trustedTop && !hasOtherTrusted
-            lockTopSlot = pinnedTop || first.source == CandidateSource.QUICK_PHRASE ||
-                isProtectedTop || uniqueTrusted || strongUniqueLong
+            val hardLocked = pinnedTop || first.source == CandidateSource.QUICK_PHRASE || isProtectedTop
+            lockTopSlot = hardLocked ||
+                (!allowLatticeChallenge && !hasScoredEditChallenger && (uniqueTrusted || strongUniqueLong))
             val canTryComp = !pinnedTop && first.source != CandidateSource.QUICK_PHRASE &&
                 !first.corrected && !isProtectedTop && context.isNotEmpty() && length in 2..6
             if (!canTryComp) {
@@ -270,8 +426,12 @@ object CandidateGate {
         }
         val movableCount = if (lockTopSlot) maxOf(0, eligible.size - 1) else eligible.size
         val enoughNative = movableCount >= 2
-        val shouldCall = enoughNative || (allowCompletions && eligible.isNotEmpty())
+        val zeroContextNBest = allowZeroContextRerank && context.isEmpty() && length >= 4 && eligible.size >= 2
+        val shouldCall = enoughNative || zeroContextNBest || (allowCompletions && eligible.isNotEmpty())
         val reason = when {
+            shouldCall && zeroContextNBest -> "rerank_zero_context_nbest"
+            shouldCall && allowLatticeChallenge -> "rerank_lattice_challenge"
+            shouldCall && allowCrossReading && !lockTopSlot -> "rerank_cross_reading"
             shouldCall && lockTopSlot && allowCompletions && collocationOnly -> "rerank_with_collocation"
             shouldCall && lockTopSlot -> "rerank_tail"
             shouldCall && allowCompletions && eligible.size < 2 -> "rerank_with_completion"
@@ -292,6 +452,8 @@ object CandidateGate {
             reason = reason,
             hardLockTop = lockTopSlot,
             collocationOnlyCompletions = collocationOnly,
+            allowLatticeChallenge = allowLatticeChallenge,
+            crossReadingEnabled = allowCrossReading,
         )
     }
 
@@ -309,8 +471,12 @@ object CandidateGate {
         correctedWords: Set<String> = emptySet(),
         correctionSourceOf: (String) -> String = { "" },
         dictionary: SentenceLexicon? = null,
+        fuzzyIds: Set<String> = emptySet(),
+        allowAbbreviation: Boolean = false,
+        editCostOf: (String) -> Float = { 0f },
     ): List<CandidateEvidence> {
         if (words.isEmpty()) return emptyList()
+        val hasFuzzy = fuzzyIds.isNotEmpty()
         return words.mapIndexed { idx, word ->
             val rawRec = rawRecordOf(word)
             val isQuickPhrase = word in quickPhrases
@@ -318,12 +484,13 @@ object CandidateGate {
             val isLearned = word in learnedWords
             val corrConsumed = rawRec?.correctedConsumedKeys ?: -1
             val corrSource = correctionSourceOf(word)
+            val editCost = editCostOf(word).coerceAtLeast(0f)
             val isCorrected = corrConsumed > 0 || word in correctedWords || corrSource.isNotEmpty()
             val rawSpelling = if (isQuickPhrase) "" else {
                 spellingOf(word).ifEmpty { rawRec?.spelling.orEmpty() }
             }
             val normalizedSpelling = normalizeSpelling(rawSpelling)
-            val covers = !isQuickPhrase && coversWholeInput(
+            val exactCovers = !isQuickPhrase && coversWholeInput(
                 candidateText = word,
                 spelling = normalizedSpelling,
                 rawInput = rawInput,
@@ -332,7 +499,24 @@ object CandidateGate {
                 corrected = isCorrected,
                 correctedConsumedKeys = corrConsumed,
                 correctedSourceCode = corrSource,
+                fuzzyIds = emptySet(),
+                allowAbbreviation = allowAbbreviation,
             )
+            val covers = exactCovers || (
+                !isQuickPhrase && hasFuzzy && coversWholeInput(
+                    candidateText = word,
+                    spelling = normalizedSpelling,
+                    rawInput = rawInput,
+                    inputKind = inputKind,
+                    doublePinyinScheme = doublePinyinScheme,
+                    corrected = isCorrected,
+                    correctedConsumedKeys = corrConsumed,
+                    correctedSourceCode = corrSource,
+                    fuzzyIds = fuzzyIds,
+                    allowAbbreviation = allowAbbreviation,
+                )
+                )
+            val fuzzyMatched = !exactCovers && covers && hasFuzzy && !isCorrected
             val simplified = if (dictionary != null && word.isNotEmpty()) HanVariant.toSimplified(word) else ""
             val dictWeight = if (dictionary != null && simplified.isNotEmpty()) dictionary.weightOf(simplified) else 0L
             val dictExists = dictionary != null && simplified.isNotEmpty() && (simplified in dictionary.words || dictWeight > 0L)
@@ -364,7 +548,172 @@ object CandidateGate {
                 userPinned = isPinned,
                 userLearned = isLearned,
                 completion = false,
+                editCost = editCost,
+                fuzzyMatched = fuzzyMatched,
             )
         }
     }
+
+    /** 精确整串 DP：要求每个音节都至少吃掉 1 个键，且恰好消耗完整个 [cleanRaw]（不放行超长补全）。 */
+    private fun matchesFullPinyinInput(
+        cleanRaw: String,
+        syllables: List<String>,
+        activeFuzzy: Set<String>,
+        allowAbbreviation: Boolean,
+    ): Boolean {
+        val m = syllables.size
+        val n = cleanRaw.length
+        if (m == 0 || n < m) return false
+        val forms = Array(m) { syllableForms(syllables[it], activeFuzzy) }
+        if (forms.any { it.isEmpty() }) return false
+        var next = BooleanArray(n + 1)
+        next[n] = true
+        for (sIdx in m - 1 downTo 0) {
+            val row = BooleanArray(n + 1)
+            val sForms = forms[sIdx]
+            for (pos in 0 until n) {
+                val avail = n - pos
+                var ok = false
+                for (f in sForms) {
+                    if (f.length <= avail && cleanRaw.regionMatches(pos, f, 0, f.length) && next[pos + f.length]) {
+                        ok = true
+                        break
+                    }
+                    if (allowAbbreviation) {
+                        if (f.length > 2 && avail >= 2 && isDigraphPrefix(f) &&
+                            cleanRaw.regionMatches(pos, f, 0, 2) && next[pos + 2]
+                        ) {
+                            ok = true
+                            break
+                        }
+                        if (f.length > 1 && cleanRaw[pos] == f[0] && next[pos + 1]) {
+                            ok = true
+                            break
+                        }
+                    }
+                }
+                row[pos] = ok
+            }
+            next = row
+        }
+        return next[0]
+    }
+
+    private fun matchesDoublePinyinInput(
+        cleanRaw: String,
+        syllables: List<String>,
+        scheme: DoublePinyinScheme,
+        activeFuzzy: Set<String>,
+        allowAbbreviation: Boolean,
+    ): Boolean {
+        val m = syllables.size
+        val n = cleanRaw.length
+        if (m == 0 || n < m || n > m * 2) return false
+        val pairForms = Array(m) { idx ->
+            val out = LinkedHashSet<String>(4)
+            for (form in syllableForms(syllables[idx], activeFuzzy)) {
+                val code = DoublePinyin.encodeSyllable(form, scheme)
+                if (code.length == 2) out.add(code)
+            }
+            out.toList()
+        }
+        if (pairForms.any { it.isEmpty() }) return false
+        if (n == m * 2) {
+            return (0 until m).all { i ->
+                val pair = cleanRaw.substring(i * 2, i * 2 + 2)
+                pair in pairForms[i]
+            }
+        }
+        if (!allowAbbreviation) return false
+        var next = BooleanArray(n + 1)
+        next[n] = true
+        for (sIdx in m - 1 downTo 0) {
+            val row = BooleanArray(n + 1)
+            val codes = pairForms[sIdx]
+            for (pos in 0 until n) {
+                var ok = false
+                for (code in codes) {
+                    if (pos + 2 <= n && cleanRaw.regionMatches(pos, code, 0, 2) && next[pos + 2]) {
+                        ok = true
+                        break
+                    }
+                    if (cleanRaw[pos] == code[0] && next[pos + 1]) {
+                        ok = true
+                        break
+                    }
+                }
+                row[pos] = ok
+            }
+            next = row
+        }
+        return next[0]
+    }
+
+    private fun matchesNineKeyFuzzy(
+        cleanRaw: String,
+        syllables: List<String>,
+        activeFuzzy: Set<String>,
+    ): Boolean {
+        val m = syllables.size
+        val n = cleanRaw.length
+        if (m == 0 || n < m) return false
+        val digitForms = Array(m) { idx ->
+            val out = LinkedHashSet<String>(4)
+            for (form in syllableForms(syllables[idx], activeFuzzy)) {
+                val digits = NineKeySyllables.code(form)
+                if (digits.isNotEmpty()) out.add(digits)
+            }
+            out.toList()
+        }
+        if (digitForms.any { it.isEmpty() }) return false
+        var next = BooleanArray(n + 1)
+        next[n] = true
+        for (sIdx in m - 1 downTo 0) {
+            val row = BooleanArray(n + 1)
+            val forms = digitForms[sIdx]
+            for (pos in 0 until n) {
+                val avail = n - pos
+                var ok = false
+                for (digits in forms) {
+                    if (digits.length <= avail &&
+                        cleanRaw.regionMatches(pos, digits, 0, digits.length) &&
+                        next[pos + digits.length]
+                    ) {
+                        ok = true
+                        break
+                    }
+                }
+                row[pos] = ok
+            }
+            next = row
+        }
+        return next[0]
+    }
+
+    private fun syllableForms(syllable: String, activeFuzzy: Set<String>): List<String> {
+        val clean = syllable.lowercase().filter { it in 'a'..'z' }
+        if (clean.isEmpty()) return emptyList()
+        val seen = LinkedHashSet<String>(4)
+        seen.add(clean)
+        when (clean) {
+            "lve" -> seen.add("lue")
+            "lue" -> seen.add("lve")
+            "nve" -> seen.add("nue")
+            "nue" -> seen.add("nve")
+        }
+        if (clean.length >= 2 && clean[0] in "jqxy") {
+            when (clean[1]) {
+                'u' -> seen.add("${clean[0]}v${clean.substring(2)}")
+                'v' -> seen.add("${clean[0]}u${clean.substring(2)}")
+            }
+        }
+        if (activeFuzzy.isNotEmpty()) {
+            seen.addAll(FuzzyReadings.alternatives(clean, activeFuzzy))
+        }
+        return seen.toList()
+    }
+
+    private fun isDigraphPrefix(syllable: String): Boolean =
+        syllable.length >= 2 && syllable[1] == 'h' &&
+            (syllable[0] == 'z' || syllable[0] == 'c' || syllable[0] == 's')
 }

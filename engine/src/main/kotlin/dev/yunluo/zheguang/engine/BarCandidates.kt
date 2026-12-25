@@ -64,6 +64,7 @@ object BarCandidates {
         learnedEnglish: List<String> = emptyList(),
         guess: String? = null,
         learnedCandidates: List<CandidateOrder.LearnedCandidate> = emptyList(),
+        doublePinyinScheme: DoublePinyinScheme? = null,
     ): List<String> {
         if (!chinese) return raw
         // 表情挂在它那个词后面，裁剪与生僻字后置只针对词，排完再挂回去
@@ -79,12 +80,11 @@ object BarCandidates {
         val effectiveMixed = when {
             mixed == null -> null
             learnedEnglish.isEmpty() -> mixed
-            else -> MixedContext(
-                pinyinValid = mixed.pinyinValid,
-                learnedWords = mixed.learnedWords + learnedEnglish,
-            )
+            else -> mixed.copy(learnedWords = mixed.learnedWords + learnedEnglish)
         }
-        val shaped = shape(texts, input, fullPinyin, nineDigits, syllables)
+        val effectiveScheme = doublePinyinScheme
+            ?: mixed?.takeIf { it.inputKind == GuessInputKind.DOUBLE_PINYIN }?.doublePinyinScheme
+        val shaped = shape(texts, input, fullPinyin, nineDigits, syllables, effectiveScheme)
         val filtered = withoutBlocked(shaped, blocked)
         // 生僻字后置默认不做（对齐电脑端 pipeline.cpp）：rime 的权重排序已经把生僻字排在后面，
         // 再按常用字表重切会把含生僻字的用户词拼出的整句推到末尾
@@ -193,8 +193,9 @@ object BarCandidates {
         nineDigits: Boolean,
         chinese: Boolean,
         syllables: Int = 0,
+        doublePinyinScheme: DoublePinyinScheme? = null,
     ): Int {
-        val expected = if (!chinese || nineDigits) 0 else expectedLength(input, fullPinyin, syllables)
+        val expected = if (!chinese || nineDigits) 0 else expectedLength(input, fullPinyin, syllables, doublePinyinScheme)
         var count = 0
         for (word in raw) {
             if (CandidateOrder.isEmoji(word) || MixedCandidates.isLatin(word)) continue
@@ -203,19 +204,33 @@ object BarCandidates {
         return count
     }
 
-    private fun expectedLength(input: String, fullPinyin: Boolean, syllables: Int): Int =
+    private fun expectedRange(
+        input: String,
+        fullPinyin: Boolean,
+        syllables: Int,
+        doublePinyinScheme: DoublePinyinScheme? = null,
+    ): IntRange =
         if (syllables > 0) {
-            syllables
+            syllables..syllables
         } else if (fullPinyin) {
-            CandidateLength.fullPinyin(input)
+            CandidateLength.fullPinyinRange(input)
         } else {
-            CandidateLength.doublePinyin(input)
+            CandidateLength.doublePinyinRange(input, doublePinyinScheme)
         }
+
+    private fun expectedLength(
+        input: String,
+        fullPinyin: Boolean,
+        syllables: Int,
+        doublePinyinScheme: DoublePinyinScheme? = null,
+    ): Int = expectedRange(input, fullPinyin, syllables, doublePinyinScheme).last
 
     /**
      * 按气泡里的音节数给候选分长短：不超长的在前，超长的整体挪到后面。
      *
-     * 不删除任何候选；前段不足 [MIN_SHAPED] 条时保持原序。
+     * 不删除任何候选；当不超长候选仅 1–2 条时：
+     * - 若超长补全溢出（≥2 条），依然把不超长候选全部护在前面，避免等长词被补全淹没；
+     * - 若仅 1 条超长候选，仍把精确等长候选提到超长候选之前，短字保留相对位置。
      */
     private fun shape(
         words: List<String>,
@@ -223,17 +238,38 @@ object BarCandidates {
         fullPinyin: Boolean,
         nineDigits: Boolean,
         syllables: Int,
+        doublePinyinScheme: DoublePinyinScheme? = null,
     ): List<String> {
         if (nineDigits) return words
-        val expected = expectedLength(input, fullPinyin, syllables)
-        if (expected <= 0) return words
+        val range = expectedRange(input, fullPinyin, syllables, doublePinyinScheme)
+        val expectedMax = range.last
+        if (expectedMax <= 0) return words
         val inside = ArrayList<String>(words.size)
         val over = ArrayList<String>()
         for (word in words) {
-            if (CandidateLength.matches(word, expected)) inside.add(word) else over.add(word)
+            if (CandidateLength.matches(word, expectedMax)) inside.add(word) else over.add(word)
         }
-        if (inside.size < MIN_SHAPED) return words
-        inside.addAll(over)
-        return inside
+        if (over.isEmpty() || inside.isEmpty()) return words
+        if (inside.size >= MIN_SHAPED || over.size >= 2) {
+            inside.addAll(over)
+            return inside
+        }
+        // inside.size in 1..2 && over.size == 1：把精确等长候选提到超长候选之前，不改变其余相对顺序
+        val exactIndices = ArrayList<Int>(inside.size)
+        for (i in words.indices) {
+            val han = CandidateLength.hanCount(words[i])
+            if (han in range) exactIndices.add(i)
+        }
+        if (exactIndices.isEmpty()) return words
+        val promoted = HashSet<Int>(exactIndices.size)
+        val result = ArrayList<String>(words.size)
+        for (idx in exactIndices) {
+            promoted.add(idx)
+            result.add(words[idx])
+        }
+        for (i in words.indices) {
+            if (i !in promoted) result.add(words[i])
+        }
+        return result
     }
 }
