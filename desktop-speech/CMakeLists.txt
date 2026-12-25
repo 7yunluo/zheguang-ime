@@ -178,6 +178,7 @@ endif()
 add_library(zg_speech_core STATIC
   "${CMAKE_CURRENT_SOURCE_DIR}/src/json_util.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/speech_text_clean.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/voice_disfluency_clean.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/voice_corrector.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/voice_lm_corrector.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/hotwords_loader.cpp"

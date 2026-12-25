@@ -7,6 +7,7 @@ import dev.yunluo.zheguang.core.OnlineAsrRequestFormat
 import dev.yunluo.zheguang.core.OnlineAsrResponse
 import dev.yunluo.zheguang.core.OnlineAsrTemplate
 import dev.yunluo.zheguang.core.SpeechTextClean
+import dev.yunluo.zheguang.core.VoiceHotwords
 import dev.yunluo.zheguang.core.WavEncoder
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
@@ -107,19 +108,38 @@ object OnlineAsrClient {
         languageHint: String,
         cancelFlag: AtomicBoolean? = null,
         onConnectionOpened: ((HttpURLConnection) -> Unit)? = null,
+        hotwords: List<String> = emptyList(),
+        precedingContext: String = "",
     ): Result<String> {
         if (!config.isConfigured()) {
             return Result.failure(IllegalStateException("在线语音接口未配置完整"))
         }
+        val effectivePrompt = if (hotwords.isNotEmpty() || precedingContext.isNotEmpty()) {
+            VoiceHotwords.buildOnlineAsrPrompt(
+                hotwords = hotwords,
+                leftContext = precedingContext,
+                userPrompt = config.prompt,
+            )
+        } else {
+            config.prompt
+        }
+        val effectiveConfig = if (effectivePrompt != config.prompt) {
+            config.copy(prompt = effectivePrompt)
+        } else {
+            config
+        }
         return execute(
-            config = config,
+            config = effectiveConfig,
             wavBytes = wavBytes,
             languageHint = languageHint,
             timeoutMs = READ_TIMEOUT_MS,
             allowEmptyResult = false,
             cancelFlag = cancelFlag,
             onConnectionOpened = onConnectionOpened,
-        ).map { raw -> SpeechTextClean.cleanSenseVoice(raw) }
+        ).map { raw ->
+            val cleaned = SpeechTextClean.cleanSenseVoice(raw)
+            if (cleaned.isEmpty()) "" else SpeechTextClean.normalizeChineseNumbers(cleaned)
+        }
     }
 
     private fun execute(

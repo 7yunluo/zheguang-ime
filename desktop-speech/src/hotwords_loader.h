@@ -61,17 +61,38 @@ bool isDecomposableCommonHanPhrase(
     const std::function<bool(std::string_view)> &isStandardWord);
 
 /**
- * Deduplicate in priority order (manual > quick phrases > learned > imported,
- * each tier ranked by frequency + recency descending), filter bulk learned/imported dicts
- * to non-standard / non-decomposable custom terms via isStandardWord, interleave top learned
- * English terms when present, cap at maxWords (default 200), and write
+ * Extract high-signal session entities (2..6 Han non-standard words + distinctive ASCII
+ * technical identifiers) from recent clipboard texts (1:1 with VoiceHotwords.kt).
+ */
+std::vector<std::string> extractClipboardHotwords(
+    const std::vector<std::string> &clipboardTexts,
+    size_t maxCount = 12,
+    const std::function<bool(std::string_view)> &isStandardWord = {});
+
+/**
+ * Build a Whisper/OpenAI-compatible ASR natural-language prompt injecting top hotwords and
+ * optional left editor context (1:1 with VoiceHotwords.buildOnlineAsrPrompt).
+ */
+std::string buildOnlineAsrPrompt(
+    const std::vector<std::string> &hotwords,
+    std::string_view leftContext = {},
+    std::string_view userPrompt = {},
+    size_t maxTerms = 20);
+
+/**
+ * Deduplicate in priority order (manual > clipboard session > app words > quick phrases >
+ * learned > imported, each tier ranked by frequency + recency descending), filter bulk
+ * learned/imported dicts to non-standard / non-decomposable custom terms via isStandardWord,
+ * interleave top learned English terms when present, cap at maxWords (default 200), and write
  * <home>/data/speech_hotwords.txt (only rewriting when content changes).
  * Returns the path to speech_hotwords.txt (empty if no hotwords).
  */
 std::string buildHotwordsFromHome(
     const std::string &homeDir,
     size_t maxWords = 200,
-    const std::function<bool(std::string_view)> &isStandardWord = {});
+    const std::function<bool(std::string_view)> &isStandardWord = {},
+    const std::vector<std::string> &extraSessionWords = {},
+    const std::vector<std::string> &extraAppWords = {});
 
 /** Return true if the first 40 lines of tokensPath start with SentencePiece U+2581 ('▁'). */
 bool tokensUseSentencePiece(const std::string &tokensPath);

@@ -197,4 +197,46 @@ class VoiceCorrectorTest {
         assertEquals("同音字的识别上可能会有问题", dict.correct("同音字的识别上可能会有问题"))
         assertEquals("就是晢珖输入法的语音", dict.correct("就是折光输入法的语音"))
     }
+
+    @Test
+    fun `支持光标前上文消歧句首同音词与语音后编辑隐式学习`() {
+        val assoc = ChineseAssociation.empty()
+        repeat(5) { assoc.record("联系", "张微") }
+        repeat(5) { assoc.record("找", "张伟") }
+        val dict = VoiceDictCorrector.build(
+            targets = listOf(
+                VoiceDictCorrector.Target("张伟", "zhang wei", VoiceDictCorrector.PRIORITY_LEARNED, 10, 2.4, true),
+                VoiceDictCorrector.Target("张微", "zhang wei", VoiceDictCorrector.PRIORITY_LEARNED, 10, 2.4, true),
+            ),
+            personalBigrams = { prev, next -> assoc.pairCount(prev, next) },
+        )
+        val vc = VoiceCorrector(dict)
+        // 句首「章伟」依赖光标前上文「联系」消歧为「张微」，依赖「找」消歧为「张伟」
+        assertEquals("张微开会", vc.apply("章伟开会", initialContext = "请帮我联系"))
+        assertEquals("张伟开会", vc.apply("章伟开会", initialContext = "今天去找"))
+
+        // 语音后编辑隐式学习：等长同音/近音编辑两次即晋升为规则，无关改写不误学
+        val pyMap = mapOf(
+            "折" to "zhe", "光" to "guang", "晢" to "zhe", "珖" to "guang",
+            "陈" to "chen", "晓" to "xiao", "骁" to "xiao",
+            "苹" to "ping", "果" to "guo", "香" to "xiang", "蕉" to "jiao",
+        )
+        val learner = PostVoiceEditLearner(promoteThreshold = 2) { w -> pyMap[w] }
+        val obs1 = learner.recordPostVoiceEdit("我在用折光输入法", "我在用晢珖输入法")
+        kotlin.test.assertNotNull(obs1)
+        assertEquals("折光", obs1.wrong)
+        assertEquals("晢珖", obs1.right)
+        assertEquals(1, obs1.count)
+        kotlin.test.assertFalse(obs1.shouldPromote)
+
+        val obs2 = learner.recordPostVoiceEdit("试试折光语音", "试试晢珖语音")
+        kotlin.test.assertNotNull(obs2)
+        assertEquals(2, obs2.count)
+        kotlin.test.assertTrue(obs2.shouldPromote)
+        assertEquals("折光 -> 晢珖", obs2.formatRuleLine())
+        assertEquals(listOf("折光" to "晢珖"), learner.promotedRules())
+
+        // 读音毫不相干的内容改写（苹果 -> 香蕉）不得误学
+        kotlin.test.assertNull(learner.recordPostVoiceEdit("我买苹果", "我买香蕉"))
+    }
 }

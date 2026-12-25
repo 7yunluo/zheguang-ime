@@ -28,11 +28,13 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <iostream>
 
 #include "core/han_variant.h"
 #include "core/paths.h"
 #include "core/settings.h"
+#include "hotwords_loader.h"
 #include "speech_text_clean.h"
 #include "voice_corrector.h"
 #include "voice_polish.h"
@@ -672,6 +674,24 @@ void SpeechIpcSession::finishOnlineSession(int64_t sid,
     return;
   }
 
+  // Auto-populate OnlineAsrConfig.prompt with top user hotwords when user left prompt blank.
+  if (cfg.prompt.empty()) {
+    const std::string baseHome = homeDir_.empty() ? zg::homeDir() : homeDir_;
+    const std::string hwPath = baseHome + "/data/speech_hotwords.txt";
+    std::ifstream hwIn(zg::utf8Path(hwPath), std::ios::binary);
+    if (hwIn) {
+      std::vector<std::string> hotwords;
+      std::string line;
+      while (hotwords.size() < 20 && std::getline(hwIn, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (!line.empty()) hotwords.push_back(line);
+      }
+      if (!hotwords.empty()) {
+        cfg.prompt = buildOnlineAsrPrompt(hotwords);
+      }
+    }
+  }
+
   const auto wav = encodeWavPcm16Mono(pcmSamples.data(), pcmSamples.size(), kAudioSampleRate);
   const auto res = OnlineAsrClient::transcribe(cfg, wav, langHint, cancelToken);
 
@@ -679,6 +699,7 @@ void SpeechIpcSession::finishOnlineSession(int64_t sid,
   if (res.success && (!cancelToken || !cancelToken->isCancelled())) {
     std::string text = normalizeCjkSpacing(res.text, true);
     if (!text.empty()) {
+      text = normalizeChineseNumbers(text);
       const zg::Settings settings = zg::Settings::load();
       const bool effTraditional = hasTradOverride ? traditional : settings.traditional;
       const auto corrector = VoiceCorrector::loadFromHome(
@@ -689,7 +710,14 @@ void SpeechIpcSession::finishOnlineSession(int64_t sid,
         if (effTraditional && zg::HanVariant::instance().loaded()) {
           polishInput = zg::HanVariant::instance().toSimplified(polishInput);
         }
-        text = VoicePolishClient::polish(polishCfg, polishInput, cancelToken);
+        std::vector<std::string> protectedTerms;
+        for (const auto &w : corrector.personalProtectedWords()) {
+          if (polishInput.find(w) != std::string::npos) {
+            protectedTerms.push_back(w);
+            if (protectedTerms.size() >= 15) break;
+          }
+        }
+        text = VoicePolishClient::polish(polishCfg, polishInput, cancelToken, protectedTerms);
         if (!polishCfg.isZh2En()) {
           if (effTraditional && zg::HanVariant::instance().loaded()) {
             text = zg::HanVariant::instance().toTraditional(text);

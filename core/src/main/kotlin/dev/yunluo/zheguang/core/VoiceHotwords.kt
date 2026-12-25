@@ -161,7 +161,141 @@ object VoiceHotwords {
     }
 
     /**
-     * 按「通讯录人名 > 手动词 > 快捷短语 > 近期+高频自学习词 > 导入用户词」顺序构建中英混合热词列表。
+     * 从近期剪贴板文本中提取高价值会话级专有词（2~6 字非常见汉字词 + 有辨识度的英文/技术标识符），
+     * 用于临时置顶语音热词与纠错目标，让刚复制的人名/仓库名/术语立刻听得准。
+     */
+    fun extractClipboardHotwords(
+        clipboardTexts: List<String>,
+        maxCount: Int = 12,
+        isStandardWord: ((String) -> Boolean)? = { w ->
+            AssociationTable.containsWord(w) || PinyinLexicon.hasWord(w)
+        },
+    ): List<String> {
+        if (clipboardTexts.isEmpty() || maxCount <= 0) return emptyList()
+        val out = ArrayList<String>(maxCount)
+        val seen = HashSet<String>(maxCount * 2)
+        val hanRun = Regex("[\\u4E00-\\u9FFF]+")
+        val asciiSeg = Regex("(?<![A-Za-z0-9_./:-])[A-Za-z][A-Za-z0-9]{1,23}(?![A-Za-z0-9_./:-])")
+        val urlStrip = Regex("https?://\\S+|www\\.\\S+|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}", RegexOption.IGNORE_CASE)
+
+        fun tryAddHan(w: String): Boolean {
+            if (out.size >= maxCount || w.length !in 2..6) return false
+            if (isTwoCharColloquialFragment(w)) return false
+            if (isStandardWord != null &&
+                (isStandardWord(w) || isDecomposableCommonHanPhrase(w, isStandardWord))
+            ) {
+                return false
+            }
+            if (seen.add(w)) {
+                out.add(w)
+                return true
+            }
+            return false
+        }
+
+        for (raw in clipboardTexts) {
+            if (out.size >= maxCount) break
+            val cleaned = urlStrip.replace(raw, " ").take(400)
+            for (m in hanRun.findAll(cleaned)) {
+                if (out.size >= maxCount) break
+                val run = m.value
+                if (run.length < 2) continue
+                if (isStandardWord != null &&
+                    run.length in 2..6 &&
+                    (isStandardWord(run) || isDecomposableCommonHanPhrase(run, isStandardWord))
+                ) {
+                    continue
+                }
+                // 用标准词与常见虚词遮罩整段汉字，从长句中剥离出连续 2~6 字专有词（如「请联系晢珖或看」->「晢珖」）
+                val n = run.length
+                val known = BooleanArray(n)
+                for (i in 0 until n) {
+                    if (run[i] in COMMON_HAN_FUNCTION_CHARS) known[i] = true
+                }
+                if (isStandardWord != null) {
+                    for (i in 0 until n) {
+                        val maxLen = minOf(4, n - i)
+                        for (len in maxLen downTo 2) {
+                            if (isStandardWord(run.substring(i, i + len))) {
+                                for (k in i until i + len) known[k] = true
+                                break
+                            }
+                        }
+                    }
+                }
+                var extractedAny = false
+                var pos = 0
+                while (pos < n && out.size < maxCount) {
+                    if (known[pos]) {
+                        pos++
+                        continue
+                    }
+                    var end = pos + 1
+                    while (end < n && !known[end]) end++
+                    val spanLen = end - pos
+                    if (spanLen in 2..6 && tryAddHan(run.substring(pos, end))) {
+                        extractedAny = true
+                    }
+                    pos = end
+                }
+                // 独立 2~4 字人名/专名（如「张小龙」中「小龙」恰好在词典内）若无更长残片，则保留整串
+                if (!extractedAny && run.length in 2..4) {
+                    tryAddHan(run)
+                }
+            }
+            for (m in asciiSeg.findAll(cleaned)) {
+                if (out.size >= maxCount) break
+                val w = m.value
+                if (!isValidHotwordAscii(w)) continue
+                val lower = w.lowercase(Locale.ROOT)
+                if (lower in COMMON_ENGLISH_STOPWORDS) continue
+                val hasUpper = hasAnyAsciiUpper(w)
+                val hasMixedCase = hasUpper && w.any { it in 'a'..'z' }
+                val isAcronym = w.length in 2..8 && w.all { it in 'A'..'Z' }
+                if (!hasMixedCase && !isAcronym) continue
+                if (isSingleRepeatedAsciiChar(w)) continue
+                if (seen.add(w)) out.add(w)
+            }
+        }
+        return out
+    }
+
+    /**
+     * 为 Whisper / OpenAI 兼容在线语音接口构建自然语言 prompt 提示（注入个人高频热词与光标前上文）。
+     * 若用户已手动填写 prompt 且非空，则原样保留（偏短时在末尾温和补充未提及的头部热词）。
+     */
+    fun buildOnlineAsrPrompt(
+        hotwords: List<String>,
+        leftContext: String = "",
+        userPrompt: String = "",
+        maxTerms: Int = 20,
+    ): String {
+        val custom = userPrompt.trim()
+        val picked = LinkedHashSet<String>()
+        for (w in hotwords) {
+            val t = w.trim()
+            if (t.isNotEmpty() && !custom.contains(t) && picked.add(t) && picked.size >= maxTerms) break
+        }
+        val ctxTail = leftContext.trim().takeLast(48)
+        if (custom.isNotEmpty()) {
+            if (picked.isEmpty() || custom.length >= 160) return custom
+            val extra = picked.take(8).joinToString("、")
+            return "$custom。常用词：$extra".take(220)
+        }
+        if (picked.isEmpty() && ctxTail.isEmpty()) return ""
+        val parts = ArrayList<String>(2)
+        if (picked.isNotEmpty()) {
+            parts.add("常用词：${picked.joinToString("、")}")
+        }
+        if (ctxTail.isNotEmpty()) {
+            parts.add("上文：$ctxTail")
+        }
+        return parts.joinToString("。").take(220)
+    }
+
+    /**
+     * 按「通讯录人名 > 手动词 > 剪贴板会话词 > 当前应用常用词 > 快捷短语 > 近期+高频自学习词 > 导入用户词」
+     * 顺序构建中英混合热词列表。
      * 批量学习/导入词过滤标准词与可拆解口语短语，并把高价值英文词交错编排进前部与列表内。
      */
     fun buildHotwordsList(
@@ -177,15 +311,38 @@ object VoiceHotwords {
         isStandardWord: ((String) -> Boolean)? = { w ->
             AssociationTable.containsWord(w) || PinyinLexicon.hasWord(w)
         },
+        clipboardWords: List<String> = emptyList(),
+        appWords: List<String> = emptyList(),
     ): List<String> {
         if (maxWords <= 0) return emptyList()
         val hanWords = ArrayList<String>(minOf(maxWords, 256))
+        val sessionEngWords = ArrayList<String>(12)
         val seen = HashSet<String>(minOf(maxWords * 2, 512))
 
         fun addExplicitHan(word: String) {
             val w = word.trim()
             if (hanWords.size < maxWords && isValidHotwordHan(w) && seen.add(w)) {
                 hanWords.add(w)
+            }
+        }
+
+        fun addSessionWord(word: String, filterStd: Boolean) {
+            val w = word.trim()
+            if (isValidHotwordHan(w)) {
+                if (filterStd) {
+                    if (isTwoCharColloquialFragment(w)) return
+                    if (isStandardWord != null &&
+                        (isStandardWord(w) || isDecomposableCommonHanPhrase(w, isStandardWord))
+                    ) {
+                        return
+                    }
+                }
+                if (hanWords.size < maxWords && seen.add(w)) hanWords.add(w)
+            } else if (isValidHotwordAscii(w)) {
+                val lower = w.lowercase(Locale.ROOT)
+                if (lower !in COMMON_ENGLISH_STOPWORDS && seen.add(w)) {
+                    sessionEngWords.add(w)
+                }
             }
         }
 
@@ -237,6 +394,12 @@ object VoiceHotwords {
             )
             .forEach { addExplicitHan(it.word) }
 
+        // 2b. 近期剪贴板会话热词（最多 12 个）
+        clipboardWords.take(12).forEach { addSessionWord(it, filterStd = false) }
+
+        // 2c. 当前前台应用常用词（最多 16 个，过滤常见停用词与可拆短语）
+        appWords.take(16).forEach { addSessionWord(it, filterStd = true) }
+
         // 3. 快捷短语
         for (p in quickPhrases) addExplicitHan(p)
 
@@ -246,13 +409,14 @@ object VoiceHotwords {
         // 5. 导入用户词库（按词频 + 余温，排在自学习之后）
         addBulkHan(importedEntries, isLearned = false)
 
-        // 6. 自学习英文专有词
+        // 6. 自学习英文专有词（合并剪贴板/应用会话英文词）
         val maxEnglish = when {
             hanWords.isEmpty() -> maxWords
             maxWords >= 8 -> minOf(24, maxWords / 4)
             else -> 0
         }
-        val engWords = rankEnglishHotwords(englishEntries, maxEnglish).filter { seen.add(it) }
+        val rankedEng = rankEnglishHotwords(englishEntries, maxEnglish).filter { seen.add(it) }
+        val engWords = (sessionEngWords + rankedEng).take(maxEnglish)
         if (hanWords.isEmpty() && engWords.isEmpty()) return emptyList()
 
         // 交错编排：前 9 中文 + 前 3 英文，保证紧凑窗口与 200 词列表兼顾中英专有词

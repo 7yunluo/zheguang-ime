@@ -185,7 +185,93 @@ object SpeechTextClean {
                 k++
             }
         }.trim()
-        return applyVoicePunctuation(pass2, punctuationMode)
+        val pass3 = tightenSpokenAcronyms(pass2)
+        return applyVoicePunctuation(pass3, punctuationMode)
+    }
+
+    private val SPOKEN_TECH_ACRONYMS: List<Pair<String, String>> = listOf(
+        "g p t 4 o" to "GPT4o",
+        "g p t 4" to "GPT4",
+        "g p t 5" to "GPT5",
+        "v s code" to "VSCode",
+        "h t m l" to "HTML",
+        "j s o n" to "JSON",
+        "g p t" to "GPT",
+        "a p i" to "API",
+        "c p u" to "CPU",
+        "g p u" to "GPU",
+        "i o s" to "iOS",
+        "u s b" to "USB",
+        "p d f" to "PDF",
+        "s q l" to "SQL",
+        "l l m" to "LLM",
+        "a s r" to "ASR",
+        "o c r" to "OCR",
+        "c s s" to "CSS",
+        "u r l" to "URL",
+        "s d k" to "SDK",
+        "i d e" to "IDE",
+        "c l i" to "CLI",
+        "g u i" to "GUI",
+        "m c p" to "MCP",
+        "r a g" to "RAG",
+        "v p n" to "VPN",
+        "s s h" to "SSH",
+        "p r" to "PR",
+    )
+
+    /** 收紧口语拼读的字母/数字技术缩写（如 `g p t 4 o -> GPT4o`、`v s code -> VSCode`、`a p i -> API`）。 */
+    private fun tightenSpokenAcronyms(text: String): String {
+        if (text.length < 3 || !text.contains(' ')) return text
+        var out: StringBuilder? = null
+        var copied = 0
+        var i = 0
+        val n = text.length
+        while (i < n) {
+            if (!isAsciiAlphaNum(text[i])) {
+                i++
+                continue
+            }
+            val leftOk = i == 0 || !isAsciiAlphaNum(text[i - 1])
+            if (leftOk) {
+                var matchedPat: String? = null
+                var matchedRepl: String? = null
+                for ((pat, repl) in SPOKEN_TECH_ACRONYMS) {
+                    if (i + pat.length > n) continue
+                    if (!text.regionMatches(i, pat, 0, pat.length, ignoreCase = true)) continue
+                    val end = i + pat.length
+                    val rightOk = end >= n || !isAsciiAlphaNum(text[end])
+                    if (!rightOk) continue
+                    // 2 字母小写 `p r` 仅在周边存在中文或原本全大写时收紧，避免误伤纯英文片段
+                    if (pat == "p r" && text[i] == 'p' && !hasNearbyCjk(text, i, end)) continue
+                    matchedPat = pat
+                    matchedRepl = repl
+                    break
+                }
+                if (matchedPat != null && matchedRepl != null) {
+                    val sb = out ?: StringBuilder(n).also { out = it }
+                    sb.append(text, copied, i).append(matchedRepl)
+                    i += matchedPat.length
+                    copied = i
+                    continue
+                }
+            }
+            i++
+        }
+        val afterKnown = out?.append(text, copied, n)?.toString() ?: text
+        // 收紧形如 `GPT 4 o` / `GPT 4` 中已合并的大写缩写后紧跟的散落单数字+单字母尾缀（如 `4 o` -> `4o`）
+        return Regex("(?<![A-Za-z0-9])([A-Z]{2,6})\\s+(\\d)\\s+([A-Za-z])(?![A-Za-z0-9])")
+            .replace(afterKnown) { m -> "${m.groupValues[1]}${m.groupValues[2]}${m.groupValues[3]}" }
+    }
+
+    private fun hasNearbyCjk(text: String, start: Int, end: Int): Boolean {
+        val lo = (start - 3).coerceAtLeast(0)
+        val hi = (end + 3).coerceAtMost(text.length)
+        for (idx in lo until hi) {
+            if (idx in start until end) continue
+            if (isCjk(text[idx])) return true
+        }
+        return false
     }
 
     /** 按四态语音标点模式对已完成 ASR/补标点/纠错的文本做最终标点处理。 */
@@ -270,24 +356,44 @@ object SpeechTextClean {
     private val KEEP_AS_WRITTEN = listOf(
         "二百五", "一五一十", "十全十美", "五十步笑百步", "三十而立", "四十不惑",
         "十万火急", "十万八千里", "七十二变", "三十六计", "十八般", "十有八九",
-        "九九归一", "百分之百", "七零八落", "七零八碎", "零七八碎", "二八年华",
-        "一百单八", "一千零一夜",
+        "九九归一", "百分之百", "百分百", "七零八落", "七零八碎", "零七八碎", "二八年华",
+        "一百单八", "一千零一夜", "一心一意", "三心二意", "一举两得", "一石二鸟",
+        "一干二净", "一清二楚", "一分为二", "三番五次", "三长两短", "四面八方",
+        "五湖四海", "五花八门", "六神无主", "七上八下", "七嘴八舌", "八仙过海",
+        "九牛一毛", "十拿九稳", "千方百计", "千山万水", "千辛万苦", "万无一失",
+        "万众一心", "成千上万", "半斤八两", "独一无二", "举一反三", "一模一样",
+        "一如既往",
     )
     private val TIMES_OF_DAY = listOf(
         "凌晨", "早上", "早晨", "上午", "中午", "下午", "傍晚", "晚上", "夜里",
         "半夜", "今晚", "明早", "明晚",
     )
+    private val SCORE_PREFIXES = listOf(
+        "评分", "打分", "得分", "均分", "总分", "满分", "考了", "得了", "成绩",
+        "扣了", "加了", "差了", "评价",
+    )
+    private val CLOCK_TRAILING_CUES = listOf(
+        "开会", "出发", "开始", "结束", "起床", "睡觉", "下班", "上班", "直播",
+        "发车", "起飞", "准时", "左右", "之前", "之后", "见", "到", "走", "前", "后",
+    )
+    private val VERSION_DECIMAL_PREFIXES = listOf(
+        "版本号", "版本", "安卓", "鸿蒙", "系统", "内核", "更新到", "升级到", "升到",
+        "评分", "打分", "得分", "均分", "总分", "满分", "考了", "得了", "分数",
+        "权重", "阈值", "系数", "比例", "倍率", "直径", "半径", "面积", "身高",
+        "体重", "体温", "股价", "汇率", "利率", "指数", "v", "V",
+    )
     private val WEEKDAY_PREFIXES = listOf("周", "星期", "礼拜")
     private val DECIMAL_UNITS = listOf(
         "万", "亿", "元", "块", "角", "毛", "米", "公里", "千米", "厘米", "毫米",
         "公斤", "千克", "克", "斤", "吨", "升", "毫升", "度", "秒", "倍", "寸",
-        "英寸", "分",
+        "英寸", "分", "折",
     )
     private val MEASURES = listOf(
         "个", "人", "位", "名", "次", "遍", "天", "年", "月", "日", "号", "岁",
-        "分钟", "秒", "小时", "元", "块", "米", "公里", "斤", "公斤", "件", "条",
-        "张", "本", "页", "家", "款", "台", "辆", "届", "期", "章", "节", "层",
-        "楼", "点",
+        "分钟", "秒", "小时", "元", "块", "米", "公里", "千米", "厘米", "毫米",
+        "斤", "公斤", "千克", "克", "吨", "升", "毫升", "度", "折", "倍", "寸",
+        "英寸", "件", "条", "张", "本", "页", "家", "款", "台", "辆", "届", "期",
+        "章", "节", "层", "楼", "点", "份", "杯", "盒", "瓶", "箱", "包", "分",
     )
 
     private fun cnDigitOf(c: Char): Long? = when (c) {
@@ -314,9 +420,17 @@ object SpeechTextClean {
     private fun isCnNumeral(c: Char): Boolean =
         cnDigitOf(c) != null || cnPlaceOf(c) != null || c == '万' || c == '亿'
 
+    private fun cnDigitOrYaoOf(c: Char): Long? = if (c == '幺') 1L else cnDigitOf(c)
+
     private fun numeralEnd(s: String, start: Int): Int {
         var e = start
         while (e < s.length && isCnNumeral(s[e])) e++
+        return e
+    }
+
+    private fun digitOrYaoEnd(s: String, start: Int): Int {
+        var e = start
+        while (e < s.length && cnDigitOrYaoOf(s[e]) != null) e++
         return e
     }
 
@@ -436,7 +550,7 @@ object SpeechTextClean {
     private fun startsWithAny(s: String, idx: Int, list: List<String>): String? =
         list.firstOrNull { pat -> s.regionMatches(idx, pat, 0, pat.length) }
 
-    private fun matchCnPercent(s: String, start: Int): CnNumMatch? {
+    private fun matchCnPercent(s: String, start: Int, suffix: String = "%"): CnNumMatch? {
         val numStart = start + 3
         val runEnd = numeralEnd(s, numStart)
         if (runEnd == numStart) return null
@@ -453,8 +567,153 @@ object SpeechTextClean {
         val after = s.getOrNull(end)
         if (after == '几' || after == '多' || after == '来') return keepOrig(end + 1)
         val value = cnCardinalValue(s, numStart, runEnd) ?: return keepOrig(end)
-        val written = if (frac != null) "$value.$frac%" else "$value%"
+        val written = if (frac != null) "$value.$frac$suffix" else "$value$suffix"
         return CnNumMatch(end, written)
+    }
+
+    private fun matchCnNegative(s: String, start: Int): CnNumMatch? {
+        // 1. 零下五度 / 零下十五度 / 零下三点五度
+        if (s.regionMatches(start, "零下", 0, 2)) {
+            val numStart = start + 2
+            val runEnd = numeralEnd(s, numStart)
+            if (runEnd == numStart) return null
+            val whole = cnCardinalValue(s, numStart, runEnd) ?: return null
+            var end = runEnd
+            var frac: String? = null
+            if (s.getOrNull(end) == '点') {
+                val fracEnd = digitEnd(s, end + 1)
+                val f = cnDigitString(s, end + 1, fracEnd)
+                if (!f.isNullOrEmpty()) {
+                    end = fracEnd
+                    frac = f
+                }
+            }
+            val unit = startsWithAny(s, end, listOf("摄氏度", "℃", "度")) ?: return null
+            val numStr = if (frac != null) "$whole.$frac" else whole.toString()
+            return CnNumMatch(end + unit.length, "零下$numStr$unit")
+        }
+        // 2. 负十 / 负三点五 / 负十五度 / 负一楼 / 负百分之五
+        if (s[start] != '负') return null
+        val numStart = start + 1
+        if (s.regionMatches(numStart, "百分之", 0, 3)) {
+            val pct = matchCnPercent(s, numStart) ?: return null
+            if (!pct.written.endsWith("%")) return null
+            return CnNumMatch(pct.end, "-${pct.written}")
+        }
+        val runEnd = numeralEnd(s, numStart)
+        if (runEnd == numStart) return null
+        val whole = cnCardinalValue(s, numStart, runEnd) ?: return null
+        var end = runEnd
+        var frac: String? = null
+        if (s.getOrNull(end) == '点') {
+            val fracEnd = digitEnd(s, end + 1)
+            val f = cnDigitString(s, end + 1, fracEnd)
+            if (!f.isNullOrEmpty()) {
+                end = fracEnd
+                frac = f
+            }
+        }
+        val after = s.getOrNull(end)
+        val hasMeasure = startsWithAny(s, end, MEASURES) != null
+        val validSingle = frac != null || whole >= 10L || hasMeasure ||
+            after == null || !isCjkIdeograph(after)
+        if (!validSingle) return null
+        val numStr = if (frac != null) "$whole.$frac" else whole.toString()
+        return CnNumMatch(end, "-$numStr")
+    }
+
+    private fun matchCnFraction(s: String, start: Int, runEnd: Int): CnNumMatch? {
+        if (!s.regionMatches(runEnd, "分之", 0, 2)) return null
+        val denom = cnCardinalValue(s, start, runEnd) ?: return null
+        if (denom !in 2L..10000L) return null
+        val numStart = runEnd + 2
+        val numEnd = numeralEnd(s, numStart)
+        if (numEnd == numStart) return null
+        val after = s.getOrNull(numEnd)
+        if (after == '几' || after == '多' || after == '来') return null
+        val numer = cnCardinalValue(s, numStart, numEnd) ?: return null
+        if (numer !in 1L..denom) return null
+        return CnNumMatch(numEnd, "$numer/$denom")
+    }
+
+    private fun matchCnRatio(s: String, start: Int, runEnd: Int): CnNumMatch? {
+        if (s.getOrNull(runEnd) != '比') return null
+        val before = s.getOrNull(start - 1)
+        if (before == '几' || before == '数') return null
+        val rightStart = runEnd + 1
+        val rightEnd = numeralEnd(s, rightStart)
+        if (rightEnd == rightStart) return null
+        val after = s.getOrNull(rightEnd)
+        if (after == '几' || after == '多' || after == '来' || after == '较' || after == '如') return null
+        val leftVal = cnCardinalValue(s, start, runEnd) ?: return null
+        val rightVal = cnCardinalValue(s, rightStart, rightEnd) ?: return null
+        if (leftVal !in 1L..10000L || rightVal !in 1L..10000L) return null
+        return CnNumMatch(rightEnd, "$leftVal:$rightVal")
+    }
+
+    private fun matchCnDiscount(s: String, start: Int, runEnd: Int): CnNumMatch? {
+        if (s.getOrNull(runEnd) != '折') return null
+        val afterZhe = s.getOrNull(runEnd + 1)
+        if (afterZhe != null && afterZhe in "扣光腾叠断磨损旧返射") return null
+        val len = runEnd - start
+        if (len == 2) {
+            val d1 = cnDigitOf(s[start])
+            val d2 = cnDigitOf(s[start + 1])
+            if (d1 != null && d2 != null && d1 in 1L..9L && d2 in 1L..9L && s[start] != '两' && s[start + 1] != '两') {
+                return CnNumMatch(runEnd + 1, "${d1}${d2}折")
+            }
+        }
+        if (len == 1) {
+            val d = cnDigitOf(s[start])
+            val before = s.getOrNull(start - 1)
+            if (d != null && d in 1L..9L && s[start] != '两' && (d >= 2L || before == '打' || before == '享')) {
+                return CnNumMatch(runEnd + 1, "${d}折")
+            }
+        }
+        return null
+    }
+
+    private fun matchCnRange(s: String, start: Int, runEnd: Int): CnNumMatch? {
+        val before = s.getOrNull(start - 1)
+        if (before == '几' || before == '数') return null
+        // 支持整数或小数范围：十到二十个 / 五至十天 / 三点五到四点五米
+        var leftEnd = runEnd
+        var leftStr: String? = null
+        val leftWhole = cnCardinalValue(s, start, runEnd) ?: return null
+        if (s.getOrNull(leftEnd) == '点') {
+            val fracEnd = digitEnd(s, leftEnd + 1)
+            val f = cnDigitString(s, leftEnd + 1, fracEnd)
+            if (!f.isNullOrEmpty()) {
+                leftStr = "$leftWhole.$f"
+                leftEnd = fracEnd
+            }
+        }
+        if (leftStr == null) leftStr = leftWhole.toString()
+
+        val sep = s.getOrNull(leftEnd)
+        if (sep != '到' && sep != '至') return null
+        val rightStart = leftEnd + 1
+        val rightRunEnd = numeralEnd(s, rightStart)
+        if (rightRunEnd == rightStart) return null
+        val rightWhole = cnCardinalValue(s, rightStart, rightRunEnd) ?: return null
+        var rightEnd = rightRunEnd
+        var rightStr: String? = null
+        if (s.getOrNull(rightEnd) == '点') {
+            val fracEnd = digitEnd(s, rightEnd + 1)
+            val f = cnDigitString(s, rightEnd + 1, fracEnd)
+            if (!f.isNullOrEmpty()) {
+                rightStr = "$rightWhole.$f"
+                rightEnd = fracEnd
+            }
+        }
+        if (rightStr == null) rightStr = rightWhole.toString()
+
+        val hasMeasure = startsWithAny(s, rightEnd, MEASURES) != null ||
+            startsWithAny(s, rightEnd, DECIMAL_UNITS) != null
+        val hasDecimal = leftStr.contains('.') || rightStr.contains('.')
+        if (!hasMeasure && !hasDecimal && leftWhole < 10L && rightWhole < 10L) return null
+        if (rightWhole < leftWhole && !hasDecimal) return null
+        return CnNumMatch(rightEnd, "$leftStr$sep$rightStr")
     }
 
     private fun matchCnYear(s: String, start: Int, runEnd: Int): CnNumMatch? {
@@ -491,10 +750,22 @@ object SpeechTextClean {
             val padded = minLen > 1 && s[afterPoint] == '零'
             val minute = cnCardinalValue(s, if (padded) afterPoint + 1 else afterPoint, minEnd) ?: return null
             if (minute >= 60L) return null
-            if (s.getOrNull(minEnd) != '分' || s.regionMatches(minEnd, "分钟", 0, 2)) return null
-            if (minLen == 1 && s[afterPoint] == '十' && !afterTimeOfDay) return null
             val minStr = if (padded && minute < 10L) "0$minute" else minute.toString()
-            return CnNumMatch(minEnd + 1, "${hour}点${minStr}分")
+            if (s.getOrNull(minEnd) == '分' && !s.regionMatches(minEnd, "分钟", 0, 2)) {
+                if (minLen == 1 && s[afterPoint] == '十' && !afterTimeOfDay) return null
+                // 无时间上下文且非零补位时，「八点五分」按小数评分(8.5分)处理而非时钟
+                if (!afterTimeOfDay && !padded && minute < 10L) return null
+                return CnNumMatch(minEnd + 1, "${hour}点${minStr}分")
+            }
+            // 口语省略「分」的时钟（如「下午三点十五开会」「早上八点零五出发」）
+            val hasCue = afterTimeOfDay || startsWithAny(s, minEnd, CLOCK_TRAILING_CUES) != null
+            if (hasCue && (padded || minute >= 10L) &&
+                s.getOrNull(minEnd) != '点' &&
+                startsWithAny(s, minEnd, DECIMAL_UNITS) == null
+            ) {
+                return CnNumMatch(minEnd, "${hour}点$minStr")
+            }
+            return null
         }
         val mark = s.getOrNull(afterPoint)
         if (mark == '半' || mark == '整') {
@@ -507,6 +778,7 @@ object SpeechTextClean {
 
     private fun matchCnClock(s: String, start: Int, runEnd: Int): CnNumMatch? {
         if (s.getOrNull(runEnd) != '点') return null
+        if (endsWithAny(s, start, SCORE_PREFIXES)) return null
         val first = s[start]
         val weekday = runEnd > start + 1 && first in "一二三四五六" && endsWithAny(s, start, WEEKDAY_PREFIXES)
         val hourStart = start + if (weekday) 1 else 0
@@ -520,6 +792,27 @@ object SpeechTextClean {
     private fun matchCnDecimal(s: String, start: Int, runEnd: Int): CnNumMatch? {
         val whole = cnCardinalValue(s, start, runEnd) ?: return null
         if (s.getOrNull(runEnd) != '点') return null
+        val hasVersionPrefix = endsWithAny(s, start, VERSION_DECIMAL_PREFIXES) ||
+            (start > 0 && (isAsciiUpper(s[start - 1]) || isAsciiLower(s[start - 1])))
+        if (hasVersionPrefix) {
+            // 支持版本号与模型小数（版本三点二 -> 3.2、Python三点十二 -> 3.12、二点零点一 -> 2.0.1）
+            val sb = StringBuilder()
+            sb.append(whole)
+            var cur = runEnd
+            var parts = 0
+            while (s.getOrNull(cur) == '点') {
+                val segStart = cur + 1
+                val segEnd = numeralEnd(s, segStart)
+                if (segEnd == segStart) break
+                val partStr = cnDigitString(s, segStart, segEnd)
+                    ?: cnCardinalValue(s, segStart, segEnd)?.toString()
+                    ?: break
+                sb.append('.').append(partStr)
+                cur = segEnd
+                parts++
+            }
+            if (parts > 0) return CnNumMatch(cur, sb.toString())
+        }
         val fracEnd = digitEnd(s, runEnd + 1)
         val frac = cnDigitString(s, runEnd + 1, fracEnd) ?: return null
         if (frac.isEmpty()) return null
@@ -535,12 +828,23 @@ object SpeechTextClean {
     }
 
     private fun matchCnDigitRun(s: String, start: Int, runEnd: Int): CnNumMatch? {
-        val len = runEnd - start
+        val yaoEnd = digitOrYaoEnd(s, start)
+        val effectiveEnd = maxOf(runEnd, yaoEnd)
+        val len = effectiveEnd - start
         if (len < 3) return null
-        for (i in start until runEnd) if (s[i] == '两') return null
+        var hasYao = false
+        var standardDigits = 0
+        val sb = StringBuilder(len)
+        for (i in start until effectiveEnd) {
+            val ch = s[i]
+            if (ch == '两') return null
+            val d = cnDigitOrYaoOf(ch) ?: return null
+            if (ch == '幺') hasYao = true else standardDigits++
+            sb.append(('0'.code + (d % 10).toInt()).toChar())
+        }
+        if (hasYao && standardDigits < 2) return null
         if (len == 4 && s[start] == s[start + 1] && s[start + 2] == s[start + 3]) return null
-        val digits = cnDigitString(s, start, runEnd) ?: return null
-        return CnNumMatch(runEnd, digits)
+        return CnNumMatch(effectiveEnd, sb.toString())
     }
 
     private fun matchCnCardinal(s: String, start: Int, runEnd: Int): CnNumMatch? {
@@ -590,12 +894,39 @@ object SpeechTextClean {
                 }
             }
             if (text.regionMatches(index, "百分之", 0, 3)) {
-                val found = matchCnPercent(text, index)
+                val found = matchCnPercent(text, index, "%")
                 if (found != null) {
                     out.append(found.written)
                     index = found.end
                     continue
                 }
+            }
+            if (text.regionMatches(index, "千分之", 0, 3)) {
+                val found = matchCnPercent(text, index, "‰")
+                if (found != null) {
+                    out.append(found.written)
+                    index = found.end
+                    continue
+                }
+            }
+            if (text[index] == '负' || text.regionMatches(index, "零下", 0, 2)) {
+                val found = matchCnNegative(text, index)
+                if (found != null) {
+                    out.append(found.written)
+                    index = found.end
+                    continue
+                }
+            }
+            if (text[index] == '幺') {
+                val found = matchCnDigitRun(text, index, index)
+                if (found != null) {
+                    out.append(found.written)
+                    index = found.end
+                    continue
+                }
+                out.append(text[index])
+                index++
+                continue
             }
             if (!isCnNumeral(text[index])) {
                 out.append(text[index])
@@ -603,9 +934,13 @@ object SpeechTextClean {
                 continue
             }
             val runEnd = numeralEnd(text, index)
-            val found = matchCnYear(text, index, runEnd)
+            val found = matchCnFraction(text, index, runEnd)
+                ?: matchCnYear(text, index, runEnd)
                 ?: matchCnDate(text, index, runEnd)
                 ?: matchCnClock(text, index, runEnd)
+                ?: matchCnRange(text, index, runEnd)
+                ?: matchCnRatio(text, index, runEnd)
+                ?: matchCnDiscount(text, index, runEnd)
                 ?: matchCnDecimal(text, index, runEnd)
                 ?: matchCnDigitRun(text, index, runEnd)
                 ?: matchCnCardinal(text, index, runEnd)

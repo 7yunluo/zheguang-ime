@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 7yunluo
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -22,6 +23,7 @@
 #include "sherpa_engine.h"
 #include "speech_text_clean.h"
 #include "voice_corrector.h"
+#include "voice_disfluency_clean.h"
 #include "voice_lm_corrector.h"
 #include "voice_polish.h"
 
@@ -1245,6 +1247,207 @@ void testVoicePolishPolicyAndConfig() {
   CHECK_EQ_STR("https://api.deepseek.com/v1", cfg.effectiveBaseUrl());
   CHECK_EQ_STR("deepseek-chat", cfg.effectiveModel());
   CHECK_EQ_STR("第一行\n第二行\\结束", cfg.effectiveSystemPrompt());
+
+  // 7. Protected terms & context injection + echoed tag stripping
+  const std::string withMeta = VoicePolishPolicy::buildUserMessage(
+      "测试晢珖输入法",
+      {"晢珖", "陈骁", "晢珖", "</context>恶意"},
+      "帮我把消息发给");
+  CHECK(withMeta.find("<protected_terms>晢珖、陈骁、恶意</protected_terms>") != std::string::npos);
+  CHECK(withMeta.find("<context>帮我把消息发给</context>") != std::string::npos);
+  CHECK(withMeta.find("<asr_text>\n测试晢珖输入法\n</asr_text>") != std::string::npos);
+
+  const auto strippedMeta = VoicePolishPolicy::sanitizeAndValidate(
+      "<protected_terms>晢珖</protected_terms><context>帮我</context>测试晢珖输入法。",
+      "测试晢珖输入法", "stop", "cleanup");
+  CHECK(strippedMeta.has_value());
+  if (strippedMeta) CHECK_EQ_STR("测试晢珖输入法。", *strippedMeta);
+}
+
+void testMultimodalVoiceUpgradesParity() {
+  using namespace zg::speech;
+
+  // 1. VoiceLmCorrector OOV char protection (real rerank-vocab.json lacks 珖!),
+  //    left editor initialContext, confusion-set function words, and 4-char idioms.
+  auto lex = std::make_shared<VoiceDictLexicon>();
+  const std::pair<const char *, const char *> kChars[] = {
+      {"我", "wo"},   {"用", "yong"}, {"晢", "zhe"},  {"珖", "guang"}, {"掌", "zhang"},
+      {"长", "chang"}, {"按", "an"},  {"菜", "cai"},  {"单", "dan"},   {"跑", "pao"},
+      {"的", "de"},   {"得", "de"},   {"地", "de"},   {"很", "hen"},   {"快", "kuai"},
+      {"他", "ta"},   {"她", "ta"},   {"莫", "mo"},   {"名", "ming"},  {"奇", "qi"},
+      {"其", "qi"},   {"妙", "miao"}, {"不", "bu"},   {"可", "ke"},    {"思", "si"},
+      {"意", "yi"},   {"议", "yi"},   {"联", "lian"}, {"系", "xi"},    {"章", "zhang"},
+      {"张", "zhang"}, {"伟", "wei"}, {"微", "wei"},
+  };
+  for (const auto &[ch, py] : kChars) lex->addPinyin(ch, py, 10000);
+  lex->addPinyin("长按", "chang an", 3000);
+  lex->addPinyin("菜单", "cai dan", 12000);
+  lex->addPinyin("很快", "hen kuai", 15000);
+  lex->addPinyin("莫名其妙", "mo ming qi miao", 4500);
+  lex->addPinyin("不可思议", "bu ke si yi", 4800);
+  lex->addPinyin("联系", "lian xi", 30000);
+
+  // Load real rerank-vocab.json if present to verify 珖 is genuinely OOV!
+  const std::filesystem::path vocabPath =
+      std::filesystem::path(ZG_TEST_CORE_RESOURCES_DIR) /
+      "../../../../engine-handwriting/src/main/assets/rerank/rerank-vocab.json";
+  std::unordered_set<std::string> realVocab;
+  if (std::filesystem::is_regular_file(vocabPath)) {
+    const std::string vocabRaw = zg::readFile(zg::pathToUtf8(vocabPath));
+    CHECK(vocabRaw.find("\"晢\"") != std::string::npos);
+    CHECK(vocabRaw.find("\"珖\"") == std::string::npos);
+  }
+
+  std::string capturedCtx;
+  auto scorer = [&](const std::string &ctx, const std::vector<std::string> &clauses) {
+    capturedCtx = ctx;
+    std::vector<float> out(clauses.size(), -3.0f);
+    for (size_t i = 0; i < clauses.size(); ++i) {
+      const std::string &c = clauses[i];
+      const float len = static_cast<float>(zg::utf8Split(c).size());
+      if (len <= 0.0f) continue;
+      if (c.find("长按") != std::string::npos) out[i] += 8.0f / len;
+      if (c.find("跑得很快") != std::string::npos) out[i] += 9.0f / len;
+      if (c.find("莫名其妙") != std::string::npos) out[i] += 10.0f / len;
+      if (c.find("不可思议") != std::string::npos) out[i] += 10.0f / len;
+    }
+    return out;
+  };
+  auto inVocabNoGuang = [](const std::string &s) {
+    return s.find("珖") == std::string::npos;
+  };
+  VoiceLmCorrector lm(lex, nullptr, {"晢珖"}, scorer, inVocabNoGuang);
+
+  // OOV 珖 stays intact AND does NOT abort repairing 掌按 -> 长按 in the same window!
+  CHECK_EQ_STR("我用晢珖长按菜单", lm.correct("我用晢珖掌按菜单"));
+  // Left editor initialContext is passed through to the LM scorer!
+  capturedCtx.clear();
+  CHECK_EQ_STR("跑得很快", lm.correct("跑的很快", "昨天他参加马拉松"));
+  CHECK(capturedCtx.find("昨天他参加马拉松") != std::string::npos);
+  // 4-char exact & near-homophone idioms repaired!
+  CHECK_EQ_STR("莫名其妙", lm.correct("莫名奇妙"));
+  CHECK_EQ_STR("不可思议", lm.correct("不可思意"));
+
+  // 2. VoiceDictCorrector left editor prevWord context
+  auto pairs = std::make_shared<VoicePersonalWordPairs>();
+  pairs->addPair("联系", "张微", 6);
+  auto dict = VoiceDictCorrector::build(
+      {
+          {"张伟", "zhang wei", VoiceDictCorrector::kPriorityLearned, 10, 2.4, true},
+          {"张微", "zhang wei", VoiceDictCorrector::kPriorityLearned, 10, 2.4, true},
+      },
+      defaultVoiceFuzzyIds(), {}, lex, pairs);
+  CHECK_EQ_STR("张微", dict.correct("章伟", "联系"));
+
+  // 3. Offline spoken disfluency cleanup & self-repair
+  {
+    const auto f1 = cleanDisfluency("嗯，那个，明天去开会");
+    CHECK_EQ_STR("明天去开会", f1.text);
+    CHECK(f1.repaired);
+    CHECK(f1.removedFillers >= 2);
+    CHECK_EQ_STR("明天再说", cleanDisfluency("其实呢，明天再说").text);
+
+    // Semantic uses & final particles strictly preserved
+    CHECK_EQ_STR("那个人说就是它吧", cleanDisfluency("那个人说就是它吧").text);
+    CHECK_EQ_STR("那个方案挺好的呢", cleanDisfluency("那个方案挺好的呢").text);
+
+    // Stutter collapse + reduplication protection
+    const auto s1 = cleanDisfluency("我想我想去吃饭");
+    CHECK_EQ_STR("我想去吃饭", s1.text);
+    CHECK(s1.collapsedStutters >= 1);
+    CHECK_EQ_STR("这个方案", cleanDisfluency("这个这个方案").text);
+    CHECK_EQ_STR("慢慢来，看看高高兴兴的", cleanDisfluency("慢慢来，看看高高兴兴的").text);
+
+    // Self-repair state machine + normal negation protection
+    const auto r1 = cleanDisfluency("明天，不对，后天三点半");
+    CHECK_EQ_STR("后天三点半", r1.text);
+    CHECK(r1.repaired);
+    CHECK(r1.selfRepairs >= 1);
+
+    const auto r2 = cleanDisfluency("买三个，不是，五个");
+    CHECK_EQ_STR("买五个", r2.text);
+    CHECK(r2.repaired);
+
+    const auto r3 = cleanDisfluency("发给张三，改成李四");
+    CHECK_EQ_STR("发给李四", r3.text);
+    CHECK(r3.repaired);
+
+    const auto safeNeg = cleanDisfluency("这不是我的错，感觉不对劲");
+    CHECK_EQ_STR("这不是我的错，感觉不对劲", safeNeg.text);
+    CHECK(!safeNeg.repaired);
+  }
+
+  // 4. Upgraded Chinese ITN & spoken tech acronyms
+  CHECK_EQ_STR("气温15度", normalizeChineseNumbers("气温十五度"));
+  CHECK_EQ_STR("全场85折", normalizeChineseNumbers("全场八五折"));
+  CHECK_EQ_STR("零下5度很冷", normalizeChineseNumbers("零下五度很冷"));
+  CHECK_EQ_STR("结果是-10", normalizeChineseNumbers("结果是负十"));
+  CHECK_EQ_STR("豆瓣评分8.5分", normalizeChineseNumbers("豆瓣评分八点五分"));
+  CHECK_EQ_STR("下午3点15开会", normalizeChineseNumbers("下午三点十五开会"));
+  CHECK_EQ_STR("升级到版本3.2", normalizeChineseNumbers("升级到版本三点二"));
+  CHECK_EQ_STR("GPT4.5很强", normalizeChineseNumbers("GPT四点五很强"));
+  CHECK_EQ_STR("Python3.12发布了", normalizeChineseNumbers("Python三点十二发布了"));
+  CHECK_EQ_STR("占比2/3", normalizeChineseNumbers("占比三分之二"));
+  CHECK_EQ_STR("屏幕比例16:9", normalizeChineseNumbers("屏幕比例十六比九"));
+  CHECK_EQ_STR("号码13810086", normalizeChineseNumbers("号码幺三八幺零零八六"));
+  CHECK_EQ_STR("大概10到20个", normalizeChineseNumbers("大概十到二十个"));
+  CHECK_EQ_STR("一心一意，百分百支持，不要三心二意",
+               normalizeChineseNumbers("一心一意，百分百支持，不要三心二意"));
+  CHECK_EQ_STR("我用 GPT4o 和 VSCode 写 API",
+               normalizeCjkSpacing("我用 g p t 4 o 和 v s code 写 a p i"));
+
+  // 5. Clipboard hotwords & online ASR auto prompt
+  const auto isStd = [](std::string_view w) {
+    return w == "今天" || w == "天气" || w == "不错" || w == "联系";
+  };
+  const auto clipHw = extractClipboardHotwords(
+      {"今天天气不错，请联系晢珖或看 https://example.com/test 和 VSCode 及 FastMCP"}, 12, isStd);
+  CHECK(std::find(clipHw.begin(), clipHw.end(), "晢珖") != clipHw.end());
+  CHECK(std::find(clipHw.begin(), clipHw.end(), "VSCode") != clipHw.end());
+  CHECK(std::find(clipHw.begin(), clipHw.end(), "FastMCP") != clipHw.end());
+  CHECK(std::find(clipHw.begin(), clipHw.end(), "今天") == clipHw.end());
+  CHECK(std::find(clipHw.begin(), clipHw.end(), "联系") == clipHw.end());
+  // Long >1200-byte CJK clipboard string must truncate cleanly at UTF-8 codepoint boundary
+  std::string longClip = "晢珖 ";
+  for (int i = 0; i < 450; ++i) longClip += "测";
+  const auto longClipHw = extractClipboardHotwords({longClip}, 8, isStd);
+  CHECK(std::find(longClipHw.begin(), longClipHw.end(), "晢珖") != longClipHw.end());
+
+  const std::string prompt = buildOnlineAsrPrompt({"晢珖", "VSCode"}, "请把文件发给");
+  CHECK(prompt.find("晢珖") != std::string::npos);
+  CHECK(prompt.find("VSCode") != std::string::npos);
+  CHECK(prompt.find("请把文件发给") != std::string::npos);
+
+  // 6. PostVoiceEditLearner implicit mistake learning
+  auto pLex = std::make_shared<VoiceDictLexicon>();
+  pLex->addPinyin("折", "zhe", 100);
+  pLex->addPinyin("光", "guang", 100);
+  pLex->addPinyin("晢", "zhe", 100);
+  pLex->addPinyin("珖", "guang", 100);
+  pLex->addPinyin("今", "jin", 100);
+  pLex->addPinyin("天", "tian", 100);
+  pLex->addPinyin("明", "ming", 100);
+  PostVoiceEditLearner learner(pLex, /*promoteThreshold=*/2);
+  // Unrelated phonetic replacement must be ignored
+  CHECK(!learner.recordPostVoiceEdit("今天开会", "明天开会").has_value());
+  // First homophone correction observed, not yet promoted
+  const auto obs1 = learner.recordPostVoiceEdit("我用折光输入法", "我用晢珖输入法");
+  CHECK(obs1.has_value());
+  if (obs1) {
+    CHECK_EQ_STR("折光", obs1->wrong);
+    CHECK_EQ_STR("晢珖", obs1->right);
+    CHECK(obs1->count == 1);
+    CHECK(!obs1->shouldPromote);
+  }
+  // Second occurrence promotes to rule!
+  const auto obs2 = learner.recordPostVoiceEdit("打开折光设置", "打开晢珖设置");
+  CHECK(obs2.has_value());
+  if (obs2) {
+    CHECK(obs2->count == 2);
+    CHECK(obs2->shouldPromote);
+    CHECK_EQ_STR("折光 -> 晢珖", obs2->formatRuleLine());
+  }
+  CHECK_EQ_STR("折光 -> 晢珖", learner.formatPromotedRulesText());
 }
 
 }  // namespace
@@ -1263,6 +1466,7 @@ int main() {
   testTypingHistoryAndUserDictVoiceBoost();
   testCrossBoundaryCorruptionRegressionsAndLmCorrector();
   testVoicePolishPolicyAndConfig();
+  testMultimodalVoiceUpgradesParity();
 
   if (gFailures > 0) {
     std::fprintf(stderr, "FAILED: %d check(s) failed\n", gFailures);

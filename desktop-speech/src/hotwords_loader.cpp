@@ -621,20 +621,308 @@ std::vector<CollectedEnglishWord> collectLearnedEnglishWords(const std::string &
   return out;
 }
 
+std::vector<std::string> extractClipboardHotwords(
+    const std::vector<std::string> &clipboardTexts,
+    size_t maxCount,
+    const std::function<bool(std::string_view)> &isStandardWord) {
+  if (clipboardTexts.empty() || maxCount == 0) return {};
+  std::vector<std::string> out;
+  out.reserve(maxCount);
+  std::unordered_set<std::string> seen;
+
+  auto tryAddHan = [&](const std::string &w) -> bool {
+    if (out.size() >= maxCount || !isValidHotwordHan(w)) return false;
+    if (isTwoCharColloquialFragment(w)) return false;
+    if (isStandardWord && (isStandardWord(w) || isDecomposableCommonHanPhrase(w, isStandardWord))) {
+      return false;
+    }
+    if (seen.insert(w).second) {
+      out.push_back(w);
+      return true;
+    }
+    return false;
+  };
+
+  auto stripUrlsAndEmails = [](std::string_view raw) -> std::string {
+    size_t n = std::min<size_t>(raw.size(), 1200);
+    if (n < raw.size()) {
+      while (n > 0 && (static_cast<unsigned char>(raw[n]) & 0xC0u) == 0x80u) {
+        --n;
+      }
+    }
+    std::string cleaned;
+    cleaned.reserve(n);
+    size_t i = 0;
+    while (i < n) {
+      const std::string_view rest = raw.substr(i, n - i);
+      const bool isUrl = (rest.size() >= 7 && toAsciiLowerStr(rest.substr(0, 7)) == "http://") ||
+                         (rest.size() >= 8 && toAsciiLowerStr(rest.substr(0, 8)) == "https://") ||
+                         (rest.size() >= 4 && toAsciiLowerStr(rest.substr(0, 4)) == "www.");
+      if (isUrl) {
+        while (i < n && !isWsByte(static_cast<unsigned char>(raw[i]))) ++i;
+        cleaned.push_back(' ');
+        continue;
+      }
+      cleaned.push_back(raw[i++]);
+    }
+    // Strip email tokens (something@domain.tld)
+    std::string outStr;
+    outStr.reserve(cleaned.size());
+    size_t pos = 0;
+    while (pos < cleaned.size()) {
+      size_t ws = pos;
+      while (ws < cleaned.size() && !isWsByte(static_cast<unsigned char>(cleaned[ws]))) ++ws;
+      const std::string_view tok(cleaned.data() + pos, ws - pos);
+      const size_t at = tok.find('@');
+      const bool isEmail = at != std::string_view::npos && at > 0 &&
+                           tok.find('.', at + 1) != std::string_view::npos;
+      if (!isEmail) {
+        outStr.append(tok.data(), tok.size());
+      } else {
+        outStr.push_back(' ');
+      }
+      if (ws < cleaned.size()) outStr.push_back(cleaned[ws]);
+      pos = (ws < cleaned.size()) ? (ws + 1) : ws;
+    }
+    return outStr;
+  };
+
+  auto isIdBoundaryBlock = [](unsigned char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+           c == '_' || c == '.' || c == '/' || c == ':' || c == '-';
+  };
+
+  for (const std::string &raw : clipboardTexts) {
+    if (out.size() >= maxCount) break;
+    const std::string cleaned = stripUrlsAndEmails(raw);
+    const auto chars = zg::utf8Split(cleaned);
+    // 1. Maximal Han runs -> mask standard words & function chars -> isolate 2..6 char proper entities.
+    size_t idx = 0;
+    while (idx < chars.size() && out.size() < maxCount) {
+      const uint32_t cp = zg::utf8Codepoint(chars[idx]);
+      if (cp < 0x4E00u || cp > 0x9FFFu) {
+        ++idx;
+        continue;
+      }
+      size_t end = idx + 1;
+      while (end < chars.size()) {
+        const uint32_t c2 = zg::utf8Codepoint(chars[end]);
+        if (c2 < 0x4E00u || c2 > 0x9FFFu) break;
+        ++end;
+      }
+      const size_t runLen = end - idx;
+      if (runLen >= 2) {
+        std::string runStr;
+        for (size_t k = idx; k < end; ++k) runStr += chars[k];
+        const bool skipWhole =
+            isStandardWord && runLen <= 6 &&
+            (isStandardWord(runStr) || isDecomposableCommonHanPhrase(runStr, isStandardWord));
+        if (!skipWhole) {
+          std::vector<bool> known(runLen, false);
+          for (size_t k = 0; k < runLen; ++k) {
+            if (isCommonHanFunctionChar(chars[idx + k])) known[k] = true;
+          }
+          if (isStandardWord) {
+            for (size_t k = 0; k < runLen; ++k) {
+              const size_t maxL = std::min<size_t>(4, runLen - k);
+              for (size_t l = maxL; l >= 2; --l) {
+                std::string sub;
+                for (size_t m = 0; m < l; ++m) sub += chars[idx + k + m];
+                if (isStandardWord(sub)) {
+                  for (size_t m = 0; m < l; ++m) known[k + m] = true;
+                  break;
+                }
+              }
+            }
+          }
+          bool extractedAny = false;
+          size_t p = 0;
+          while (p < runLen && out.size() < maxCount) {
+            if (known[p]) {
+              ++p;
+              continue;
+            }
+            size_t q = p + 1;
+            while (q < runLen && !known[q]) ++q;
+            const size_t spanLen = q - p;
+            if (spanLen >= 2 && spanLen <= 6) {
+              std::string span;
+              for (size_t m = p; m < q; ++m) span += chars[idx + m];
+              if (tryAddHan(span)) extractedAny = true;
+            }
+            p = q;
+          }
+          if (!extractedAny && runLen >= 2 && runLen <= 4) {
+            tryAddHan(runStr);
+          }
+        }
+      }
+      idx = end;
+    }
+
+    // 2. Distinctive mixed-case or ALL-CAPS ASCII tech terms.
+    size_t b = 0;
+    const size_t n = cleaned.size();
+    while (b < n && out.size() < maxCount) {
+      const unsigned char c0 = static_cast<unsigned char>(cleaned[b]);
+      if (!((c0 >= 'a' && c0 <= 'z') || (c0 >= 'A' && c0 <= 'Z'))) {
+        ++b;
+        continue;
+      }
+      size_t e = b + 1;
+      while (e < n) {
+        const unsigned char ce = static_cast<unsigned char>(cleaned[e]);
+        if (!((ce >= 'a' && ce <= 'z') || (ce >= 'A' && ce <= 'Z') || (ce >= '0' && ce <= '9'))) {
+          break;
+        }
+        ++e;
+      }
+      const bool leftOk = (b == 0) || !isIdBoundaryBlock(static_cast<unsigned char>(cleaned[b - 1]));
+      const bool rightOk = (e >= n) || !isIdBoundaryBlock(static_cast<unsigned char>(cleaned[e]));
+      const std::string_view tok(cleaned.data() + b, e - b);
+      if (leftOk && rightOk && isValidHotwordAscii(tok)) {
+        const std::string lower = toAsciiLowerStr(tok);
+        if (!isCommonEnglishStopword(lower) && !isSingleRepeatedAsciiChar(tok)) {
+          bool hasUpper = false;
+          bool hasLower = false;
+          for (unsigned char ch : tok) {
+            if (ch >= 'A' && ch <= 'Z') hasUpper = true;
+            if (ch >= 'a' && ch <= 'z') hasLower = true;
+          }
+          const bool mixedCase = hasUpper && hasLower;
+          const bool acronym = hasUpper && !hasLower && tok.size() >= 2 && tok.size() <= 8;
+          if (mixedCase || acronym) {
+            const std::string s(tok);
+            if (seen.insert(s).second) out.push_back(s);
+          }
+        }
+      }
+      b = e;
+    }
+  }
+  return out;
+}
+
+std::string buildOnlineAsrPrompt(
+    const std::vector<std::string> &hotwords,
+    std::string_view leftContext,
+    std::string_view userPrompt,
+    size_t maxTerms) {
+  auto takeFirstCps = [](const std::string &s, size_t maxCps) -> std::string {
+    const auto chars = zg::utf8Split(s);
+    if (chars.size() <= maxCps) return s;
+    std::string out;
+    for (size_t i = 0; i < maxCps; ++i) out += chars[i];
+    return out;
+  };
+  auto takeLastCps = [](std::string_view s, size_t maxCps) -> std::string {
+    const auto chars = zg::utf8Split(std::string(trimSv(s)));
+    if (chars.size() <= maxCps) {
+      std::string out;
+      for (const auto &c : chars) out += c;
+      return out;
+    }
+    std::string out;
+    for (size_t i = chars.size() - maxCps; i < chars.size(); ++i) out += chars[i];
+    return out;
+  };
+
+  const std::string custom(trimSv(userPrompt));
+  std::vector<std::string> picked;
+  std::unordered_set<std::string> seen;
+  for (const std::string &raw : hotwords) {
+    const std::string t(trimSv(raw));
+    if (t.empty()) continue;
+    if (!custom.empty() && custom.find(t) != std::string::npos) continue;
+    if (seen.insert(t).second) {
+      picked.push_back(t);
+      if (picked.size() >= maxTerms) break;
+    }
+  }
+  const std::string ctxTail = takeLastCps(leftContext, 48);
+  if (!custom.empty()) {
+    if (picked.empty() || zg::utf8Split(custom).size() >= 160) return custom;
+    std::string extra;
+    const size_t take = std::min<size_t>(8, picked.size());
+    for (size_t i = 0; i < take; ++i) {
+      if (i > 0) extra += "\xE3\x80\x81";  // 、
+      extra += picked[i];
+    }
+    return takeFirstCps(custom + "\xE3\x80\x82\xE5\xB8\xB8\xE7\x94\xA8\xE8\xAF\x8D\xEF\xBC\x9A" + extra, 220);
+  }
+  if (picked.empty() && ctxTail.empty()) return {};
+  std::string out;
+  if (!picked.empty()) {
+    out += "\xE5\xB8\xB8\xE7\x94\xA8\xE8\xAF\x8D\xEF\xBC\x9A";  // 常用词：
+    for (size_t i = 0; i < picked.size(); ++i) {
+      if (i > 0) out += "\xE3\x80\x81";  // 、
+      out += picked[i];
+    }
+  }
+  if (!ctxTail.empty()) {
+    if (!out.empty()) out += "\xE3\x80\x82";  // 。
+    out += "\xE4\xB8\x8A\xE6\x96\x87\xEF\xBC\x9A";  // 上文：
+    out += ctxTail;
+  }
+  return takeFirstCps(out, 220);
+}
+
 std::string buildHotwordsFromHome(
     const std::string &homeDir,
     size_t maxWords,
-    const std::function<bool(std::string_view)> &isStandardWord) {
+    const std::function<bool(std::string_view)> &isStandardWord,
+    const std::vector<std::string> &extraSessionWords,
+    const std::vector<std::string> &extraAppWords) {
   if (maxWords == 0) return {};
   const std::string baseHome = homeDir.empty() ? zg::homeDir() : homeDir;
   const auto entries = collectUserDictEntries(baseHome);
   const auto engEntries = collectLearnedEnglishWords(baseHome);
-  if (entries.empty() && engEntries.empty()) return {};
+  if (entries.empty() && engEntries.empty() &&
+      extraSessionWords.empty() && extraAppWords.empty()) {
+    return {};
+  }
 
   std::vector<std::string> hanWords;
-  hanWords.reserve(std::min(entries.size(), maxWords));
+  hanWords.reserve(std::min(entries.size() + extraSessionWords.size() + extraAppWords.size(), maxWords));
+  std::vector<std::string> sessionEngWords;
   std::unordered_set<std::string> seen;
+
+  auto addSessionWord = [&](const std::string &raw, bool filterStd) {
+    const std::string w(trimSv(raw));
+    if (isValidHotwordHan(w)) {
+      if (filterStd) {
+        if (isTwoCharColloquialFragment(w)) return;
+        if (isStandardWord && (isStandardWord(w) || isDecomposableCommonHanPhrase(w, isStandardWord))) {
+          return;
+        }
+      }
+      if (hanWords.size() < maxWords && seen.insert(w).second) {
+        hanWords.push_back(w);
+      }
+    } else if (isValidHotwordAscii(w)) {
+      const std::string lower = toAsciiLowerStr(w);
+      if (!isCommonEnglishStopword(lower) && seen.insert(w).second) {
+        sessionEngWords.push_back(w);
+      }
+    }
+  };
+
+  // 1. Manual user words (priority == 3)
   for (const auto &e : entries) {
+    if (e.priority < 3) break;
+    if (hanWords.size() >= maxWords) break;
+    if (seen.insert(e.word).second) hanWords.push_back(e.word);
+  }
+  // 2. Clipboard session words (up to 12) + foreground app words (up to 16)
+  for (size_t i = 0; i < extraSessionWords.size() && i < 12; ++i) {
+    addSessionWord(extraSessionWords[i], /*filterStd=*/false);
+  }
+  for (size_t i = 0; i < extraAppWords.size() && i < 16; ++i) {
+    addSessionWord(extraAppWords[i], /*filterStd=*/true);
+  }
+  // 3. Quick phrases + learned + imported
+  for (const auto &e : entries) {
+    if (e.priority >= 3) continue;
     if (!e.explicitCustom) {
       if (isTwoCharColloquialFragment(e.word)) {
         continue;
@@ -652,7 +940,11 @@ std::string buildHotwordsFromHome(
   std::vector<std::string> engWords;
   const size_t maxEnglish =
       hanWords.empty() ? maxWords : (maxWords >= 8 ? std::min<size_t>(24, maxWords / 4) : 0);
-  engWords.reserve(std::min(engEntries.size(), maxEnglish));
+  engWords.reserve(std::min(sessionEngWords.size() + engEntries.size(), maxEnglish));
+  for (const auto &w : sessionEngWords) {
+    if (engWords.size() >= maxEnglish) break;
+    engWords.push_back(w);
+  }
   for (const auto &e : engEntries) {
     if (engWords.size() >= maxEnglish) break;
     if (seen.insert(e.word).second) {

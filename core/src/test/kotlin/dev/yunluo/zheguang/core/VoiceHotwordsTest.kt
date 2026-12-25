@@ -171,4 +171,48 @@ class VoiceHotwordsTest {
         assertTrue(valley[0].end - valley[0].begin <= sr * 28)
         assertTrue(valley[1].end - valley[1].begin <= sr * 28)
     }
+
+    @Test
+    fun `剪贴板会话热词、应用常用词与在线 ASR 自动提示词构造`() {
+        val isStd: (String) -> Boolean = { w -> w in setOf("今天", "天气", "不错", "看看", "联系") }
+        val clip = VoiceHotwords.extractClipboardHotwords(
+            clipboardTexts = listOf(
+                "今天天气不错，请联系晢珖或看 https://example.com/test 和 VSCode 及 FastMCP",
+            ),
+            isStandardWord = isStd,
+        )
+        assertTrue("晢珖" in clip)
+        assertTrue("VSCode" in clip)
+        assertTrue("FastMCP" in clip)
+        assertFalse("今天" in clip)
+        assertFalse("联系" in clip)
+
+        val words = VoiceHotwords.buildHotwordsList(
+            contactNames = listOf("陈骁"),
+            clipboardWords = listOf("晢珖", "FastMCP"),
+            appWords = listOf("面捕", "今天"),
+            learnedEntries = listOf(UserWordEntry("旧词库", "jiu ci ku", 5)),
+            isStandardWord = isStd,
+        )
+        assertEquals("陈骁", words[0])
+        assertEquals("晢珖", words[1])
+        assertEquals("面捕", words[2])
+        assertTrue("FastMCP" in words)
+        assertFalse("今天" in words)
+
+        val prompt = VoiceHotwords.buildOnlineAsrPrompt(
+            hotwords = listOf("晢珖", "陈骁", "VSCode"),
+            leftContext = "帮我把刚才的代码发给",
+        )
+        assertTrue(prompt.contains("晢珖"))
+        assertTrue(prompt.contains("陈骁"))
+        assertTrue(prompt.contains("帮我把刚才的代码发给"))
+
+        // 用户已写自定义 prompt 时完整保留
+        val custom = VoiceHotwords.buildOnlineAsrPrompt(
+            hotwords = listOf("晢珖"),
+            userPrompt = "医学术语转写",
+        )
+        assertTrue(custom.startsWith("医学术语转写"))
+    }
 }

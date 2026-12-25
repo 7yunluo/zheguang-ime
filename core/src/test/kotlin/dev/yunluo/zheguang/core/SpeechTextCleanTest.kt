@@ -116,4 +116,48 @@ class SpeechTextCleanTest {
         assertEquals("一举两得", SpeechTextClean.normalizeChineseNumbers("一举两得"))
         assertEquals("两个人", SpeechTextClean.normalizeChineseNumbers("两个人"))
     }
+
+    @Test
+    fun `口语数字 ITN 进阶边界：温度负数分数比例折扣版本幺字范围与缩写收紧`() {
+        // 温度/负数/新增量词
+        assertEquals("今天15度", SpeechTextClean.normalizeChineseNumbers("今天十五度"))
+        assertEquals("零下5度很冷", SpeechTextClean.normalizeChineseNumbers("零下五度很冷"))
+        assertEquals("温度降到-10", SpeechTextClean.normalizeChineseNumbers("温度降到负十"))
+        assertEquals("差值-3.5", SpeechTextClean.normalizeChineseNumbers("差值负三点五"))
+        assertEquals("全场85折", SpeechTextClean.normalizeChineseNumbers("全场八五折"))
+        assertEquals("会员7.5折", SpeechTextClean.normalizeChineseNumbers("会员七点五折"))
+
+        // 评分小数 vs 口语省略「分」的时钟消歧
+        assertEquals("豆瓣评分8.5分", SpeechTextClean.normalizeChineseNumbers("豆瓣评分八点五分"))
+        assertEquals("下午3点15开会", SpeechTextClean.normalizeChineseNumbers("下午三点十五开会"))
+        assertEquals("早上8点05出发", SpeechTextClean.normalizeChineseNumbers("早上八点零五出发"))
+
+        // 版本号与模型小数
+        assertEquals("升级到版本3.2", SpeechTextClean.normalizeChineseNumbers("升级到版本三点二"))
+        assertEquals("升级到版本2.0.1", SpeechTextClean.normalizeChineseNumbers("升级到版本二点零点一"))
+        assertEquals("用了GPT4.5", SpeechTextClean.normalizeChineseNumbers("用了GPT四点五"))
+        assertEquals("安装Python3.12", SpeechTextClean.normalizeChineseNumbers("安装Python三点十二"))
+
+        // 分数、千分比、比例与一致范围
+        assertEquals("大约2/3的人同意", SpeechTextClean.normalizeChineseNumbers("大约三分之二的人同意"))
+        assertEquals("千分比3‰", SpeechTextClean.normalizeChineseNumbers("千分比千分之三"))
+        assertEquals("屏幕比例16:9", SpeechTextClean.normalizeChineseNumbers("屏幕比例十六比九"))
+        assertEquals("比分3:2获胜", SpeechTextClean.normalizeChineseNumbers("比分三比二获胜"))
+        assertEquals("准备10到20个", SpeechTextClean.normalizeChineseNumbers("准备十到二十个"))
+        assertEquals("大概5到10天", SpeechTextClean.normalizeChineseNumbers("大概五到十天"))
+
+        // 口语「幺」在 3 位以上数字串中转 1，非数字词原样保留
+        assertEquals("手机号13800138000", SpeechTextClean.normalizeChineseNumbers("手机号幺三八零零幺三八零零零"))
+        assertEquals("拨打10086", SpeechTextClean.normalizeChineseNumbers("拨打幺零零八六"))
+        assertEquals("别出幺蛾子", SpeechTextClean.normalizeChineseNumbers("别出幺蛾子"))
+
+        // 成语保护
+        assertEquals("一心一意做产品", SpeechTextClean.normalizeChineseNumbers("一心一意做产品"))
+        assertEquals("百分百支持", SpeechTextClean.normalizeChineseNumbers("百分百支持"))
+        assertEquals("不要三心二意", SpeechTextClean.normalizeChineseNumbers("不要三心二意"))
+
+        // 小写与字母数字混排技术缩写收紧
+        assertEquals("我在 VSCode 里调 GPT4o 的 API", SpeechTextClean.cleanStreaming("我在 v s code 里调 g p t 4 o 的 a p i"))
+        assertEquals("I saw a dog", SpeechTextClean.cleanStreaming("I saw a dog"))
+    }
 }

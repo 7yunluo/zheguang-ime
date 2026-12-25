@@ -19,8 +19,40 @@ constexpr size_t kDirectWindowMaxChars = 24;
 constexpr size_t kSlideWindowChars = 20;
 constexpr size_t kSlideStrideChars = 14;
 constexpr size_t kMaxContextChars = 48;
-constexpr size_t kMaxProposalsPerRound = 24;
+constexpr size_t kMaxProposalsPerRound = 32;
 constexpr int kMaxRoundsPerWindow = 2;
+
+const std::vector<std::string> *confusionGroupFor(const std::string &ch) {
+  static const std::vector<std::vector<std::string>> kGroups = {
+      {"的", "得", "地"},
+      {"在", "再"},
+      {"做", "作"},
+      {"他", "她", "它"},
+      {"哪", "那"},
+      {"像", "向", "象"},
+      {"已", "以"},
+      {"因", "应"},
+      {"即", "既"},
+      {"带", "代", "待"},
+  };
+  static const std::unordered_map<std::string, const std::vector<std::string> *> kLookup = [] {
+    std::unordered_map<std::string, const std::vector<std::string> *> m;
+    for (const auto &g : kGroups) {
+      for (const auto &c : g) m.emplace(c, &g);
+    }
+    return m;
+  }();
+  const auto it = kLookup.find(ch);
+  return it == kLookup.end() ? nullptr : it->second;
+}
+
+bool isPronounConfusionChar(std::string_view ch) {
+  return ch == "他" || ch == "她" || ch == "它";
+}
+
+bool isDeParticleChar(std::string_view ch) {
+  return ch == "的" || ch == "得" || ch == "地";
+}
 
 bool isHanBasicCp(uint32_t cp) {
   return cp >= 0x4E00u && cp <= 0x9FFFu;
@@ -313,7 +345,6 @@ std::string VoiceLmCorrector::repairWindow(const std::vector<std::string> &initC
   std::vector<std::string> curChars = initChars;
   std::string cur = joinChars(curChars, 0, curChars.size());
   if (curChars.size() < kMinRunChars) return cur;
-  if (inVocab_ && !inVocab_(cur)) return cur;
 
   auto maxCoveredBaselineWeight = [](const std::vector<BaselineSpan> &spans, size_t start, size_t end) {
     uint32_t mx = 0u;
@@ -325,13 +356,26 @@ std::string VoiceLmCorrector::repairWindow(const std::vector<std::string> &initC
     return mx;
   };
 
+  auto proposalPriority = [](const ProposalMeta &m) -> int {
+    if (m.collocated) return 0;
+    if (m.fourCharIdiom) return 1;
+    if (m.confusionSet && !m.pronounConfusion) return 2;
+    return 3;
+  };
+
   for (int round = 0; round < kMaxRoundsPerWindow; ++round) {
     const size_t n = curChars.size();
     const auto baseSpans = segmentBaseline(curChars);
     const auto syls = resolveSyllables(curChars, baseSpans);
 
-    // Mask protected personal/manual/contact words so neural LM never reverts them.
+    // Mask OOV chars (e.g. `珖` in `晢珖`) & protected personal/manual/contact words so neural LM
+    // never reverts them AND never aborts the entire window due to a single rare char.
     std::vector<bool> protMask(n, false);
+    if (inVocab_) {
+      for (size_t i = 0; i < n; ++i) {
+        if (!inVocab_(curChars[i])) protMask[i] = true;
+      }
+    }
     if (!protectedWords_.empty()) {
       for (size_t i = 0; i < n; ++i) {
         const size_t maxL = std::min<size_t>(6, n - i);
@@ -344,14 +388,16 @@ std::string VoiceLmCorrector::repairWindow(const std::vector<std::string> &initC
     }
 
     std::unordered_map<std::string, ProposalMeta> props;
-    auto addProp = [&](std::string cand, float cost, int edits, uint32_t ow, uint32_t cw,
-                       bool collocated) {
+    auto addProp = [&](std::string cand, const std::string &replacement, float cost, int edits,
+                       uint32_t ow, uint32_t cw, bool collocated, bool confusionSet = false,
+                       bool pronounConfusion = false, bool fourCharIdiom = false) {
       if (cand == cur) return;
-      if (inVocab_ && !inVocab_(cand)) return;
+      if (inVocab_ && !inVocab_(replacement)) return;
       auto it = props.find(cand);
       if (it == props.end() || cost < it->second.cost ||
           (std::fabs(cost - it->second.cost) <= 1e-6f && collocated && !it->second.collocated)) {
-        props[std::move(cand)] = ProposalMeta{cost, edits, ow, cw, collocated};
+        props[std::move(cand)] = ProposalMeta{
+            cost, edits, ow, cw, collocated, confusionSet, pronounConfusion, fourCharIdiom};
       }
     };
 
@@ -389,7 +435,7 @@ std::string VoiceLmCorrector::repairWindow(const std::vector<std::string> &initC
             if (wChars.size() != 2) continue;
             const int edits =
                 (wChars[0] != curChars[i] ? 1 : 0) + (wChars[1] != curChars[i + 1] ? 1 : 0);
-            addProp(replaceRange(curChars, i, 2, hw.word), tc, edits, ow, hw.weight, false);
+            addProp(replaceRange(curChars, i, 2, hw.word), hw.word, tc, edits, ow, hw.weight, false);
           }
         }
       }
@@ -434,7 +480,7 @@ std::string VoiceLmCorrector::repairWindow(const std::vector<std::string> &initC
                 (pChars[0] != curChars[i] ? 1 : 0) + (pChars[1] != curChars[i + 1] ? 1 : 0);
             const uint32_t cw = std::max(std::max<uint32_t>(lexicon_->wordWeight(pw), 500u),
                                          lexicon_->wordWeight(prev2 + pw));
-            addProp(replaceRange(curChars, i, 2, pw), (c1 + c2) * 0.45f, edits, ow, cw, true);
+            addProp(replaceRange(curChars, i, 2, pw), pw, (c1 + c2) * 0.45f, edits, ow, cw, true);
           }
         }
       }
@@ -458,14 +504,85 @@ std::string VoiceLmCorrector::repairWindow(const std::vector<std::string> &initC
         for (size_t k = 0; k < 3; ++k) {
           if (wChars[k] != curChars[i + k]) ++edits;
         }
-        addProp(replaceRange(curChars, i, 3, hw.word), 0.0f, edits, ow, hw.weight, false);
+        addProp(replaceRange(curChars, i, 3, hw.word), hw.word, 0.0f, edits, ow, hw.weight, false);
       }
     }
 
-    // 3. Single-char exact homophone forming an adjacent standard word.
+    // 2b. 4-char exact & 1-syllable near-homophone idiom proposals.
+    for (size_t i = 0; i + 3 < n; ++i) {
+      if (protMask[i] || protMask[i + 1] || protMask[i + 2] || protMask[i + 3]) continue;
+      if (syls[i].empty() || syls[i + 1].empty() || syls[i + 2].empty() || syls[i + 3].empty()) continue;
+      const std::string origW = curChars[i] + curChars[i + 1] + curChars[i + 2] + curChars[i + 3];
+      const uint32_t direct4 = lexicon_->wordWeight(origW);
+      const auto &exactHits = lexicon_->topWordsForPinyin(
+          syls[i] + " " + syls[i + 1] + " " + syls[i + 2] + " " + syls[i + 3]);
+      for (size_t h = 0; h < std::min<size_t>(3, exactHits.size()); ++h) {
+        const auto &hw = exactHits[h];
+        if (hw.word == origW || hw.weight < 300u) continue;
+        const auto wChars = zg::utf8Split(hw.word);
+        if (wChars.size() != 4) continue;
+        int edits = 0;
+        for (size_t k = 0; k < 4; ++k) {
+          if (wChars[k] != curChars[i + k]) ++edits;
+        }
+        if (edits < 1 || edits > 3) continue;
+        addProp(replaceRange(curChars, i, 4, hw.word), hw.word, 0.0f, edits, direct4, hw.weight,
+                false, false, false, true);
+      }
+      if (direct4 == 0u) {
+        const std::string baseSyls[4] = {syls[i], syls[i + 1], syls[i + 2], syls[i + 3]};
+        for (size_t p = 0; p < 4; ++p) {
+          const auto nit = nearMap_.find(baseSyls[p]);
+          if (nit == nearMap_.end()) continue;
+          for (const auto &[altSyl, ac] : nit->second) {
+            if (ac <= 0.0f || ac > 0.45f) continue;
+            std::string altKey;
+            for (size_t k = 0; k < 4; ++k) {
+              if (k > 0) altKey.push_back(' ');
+              altKey += (k == p) ? altSyl : baseSyls[k];
+            }
+            const auto &nearHits = lexicon_->topWordsForPinyin(altKey);
+            for (size_t h = 0; h < std::min<size_t>(2, nearHits.size()); ++h) {
+              const auto &hw = nearHits[h];
+              if (hw.word == origW || hw.weight < 500u) continue;
+              const auto wChars = zg::utf8Split(hw.word);
+              if (wChars.size() != 4) continue;
+              int edits = 0;
+              for (size_t k = 0; k < 4; ++k) {
+                if (wChars[k] != curChars[i + k]) ++edits;
+              }
+              if (edits < 1 || edits > 2) continue;
+              addProp(replaceRange(curChars, i, 4, hw.word), hw.word, ac, edits, 0u, hw.weight,
+                      false, false, false, true);
+            }
+          }
+        }
+      }
+    }
+
+    // 3. Single-char exact homophone forming an adjacent standard word + curated confusion-set repairs.
     for (size_t i = 0; i < n; ++i) {
-      if (protMask[i] || syls[i].empty()) continue;
+      if (protMask[i]) continue;
       const uint32_t ow = maxCoveredBaselineWeight(baseSpans, i, i + 1);
+
+      if (const auto *group = confusionGroupFor(curChars[i])) {
+        const bool isPron = isPronounConfusionChar(curChars[i]);
+        for (const std::string &alt : *group) {
+          if (alt == curChars[i]) continue;
+          float cost = 0.0f;
+          if (!(isDeParticleChar(curChars[i]) && isDeParticleChar(alt))) {
+            const std::string altSyl = lexicon_->pinyinOf(alt);
+            if (syls[i].empty() || syls[i] != altSyl) {
+              const float ac = acousticCost(syls[i], altSyl);
+              cost = (ac < 1.0f) ? std::min(ac, 0.25f) : 0.25f;
+            }
+          }
+          addProp(replaceRange(curChars, i, 1, alt), alt, cost, 1, ow, 2000u, false, true, isPron,
+                  false);
+        }
+      }
+
+      if (syls[i].empty()) continue;
       const auto &charsForSyl = lexicon_->topCharsForSyllable(syls[i]);
       const size_t lim = std::min<size_t>(8, charsForSyl.size());
       for (size_t k = 0; k < lim; ++k) {
@@ -481,7 +598,7 @@ std::string VoiceLmCorrector::repairWindow(const std::vector<std::string> &initC
           if (rw >= 300u) cw = std::max(cw, rw);
         }
         if (cw == 0u) continue;
-        addProp(replaceRange(curChars, i, 1, ch), 0.0f, 1, ow, cw, false);
+        addProp(replaceRange(curChars, i, 1, ch), ch, 0.0f, 1, ow, cw, false);
       }
     }
 
@@ -490,8 +607,10 @@ std::string VoiceLmCorrector::repairWindow(const std::vector<std::string> &initC
     std::vector<std::pair<std::string, ProposalMeta>> ranked;
     ranked.reserve(props.size());
     for (auto &kv : props) ranked.emplace_back(kv.first, kv.second);
-    std::sort(ranked.begin(), ranked.end(), [](const auto &a, const auto &b) {
-      if (a.second.collocated != b.second.collocated) return a.second.collocated;
+    std::sort(ranked.begin(), ranked.end(), [&](const auto &a, const auto &b) {
+      const int pa = proposalPriority(a.second);
+      const int pb = proposalPriority(b.second);
+      if (pa != pb) return pa < pb;
       if (std::fabs(a.second.cost - b.second.cost) > 1e-6f) return a.second.cost < b.second.cost;
       if (a.second.origWeight != b.second.origWeight) return a.second.origWeight < b.second.origWeight;
       if (a.second.candWeight != b.second.candWeight) return a.second.candWeight > b.second.candWeight;
@@ -518,15 +637,24 @@ std::string VoiceLmCorrector::repairWindow(const std::vector<std::string> &initC
       float minDelta = 4.2f;
       if (meta.collocated) {
         minDelta = 4.0f + 1.1f * meta.cost + (meta.origWeight >= 500u ? 0.5f : 0.0f);
+      } else if (meta.fourCharIdiom) {
+        const float baseIdiom = (meta.origWeight >= 3000u) ? 9.5f : 6.5f;
+        minDelta = baseIdiom + 1.8f * meta.cost + (meta.edits >= 3 ? 1.0f : 0.0f);
+      } else if (meta.confusionSet) {
+        const float baseConf =
+            meta.pronounConfusion
+                ? 7.5f
+                : (meta.origWeight >= 3000u ? 7.8f : (meta.origWeight >= 500u ? 5.2f : 3.8f));
+        minDelta = baseConf + 1.5f * meta.cost;
       } else if (meta.cost == 0.0f) {
-        minDelta = (meta.origWeight < 300u) ? 4.2f : (meta.origWeight < 3000u ? 6.0f : 8.5f);
+        minDelta = (meta.origWeight < 300u) ? 3.8f : (meta.origWeight < 3000u ? 5.4f : 7.5f);
         if (meta.edits >= 2) {
           minDelta += (meta.origWeight >= 3000u ? 2.0f : 0.8f);
         }
       } else {
         minDelta = 4.5f + 1.8f * meta.cost;
       }
-      if (!meta.collocated) {
+      if (!meta.collocated && !meta.confusionSet) {
         const auto candChars = zg::utf8Split(ranked[idx].first);
         if (isSingleCharBeforeAspect(curChars, candChars)) {
           minDelta += 2.0f;
@@ -574,7 +702,8 @@ std::string VoiceLmCorrector::repairRun(const std::vector<std::string> &chars,
   return joinChars(cur, 0, cur.size());
 }
 
-std::string VoiceLmCorrector::correct(std::string_view text) const {
+std::string VoiceLmCorrector::correct(std::string_view text,
+                                      std::string_view initialContext) const {
   if (!available() || text.size() < 6) return std::string(text);
   const auto allChars = zg::utf8Split(std::string(text));
   if (allChars.size() < kMinRunChars) return std::string(text);
@@ -583,6 +712,19 @@ std::string VoiceLmCorrector::correct(std::string_view text) const {
   out.reserve(text.size() + 16);
   std::vector<std::string> ctxChars;
   ctxChars.reserve(kMaxContextChars * 2);
+  if (!initialContext.empty()) {
+    const auto initCtxChars = zg::utf8Split(std::string(initialContext));
+    for (const auto &ch : initCtxChars) {
+      const uint32_t cp = zg::utf8Codepoint(ch);
+      if (isHanBasicCp(cp) || isChineseContextPunct(cp)) {
+        ctxChars.push_back(ch);
+      }
+    }
+    if (ctxChars.size() > kMaxContextChars) {
+      ctxChars.erase(ctxChars.begin(),
+                     ctxChars.end() - static_cast<ptrdiff_t>(kMaxContextChars));
+    }
+  }
 
   size_t i = 0;
   while (i < allChars.size()) {

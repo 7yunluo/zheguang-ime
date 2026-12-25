@@ -47,7 +47,10 @@ struct VoicePolishPolicy {
   static bool shouldSkip(std::string_view text, std::string_view presetId);
   static std::string resolveSystemPrompt(std::string_view presetId,
                                          std::string_view customPrompt);
-  static std::string buildUserMessage(std::string_view text);
+  static std::string buildUserMessage(
+      std::string_view text,
+      const std::vector<std::string> &protectedTerms = {},
+      std::string_view precedingContext = {});
   static uint32_t estimateReadTimeoutMs(size_t textCodepointLen);
   static int estimateMaxTokens(size_t textCodepointLen, std::string_view presetId);
   static std::string resolveChatCompletionsUrl(std::string_view baseOrFullUrl);
@@ -93,7 +96,9 @@ class VoicePolishClient {
   static std::string polish(
       const VoicePolishConfig &config,
       const std::string &text,
-      const std::shared_ptr<OnlineCancelToken> &cancelToken = nullptr);
+      const std::shared_ptr<OnlineCancelToken> &cancelToken = nullptr,
+      const std::vector<std::string> &protectedTerms = {},
+      std::string_view precedingContext = {});
 
   /** 测试润色接口连接与模型返回。 */
   static VoicePolishTestResult testConnection(

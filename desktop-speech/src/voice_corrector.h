@@ -194,7 +194,7 @@ class VoiceDictCorrector {
   const std::shared_ptr<const VoicePersonalWordPairs> &personalPairs() const {
     return personalPairs_;
   }
-  std::string correct(std::string_view text) const;
+  std::string correct(std::string_view text, std::string_view prevWord = {}) const;
 
  private:
   struct WordStat {
@@ -211,8 +211,11 @@ class VoiceDictCorrector {
     bool isProtected = false;
   };
 
-  std::string correctHanRun(const std::vector<uint32_t> &runCps) const;
-  std::vector<BaselineSpan> computeBaselineSpans(const std::vector<uint32_t> &runCps) const;
+  std::string correctHanRun(const std::vector<uint32_t> &runCps,
+                            std::string_view leadingPrevWord = {}) const;
+  std::vector<BaselineSpan> computeBaselineSpans(
+      const std::vector<uint32_t> &runCps,
+      std::string_view leadingPrevWord = {}) const;
   bool crossesIntactBaselineWord(const std::vector<BaselineSpan> &spans,
                                  size_t start,
                                  size_t end) const;
@@ -275,9 +278,15 @@ class VoiceCorrector {
   bool isStandardWord(std::string_view word) const {
     return dictCorrector_.isStandardWord(word);
   }
-  std::string apply(std::string_view text, bool isFinal = false) const;
+  const std::unordered_set<std::string> &personalProtectedWords() const {
+    return dictCorrector_.personalProtectedWords();
+  }
+  std::string apply(std::string_view text,
+                    bool isFinal = false,
+                    std::string_view initialContext = {}) const;
 
  private:
+  static std::string extractTrailingHanWord(std::string_view context);
   std::string applyEnglishCasing(std::string_view text) const;
 
   VoiceDictCorrector dictCorrector_;
@@ -285,6 +294,55 @@ class VoiceCorrector {
   bool traditional_ = false;
   std::unordered_map<std::string, std::string> englishCaseMap_;
   std::shared_ptr<const VoiceLmCorrector> lmCorrector_;
+};
+
+/**
+ * 语音后编辑隐式学习器（与 Android VoiceCorrector.kt 1:1 对齐）：
+ * 跟踪用户把语音上屏后的 2~4 字片段 W 改写为等长同音/近音（每音节声学代价 <= 0.45）新词 R，
+ * 达到阈值后自动晋升为可写入 voice_correction_rules.txt 的显式纠错规则。
+ */
+struct VoiceEditObservation {
+  std::string wrong;
+  std::string right;
+  float acousticCost = 0.0f;
+  int count = 0;
+  bool shouldPromote = false;
+
+  std::string formatRuleLine() const { return wrong + " -> " + right; }
+};
+
+class PostVoiceEditLearner {
+ public:
+  static constexpr int kDefaultPromoteThreshold = 2;
+  static constexpr size_t kDefaultMaxTracked = 128;
+
+  explicit PostVoiceEditLearner(std::shared_ptr<const VoiceDictLexicon> lexicon,
+                                int promoteThreshold = kDefaultPromoteThreshold,
+                                size_t maxTrackedPairs = kDefaultMaxTracked);
+
+  std::optional<VoiceEditObservation> recordPostVoiceEdit(std::string_view originalVoiceText,
+                                                          std::string_view editedText);
+  std::optional<VoiceEditObservation> observePair(std::string_view wrong,
+                                                  std::string_view right);
+
+  std::vector<std::pair<std::string, std::string>> promotedRules() const;
+  std::string formatPromotedRulesText() const;
+
+ private:
+  std::optional<float> phoneticDistance(const std::vector<uint32_t> &wrongCps,
+                                        const std::vector<uint32_t> &rightCps,
+                                        const std::string &wrongUtf8,
+                                        const std::string &rightUtf8) const;
+  std::vector<std::string> resolveWordSyllables(const std::vector<uint32_t> &cps,
+                                                const std::string &wordUtf8) const;
+
+  std::shared_ptr<const VoiceDictLexicon> lexicon_;
+  int promoteThreshold_ = kDefaultPromoteThreshold;
+  size_t maxTrackedPairs_ = kDefaultMaxTracked;
+  std::vector<std::string> lruOrder_;
+  std::unordered_map<std::string, int> counts_;
+  std::vector<std::pair<std::string, std::string>> promoted_;
+  std::unordered_set<std::string> promotedKeys_;
 };
 
 }  // namespace zg::speech

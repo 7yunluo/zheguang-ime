@@ -129,7 +129,7 @@ class VoiceDictCorrector private constructor(
 
     val isEmpty: Boolean get() = exactIndex.isEmpty()
 
-    fun correct(text: String): String {
+    fun correct(text: String, prevWord: String = ""): String {
         if (isEmpty || text.length < 2) return text
         var out: StringBuilder? = null
         var copied = 0
@@ -143,7 +143,8 @@ class VoiceDictCorrector private constructor(
             while (runEnd < text.length && isHan(text[runEnd])) runEnd++
             val runLen = runEnd - i
             if (runLen >= 2) {
-                val correctedRun = correctHanRun(text.substring(i, runEnd))
+                val leadingPrev = if (i == 0) prevWord else ""
+                val correctedRun = correctHanRun(text.substring(i, runEnd), leadingPrev)
                 if (correctedRun != null) {
                     val sb = out ?: StringBuilder(text.length + 8).also { out = it }
                     sb.append(text, copied, i).append(correctedRun)
@@ -165,7 +166,7 @@ class VoiceDictCorrector private constructor(
         return base + freq + prot
     }
 
-    private fun computeBaselineSpans(run: String): List<BaselineSpan> {
+    private fun computeBaselineSpans(run: String, leadingPrevWord: String = ""): List<BaselineSpan> {
         val n = run.length
         val dpScore = FloatArray(n + 1) { Float.NEGATIVE_INFINITY }
         val dpPrev = IntArray(n + 1) { -1 }
@@ -177,10 +178,10 @@ class VoiceDictCorrector private constructor(
         val maxScan = maxOf(maxWordLength, MAX_STANDARD_WORD_LEN)
         for (i in 0 until n) {
             if (dpScore[i] == Float.NEGATIVE_INFINITY) continue
-            val prevToken = dpText[i].orEmpty()
+            val prevToken = if (i == 0) leadingPrevWord else dpText[i].orEmpty()
 
             val chStr = run.substring(i, i + 1)
-            val chScore = dpScore[i] + if (i > 0) associationBonus(prevToken, chStr) else 0f
+            val chScore = dpScore[i] + if (prevToken.isNotEmpty()) associationBonus(prevToken, chStr) else 0f
             if (chScore > dpScore[i + 1]) {
                 dpScore[i + 1] = chScore
                 dpPrev[i + 1] = i
@@ -196,7 +197,7 @@ class VoiceDictCorrector private constructor(
                 val inProt = slice in protectedWords
                 if (!inStd && !inProt) continue
                 val edge = keepWordScore(slice, len, inProt) +
-                    if (i > 0) associationBonus(prevToken, slice) else 0f
+                    if (prevToken.isNotEmpty()) associationBonus(prevToken, slice) else 0f
                 if (dpScore[i] + edge > dpScore[i + len]) {
                     dpScore[i + len] = dpScore[i] + edge
                     dpPrev[i + len] = i
@@ -231,9 +232,9 @@ class VoiceDictCorrector private constructor(
         return false
     }
 
-    private fun correctHanRun(run: String): String? {
+    private fun correctHanRun(run: String, leadingPrevWord: String = ""): String? {
         val n = run.length
-        val baseSpans = computeBaselineSpans(run)
+        val baseSpans = computeBaselineSpans(run, leadingPrevWord)
         val syllables = runSyllables(run, baseSpans)
         val dpScore = FloatArray(n + 1) { Float.NEGATIVE_INFINITY }
         val dpPrev = IntArray(n + 1) { -1 }
@@ -254,11 +255,11 @@ class VoiceDictCorrector private constructor(
         val maxScan = maxOf(maxWordLength, MAX_STANDARD_WORD_LEN)
         for (i in 0 until n) {
             if (dpScore[i] == Float.NEGATIVE_INFINITY) continue
-            val prevToken = dpText[i].orEmpty()
+            val prevToken = if (i == 0) leadingPrevWord else dpText[i].orEmpty()
 
             // 1. 保留当前单字
             val chStr = run.substring(i, i + 1)
-            val charAssoc = if (i > 0) associationBonus(prevToken, chStr) else 0f
+            val charAssoc = if (prevToken.isNotEmpty()) associationBonus(prevToken, chStr) else 0f
             relax(i, i + 1, chStr, charAssoc, changed = false)
 
             // 2. 保留常见标准词或用户保护词（按词频加权，保证整句分词流畅度）
@@ -269,7 +270,7 @@ class VoiceDictCorrector private constructor(
                 val inProt = slice in protectedWords
                 if (!inStd && !inProt) continue
                 val edge = keepWordScore(slice, len, inProt) +
-                    if (i > 0) associationBonus(prevToken, slice) else 0f
+                    if (prevToken.isNotEmpty()) associationBonus(prevToken, slice) else 0f
                 relax(i, i + len, slice, edge, changed = false)
 
                 // 4~6 字中低频复合标准词（如 折光输入法）的前缀个人专有词组合纠偏（晢珖 + 输入法）
@@ -291,7 +292,7 @@ class VoiceDictCorrector private constructor(
                             val pBonus = replacementScore(prefix, cand, fuzzy = false, prevToken = prevToken)
                             if (pBonus == null || pBonus <= prefixKeep) continue
                             val gain = pBonus - prefixKeep
-                            val assoc = if (i > 0) associationBonus(prevToken, cand.word) else 0f
+                            val assoc = if (prevToken.isNotEmpty()) associationBonus(prevToken, cand.word) else 0f
                             relax(i, i + len, cand.word + suffix, keepWordScore(slice, len, false) + gain + assoc, changed = true)
                         }
                     }
@@ -312,7 +313,7 @@ class VoiceDictCorrector private constructor(
                     for (cand in exactHits) {
                         val bonus = replacementScore(slice, cand, fuzzy = false, prevToken = prevToken)
                         if (bonus != null) {
-                            val assoc = if (i > 0) associationBonus(prevToken, cand.word) else 0f
+                            val assoc = if (prevToken.isNotEmpty()) associationBonus(prevToken, cand.word) else 0f
                             relax(i, i + len, cand.word, bonus + assoc, changed = true)
                         }
                     }
@@ -325,7 +326,7 @@ class VoiceDictCorrector private constructor(
                         for (cand in fuzzyHits) {
                             val bonus = replacementScore(slice, cand, fuzzy = true, prevToken = prevToken)
                             if (bonus != null) {
-                                val assoc = if (i > 0) associationBonus(prevToken, cand.word) else 0f
+                                val assoc = if (prevToken.isNotEmpty()) associationBonus(prevToken, cand.word) else 0f
                                 relax(i, i + len, cand.word, bonus + assoc, changed = true)
                             }
                         }
@@ -726,15 +727,26 @@ class VoiceCorrector(
 
     fun apply(
         text: String,
+        initialContext: String = "",
         lmRefine: ((afterDict: String, protectedWords: Set<String>) -> String)? = null,
     ): String {
         if (text.isEmpty()) return text
-        var out = dictCorrector.correct(text)
+        val prevWord = extractTrailingHanWord(initialContext)
+        var out = dictCorrector.correct(text, prevWord)
         if (lmRefine != null) {
             out = lmRefine(out, dictCorrector.personalProtectedWords)
         }
         val afterEng = applyEnglishCasing(out)
         return rules.apply(afterEng)
+    }
+
+    private fun extractTrailingHanWord(context: String): String {
+        if (context.isEmpty()) return ""
+        val tail = SessionContext.tailOf(context, maxChars = 4)
+        return when {
+            tail.length >= 2 -> tail.takeLast(2)
+            else -> tail
+        }
     }
 
     private fun applyEnglishCasing(text: String): String {
@@ -809,5 +821,151 @@ class VoiceCorrector(
             }
             return out
         }
+    }
+}
+
+/**
+ * 语音后编辑隐式学习器：跟踪语音上屏后用户的短时手动改字。
+ *
+ * 当用户在语音提交后把 2~4 字片段 `W` 改写为等长且同音/近音（每音节声学代价 <= 0.45）的新词 `R` 时，
+ * 自动累积观察次数并在达到阈值后推荐/晋升为显式 `VoiceCorrectionRules`（`W -> R`）。
+ */
+data class VoiceEditObservation(
+    val wrong: String,
+    val right: String,
+    val acousticCost: Float,
+    val count: Int,
+    val shouldPromote: Boolean,
+) {
+    fun formatRuleLine(): String = "$wrong -> $right"
+}
+
+class PostVoiceEditLearner(
+    private val promoteThreshold: Int = DEFAULT_PROMOTE_THRESHOLD,
+    private val maxTrackedPairs: Int = DEFAULT_MAX_TRACKED,
+    private val pinyinLookup: (String) -> String? = { PinyinLexicon.pinyin(it) },
+) {
+    private val counts = LinkedHashMap<Pair<String, String>, Int>()
+    private val promoted = LinkedHashSet<Pair<String, String>>()
+
+    /**
+     * 比较语音原始提交文本与用户编辑后的文本，提取单处 2~4 字等长同音/近音改写并累计。
+     * 若不满足单处同音/近音编辑条件则返回 null。
+     */
+    fun recordPostVoiceEdit(
+        originalVoiceText: String,
+        editedText: String,
+    ): VoiceEditObservation? {
+        if (originalVoiceText == editedText || originalVoiceText.length < 2 || editedText.length < 2) {
+            return null
+        }
+        var prefix = 0
+        val minLen = minOf(originalVoiceText.length, editedText.length)
+        while (prefix < minLen && originalVoiceText[prefix] == editedText[prefix]) prefix++
+
+        var suffix = 0
+        while (suffix < minLen - prefix &&
+            originalVoiceText[originalVoiceText.length - 1 - suffix] == editedText[editedText.length - 1 - suffix]
+        ) {
+            suffix++
+        }
+
+        val wrong = originalVoiceText.substring(prefix, originalVoiceText.length - suffix)
+        val right = editedText.substring(prefix, editedText.length - suffix)
+        return observePair(wrong, right)
+    }
+
+    /** 直接观察一条 `wrong -> right` 替换（例如已由编辑器 diff 提取出的片段）。 */
+    fun observePair(wrong: String, right: String): VoiceEditObservation? {
+        val w = wrong.trim()
+        val r = right.trim()
+        if (w == r || w.length != r.length || w.length !in MIN_LEN..MAX_LEN) return null
+        if (!w.all(::isHan) || !r.all(::isHan)) return null
+
+        val cost = phoneticDistance(w, r) ?: return null
+        if (cost > MAX_AVG_ACOUSTIC_COST) return null
+
+        val key = w to r
+        val nextCount = (counts[key] ?: 0) + 1
+        counts.remove(key)
+        counts[key] = nextCount
+        while (counts.size > maxTrackedPairs) {
+            val eldest = counts.entries.first().key
+            counts.remove(eldest)
+        }
+        val shouldPromote = nextCount >= promoteThreshold
+        if (shouldPromote) {
+            promoted.add(key)
+        }
+        return VoiceEditObservation(
+            wrong = w,
+            right = r,
+            acousticCost = cost,
+            count = nextCount,
+            shouldPromote = shouldPromote,
+        )
+    }
+
+    /** 返回已达到晋升阈值的 `wrong -> right` 规则列表。 */
+    fun promotedRules(): List<Pair<String, String>> = promoted.toList()
+
+    /** 返回尚未晋升但已观察到的候选纠错及次数。 */
+    fun pendingSuggestions(): List<Pair<Pair<String, String>, Int>> =
+        counts.entries
+            .filter { it.key !in promoted }
+            .sortedByDescending { it.value }
+            .map { it.key to it.value }
+
+    /** 将已晋升规则序列化为可直接追加到 `voice_correction_rules.txt` 的文本。 */
+    fun formatPromotedRulesText(): String =
+        promoted.joinToString("\n") { (w, r) -> "$w -> $r" }
+
+    private fun phoneticDistance(wrong: String, right: String): Float? {
+        val wSyls = resolveSyllables(wrong) ?: return null
+        val rSyls = resolveSyllables(right) ?: return null
+        if (wSyls.size != wrong.length || rSyls.size != right.length) return null
+        var sum = 0f
+        var nonExact = 0
+        for (i in wrong.indices) {
+            val c = VoiceLmCorrector.acousticCost(wSyls[i], rSyls[i])
+            if (c > MAX_SYLLABLE_ACOUSTIC_COST) return null
+            if (c > 0f) nonExact++
+            sum += c
+        }
+        // 2 字词最多允许 1 个近音音节；3~4 字词最多允许 2 个近音音节，避免无关词误学
+        val maxNonExact = if (wrong.length <= 2) 1 else 2
+        if (nonExact > maxNonExact) return null
+        return sum / wrong.length.toFloat()
+    }
+
+    private fun resolveSyllables(word: String): List<String>? {
+        val whole = pinyinLookup(word)
+        if (!whole.isNullOrBlank()) {
+            val parts = whole.trim().lowercase(java.util.Locale.ROOT)
+                .replace('ü', 'v')
+                .split(Regex("\\s+"))
+                .filter { it.isNotEmpty() }
+            if (parts.size == word.length) return parts
+        }
+        val out = ArrayList<String>(word.length)
+        for (ch in word) {
+            val py = pinyinLookup(ch.toString())?.trim()?.lowercase(java.util.Locale.ROOT)?.replace('ü', 'v')
+                ?: return null
+            val first = py.substringBefore(' ').trim()
+            if (first.isEmpty()) return null
+            out.add(first)
+        }
+        return out
+    }
+
+    companion object {
+        const val DEFAULT_PROMOTE_THRESHOLD = 2
+        const val DEFAULT_MAX_TRACKED = 128
+        private const val MIN_LEN = 2
+        private const val MAX_LEN = 4
+        private const val MAX_SYLLABLE_ACOUSTIC_COST = 0.45f
+        private const val MAX_AVG_ACOUSTIC_COST = 0.45f
+
+        private fun isHan(c: Char): Boolean = c in '\u4E00'..'\u9FFF'
     }
 }

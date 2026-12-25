@@ -498,7 +498,93 @@ std::string normalizeCjkSpacing(std::string_view raw, SpeechPunctuationMode punc
   }
 
   result = trimCps(std::move(result));
-  const std::string normalized = encodeUtf8(result);
+  // Tighten spoken tech acronyms like "g p t 4 o" -> "GPT4o", "v s code" -> "VSCode", "a p i" -> "API".
+  auto tightenSpokenAcronyms = [](const std::string &src) -> std::string {
+    if (src.size() < 3 || src.find(' ') == std::string::npos) return src;
+    static const std::pair<const char *, const char *> kAcronyms[] = {
+        {"g p t 4 o", "GPT4o"}, {"g p t 4", "GPT4"},   {"g p t 5", "GPT5"},
+        {"v s code", "VSCode"}, {"h t m l", "HTML"},   {"j s o n", "JSON"},
+        {"g p t", "GPT"},       {"a p i", "API"},      {"c p u", "CPU"},
+        {"g p u", "GPU"},       {"i o s", "iOS"},      {"u s b", "USB"},
+        {"p d f", "PDF"},       {"s q l", "SQL"},      {"l l m", "LLM"},
+        {"a s r", "ASR"},       {"o c r", "OCR"},      {"c s s", "CSS"},
+        {"u r l", "URL"},       {"s d k", "SDK"},      {"i d e", "IDE"},
+        {"c l i", "CLI"},       {"g u i", "GUI"},      {"m c p", "MCP"},
+        {"r a g", "RAG"},       {"v p n", "VPN"},      {"s s h", "SSH"},
+        {"p r", "PR"},
+    };
+    auto isAsciiAlnumCh = [](char ch) {
+      unsigned char u = static_cast<unsigned char>(ch);
+      return (u >= '0' && u <= '9') || (u >= 'A' && u <= 'Z') || (u >= 'a' && u <= 'z');
+    };
+    auto hasNearbyNonAscii = [&](size_t s, size_t e) {
+      const size_t lo = (s > 9) ? s - 9 : 0;
+      const size_t hi = std::min(src.size(), e + 9);
+      for (size_t idx = lo; idx < hi; ++idx) {
+        if (idx >= s && idx < e) continue;
+        if (static_cast<unsigned char>(src[idx]) >= 0x80u) return true;
+      }
+      return false;
+    };
+    std::string out;
+    size_t copied = 0;
+    size_t idx = 0;
+    const size_t n = src.size();
+    while (idx < n) {
+      if (!isAsciiAlnumCh(src[idx])) {
+        ++idx;
+        continue;
+      }
+      const bool leftOk = (idx == 0) || !isAsciiAlnumCh(src[idx - 1]);
+      if (leftOk) {
+        bool matched = false;
+        for (const auto &[pat, repl] : kAcronyms) {
+          const std::string_view pv(pat);
+          if (idx + pv.size() > n) continue;
+          if (!iequalsAscii(std::string_view(src).substr(idx, pv.size()), pv)) continue;
+          const size_t end = idx + pv.size();
+          if (end < n && isAsciiAlnumCh(src[end])) continue;
+          if (pv == "p r" && src[idx] == 'p' && !hasNearbyNonAscii(idx, end)) continue;
+          out.append(src, copied, idx - copied);
+          out += repl;
+          idx = end;
+          copied = end;
+          matched = true;
+          break;
+        }
+        if (matched) continue;
+      }
+      ++idx;
+    }
+    const std::string mid =
+        (copied == 0) ? src : (out + src.substr(copied));
+    // Tighten `<2..6 UPPER> <digit> <letter>` -> `<UPPER><digit><letter>` (e.g. "GPT 4 o" -> "GPT4o").
+    std::string finalOut;
+    finalOut.reserve(mid.size());
+    size_t k = 0;
+    while (k < mid.size()) {
+      const bool leftBoundary = (k == 0) || !isAsciiAlnumCh(mid[k - 1]);
+      if (leftBoundary && mid[k] >= 'A' && mid[k] <= 'Z') {
+        size_t uEnd = k;
+        while (uEnd < mid.size() && mid[uEnd] >= 'A' && mid[uEnd] <= 'Z') ++uEnd;
+        const size_t uLen = uEnd - k;
+        if (uLen >= 2 && uLen <= 6 && uEnd + 4 <= mid.size() && mid[uEnd] == ' ' &&
+            mid[uEnd + 1] >= '0' && mid[uEnd + 1] <= '9' && mid[uEnd + 2] == ' ' &&
+            ((mid[uEnd + 3] >= 'A' && mid[uEnd + 3] <= 'Z') ||
+             (mid[uEnd + 3] >= 'a' && mid[uEnd + 3] <= 'z')) &&
+            (uEnd + 4 == mid.size() || !isAsciiAlnumCh(mid[uEnd + 4]))) {
+          finalOut.append(mid, k, uLen);
+          finalOut.push_back(mid[uEnd + 1]);
+          finalOut.push_back(mid[uEnd + 3]);
+          k = uEnd + 4;
+          continue;
+        }
+      }
+      finalOut.push_back(mid[k++]);
+    }
+    return finalOut;
+  };
+  const std::string normalized = tightenSpokenAcronyms(encodeUtf8(result));
   return applySpeechPunctuation(normalized, punctuationMode);
 }
 
@@ -554,6 +640,13 @@ constexpr uint32_t kCpDian = 0x70B9u;  // 点
 constexpr uint32_t kCpLing = 0x96F6u;  // 零
 constexpr uint32_t kCpLiang = 0x4E24u; // 两
 constexpr uint32_t kCpShi = 0x5341u;   // 十
+constexpr uint32_t kCpYao = 0x5E7Au;   // 幺
+constexpr uint32_t kCpFu = 0x8D1Fu;    // 负
+
+std::optional<uint64_t> cnDigitOrYaoOf(uint32_t cp) {
+  if (cp == kCpYao) return 1;
+  return cnDigitOf(cp);
+}
 
 bool isCnNumeral(uint32_t cp) {
   return cnDigitOf(cp).has_value() || cnPlaceOf(cp).has_value() || cp == kCpWan || cp == kCpYi;
@@ -603,6 +696,12 @@ struct CnTextView {
     return e;
   }
 
+  size_t digitOrYaoEnd(size_t start) const {
+    size_t e = start;
+    while (e < cps.size() && cnDigitOrYaoOf(cps[e]).has_value()) ++e;
+    return e;
+  }
+
   std::string sliceUtf8(size_t start, size_t end) const {
     std::string out;
     out.reserve((end - start) * 3);
@@ -622,8 +721,13 @@ const std::vector<std::vector<uint32_t>> &keepAsWrittenList() {
   static const auto kList = buildCpList({
       "二百五", "一五一十", "十全十美", "五十步笑百步", "三十而立", "四十不惑",
       "十万火急", "十万八千里", "七十二变", "三十六计", "十八般", "十有八九",
-      "九九归一", "百分之百", "七零八落", "七零八碎", "零七八碎", "二八年华",
-      "一百单八", "一千零一夜",
+      "九九归一", "百分之百", "百分百", "七零八落", "七零八碎", "零七八碎", "二八年华",
+      "一百单八", "一千零一夜", "一心一意", "三心二意", "一举两得", "一石二鸟",
+      "一干二净", "一清二楚", "一分为二", "三番五次", "三长两短", "四面八方",
+      "五湖四海", "五花八门", "六神无主", "七上八下", "七嘴八舌", "八仙过海",
+      "九牛一毛", "十拿九稳", "千方百计", "千山万水", "千辛万苦", "万无一失",
+      "万众一心", "成千上万", "半斤八两", "独一无二", "举一反三", "一模一样",
+      "一如既往",
   });
   return kList;
 }
@@ -632,6 +736,32 @@ const std::vector<std::vector<uint32_t>> &timesOfDayList() {
   static const auto kList = buildCpList({
       "凌晨", "早上", "早晨", "上午", "中午", "下午", "傍晚", "晚上", "夜里",
       "半夜", "今晚", "明早", "明晚",
+  });
+  return kList;
+}
+
+const std::vector<std::vector<uint32_t>> &scorePrefixesList() {
+  static const auto kList = buildCpList({
+      "评分", "打分", "得分", "均分", "总分", "满分", "考了", "得了", "成绩",
+      "扣了", "加了", "差了", "评价",
+  });
+  return kList;
+}
+
+const std::vector<std::vector<uint32_t>> &clockTrailingCuesList() {
+  static const auto kList = buildCpList({
+      "开会", "出发", "开始", "结束", "起床", "睡觉", "下班", "上班", "直播",
+      "发车", "起飞", "准时", "左右", "之前", "之后", "见", "到", "走", "前", "后",
+  });
+  return kList;
+}
+
+const std::vector<std::vector<uint32_t>> &versionDecimalPrefixesList() {
+  static const auto kList = buildCpList({
+      "版本号", "版本", "安卓", "鸿蒙", "系统", "内核", "更新到", "升级到", "升到",
+      "评分", "打分", "得分", "均分", "总分", "满分", "考了", "得了", "分数",
+      "权重", "阈值", "系数", "比例", "倍率", "直径", "半径", "面积", "身高",
+      "体重", "体温", "股价", "汇率", "利率", "指数", "v", "V",
   });
   return kList;
 }
@@ -645,7 +775,7 @@ const std::vector<std::vector<uint32_t>> &decimalUnitsList() {
   static const auto kList = buildCpList({
       "万", "亿", "元", "块", "角", "毛", "米", "公里", "千米", "厘米", "毫米",
       "公斤", "千克", "克", "斤", "吨", "升", "毫升", "度", "秒", "倍", "寸",
-      "英寸", "分",
+      "英寸", "分", "折",
   });
   return kList;
 }
@@ -653,10 +783,16 @@ const std::vector<std::vector<uint32_t>> &decimalUnitsList() {
 const std::vector<std::vector<uint32_t>> &measuresList() {
   static const auto kList = buildCpList({
       "个", "人", "位", "名", "次", "遍", "天", "年", "月", "日", "号", "岁",
-      "分钟", "秒", "小时", "元", "块", "米", "公里", "斤", "公斤", "件", "条",
-      "张", "本", "页", "家", "款", "台", "辆", "届", "期", "章", "节", "层",
-      "楼", "点",
+      "分钟", "秒", "小时", "元", "块", "米", "公里", "千米", "厘米", "毫米",
+      "斤", "公斤", "千克", "克", "吨", "升", "毫升", "度", "折", "倍", "寸",
+      "英寸", "件", "条", "张", "本", "页", "家", "款", "台", "辆", "届", "期",
+      "章", "节", "层", "楼", "点", "份", "杯", "盒", "瓶", "箱", "包", "分",
   });
+  return kList;
+}
+
+const std::vector<std::vector<uint32_t>> &tempUnitsList() {
+  static const auto kList = buildCpList({"摄氏度", "℃", "度"});
   return kList;
 }
 
@@ -793,7 +929,9 @@ struct CnNumMatch {
   std::string written;
 };
 
-std::optional<CnNumMatch> matchCnPercent(const CnTextView &tv, size_t start) {
+std::optional<CnNumMatch> matchCnPercent(const CnTextView &tv,
+                                         size_t start,
+                                         std::string_view suffix = "%") {
   const size_t numStart = start + 3;
   const size_t runEnd = tv.numeralEnd(numStart);
   if (runEnd == numStart) return std::nullopt;
@@ -822,8 +960,197 @@ std::optional<CnNumMatch> matchCnPercent(const CnTextView &tv, size_t start) {
     written.push_back('.');
     written += *frac;
   }
-  written.push_back('%');
+  written.append(suffix.data(), suffix.size());
   return CnNumMatch{end, std::move(written)};
+}
+
+std::optional<CnNumMatch> matchCnNegative(const CnTextView &tv, size_t start) {
+  // 1. 零下五度 / 零下十五度 / 零下三点五度
+  if (tv.hasUtf8(start, "零下")) {
+    const size_t numStart = start + 2;
+    const size_t runEnd = tv.numeralEnd(numStart);
+    if (runEnd == numStart) return std::nullopt;
+    const auto whole = cnCardinalValue(tv.cps, numStart, runEnd);
+    if (!whole.has_value()) return std::nullopt;
+    size_t end = runEnd;
+    std::optional<std::string> frac;
+    if (tv.at(end) == kCpDian) {
+      const size_t fracEnd = tv.digitEnd(end + 1);
+      auto f = cnDigitString(tv.cps, end + 1, fracEnd);
+      if (f.has_value() && !f->empty()) {
+        end = fracEnd;
+        frac = std::move(*f);
+      }
+    }
+    const auto *unit = tv.hasAny(end, tempUnitsList());
+    if (unit == nullptr) return std::nullopt;
+    std::string out = "\xE9\x9B\xB6\xE4\xB8\x8B" + std::to_string(*whole);
+    if (frac.has_value()) {
+      out.push_back('.');
+      out += *frac;
+    }
+    out += tv.sliceUtf8(end, end + unit->size());
+    return CnNumMatch{end + unit->size(), std::move(out)};
+  }
+  // 2. 负十 / 负三点五 / 负十五度 / 负一楼 / 负百分之五
+  if (tv.at(start) != kCpFu) return std::nullopt;
+  const size_t numStart = start + 1;
+  if (tv.hasUtf8(numStart, "百分之")) {
+    const auto pct = matchCnPercent(tv, numStart, "%");
+    if (!pct.has_value() || pct->written.empty() || pct->written.back() != '%') {
+      return std::nullopt;
+    }
+    return CnNumMatch{pct->end, "-" + pct->written};
+  }
+  const size_t runEnd = tv.numeralEnd(numStart);
+  if (runEnd == numStart) return std::nullopt;
+  const auto whole = cnCardinalValue(tv.cps, numStart, runEnd);
+  if (!whole.has_value()) return std::nullopt;
+  size_t end = runEnd;
+  std::optional<std::string> frac;
+  if (tv.at(end) == kCpDian) {
+    const size_t fracEnd = tv.digitEnd(end + 1);
+    auto f = cnDigitString(tv.cps, end + 1, fracEnd);
+    if (f.has_value() && !f->empty()) {
+      end = fracEnd;
+      frac = std::move(*f);
+    }
+  }
+  const uint32_t after = tv.at(end);
+  const bool hasMeasure = tv.hasAny(end, measuresList()) != nullptr;
+  const bool validSingle = frac.has_value() || *whole >= 10ULL || hasMeasure ||
+                           after == 0u || !isCjkIdeograph(after);
+  if (!validSingle) return std::nullopt;
+  std::string out = "-" + std::to_string(*whole);
+  if (frac.has_value()) {
+    out.push_back('.');
+    out += *frac;
+  }
+  return CnNumMatch{end, std::move(out)};
+}
+
+std::optional<CnNumMatch> matchCnFraction(const CnTextView &tv, size_t start, size_t runEnd) {
+  if (!tv.hasUtf8(runEnd, "分之")) return std::nullopt;
+  const auto denom = cnCardinalValue(tv.cps, start, runEnd);
+  if (!denom.has_value() || *denom < 2ULL || *denom > 10000ULL) return std::nullopt;
+  const size_t numStart = runEnd + 2;
+  const size_t numEnd = tv.numeralEnd(numStart);
+  if (numEnd == numStart) return std::nullopt;
+  const uint32_t after = tv.at(numEnd);
+  if (after == 0x51E0u || after == 0x591Au || after == 0x6765u) return std::nullopt;  // 几 多 来
+  const auto numer = cnCardinalValue(tv.cps, numStart, numEnd);
+  if (!numer.has_value() || *numer < 1ULL || *numer > *denom) return std::nullopt;
+  return CnNumMatch{numEnd, std::to_string(*numer) + "/" + std::to_string(*denom)};
+}
+
+std::optional<CnNumMatch> matchCnRatio(const CnTextView &tv, size_t start, size_t runEnd) {
+  if (tv.at(runEnd) != 0x6BD4u) return std::nullopt;  // 比
+  const uint32_t before = start > 0 ? tv.cps[start - 1] : 0u;
+  if (before == 0x51E0u || before == 0x6570u) return std::nullopt;  // 几 / 数
+  const size_t rightStart = runEnd + 1;
+  const size_t rightEnd = tv.numeralEnd(rightStart);
+  if (rightEnd == rightStart) return std::nullopt;
+  const uint32_t after = tv.at(rightEnd);
+  if (after == 0x51E0u || after == 0x591Au || after == 0x6765u ||
+      after == 0x8F83u || after == 0x5982u) {  // 几 多 来 较 如
+    return std::nullopt;
+  }
+  const auto leftVal = cnCardinalValue(tv.cps, start, runEnd);
+  const auto rightVal = cnCardinalValue(tv.cps, rightStart, rightEnd);
+  if (!leftVal.has_value() || !rightVal.has_value()) return std::nullopt;
+  if (*leftVal < 1ULL || *leftVal > 10000ULL || *rightVal < 1ULL || *rightVal > 10000ULL) {
+    return std::nullopt;
+  }
+  return CnNumMatch{rightEnd, std::to_string(*leftVal) + ":" + std::to_string(*rightVal)};
+}
+
+std::optional<CnNumMatch> matchCnDiscount(const CnTextView &tv, size_t start, size_t runEnd) {
+  if (tv.at(runEnd) != 0x6298u) return std::nullopt;  // 折
+  const uint32_t afterZhe = tv.at(runEnd + 1);
+  switch (afterZhe) {
+    case 0x6263u:  // 扣
+    case 0x5149u:  // 光
+    case 0x817Eu:  // 腾
+    case 0x53E0u:  // 叠
+    case 0x65ADu:  // 断
+    case 0x78E8u:  // 磨
+    case 0x635Fu:  // 损
+    case 0x65E7u:  // 旧
+    case 0x8FD4u:  // 返
+    case 0x5C04u:  // 射
+      return std::nullopt;
+    default:
+      break;
+  }
+  const size_t len = runEnd - start;
+  if (len == 2) {
+    const auto d1 = cnDigitOf(tv.cps[start]);
+    const auto d2 = cnDigitOf(tv.cps[start + 1]);
+    if (d1.has_value() && d2.has_value() && *d1 >= 1 && *d1 <= 9 && *d2 >= 1 && *d2 <= 9 &&
+        tv.cps[start] != kCpLiang && tv.cps[start + 1] != kCpLiang) {
+      return CnNumMatch{runEnd + 1, std::to_string(*d1) + std::to_string(*d2) + "\xE6\x8A\x98"};
+    }
+  }
+  if (len == 1) {
+    const auto d = cnDigitOf(tv.cps[start]);
+    const uint32_t before = start > 0 ? tv.cps[start - 1] : 0u;
+    if (d.has_value() && *d >= 1 && *d <= 9 && tv.cps[start] != kCpLiang &&
+        (*d >= 2 || before == 0x6253u || before == 0x4EABu)) {  // 打 / 享
+      return CnNumMatch{runEnd + 1, std::to_string(*d) + "\xE6\x8A\x98"};
+    }
+  }
+  return std::nullopt;
+}
+
+std::optional<CnNumMatch> matchCnRange(const CnTextView &tv, size_t start, size_t runEnd) {
+  const uint32_t before = start > 0 ? tv.cps[start - 1] : 0u;
+  if (before == 0x51E0u || before == 0x6570u) return std::nullopt;  // 几 / 数
+  const auto leftWhole = cnCardinalValue(tv.cps, start, runEnd);
+  if (!leftWhole.has_value()) return std::nullopt;
+  size_t leftEnd = runEnd;
+  std::string leftStr;
+  bool hasDecimal = false;
+  if (tv.at(leftEnd) == kCpDian) {
+    const size_t fracEnd = tv.digitEnd(leftEnd + 1);
+    const auto f = cnDigitString(tv.cps, leftEnd + 1, fracEnd);
+    if (f.has_value() && !f->empty()) {
+      leftStr = std::to_string(*leftWhole) + "." + *f;
+      leftEnd = fracEnd;
+      hasDecimal = true;
+    }
+  }
+  if (leftStr.empty()) leftStr = std::to_string(*leftWhole);
+
+  const uint32_t sep = tv.at(leftEnd);
+  if (sep != 0x5230u && sep != 0x81F3u) return std::nullopt;  // 到 / 至
+  const size_t rightStart = leftEnd + 1;
+  const size_t rightRunEnd = tv.numeralEnd(rightStart);
+  if (rightRunEnd == rightStart) return std::nullopt;
+  const auto rightWhole = cnCardinalValue(tv.cps, rightStart, rightRunEnd);
+  if (!rightWhole.has_value()) return std::nullopt;
+  size_t rightEnd = rightRunEnd;
+  std::string rightStr;
+  if (tv.at(rightEnd) == kCpDian) {
+    const size_t fracEnd = tv.digitEnd(rightEnd + 1);
+    const auto f = cnDigitString(tv.cps, rightEnd + 1, fracEnd);
+    if (f.has_value() && !f->empty()) {
+      rightStr = std::to_string(*rightWhole) + "." + *f;
+      rightEnd = fracEnd;
+      hasDecimal = true;
+    }
+  }
+  if (rightStr.empty()) rightStr = std::to_string(*rightWhole);
+
+  const bool hasMeasure = tv.hasAny(rightEnd, measuresList()) != nullptr ||
+                          tv.hasAny(rightEnd, decimalUnitsList()) != nullptr;
+  if (!hasMeasure && !hasDecimal && *leftWhole < 10ULL && *rightWhole < 10ULL) {
+    return std::nullopt;
+  }
+  if (*rightWhole < *leftWhole && !hasDecimal) return std::nullopt;
+  std::string out = leftStr;
+  appendUtf8(sep, out);
+  out += rightStr;
+  return CnNumMatch{rightEnd, std::move(out)};
 }
 
 std::optional<CnNumMatch> matchCnYear(const CnTextView &tv, size_t start, size_t runEnd) {
@@ -875,12 +1202,21 @@ std::optional<CnNumMatch> matchCnClockSuffix(const CnTextView &tv,
     const bool padded = (minLen > 1 && tv.cps[afterPoint] == kCpLing);
     const auto minute = cnCardinalValue(tv.cps, padded ? afterPoint + 1 : afterPoint, minEnd);
     if (!minute.has_value() || *minute >= 60) return std::nullopt;
-    if (tv.at(minEnd) != 0x5206u || tv.hasUtf8(minEnd, "分钟")) return std::nullopt;  // 分
-    if (minLen == 1 && tv.cps[afterPoint] == kCpShi && !afterTimeOfDay) return std::nullopt;
-    std::string out = std::to_string(hour) + "\xE7\x82\xB9";  // 点
-    if (padded && *minute < 10) out.push_back('0');
-    out += std::to_string(*minute) + "\xE5\x88\x86";  // 分
-    return CnNumMatch{minEnd + 1, std::move(out)};
+    std::string minStr = (padded && *minute < 10) ? ("0" + std::to_string(*minute))
+                                                  : std::to_string(*minute);
+    if (tv.at(minEnd) == 0x5206u && !tv.hasUtf8(minEnd, "分钟")) {  // 分
+      if (minLen == 1 && tv.cps[afterPoint] == kCpShi && !afterTimeOfDay) return std::nullopt;
+      if (!afterTimeOfDay && !padded && *minute < 10) return std::nullopt;
+      std::string out = std::to_string(hour) + "\xE7\x82\xB9" + minStr + "\xE5\x88\x86";
+      return CnNumMatch{minEnd + 1, std::move(out)};
+    }
+    const bool hasCue = afterTimeOfDay || tv.hasAny(minEnd, clockTrailingCuesList()) != nullptr;
+    if (hasCue && (padded || *minute >= 10) && tv.at(minEnd) != kCpDian &&
+        tv.hasAny(minEnd, decimalUnitsList()) == nullptr) {
+      std::string out = std::to_string(hour) + "\xE7\x82\xB9" + minStr;
+      return CnNumMatch{minEnd, std::move(out)};
+    }
+    return std::nullopt;
   }
   const uint32_t mark = tv.at(afterPoint);
   if (mark == 0x534Au || mark == 0x6574u) {  // 半 / 整
@@ -897,6 +1233,7 @@ std::optional<CnNumMatch> matchCnClockSuffix(const CnTextView &tv,
 
 std::optional<CnNumMatch> matchCnClock(const CnTextView &tv, size_t start, size_t runEnd) {
   if (tv.at(runEnd) != kCpDian) return std::nullopt;
+  if (tv.endsWithAny(start, scorePrefixesList())) return std::nullopt;
   const uint32_t first = tv.cps[start];
   const bool isWeekdayDigit =
       (first == 0x4E00u || first == 0x4E8Cu || first == 0x4E09u ||
@@ -920,6 +1257,30 @@ std::optional<CnNumMatch> matchCnClock(const CnTextView &tv, size_t start, size_
 std::optional<CnNumMatch> matchCnDecimal(const CnTextView &tv, size_t start, size_t runEnd) {
   const auto whole = cnCardinalValue(tv.cps, start, runEnd);
   if (!whole.has_value() || tv.at(runEnd) != kCpDian) return std::nullopt;
+  const bool hasVersionPrefix =
+      tv.endsWithAny(start, versionDecimalPrefixesList()) ||
+      (start > 0 && (isAsciiUpper(tv.cps[start - 1]) || isAsciiLower(tv.cps[start - 1])));
+  if (hasVersionPrefix) {
+    std::string out = std::to_string(*whole);
+    size_t cur = runEnd;
+    int parts = 0;
+    while (tv.at(cur) == kCpDian) {
+      const size_t segStart = cur + 1;
+      const size_t segEnd = tv.numeralEnd(segStart);
+      if (segEnd == segStart) break;
+      std::optional<std::string> partStr = cnDigitString(tv.cps, segStart, segEnd);
+      if (!partStr.has_value()) {
+        const auto val = cnCardinalValue(tv.cps, segStart, segEnd);
+        if (val.has_value()) partStr = std::to_string(*val);
+      }
+      if (!partStr.has_value()) break;
+      out.push_back('.');
+      out += *partStr;
+      cur = segEnd;
+      ++parts;
+    }
+    if (parts > 0) return CnNumMatch{cur, std::move(out)};
+  }
   const size_t fracEnd = tv.digitEnd(runEnd + 1);
   const auto frac = cnDigitString(tv.cps, runEnd + 1, fracEnd);
   if (!frac.has_value() || frac->empty()) return std::nullopt;
@@ -938,17 +1299,31 @@ std::optional<CnNumMatch> matchCnDecimal(const CnTextView &tv, size_t start, siz
 }
 
 std::optional<CnNumMatch> matchCnDigitRun(const CnTextView &tv, size_t start, size_t runEnd) {
-  const size_t len = runEnd - start;
+  const size_t yaoEnd = tv.digitOrYaoEnd(start);
+  const size_t effectiveEnd = std::max(runEnd, yaoEnd);
+  const size_t len = effectiveEnd - start;
   if (len < 3) return std::nullopt;
-  for (size_t i = start; i < runEnd; ++i) {
-    if (tv.cps[i] == kCpLiang) return std::nullopt;
+  bool hasYao = false;
+  int standardDigits = 0;
+  std::string out;
+  out.reserve(len);
+  for (size_t i = start; i < effectiveEnd; ++i) {
+    const uint32_t ch = tv.cps[i];
+    if (ch == kCpLiang) return std::nullopt;
+    const auto d = cnDigitOrYaoOf(ch);
+    if (!d.has_value()) return std::nullopt;
+    if (ch == kCpYao) {
+      hasYao = true;
+    } else {
+      ++standardDigits;
+    }
+    out.push_back(static_cast<char>('0' + (*d % 10)));
   }
+  if (hasYao && standardDigits < 2) return std::nullopt;
   if (len == 4 && tv.cps[start] == tv.cps[start + 1] && tv.cps[start + 2] == tv.cps[start + 3]) {
     return std::nullopt;
   }
-  const auto digits = cnDigitString(tv.cps, start, runEnd);
-  if (!digits.has_value()) return std::nullopt;
-  return CnNumMatch{runEnd, *digits};
+  return CnNumMatch{effectiveEnd, std::move(out)};
 }
 
 std::optional<CnNumMatch> matchCnCardinal(const CnTextView &tv, size_t start, size_t runEnd) {
@@ -1013,11 +1388,35 @@ std::string normalizeChineseNumbers(std::string_view text) {
       }
     }
     if (tv.hasUtf8(index, "百分之")) {
-      if (const auto found = matchCnPercent(tv, index)) {
+      if (const auto found = matchCnPercent(tv, index, "%")) {
         out += found->written;
         index = found->end;
         continue;
       }
+    }
+    if (tv.hasUtf8(index, "千分之")) {
+      if (const auto found = matchCnPercent(tv, index, "\xE2\x80\xB0")) {
+        out += found->written;
+        index = found->end;
+        continue;
+      }
+    }
+    if (tv.cps[index] == kCpFu || tv.hasUtf8(index, "零下")) {
+      if (const auto found = matchCnNegative(tv, index)) {
+        out += found->written;
+        index = found->end;
+        continue;
+      }
+    }
+    if (tv.cps[index] == kCpYao) {
+      if (const auto found = matchCnDigitRun(tv, index, index)) {
+        out += found->written;
+        index = found->end;
+        continue;
+      }
+      appendUtf8(tv.cps[index], out);
+      ++index;
+      continue;
     }
     if (!isCnNumeral(tv.cps[index])) {
       appendUtf8(tv.cps[index], out);
@@ -1025,9 +1424,13 @@ std::string normalizeChineseNumbers(std::string_view text) {
       continue;
     }
     const size_t runEnd = tv.numeralEnd(index);
-    std::optional<CnNumMatch> found = matchCnYear(tv, index, runEnd);
+    std::optional<CnNumMatch> found = matchCnFraction(tv, index, runEnd);
+    if (!found) found = matchCnYear(tv, index, runEnd);
     if (!found) found = matchCnDate(tv, index, runEnd);
     if (!found) found = matchCnClock(tv, index, runEnd);
+    if (!found) found = matchCnRange(tv, index, runEnd);
+    if (!found) found = matchCnRatio(tv, index, runEnd);
+    if (!found) found = matchCnDiscount(tv, index, runEnd);
     if (!found) found = matchCnDecimal(tv, index, runEnd);
     if (!found) found = matchCnDigitRun(tv, index, runEnd);
     if (!found) found = matchCnCardinal(tv, index, runEnd);

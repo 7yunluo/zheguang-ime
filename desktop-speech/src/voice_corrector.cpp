@@ -656,6 +656,9 @@ void VoiceDictLexicon::addPinyin(std::string_view word, std::string_view pinyin,
       insertWordForPinyin(joined, key, weight, 3);
     } else if (cps.size() == 4 && weight >= 200u) {
       insertPrefix2Suffix2(sliceUtf8(cps, 0, 2), sliceUtf8(cps, 2, 2), weight);
+      if (weight >= 300u) {
+        insertWordForPinyin(joined, key, weight, 3);
+      }
     }
   }
 }
@@ -1145,7 +1148,8 @@ float VoiceDictCorrector::keepWordScore(const std::string &word, size_t len, boo
 }
 
 std::vector<VoiceDictCorrector::BaselineSpan> VoiceDictCorrector::computeBaselineSpans(
-    const std::vector<uint32_t> &runCps) const {
+    const std::vector<uint32_t> &runCps,
+    std::string_view leadingPrevWord) const {
   const size_t n = runCps.size();
   const float kNegInf = -std::numeric_limits<float>::infinity();
   std::vector<float> dpScore(n + 1, kNegInf);
@@ -1154,14 +1158,16 @@ std::vector<VoiceDictCorrector::BaselineSpan> VoiceDictCorrector::computeBaselin
   std::vector<bool> dpProt(n + 1, false);
   std::vector<std::string> dpText(n + 1);
   dpScore[0] = 0.0f;
+  const std::string leadPrev(leadingPrevWord);
 
   const size_t maxScan = std::max(maxWordLength_, kMaxStandardWordLen);
   for (size_t i = 0; i < n; ++i) {
     if (dpScore[i] == kNegInf) continue;
-    const std::string &prevToken = dpText[i];
+    const std::string &prevToken = (i > 0) ? dpText[i] : leadPrev;
 
     const std::string chStr = sliceUtf8(runCps, i, 1);
-    const float chScore = dpScore[i] + ((i > 0) ? associationBonus(prevToken, chStr) : 0.0f);
+    const float chScore =
+        dpScore[i] + (!prevToken.empty() ? associationBonus(prevToken, chStr) : 0.0f);
     if (chScore > dpScore[i + 1]) {
       dpScore[i + 1] = chScore;
       dpPrev[i + 1] = static_cast<int>(i);
@@ -1177,7 +1183,8 @@ std::vector<VoiceDictCorrector::BaselineSpan> VoiceDictCorrector::computeBaselin
       const bool inProt = protectedWords_.find(slice) != protectedWords_.end();
       if (!inStd && !inProt) continue;
       const float edge =
-          keepWordScore(slice, len, inProt) + ((i > 0) ? associationBonus(prevToken, slice) : 0.0f);
+          keepWordScore(slice, len, inProt) +
+          (!prevToken.empty() ? associationBonus(prevToken, slice) : 0.0f);
       if (dpScore[i] + edge > dpScore[i + len]) {
         dpScore[i + len] = dpScore[i] + edge;
         dpPrev[i + len] = static_cast<int>(i);
@@ -1408,10 +1415,12 @@ std::optional<float> VoiceDictCorrector::replacementScore(
   return base - penalty + tieBreak;
 }
 
-std::string VoiceDictCorrector::correctHanRun(const std::vector<uint32_t> &runCps) const {
+std::string VoiceDictCorrector::correctHanRun(const std::vector<uint32_t> &runCps,
+                                              std::string_view leadingPrevWord) const {
   const size_t n = runCps.size();
   const std::string runUtf8 = sliceUtf8(runCps, 0, n);
-  const auto baseSpans = computeBaselineSpans(runCps);
+  const std::string leadPrev(leadingPrevWord);
+  const auto baseSpans = computeBaselineSpans(runCps, leadPrev);
   const auto syllables = runSyllables(runCps, runUtf8, baseSpans);
 
   const float kNegInf = -std::numeric_limits<float>::infinity();
@@ -1434,11 +1443,11 @@ std::string VoiceDictCorrector::correctHanRun(const std::vector<uint32_t> &runCp
   const size_t maxScan = std::max(maxWordLength_, kMaxStandardWordLen);
   for (size_t i = 0; i < n; ++i) {
     if (dpScore[i] == kNegInf) continue;
-    const std::string &prevToken = dpText[i];
+    const std::string &prevToken = (i > 0) ? dpText[i] : leadPrev;
 
     // 1. Keep single character.
     const std::string chStr = sliceUtf8(runCps, i, 1);
-    const float charAssoc = (i > 0) ? associationBonus(prevToken, chStr) : 0.0f;
+    const float charAssoc = !prevToken.empty() ? associationBonus(prevToken, chStr) : 0.0f;
     relax(i, i + 1, chStr, charAssoc, false);
 
     // 2. Keep intact standard word or protected word (frequency-aware score).
@@ -1449,7 +1458,8 @@ std::string VoiceDictCorrector::correctHanRun(const std::vector<uint32_t> &runCp
       const bool inProt = protectedWords_.find(slice) != protectedWords_.end();
       if (!inStd && !inProt) continue;
       const float edge =
-          keepWordScore(slice, len, inProt) + ((i > 0) ? associationBonus(prevToken, slice) : 0.0f);
+          keepWordScore(slice, len, inProt) +
+          (!prevToken.empty() ? associationBonus(prevToken, slice) : 0.0f);
       relax(i, i + len, slice, edge, false);
 
       // Composed personal prefix repair inside mid/low-weight 4..6 char standard compounds
@@ -1479,7 +1489,7 @@ std::string VoiceDictCorrector::correctHanRun(const std::vector<uint32_t> &runCp
             const auto pBonus = replacementScore(prefix, pLen, cand, false, prevToken);
             if (!pBonus.has_value() || *pBonus <= prefixKeep) continue;
             const float gain = *pBonus - prefixKeep;
-            const float assoc = (i > 0) ? associationBonus(prevToken, cand.word) : 0.0f;
+            const float assoc = !prevToken.empty() ? associationBonus(prevToken, cand.word) : 0.0f;
             relax(i, i + len, cand.word + suffix, keepWordScore(slice, len, false) + gain + assoc,
                   true);
           }
@@ -1519,7 +1529,7 @@ std::string VoiceDictCorrector::correctHanRun(const std::vector<uint32_t> &runCp
         for (const Target &cand : eit->second) {
           const auto bonus = replacementScore(slice, len, cand, false, prevToken);
           if (bonus.has_value()) {
-            const float assoc = (i > 0) ? associationBonus(prevToken, cand.word) : 0.0f;
+            const float assoc = !prevToken.empty() ? associationBonus(prevToken, cand.word) : 0.0f;
             relax(i, i + len, cand.word, *bonus + assoc, true);
           }
         }
@@ -1531,7 +1541,7 @@ std::string VoiceDictCorrector::correctHanRun(const std::vector<uint32_t> &runCp
           for (const Target &cand : fit->second) {
             const auto bonus = replacementScore(slice, len, cand, true, prevToken);
             if (bonus.has_value()) {
-              const float assoc = (i > 0) ? associationBonus(prevToken, cand.word) : 0.0f;
+              const float assoc = !prevToken.empty() ? associationBonus(prevToken, cand.word) : 0.0f;
               relax(i, i + len, cand.word, *bonus + assoc, true);
             }
           }
@@ -1558,7 +1568,7 @@ std::string VoiceDictCorrector::correctHanRun(const std::vector<uint32_t> &runCp
   return out;
 }
 
-std::string VoiceDictCorrector::correct(std::string_view text) const {
+std::string VoiceDictCorrector::correct(std::string_view text, std::string_view prevWord) const {
   if (empty() || text.size() < 2) return std::string(text);
   const auto cps = toCodepoints(text);
   if (cps.size() < 2) return std::string(text);
@@ -1567,6 +1577,7 @@ std::string VoiceDictCorrector::correct(std::string_view text) const {
   bool modified = false;
   size_t copied = 0;
   size_t i = 0;
+  bool firstRun = true;
   while (i < cps.size()) {
     if (!isHanBasic(cps[i])) {
       ++i;
@@ -1574,10 +1585,12 @@ std::string VoiceDictCorrector::correct(std::string_view text) const {
     }
     size_t runEnd = i + 1;
     while (runEnd < cps.size() && isHanBasic(cps[runEnd])) ++runEnd;
+    const std::string_view runPrev = (firstRun && i == 0) ? prevWord : std::string_view{};
+    firstRun = false;
     if (runEnd - i >= 2) {
       const std::vector<uint32_t> run(cps.begin() + static_cast<ptrdiff_t>(i),
                                       cps.begin() + static_cast<ptrdiff_t>(runEnd));
-      const std::string corrected = correctHanRun(run);
+      const std::string corrected = correctHanRun(run, runPrev);
       if (!corrected.empty()) {
         if (!modified) {
           out.reserve(text.size() + 16);
@@ -1748,15 +1761,29 @@ std::string VoiceCorrector::applyEnglishCasing(std::string_view text) const {
   return out;
 }
 
-std::string VoiceCorrector::apply(std::string_view text, bool isFinal) const {
+std::string VoiceCorrector::extractTrailingHanWord(std::string_view context) {
+  if (context.empty()) return {};
+  const auto cps = toCodepoints(context);
+  size_t end = cps.size();
+  while (end > 0 && !isHanBasic(cps[end - 1])) --end;
+  if (end == 0) return {};
+  size_t start = end;
+  while (start > 0 && isHanBasic(cps[start - 1]) && (end - start) < 2) --start;
+  return sliceUtf8(cps, start, end - start);
+}
+
+std::string VoiceCorrector::apply(std::string_view text,
+                                  bool isFinal,
+                                  std::string_view initialContext) const {
   if (text.empty()) return {};
   std::string out(text);
   if (!traditional_ && zg::HanVariant::instance().loaded()) {
     out = zg::HanVariant::instance().toSimplified(out);
   }
-  out = dictCorrector_.correct(out);
+  const std::string prevWord = extractTrailingHanWord(initialContext);
+  out = dictCorrector_.correct(out, prevWord);
   if (isFinal && lmCorrector_ && lmCorrector_->available()) {
-    out = lmCorrector_->correct(out);
+    out = lmCorrector_->correct(out, initialContext);
   }
   out = applyEnglishCasing(out);
   out = rules_.apply(out);
@@ -1764,6 +1791,131 @@ std::string VoiceCorrector::apply(std::string_view text, bool isFinal) const {
     out = zg::HanVariant::instance().toTraditional(out);
   }
   return out;
+}
+
+// ---- PostVoiceEditLearner ----
+
+PostVoiceEditLearner::PostVoiceEditLearner(std::shared_ptr<const VoiceDictLexicon> lexicon,
+                                           int promoteThreshold,
+                                           size_t maxTrackedPairs)
+    : lexicon_(std::move(lexicon)),
+      promoteThreshold_(std::max(1, promoteThreshold)),
+      maxTrackedPairs_(std::max<size_t>(1, maxTrackedPairs)) {}
+
+std::optional<VoiceEditObservation> PostVoiceEditLearner::recordPostVoiceEdit(
+    std::string_view originalVoiceText,
+    std::string_view editedText) {
+  if (originalVoiceText == editedText || originalVoiceText.empty() || editedText.empty()) {
+    return std::nullopt;
+  }
+  const auto origCps = toCodepoints(originalVoiceText);
+  const auto editCps = toCodepoints(editedText);
+  if (origCps.size() < 2 || editCps.size() < 2) return std::nullopt;
+
+  size_t prefix = 0;
+  const size_t minLen = std::min(origCps.size(), editCps.size());
+  while (prefix < minLen && origCps[prefix] == editCps[prefix]) ++prefix;
+
+  size_t suffix = 0;
+  while (suffix < minLen - prefix &&
+         origCps[origCps.size() - 1 - suffix] == editCps[editCps.size() - 1 - suffix]) {
+    ++suffix;
+  }
+
+  const size_t wLen = origCps.size() - prefix - suffix;
+  const size_t rLen = editCps.size() - prefix - suffix;
+  if (wLen != rLen || wLen < 2 || wLen > 4) return std::nullopt;
+
+  const std::string wrong = sliceUtf8(origCps, prefix, wLen);
+  const std::string right = sliceUtf8(editCps, prefix, rLen);
+  return observePair(wrong, right);
+}
+
+std::optional<VoiceEditObservation> PostVoiceEditLearner::observePair(std::string_view wrong,
+                                                                      std::string_view right) {
+  const std::string w(trimSv(wrong));
+  const std::string r(trimSv(right));
+  if (w == r) return std::nullopt;
+  const auto wCps = toCodepoints(w);
+  const auto rCps = toCodepoints(r);
+  if (wCps.size() != rCps.size() || wCps.size() < 2 || wCps.size() > 4) return std::nullopt;
+  if (!allHanBasic(wCps) || !allHanBasic(rCps)) return std::nullopt;
+
+  const auto dist = phoneticDistance(wCps, rCps, w, r);
+  if (!dist.has_value() || *dist > 0.45f) return std::nullopt;
+
+  const std::string key = w + "\t" + r;
+  const int nextCount = ++counts_[key];
+  lruOrder_.erase(std::remove(lruOrder_.begin(), lruOrder_.end(), key), lruOrder_.end());
+  lruOrder_.push_back(key);
+  while (lruOrder_.size() > maxTrackedPairs_) {
+    counts_.erase(lruOrder_.front());
+    lruOrder_.erase(lruOrder_.begin());
+  }
+
+  const bool shouldPromote = (nextCount >= promoteThreshold_);
+  if (shouldPromote && promotedKeys_.insert(key).second) {
+    promoted_.emplace_back(w, r);
+  }
+  return VoiceEditObservation{w, r, *dist, nextCount, shouldPromote};
+}
+
+std::vector<std::pair<std::string, std::string>> PostVoiceEditLearner::promotedRules() const {
+  return promoted_;
+}
+
+std::string PostVoiceEditLearner::formatPromotedRulesText() const {
+  std::string out;
+  for (size_t i = 0; i < promoted_.size(); ++i) {
+    if (i > 0) out.push_back('\n');
+    out += promoted_[i].first;
+    out += " -> ";
+    out += promoted_[i].second;
+  }
+  return out;
+}
+
+std::vector<std::string> PostVoiceEditLearner::resolveWordSyllables(
+    const std::vector<uint32_t> &cps,
+    const std::string &wordUtf8) const {
+  if (!lexicon_) return {};
+  const std::string whole = lexicon_->pinyinOf(wordUtf8);
+  if (!whole.empty()) {
+    auto parts = splitPinyinSyllables(whole);
+    if (parts.size() == cps.size()) return parts;
+  }
+  std::vector<std::string> out;
+  out.reserve(cps.size());
+  for (size_t i = 0; i < cps.size(); ++i) {
+    const std::string py = lexicon_->pinyinOf(sliceUtf8(cps, i, 1));
+    const auto parts = splitPinyinSyllables(py);
+    if (parts.empty()) return {};
+    out.push_back(parts.front());
+  }
+  return out;
+}
+
+std::optional<float> PostVoiceEditLearner::phoneticDistance(
+    const std::vector<uint32_t> &wrongCps,
+    const std::vector<uint32_t> &rightCps,
+    const std::string &wrongUtf8,
+    const std::string &rightUtf8) const {
+  const auto wSyls = resolveWordSyllables(wrongCps, wrongUtf8);
+  const auto rSyls = resolveWordSyllables(rightCps, rightUtf8);
+  if (wSyls.size() != wrongCps.size() || rSyls.size() != rightCps.size()) {
+    return std::nullopt;
+  }
+  float sum = 0.0f;
+  int nonExact = 0;
+  for (size_t i = 0; i < wrongCps.size(); ++i) {
+    const float c = VoiceLmCorrector::acousticCost(wSyls[i], rSyls[i]);
+    if (c > 0.45f) return std::nullopt;
+    if (c > 0.0f) ++nonExact;
+    sum += c;
+  }
+  const int maxNonExact = (wrongCps.size() <= 2) ? 1 : 2;
+  if (nonExact > maxNonExact) return std::nullopt;
+  return sum / static_cast<float>(wrongCps.size());
 }
 
 }  // namespace zg::speech

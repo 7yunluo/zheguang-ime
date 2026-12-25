@@ -70,6 +70,8 @@ object VoicePolishClient {
         text: String,
         cancelFlag: AtomicBoolean? = null,
         onConnectionOpened: ((HttpURLConnection) -> Unit)? = null,
+        protectedTerms: List<String> = emptyList(),
+        precedingContext: String = "",
     ): String {
         if (!config.enabled || !config.isConfigured()) return text
         if (VoicePolishPolicy.shouldSkip(text, config.preset)) return text
@@ -83,6 +85,8 @@ object VoicePolishClient {
             cancelFlag = cancelFlag,
             onConnectionOpened = onConnectionOpened,
             allowRetry = true,
+            protectedTerms = protectedTerms,
+            precedingContext = precedingContext,
         )
         return result.fold(
             onSuccess = { polished ->
@@ -141,6 +145,8 @@ object VoicePolishClient {
         cancelFlag: AtomicBoolean?,
         onConnectionOpened: ((HttpURLConnection) -> Unit)?,
         allowRetry: Boolean,
+        protectedTerms: List<String> = emptyList(),
+        precedingContext: String = "",
     ): Result<String> {
         var conn: HttpURLConnection? = null
         try {
@@ -166,7 +172,7 @@ object VoicePolishClient {
                         put(
                             JSONObject().put("role", "user").put(
                                 "content",
-                                VoicePolishPolicy.buildUserMessage(text),
+                                VoicePolishPolicy.buildUserMessage(text, protectedTerms, precedingContext),
                             ),
                         )
                     },
@@ -240,6 +246,8 @@ object VoicePolishClient {
                             cancelFlag = cancelFlag,
                             onConnectionOpened = onConnectionOpened,
                             allowRetry = false,
+                            protectedTerms = protectedTerms,
+                            precedingContext = precedingContext,
                         )
                     }
                 }

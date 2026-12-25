@@ -104,4 +104,24 @@ class VoicePolishCoreTest {
         )
         assertNotNull(VoicePolishProvider.of("unknown"))
     }
+
+    @Test
+    fun `buildUserMessage injects protected terms and context and strips echoed meta tags`() {
+        val msg = VoicePolishPolicy.buildUserMessage(
+            text = "嗯 明天用折光输入法联系陈骁",
+            protectedTerms = listOf("晢珖", "陈骁", "晢珖"),
+            precedingContext = "上一段我们讨论了键盘方案",
+        )
+        assertTrue(msg.contains("<protected_terms>晢珖、陈骁</protected_terms>"))
+        assertTrue(msg.contains("<context>上一段我们讨论了键盘方案</context>"))
+        assertTrue(msg.contains("<asr_text>\n嗯 明天用折光输入法联系陈骁\n</asr_text>"))
+
+        val cleaned = VoicePolishPolicy.sanitizeAndValidate(
+            rawOutput = "<protected_terms>晢珖</protected_terms>\n明天用晢珖输入法联系陈骁。",
+            originalText = "嗯 明天用折光输入法联系陈骁",
+            finishReason = "stop",
+            preset = VoicePolishPreset.CLEANUP,
+        )
+        assertEquals("明天用晢珖输入法联系陈骁。", cleaned)
+    }
 }

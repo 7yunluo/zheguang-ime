@@ -51,7 +51,7 @@ class VoiceLmCorrector {
   static float pairLooseAcousticCost(std::string_view a, std::string_view b);
 
   /** Repair finalized ASR text across all Han runs (>= 3 chars), keeping punctuation & non-Han intact. */
-  std::string correct(std::string_view text) const;
+  std::string correct(std::string_view text, std::string_view initialContext = {}) const;
 
  private:
   struct BaselineSpan {
@@ -66,6 +66,9 @@ class VoiceLmCorrector {
     uint32_t origWeight = 0;
     uint32_t candWeight = 0;
     bool collocated = false;
+    bool confusionSet = false;
+    bool pronounConfusion = false;
+    bool fourCharIdiom = false;
   };
 
   void buildNearSyllableMap();

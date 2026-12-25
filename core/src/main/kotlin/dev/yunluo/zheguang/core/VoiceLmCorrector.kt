@@ -44,6 +44,10 @@ class VoiceLmCorrector(
         val origWeight: Int,
         val candWeight: Int,
         val collocated: Boolean,
+        val confusionSet: Boolean = false,
+        val deParticleConfusion: Boolean = false,
+        val pronounConfusion: Boolean = false,
+        val fourCharIdiom: Boolean = false,
     )
 
     private val nearMap: Map<String, List<Pair<String, Float>>> by lazy { buildNearSyllableMap() }
@@ -74,10 +78,21 @@ class VoiceLmCorrector(
         text: String,
         protectedWords: Set<String> = this.protectedWords,
         personalPairs: Map<String, List<String>> = this.personalPairs,
+        initialContext: String = "",
     ): String {
         if (text.length < MIN_RUN_CHARS) return text
         val out = StringBuilder(text.length + 8)
         val ctx = StringBuilder(MAX_CONTEXT_CHARS * 2)
+        if (initialContext.isNotEmpty()) {
+            for (ch in initialContext) {
+                if (isHan(ch) || isChineseContextPunct(ch)) {
+                    ctx.append(ch)
+                }
+            }
+            if (ctx.length > MAX_CONTEXT_CHARS) {
+                ctx.delete(0, ctx.length - MAX_CONTEXT_CHARS)
+            }
+        }
 
         var i = 0
         val n = text.length
@@ -220,7 +235,7 @@ class VoiceLmCorrector(
         personalPairs: Map<String, List<String>>,
     ): String {
         var cur = initial
-        if (cur.length < MIN_RUN_CHARS || !inVocab(cur)) return cur
+        if (cur.length < MIN_RUN_CHARS) return cur
 
         for (round in 0 until MAX_ROUNDS_PER_WINDOW) {
             val n = cur.length
@@ -228,6 +243,12 @@ class VoiceLmCorrector(
             val syls = resolveSyllables(cur, baseSpans)
 
             val protMask = BooleanArray(n)
+            // 词表外的生僻字（如「晢珖」中的「珖」）仅保护该位置本身，不中止整窗精校
+            for (i in 0 until n) {
+                if (!inVocab(cur[i].toString())) {
+                    protMask[i] = true
+                }
+            }
             if (protectedWords.isNotEmpty()) {
                 for (i in 0 until n) {
                     val maxL = minOf(6, n - i)
@@ -240,13 +261,35 @@ class VoiceLmCorrector(
             }
 
             val props = HashMap<String, ProposalMeta>()
-            fun addProp(cand: String, cost: Float, edits: Int, ow: Int, cw: Int, collocated: Boolean) {
-                if (cand == cur || !inVocab(cand)) return
+            fun addProp(
+                cand: String,
+                replacement: String,
+                cost: Float,
+                edits: Int,
+                ow: Int,
+                cw: Int,
+                collocated: Boolean,
+                confusionSet: Boolean = false,
+                deParticleConfusion: Boolean = false,
+                pronounConfusion: Boolean = false,
+                fourCharIdiom: Boolean = false,
+            ) {
+                if (cand == cur || !inVocab(replacement)) return
                 val prev = props[cand]
                 if (prev == null || cost < prev.cost ||
                     (abs(cost - prev.cost) <= 1e-6f && collocated && !prev.collocated)
                 ) {
-                    props[cand] = ProposalMeta(cost, edits, ow, cw, collocated)
+                    props[cand] = ProposalMeta(
+                        cost = cost,
+                        edits = edits,
+                        origWeight = ow,
+                        candWeight = cw,
+                        collocated = collocated,
+                        confusionSet = confusionSet,
+                        deParticleConfusion = deParticleConfusion,
+                        pronounConfusion = pronounConfusion,
+                        fourCharIdiom = fourCharIdiom,
+                    )
                 }
             }
 
@@ -276,7 +319,7 @@ class VoiceLmCorrector(
                             val edits = (if (hw.word[0] != origW[0]) 1 else 0) +
                                 (if (hw.word[1] != origW[1]) 1 else 0)
                             val cand = cur.substring(0, i) + hw.word + cur.substring(i + 2)
-                            addProp(cand, tc, edits, ow, hw.weight, collocated = false)
+                            addProp(cand, hw.word, tc, edits, ow, hw.weight, collocated = false)
                         }
                     }
                 }
@@ -319,7 +362,7 @@ class VoiceLmCorrector(
                                 (if (pw[1] != origW[1]) 1 else 0)
                             val cw = maxOf(maxOf(lexicon.wordWeight(pw), 500), lexicon.wordWeight(prev2 + pw))
                             val cand = cur.substring(0, i) + pw + cur.substring(i + 2)
-                            addProp(cand, (c1 + c2) * 0.45f, edits, ow, cw, collocated = true)
+                            addProp(cand, pw, (c1 + c2) * 0.45f, edits, ow, cw, collocated = true)
                         }
                     }
                 }
@@ -339,19 +382,110 @@ class VoiceLmCorrector(
                     var edits = 0
                     for (k in 0 until 3) if (hw.word[k] != origW[k]) edits++
                     val cand = cur.substring(0, i) + hw.word + cur.substring(i + 3)
-                    addProp(cand, 0f, edits, ow, hw.weight, collocated = false)
+                    addProp(cand, hw.word, 0f, edits, ow, hw.weight, collocated = false)
                 }
             }
 
-            // 3. 单字精确同音成词
+            // 2b. 4 字成语/惯用语：精确同音及（原串非标准四字词时）单音节近音 1-2 字纠错
+            for (i in 0 until n - 3) {
+                if (protMask[i] || protMask[i + 1] || protMask[i + 2] || protMask[i + 3]) continue
+                val s0 = syls[i]
+                val s1 = syls[i + 1]
+                val s2 = syls[i + 2]
+                val s3 = syls[i + 3]
+                if (s0.isEmpty() || s1.isEmpty() || s2.isEmpty() || s3.isEmpty()) continue
+                val origW = cur.substring(i, i + 4)
+                val direct4 = lexicon.wordWeight(origW)
+                val exactHits = lexicon.topWordsForPinyin("$s0 $s1 $s2 $s3")
+                for (h in 0 until minOf(3, exactHits.size)) {
+                    val hw = exactHits[h]
+                    if (hw.word == origW || hw.word.length != 4 || hw.weight < 300) continue
+                    var edits = 0
+                    for (k in 0 until 4) if (hw.word[k] != origW[k]) edits++
+                    if (edits !in 1..3) continue
+                    val cand = cur.substring(0, i) + hw.word + cur.substring(i + 4)
+                    addProp(
+                        cand = cand,
+                        replacement = hw.word,
+                        cost = 0f,
+                        edits = edits,
+                        ow = direct4,
+                        cw = hw.weight,
+                        collocated = false,
+                        fourCharIdiom = true,
+                    )
+                }
+                if (direct4 == 0) {
+                    val baseSyls = arrayOf(s0, s1, s2, s3)
+                    for (p in 0 until 4) {
+                        val nears = nearMap[baseSyls[p]] ?: continue
+                        for ((altSyl, ac) in nears) {
+                            if (ac <= 0f || ac > 0.45f) continue
+                            val altKey = buildString(24) {
+                                for (k in 0 until 4) {
+                                    if (k > 0) append(' ')
+                                    append(if (k == p) altSyl else baseSyls[k])
+                                }
+                            }
+                            val nearHits = lexicon.topWordsForPinyin(altKey)
+                            for (h in 0 until minOf(2, nearHits.size)) {
+                                val hw = nearHits[h]
+                                if (hw.word == origW || hw.word.length != 4 || hw.weight < 500) continue
+                                var edits = 0
+                                for (k in 0 until 4) if (hw.word[k] != origW[k]) edits++
+                                if (edits !in 1..2) continue
+                                val cand = cur.substring(0, i) + hw.word + cur.substring(i + 4)
+                                addProp(
+                                    cand = cand,
+                                    replacement = hw.word,
+                                    cost = ac,
+                                    edits = edits,
+                                    ow = 0,
+                                    cw = hw.weight,
+                                    collocated = false,
+                                    fourCharIdiom = true,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3. 单字精确同音成词 + 高频功能字/易混字集合纠错（的得地/在再/做作/他她它/哪那/像向象/已以/因应/即既/带代待）
             for (i in 0 until n) {
-                if (protMask[i] || syls[i].isEmpty()) continue
+                if (protMask[i]) continue
+                val origCh = cur[i]
                 val ow = maxCoveredBaselineWeight(baseSpans, i, i + 1)
+
+                val confusionAlts = CONFUSION_BY_CHAR[origCh]
+                if (confusionAlts != null) {
+                    val isDeParticle = origCh in DE_PARTICLE_CHARS
+                    val isPronoun = origCh in PRONOUN_CONFUSION_CHARS
+                    for (alt in confusionAlts) {
+                        if (alt == origCh) continue
+                        val cost = confusionAcousticCost(origCh, alt, syls[i], lexicon.charPinyin(alt).orEmpty())
+                        val cand = cur.substring(0, i) + alt + cur.substring(i + 1)
+                        addProp(
+                            cand = cand,
+                            replacement = alt.toString(),
+                            cost = cost,
+                            edits = 1,
+                            ow = ow,
+                            cw = 2000,
+                            collocated = false,
+                            confusionSet = true,
+                            deParticleConfusion = isDeParticle,
+                            pronounConfusion = isPronoun,
+                        )
+                    }
+                }
+
+                if (syls[i].isEmpty()) continue
                 val charsForSyl = lexicon.topCharsForSyllable(syls[i])
                 val lim = minOf(8, charsForSyl.size)
                 for (k in 0 until lim) {
                     val ch = charsForSyl[k]
-                    if (ch == cur[i]) continue
+                    if (ch == origCh) continue
                     var cw = 0
                     if (i > 0) {
                         val lw = lexicon.wordWeight("${cur[i - 1]}$ch")
@@ -363,7 +497,7 @@ class VoiceLmCorrector(
                     }
                     if (cw == 0) continue
                     val cand = cur.substring(0, i) + ch + cur.substring(i + 1)
-                    addProp(cand, 0f, 1, ow, cw, collocated = false)
+                    addProp(cand, ch.toString(), 0f, 1, ow, cw, collocated = false)
                 }
             }
 
@@ -373,8 +507,10 @@ class VoiceLmCorrector(
                 .sortedWith { a, b ->
                     val ma = a.value
                     val mb = b.value
+                    val prioA = proposalPriority(ma)
+                    val prioB = proposalPriority(mb)
                     when {
-                        ma.collocated != mb.collocated -> if (ma.collocated) -1 else 1
+                        prioA != prioB -> prioA.compareTo(prioB)
                         abs(ma.cost - mb.cost) > 1e-6f -> ma.cost.compareTo(mb.cost)
                         ma.origWeight != mb.origWeight -> ma.origWeight.compareTo(mb.origWeight)
                         ma.candWeight != mb.candWeight -> mb.candWeight.compareTo(ma.candWeight)
@@ -400,21 +536,35 @@ class VoiceLmCorrector(
                 val delta = sc * n.toFloat() - base
                 var minDelta = when {
                     meta.collocated -> 4.0f + 1.1f * meta.cost + if (meta.origWeight >= 500) 0.5f else 0f
+                    meta.fourCharIdiom -> {
+                        val baseIdiom = if (meta.origWeight >= 3000) 9.5f else 6.5f
+                        baseIdiom + 1.8f * meta.cost + if (meta.edits >= 3) 1.0f else 0f
+                    }
+                    meta.confusionSet -> {
+                        val baseConf = when {
+                            meta.pronounConfusion -> 6.8f
+                            meta.deParticleConfusion -> if (meta.origWeight >= 10000) 4.8f else 3.2f
+                            meta.origWeight >= 3000 -> 6.2f
+                            meta.origWeight >= 500 -> 4.6f
+                            else -> 3.2f
+                        }
+                        baseConf + 1.4f * meta.cost
+                    }
                     meta.cost == 0f -> {
                         val baseMin = when {
-                            meta.origWeight < 300 -> 4.2f
-                            meta.origWeight < 3000 -> 6.0f
-                            else -> 8.5f
+                            meta.origWeight < 300 -> 3.8f
+                            meta.origWeight < 3000 -> 5.0f
+                            else -> 6.2f
                         }
                         if (meta.edits >= 2) {
-                            baseMin + if (meta.origWeight >= 3000) 2.0f else 0.8f
+                            baseMin + if (meta.origWeight >= 3000) 0.6f else 0.7f
                         } else {
                             baseMin
                         }
                     }
                     else -> 4.5f + 1.8f * meta.cost
                 }
-                if (!meta.collocated && isSingleCharBeforeAspect(cur, ranked[idx].key)) {
+                if (!meta.collocated && !meta.confusionSet && isSingleCharBeforeAspect(cur, ranked[idx].key)) {
                     minDelta += 2.0f
                 }
                 val net = delta - 2.0f * meta.cost
@@ -435,8 +585,42 @@ class VoiceLmCorrector(
         private const val SLIDE_WINDOW_CHARS = 20
         private const val SLIDE_STRIDE_CHARS = 14
         private const val MAX_CONTEXT_CHARS = 48
-        private const val MAX_PROPOSALS_PER_ROUND = 24
+        private const val MAX_PROPOSALS_PER_ROUND = 32
         private const val MAX_ROUNDS_PER_WINDOW = 2
+
+        private val CONFUSION_GROUPS: List<List<Char>> = listOf(
+            listOf('的', '得', '地'),
+            listOf('在', '再'),
+            listOf('做', '作'),
+            listOf('他', '她', '它'),
+            listOf('哪', '那'),
+            listOf('像', '向', '象'),
+            listOf('已', '以'),
+            listOf('因', '应'),
+            listOf('即', '既'),
+            listOf('带', '代', '待'),
+        )
+        private val CONFUSION_BY_CHAR: Map<Char, List<Char>> = buildMap {
+            for (group in CONFUSION_GROUPS) {
+                for (ch in group) put(ch, group)
+            }
+        }
+        private val PRONOUN_CONFUSION_CHARS = setOf('他', '她', '它')
+        private val DE_PARTICLE_CHARS = setOf('的', '得', '地')
+
+        private fun proposalPriority(meta: ProposalMeta): Int = when {
+            meta.collocated -> 0
+            meta.fourCharIdiom -> 1
+            meta.confusionSet && !meta.pronounConfusion -> 2
+            else -> 3
+        }
+
+        private fun confusionAcousticCost(orig: Char, alt: Char, origSyl: String, altSyl: String): Float {
+            if (orig in DE_PARTICLE_CHARS && alt in DE_PARTICLE_CHARS) return 0f
+            if (origSyl.isNotEmpty() && origSyl == altSyl) return 0f
+            val c = acousticCost(origSyl, altSyl)
+            return if (c < 1.0f) minOf(c, 0.25f) else 0.25f
+        }
 
         private val INITIALS = arrayOf(
             "zh", "ch", "sh", "b", "p", "m", "f", "d", "t", "n", "l",
