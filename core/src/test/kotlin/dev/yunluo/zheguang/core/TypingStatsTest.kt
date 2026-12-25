@@ -318,4 +318,104 @@ class TypingStatsTest {
         assertEquals(TypingSpeedTier.LIGHTSPEED, TypingSpeedTier.of(500))
         assertEquals(null, TypingSpeedTier.LIGHTSPEED.next)
     }
+
+    @Test
+    fun `语音输入计入字数与真实说话耗时换算速度且支持超过24字长句`() {
+        val session = TypingStatsSession { "2026-05-01" }
+        // 说话 4 秒共 20 字，松手后等云端/润色 3 秒才定稿：时长应按说话的 4 秒计而非 7 秒
+        session.voiceStart(1_000L)
+        session.voiceStop(5_000L)
+        session.voiceCommit("今天天气真好我们下午一起去公园散散步吧！", 8_000L)
+        // 第二句说话 6 秒共 30 字（超过 24 字，不能被误当成粘贴截断）
+        session.voiceStart(10_000L)
+        session.voiceStop(16_000L)
+        session.commit(
+            "语音输入本身属于真实文字输入所以长句同样需要完整计入今天字数",
+            16_300L,
+            trackWord = false,
+            trackToday = true,
+            source = CommitSource.VOICE,
+        )
+        val stats = session.drain().single()
+        assertEquals(50, stats.committed)
+        assertEquals(2, stats.commits)
+        assertEquals(0, stats.keystrokes)
+        assertEquals(10_000L, stats.typingMs)
+        assertEquals(300, stats.charsPerMinute)
+        assertTrue(stats.wordCounts.isEmpty())
+    }
+
+    @Test
+    fun `语音输入仅定稿计一次且取消或隐私关闭时不计入统计`() {
+        val session = TypingStatsSession { "2026-05-01" }
+        // 取消的语音会话不计耗时与字数，也不污染下一轮语音计时
+        session.voiceStart(1_000L)
+        session.voiceStop(6_000L)
+        session.voiceCancel()
+        assertTrue(session.drain().isEmpty())
+
+        // 隐私输入框或关闭今日输入时（trackToday=false）不计字数与耗时，同时清空挂起计时
+        session.voiceStart(10_000L)
+        session.voiceStop(15_000L)
+        session.voiceCommit("密码一二三四五六", 15_200L, trackToday = false)
+        assertTrue(session.drain().isEmpty())
+
+        // 正常一次定稿后即便误重复提交空串或再次提交，也不会复用旧说话时长
+        session.voiceStart(20_000L)
+        session.voiceCommit("今天开心吗", 25_000L)
+        session.voiceCommit("   ", 26_000L)
+        val stats = session.drain().single()
+        assertEquals(5, stats.committed)
+        assertEquals(1, stats.commits)
+        assertEquals(5_000L, stats.typingMs)
+        assertEquals(60, stats.charsPerMinute)
+    }
+
+    @Test
+    fun `语音会话单次耗时受上限保护且支持零起点时间戳`() {
+        val session = TypingStatsSession { "2026-05-01" }
+        session.voiceStart(0L)
+        session.voiceCommit("你好世界", 4_000L)
+        val first = session.drain().single()
+        assertEquals(4, first.committed)
+        assertEquals(4_000L, first.typingMs)
+
+        session.voiceStart(10_000L)
+        session.voiceCommit("长句", 10_000L + TypingStatsSession.MAX_VOICE_DURATION_MS + 90_000L)
+        val clamped = session.drain().single()
+        assertEquals(2, clamped.committed)
+        assertEquals(TypingStatsSession.MAX_VOICE_DURATION_MS, clamped.typingMs)
+    }
+
+    @Test
+    fun `剪贴板粘贴与快捷短语均不计入字数词频与输入时长`() {
+        val session = TypingStatsSession { "2026-05-01" }
+        // 空会话里粘贴验证码、短句和快捷短语不会创建任何统计批次
+        session.commit("482916", 1_000L, trackWord = true, trackToday = true, source = CommitSource.CLIPBOARD_PASTE)
+        session.commit("你好世界", 2_000L, trackWord = true, trackToday = true, source = CommitSource.CLIPBOARD_PASTE)
+        session.commit("me@example.com", 3_000L, trackWord = true, trackToday = true, source = CommitSource.QUICK_PHRASE)
+        assertTrue(session.drain().isEmpty())
+
+        // 粘贴或插入快捷短语后开始真实打字，首键不应把粘贴时刻误算成有效时长，且改错追踪被打断
+        session.key("S", 10_000L, KeyKind.LETTER)
+        val afterFirstKey = TypingStatsSession { "2026-05-01" }.apply {
+            commit("粘贴内容", 1_000L, source = CommitSource.CLIPBOARD_PASTE)
+            commit("快捷短语", 1_500L, source = CommitSource.QUICK_PHRASE)
+            key("A", 2_000L, KeyKind.LETTER)
+        }.drain().single()
+        assertEquals(0L, afterFirstKey.typingMs)
+        assertEquals(0, afterFirstKey.committed)
+
+        session.key("⌫", 10_200L, KeyKind.DELETE)
+        session.commit("短剪贴板", 10_400L, source = CommitSource.CLIPBOARD_PASTE)
+        session.commit("快捷短语内容", 10_600L, source = CommitSource.QUICK_PHRASE)
+        session.key("A", 10_800L, KeyKind.LETTER)
+        session.commit("好", 11_000L, trackWord = true, trackToday = true, source = CommitSource.TYPING)
+        val stats = session.drain().single()
+        assertEquals(1, stats.committed)
+        assertEquals(1, stats.commits)
+        assertEquals(mapOf("好" to 1), stats.wordCounts)
+        assertEquals(800L, stats.typingMs)
+        assertTrue(stats.typos.isEmpty())
+    }
 }

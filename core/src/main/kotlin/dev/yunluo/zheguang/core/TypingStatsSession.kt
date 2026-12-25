@@ -15,6 +15,21 @@ enum class KeyKind {
     OTHER,
 }
 
+/** 上屏内容的来源，用于区分真实输入与不计入统计的粘贴或快捷短语。 */
+enum class CommitSource {
+    /** 键盘、手写、滑行、联想等真实打字上屏。 */
+    TYPING,
+
+    /** 语音识别定稿上屏：计入字数、上屏次数与说话有效时长。 */
+    VOICE,
+
+    /** 剪贴板粘贴：不计入字数、上屏次数、词频与输入速度。 */
+    CLIPBOARD_PASTE,
+
+    /** 快捷短语插入：不计入字数、上屏次数、词频与输入速度。 */
+    QUICK_PHRASE,
+}
+
 /**
  * 按键与上屏的即时累加，按日期分批，由调用方定期 [drain] 落盘。
  *
@@ -31,6 +46,10 @@ class TypingStatsSession(private val today: () -> String) {
     /** 被一次退格删掉的字母键，等着看下一个键改成什么。 */
     private var deletedLetter: String? = null
     private var deleteRun = 0
+
+    /** 当前语音识别会话的开始与停录时刻（单调毫秒，负数表示无活跃会话）。 */
+    private var voiceStartedAt = -1L
+    private var voiceStoppedAt = -1L
 
     /**
      * 记一次按键。
@@ -60,12 +79,90 @@ class TypingStatsSession(private val today: () -> String) {
     }
 
     /**
+     * 记一次语音输入开始，锚定说话起始时刻以便定稿时换算语速。
+     */
+    fun voiceStart(atMs: Long) {
+        resetTypo()
+        voiceStartedAt = atMs
+        voiceStoppedAt = -1L
+    }
+
+    /**
+     * 记一次语音录音结束（松手停录，尚未等到最终识别或云端润色定稿）。
+     *
+     * 提前记录说话结束时刻，避免云端识别或润色等待耗时拉低真实语速。
+     */
+    fun voiceStop(atMs: Long) {
+        if (voiceStartedAt >= 0L && atMs >= voiceStartedAt) {
+            voiceStoppedAt = atMs
+        }
+    }
+
+    /** 取消或作废当前语音会话，不计字数也不计耗时。 */
+    fun voiceCancel() {
+        voiceStartedAt = -1L
+        voiceStoppedAt = -1L
+    }
+
+    /**
+     * 记一次语音定稿上屏：计入上屏字数、上屏次数与说话有效时长，不计按键与选词词频。
+     *
+     * @param trackToday 是否计入今日输入（字数、上屏次数与速度时长）
+     */
+    fun voiceCommit(text: String, atMs: Long, trackToday: Boolean = true) {
+        val startedAt = voiceStartedAt
+        val stoppedAt = voiceStoppedAt
+        voiceStartedAt = -1L
+        voiceStoppedAt = -1L
+        resetTypo()
+        if (!trackToday) return
+        val chars = text.trim().count { !it.isWhitespace() }
+        if (chars <= 0) return
+        val batch = batchOf(today())
+        batch.commits++
+        batch.committed += chars
+        val endAt = if (stoppedAt >= 0L && stoppedAt >= startedAt) stoppedAt else atMs
+        val durationMs = when {
+            startedAt >= 0L && endAt > startedAt ->
+                minOf(endAt - startedAt, MAX_VOICE_DURATION_MS)
+            startedAt < 0L && batch.lastKeyAt > 0L && atMs > batch.lastKeyAt ->
+                minOf(atMs - batch.lastKeyAt, TypingStats.IDLE_GAP_MS)
+            else -> 0L
+        }
+        if (durationMs > 0L) {
+            batch.typingMs += durationMs
+        }
+        val activityAt = maxOf(atMs, if (stoppedAt >= 0L) stoppedAt else atMs)
+        if (activityAt > batch.lastKeyAt) batch.lastKeyAt = activityAt
+    }
+
+    /**
      * 记一次上屏。
      *
      * @param trackWord 是否计入词频，只有选词上屏的候选才算词
      * @param trackToday 是否计入今日输入（上屏次数与字数）
+     * @param source 上屏来源；剪贴板粘贴与快捷短语只打断改错追踪，不计入任何输入统计
      */
-    fun commit(word: String, atMs: Long, trackWord: Boolean = true, trackToday: Boolean = true) {
+    fun commit(
+        word: String,
+        atMs: Long,
+        trackWord: Boolean = true,
+        trackToday: Boolean = true,
+        source: CommitSource = CommitSource.TYPING,
+    ) {
+        when (source) {
+            CommitSource.CLIPBOARD_PASTE, CommitSource.QUICK_PHRASE -> {
+                resetTypo()
+                return
+            }
+
+            CommitSource.VOICE -> {
+                voiceCommit(word, atMs, trackToday = trackToday)
+                return
+            }
+
+            CommitSource.TYPING -> Unit
+        }
         val text = word.trim()
         if (text.isEmpty()) return
         if (!trackWord && !trackToday) return
@@ -198,5 +295,8 @@ class TypingStatsSession(private val today: () -> String) {
 
         /** 按错的键到改成的键之间允许的最长间隔。 */
         const val TYPO_WINDOW_MS = 3_000L
+
+        /** 单次语音会话允许计入有效时长的上限，避免异常卡死拉爆耗时。 */
+        const val MAX_VOICE_DURATION_MS = 120_000L
     }
 }

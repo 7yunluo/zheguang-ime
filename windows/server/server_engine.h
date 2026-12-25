@@ -166,7 +166,7 @@ class ServerEngine final : public IPopupActions, public IVoiceBallActions {
   std::string currentPreedit(const SessionState& s) const;
   void publishTrayMenuState();
   std::string rememberedDoubleSchema() const;
-  std::string flushCommit(SessionState& s);
+  std::string flushCommit(SessionState& s, bool countInStats = true);
   std::string commitFirstCandidate(SessionState& s);
   bool selectSlot(SessionState& s, int slot, std::string& outCommitted);
   bool deleteCandidateSlot(SessionState& s, int localIndex);
@@ -185,7 +185,11 @@ class ServerEngine final : public IPopupActions, public IVoiceBallActions {
 
   void recordKey(const std::string& label, zg::StatsKeyKind kind);
   void recordKeySym(uint32_t sym);
-  void recordCommit(const std::string& text, bool asWord);
+  void recordCommit(const std::string& text, bool asWord, bool countInStats = true);
+  void recordCommitForSession(SessionState* session, const std::string& text,
+                              bool asWord, bool countInStats = true);
+  void recordStatsCommitForSession(SessionState* session, const std::string& text,
+                                   bool asWord);
   void flushStats();
 
   void launchBackgroundDeploy(bool fullCheck, bool resetRuntime = false);
@@ -207,7 +211,8 @@ class ServerEngine final : public IPopupActions, public IVoiceBallActions {
   void finishVoiceListening();
   void cancelVoiceListening(bool clearError = true);
   void clearVoicePreeditOnTarget();
-  void commitVoiceTextToTarget(const std::string& text, bool clearPreedit);
+  void commitVoiceTextToTarget(const std::string& text, bool clearPreedit,
+                               bool isFinal = false);
   void broadcastVoiceConfigToClients();
   void sendVoiceConfigToSession(const SessionState& s);
   uint8_t currentVoiceHelloFlags() const;
@@ -279,6 +284,7 @@ class ServerEngine final : public IPopupActions, public IVoiceBallActions {
   char voiceArmingShortCommitChar_ = 0;
   int64_t voiceArmingStartMs_ = 0;
   int64_t voiceStateSinceMs_ = 0;
+  int64_t voiceSpeakingEndMs_ = 0;
   int64_t voiceLastKeyGuardCheckMs_ = 0;
   int64_t voiceErrorUntilMs_ = 0;
   float voiceLastRms_ = 0.0f;

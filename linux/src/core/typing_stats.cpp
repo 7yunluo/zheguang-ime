@@ -510,6 +510,52 @@ void TypingStatsSession::commit(const std::string &word, int64_t atMs,
   }
 }
 
+void TypingStatsSession::voiceStart(int64_t atMs) {
+  resetTypo();
+  voiceStartAt_ = atMs > 0 ? atMs : 0;
+}
+
+void TypingStatsSession::voiceCancel() { voiceStartAt_ = 0; }
+
+void TypingStatsSession::voiceCommit(const std::string &text, int64_t atMs,
+                                     bool trackToday, int64_t endAtMs) {
+  const std::string trimmed = trim(text);
+  if (trimmed.empty() || !trackToday) {
+    return;
+  }
+  const std::vector<std::string> chars = utf8Split(trimmed);
+  int nonSpaceCount = 0;
+  for (const auto &ch : chars) {
+    if (!isWhitespaceRune(ch)) {
+      nonSpaceCount++;
+    }
+  }
+  if (nonSpaceCount <= 0) {
+    return;
+  }
+  Batch &batch = batchOf(today_());
+  resetTypo();
+  batch.commits++;
+  batch.committed += nonSpaceCount;
+
+  const int64_t effectiveEnd =
+      (endAtMs > 0 && (atMs <= 0 || endAtMs <= atMs)) ? endAtMs : atMs;
+  if (voiceStartAt_ > 0 && effectiveEnd > voiceStartAt_) {
+    const int64_t maxDuration = std::max<int64_t>(
+        TypingStats::kIdleGapMs,
+        static_cast<int64_t>(nonSpaceCount) * TypingStats::kMaxVoiceMsPerChar);
+    batch.typingMs += std::min(effectiveEnd - voiceStartAt_, maxDuration);
+    voiceStartAt_ = effectiveEnd;
+  } else if (voiceStartAt_ == 0 && batch.lastKeyAt > 0 &&
+             effectiveEnd > batch.lastKeyAt) {
+    batch.typingMs +=
+        std::min(effectiveEnd - batch.lastKeyAt, TypingStats::kIdleGapMs);
+  }
+  if (atMs > batch.lastKeyAt) {
+    batch.lastKeyAt = atMs;
+  }
+}
+
 void TypingStatsSession::breakCorrection() { resetTypo(); }
 
 std::vector<TypingStats> TypingStatsSession::drain() {

@@ -1712,6 +1712,139 @@ int runTests() {
     sendEnd(eng, 30, sAbbrev);
   }
 
+  // 21. TypingStats integrity: Ctrl+V clipboard paste, quick phrases & password fields MUST NOT count;
+  //     regular typed candidates MUST still count accurately.
+  {
+    ZG_CHECK(zg::writeFile(zg::settingsFilePath(),
+                         "schema=zheguang_pinyin\n"
+                         "fuzzy_enabled=false\n"
+                         "correction=false\n"
+                         "mixed_input=true\n"
+                         "full_pinyin_abbrev=true\n"
+                         "double_pinyin_abbrev=false\n"));
+    ZG_CHECK(zg::writeFile(
+        zg::userDir() + "/quick_phrase_pinyin.txt",
+        "# Rime table\n"
+        "#@db_name\tquick_phrase_pinyin\n"
+        "#@db_type\ttabledb\n"
+        "\xE5\x8C\x97\xE4\xBA\xAC\xE5\xB8\x82\xE6\xB5\xB7\xE6\xB7\x80\xE5\x8C\xBA""10\xE5\x8F\xB7\tdz\t100\n"
+        "13800138000\tsj\t100\n"
+        "\xE9\x82\xAE\xE7\xAE\xB1:test@example.com\tyx\t100\n"));
+    ZG_CHECK(eng.deploySyncNow(/*fullCheck=*/true, /*resetRuntime=*/true));
+
+    const zg::TypingStatsRepository repo(zg::typingStatsDir());
+    const std::string today = zg::TypingStatsSession::defaultToday();
+    const auto readToday = [&]() { return repo.read(today); };
+
+    // Flush any prior section stats via end-session baseline
+    const uint64_t sBase = sendHello(eng, 31, 0, 0, "notepad.exe");
+    sendEnd(eng, 31, sBase);
+
+    // (a) Clipboard paste shortcut (Ctrl down -> Ctrl+V -> V up -> Ctrl up) adds 0 to stats
+    const auto beforePaste = readToday();
+    const uint64_t sStats = sendHello(eng, 32, 0, 0, "notepad.exe");
+    sendFocus(eng, 32, sStats, 1, "notepad.exe", kInputScopeNone);
+    auto ctrlDown = sendKey(eng, 32, sStats, 0, VK_LCONTROL, kModCtrl);
+    ZG_CHECK(ctrlDown.eaten == 0);
+    auto ctrlV = sendKey(eng, 32, sStats, 0, 'V', kModCtrl);
+    ZG_CHECK(ctrlV.eaten == 0 && ctrlV.commitTextUTF8.empty());
+    sendKey(eng, 32, sStats, 0, 'V', kModKeyUp | kModCtrl);
+    sendKey(eng, 32, sStats, 0, VK_LCONTROL, kModKeyUp);
+    sendEnd(eng, 32, sStats);
+    const auto afterPaste = readToday();
+    ZG_CHECK(afterPaste.committed == beforePaste.committed);
+    ZG_CHECK(afterPaste.commits == beforePaste.commits);
+    ZG_CHECK(afterPaste.keystrokes == beforePaste.keystrokes);
+    ZG_CHECK(afterPaste.typingMs == beforePaste.typingMs);
+
+    // (b) Quick phrase candidates from quick_phrase_pinyin.txt commit text but do NOT count in TypingStats
+    const uint64_t sQp = sendHello(eng, 33, 0, 0, "notepad.exe");
+    sendFocus(eng, 33, sQp, 1, "notepad.exe", kInputScopeNone);
+    const auto beforeQp = readToday();
+    for (char c : std::string("dz")) sendKey(eng, 33, sQp, c, c);
+    ZG_CHECK(popup->visible && !popup->lastState.candidates.empty());
+    int dzSlot = -1;
+    const std::string kHaidian =
+        "\xE5\x8C\x97\xE4\xBA\xAC\xE5\xB8\x82\xE6\xB5\xB7\xE6\xB7\x80\xE5\x8C\xBA""10\xE5\x8F\xB7";  // 北京市海淀区10号
+    for (size_t i = 0; i < popup->lastState.candidates.size(); ++i) {
+      if (popup->lastState.candidates[i].text == kHaidian) {
+        dzSlot = static_cast<int>(i);
+        break;
+      }
+    }
+    ZG_CHECK(dzSlot >= 0);
+    const char dzDigit = static_cast<char>('1' + dzSlot);
+    auto qpResp = sendKey(eng, 33, sQp, dzDigit, dzDigit);
+    ZG_CHECK(qpResp.eaten == 1 && qpResp.commitTextUTF8 == kHaidian);
+
+    // Pure-digit quick phrase ("sj" -> "13800138000") also commits without counting
+    for (char c : std::string("sj")) sendKey(eng, 33, sQp, c, c);
+    ZG_CHECK(popup->visible && !popup->lastState.candidates.empty());
+    int sjSlot = -1;
+    for (size_t i = 0; i < popup->lastState.candidates.size(); ++i) {
+      if (popup->lastState.candidates[i].text == "13800138000") {
+        sjSlot = static_cast<int>(i);
+        break;
+      }
+    }
+    ZG_CHECK(sjSlot >= 0);
+    const char sjDigit = static_cast<char>('1' + sjSlot);
+    auto sjResp = sendKey(eng, 33, sQp, sjDigit, sjDigit);
+    ZG_CHECK(sjResp.eaten == 1 && sjResp.commitTextUTF8 == "13800138000");
+
+    // Mixed Han+ASCII quick phrase ("yx" -> "邮箱:test@example.com") also commits without counting
+    const std::string kEmailQp = "\xE9\x82\xAE\xE7\xAE\xB1:test@example.com";
+    for (char c : std::string("yx")) sendKey(eng, 33, sQp, c, c);
+    ZG_CHECK(popup->visible && !popup->lastState.candidates.empty());
+    int yxSlot = -1;
+    for (size_t i = 0; i < popup->lastState.candidates.size(); ++i) {
+      if (popup->lastState.candidates[i].text == kEmailQp) {
+        yxSlot = static_cast<int>(i);
+        break;
+      }
+    }
+    ZG_CHECK(yxSlot >= 0);
+    const char yxDigit = static_cast<char>('1' + yxSlot);
+    auto yxResp = sendKey(eng, 33, sQp, yxDigit, yxDigit);
+    ZG_CHECK(yxResp.eaten == 1 && yxResp.commitTextUTF8 == kEmailQp);
+
+    // Also test SmartHelper date candidate ("riqi" -> slot #2) is excluded from TypingStats
+    for (char c : std::string("riqi")) sendKey(eng, 33, sQp, c, c);
+    ZG_CHECK(popup->visible && popup->lastState.candidates.size() >= 2);
+    auto dateResp = sendKey(eng, 33, sQp, '2', '2');
+    ZG_CHECK(dateResp.eaten == 1 &&
+             (dateResp.commitTextUTF8.find("\xE5\xB9\xB4") != std::string::npos ||
+              dateResp.commitTextUTF8.find('-') != std::string::npos));
+    sendEnd(eng, 33, sQp);
+    const auto afterQp = readToday();
+    ZG_CHECK(afterQp.committed == beforeQp.committed);
+    ZG_CHECK(afterQp.commits == beforeQp.commits);
+    ZG_CHECK(afterQp.wordCounts.count(kHaidian) == 0);
+    ZG_CHECK(afterQp.wordCounts.count("13800138000") == 0);
+    ZG_CHECK(afterQp.wordCounts.count(kEmailQp) == 0);
+
+    // (c) Normal typed candidate ("nihao" -> "你好") STILL counts +2 chars and +1 commit
+    const uint64_t sNorm = sendHello(eng, 34, 0, 0, "notepad.exe");
+    sendFocus(eng, 34, sNorm, 1, "notepad.exe", kInputScopeNone);
+    for (char c : std::string("nihao")) sendKey(eng, 34, sNorm, c, c);
+    auto normCommit = sendKey(eng, 34, sNorm, ' ', VK_SPACE);
+    ZG_CHECK(normCommit.eaten == 1 && normCommit.commitTextUTF8 == "\xE4\xBD\xA0\xE5\xA5\xBD");
+    sendEnd(eng, 34, sNorm);
+    const auto afterNorm = readToday();
+    ZG_CHECK(afterNorm.committed == afterQp.committed + 2);
+    ZG_CHECK(afterNorm.commits == afterQp.commits + 1);
+
+    // (d) Password field MUST NOT record keystrokes or commits
+    const uint64_t sPwd = sendHello(eng, 35, 0, 0, "chrome.exe");
+    sendFocus(eng, 35, sPwd, 1, "chrome.exe", kInputScopePassword);
+    for (char c : std::string("secret")) sendKey(eng, 35, sPwd, c, c);
+    sendEnd(eng, 35, sPwd);
+    const auto afterPwd = readToday();
+    ZG_CHECK(afterPwd.committed == afterNorm.committed);
+    ZG_CHECK(afterPwd.keystrokes == afterNorm.keystrokes);
+    ZG_CHECK(afterPwd.commits == afterNorm.commits);
+  }
+
   eng.shutdown();
   std::printf("test_server_session: all assertions passed\n");
   return 0;

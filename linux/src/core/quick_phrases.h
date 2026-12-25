@@ -5,7 +5,11 @@
 #ifndef ZG_CORE_QUICK_PHRASES_H_
 #define ZG_CORE_QUICK_PHRASES_H_
 
+#include <cstdint>
+#include <mutex>
+#include <set>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace zg {
@@ -27,6 +31,48 @@ std::string quickPhraseTitle(const QuickPhrase &phrase);
 std::string cleanQuickPhraseLabel(const std::string &value);
 /** 内容统一成换行符并去掉首尾空白。 */
 std::string cleanQuickPhraseContent(const std::string &value);
+
+/**
+ * 从整段上屏文本中按顺序剔除本次部分选字已选中的快捷短语片段，
+ * 仅保留用户真实拼写上屏的文字用于输入统计。
+ */
+std::string stripQuickPhraseParts(
+    const std::string &committed,
+    const std::vector<std::string> &pickedQuickPhrases);
+
+/**
+ * 快捷短语命中查询器（按路径与 mtime/size 惰性缓存 `quick_phrase_<schema>.txt`）。
+ * 仅用于精确识别来自 `table_translator@quick_phrase` 的快捷短语候选，
+ * 避免把快捷短语展开计入输入统计，同时不误伤普通词库与用户自造词/学习词。
+ */
+class QuickPhraseLookup {
+ public:
+  static QuickPhraseLookup &instance();
+
+  /**
+   * 判断在 [schemaId] 下使用编码 [code] 选出的无拼音注释候选 [text] 是否来自快捷短语表。
+   * 支持繁体输出回查简体表项以及部分选字前缀码匹配。
+   */
+  bool matches(const std::string &schemaId, const std::string &code,
+               const std::string &text);
+
+  /** 清空内存缓存（重新部署或测试切换目录时调用）。 */
+  void reset();
+
+ private:
+  struct TableCache {
+    std::string path;
+    bool exists = false;
+    int64_t mtimeTicks = 0;
+    uintmax_t fileSize = 0;
+    std::unordered_map<std::string, std::set<std::string>> codesByWord;
+  };
+
+  void reloadLocked(TableCache &cache, const std::string &path);
+
+  std::mutex mutex_;
+  std::unordered_map<std::string, TableCache> tablesBySuffix_;
+};
 
 }  // namespace zg
 

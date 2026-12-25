@@ -98,6 +98,7 @@ struct TypingStats {
   static constexpr int kDisplayTypos = 10;
   static constexpr int kMaxWordLength = 12;
   static constexpr int kMaxCommitLength = 24;
+  static constexpr int64_t kMaxVoiceMsPerChar = kIdleGapMs;
 
   bool isEmpty() const {
     return committed == 0 && keystrokes == 0 && keyCounts.empty() &&
@@ -160,6 +161,20 @@ class TypingStatsSession {
   void commit(const std::string &word, int64_t atMs, bool trackWord = true,
               bool trackToday = true);
 
+  /** 标记语音识别开始（或重置当前语音段起点），用于计算语音输入耗时。 */
+  void voiceStart(int64_t atMs);
+
+  /** 取消或收尾当前语音计时，避免残留起点影响后续输入。 */
+  void voiceCancel();
+
+  /**
+   * 记一次语音上屏：计入上屏字数、上屏次数与本段语音有效耗时（不受 24 字粘贴上限限制），
+   * 不计入按键次数与词频，并推进段起点避免多段 `SegmentFinal + Final` 重复计时。
+   * 当 [endAtMs] > 0（如松手结束说话后等待离线精校）时，以 [endAtMs] 作为说话结束时刻。
+   */
+  void voiceCommit(const std::string &text, int64_t atMs,
+                   bool trackToday = true, int64_t endAtMs = 0);
+
   /** 打断正在识别的改错。 */
   void breakCorrection();
 
@@ -203,6 +218,7 @@ class TypingStatsSession {
   int64_t lastLetterAt_ = 0;
   std::string deletedLetter_;
   int deleteRun_ = 0;
+  int64_t voiceStartAt_ = 0;
 };
 
 /** 每日输入统计的文件存储（一天一个 yyyy-MM-dd.txt）。 */

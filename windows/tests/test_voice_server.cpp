@@ -21,6 +21,7 @@
 #include "core/paths.h"
 #include "core/settings.h"
 #include "core/shortcut.h"
+#include "core/typing_stats.h"
 #include "d2d_status_bar.h"
 #include "d2d_voice_ball.h"
 #include "ipc_protocol.h"
@@ -547,7 +548,68 @@ void testServerVoiceStateMachine() {
     ZG_CHECK(speechRaw->warmupCount == warmupsBefore + 1);
   }
 
+  // TypingStats verification for voice input:
+  //   1) Long (>24 chars) voice utterance + prior segments count accurately with realistic typingMs,
+  //      and Partial drafts never double-count;
+  //   2) Voice dictation into a password field MUST NOT count into TypingStats.
+  {
+    // Long (>24 chars) utterance over >= 300ms speaking duration
+    engine.onVoiceBallShortClick();
+    zg::server::SpeechEvent readyLong;
+    readyLong.kind = zg::server::SpeechEventKind::Ready;
+    readyLong.sessionId = speechRaw->lastStartCfg.sessionId;
+    engine.onSpeechEvent(readyLong);
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    engine.onVoiceBallFinishClick();
+    zg::server::SpeechEvent finalLong;
+    finalLong.kind = zg::server::SpeechEventKind::Final;
+    finalLong.sessionId = speechRaw->lastStartCfg.sessionId;
+    // 27 non-space Chinese chars (> kMaxCommitLength = 24)
+    finalLong.text = "今天下午三点在会议室讨论一下接下来的产品需求规划和排期";
+    engine.onSpeechEvent(finalLong);
+    ZG_CHECK(!engine.isVoiceBusy());
+    // Drain all previously queued pending commits (e.g. from finalToggleEv & finalLong)
+    for (int i = 0; i < 8; ++i) {
+      callEngine(engine, 1, zg::ipc::OP_POLL_PENDING_COMMIT, sid, {}, hdr, respPayload);
+      zg::ipc::PollPendingCommitResponse drainResp{};
+      if (!zg::ipc::decodePollPendingCommitResponse(
+              respPayload.data(), respPayload.size(), drainResp) ||
+          drainResp.hasMore == 0) {
+        break;
+      }
+    }
+
+    // Password-scoped session: voice final commit MUST NOT increment TypingStats
+    zg::ipc::FocusRequest pwdFocus;
+    pwdFocus.focused = zg::ipc::kFocusFlagFocused;
+    pwdFocus.caret = {100, 200, 102, 224};
+    pwdFocus.inputScopeFlags = zg::ipc::kInputScopePassword;
+    callEngine(engine, 1, zg::ipc::OP_FOCUS, sid,
+               zg::ipc::encodeFocusRequest(pwdFocus), hdr, respPayload);
+
+    engine.onVoiceBallShortClick();
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    engine.onVoiceBallFinishClick();
+    zg::server::SpeechEvent finalPwd;
+    finalPwd.kind = zg::server::SpeechEventKind::Final;
+    finalPwd.sessionId = speechRaw->lastStartCfg.sessionId;
+    finalPwd.text = "机密密码口令";
+    engine.onSpeechEvent(finalPwd);
+    ZG_CHECK(!engine.isVoiceBusy());
+  }
+
   engine.shutdown();
+  {
+    const zg::TypingStatsRepository repo(zg::typingStatsDir());
+    const zg::TypingStats todayStats =
+        repo.read(zg::TypingStatsSession::defaultToday());
+    // Counted voice commits:
+    //   "测试语音，" (5) + "效果很好。" (5) + "手动结束" (4) + 27-char long utterance (27) = 41 chars
+    //   Password field "机密密码口令" (6) MUST be excluded; Partial drafts MUST NOT double-count!
+    ZG_CHECK(todayStats.committed == 41);
+    ZG_CHECK(todayStats.commits == 4);
+    ZG_CHECK(todayStats.typingMs >= 250);
+  }
   fs::remove_all(tmpHome, ec);
 }
 

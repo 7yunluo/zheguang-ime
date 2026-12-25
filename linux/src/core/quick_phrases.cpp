@@ -3,6 +3,12 @@
 
 #include "quick_phrases.h"
 
+#include <filesystem>
+#include <fstream>
+#include <system_error>
+
+#include "core/han_variant.h"
+#include "core/paths.h"
 #include "core/text.h"
 
 namespace zg {
@@ -157,6 +163,182 @@ std::string cleanQuickPhraseContent(const std::string &value) {
     }
   }
   return trim(result);
+}
+
+std::string stripQuickPhraseParts(
+    const std::string &committed,
+    const std::vector<std::string> &pickedQuickPhrases) {
+  if (committed.empty() || pickedQuickPhrases.empty()) {
+    return committed;
+  }
+  std::string remaining = committed;
+  size_t searchFrom = 0;
+  for (const auto &part : pickedQuickPhrases) {
+    if (part.empty()) {
+      continue;
+    }
+    const size_t pos = remaining.find(part, searchFrom);
+    if (pos != std::string::npos) {
+      remaining.erase(pos, part.size());
+      searchFrom = pos;
+    }
+  }
+  return remaining;
+}
+
+namespace {
+
+std::string schemaSuffixOf(const std::string &schemaId) {
+  if (schemaId == "zheguang_flypy") {
+    return "flypy";
+  }
+  if (schemaId == "zheguang_ziranma") {
+    return "ziranma";
+  }
+  if (schemaId == "zheguang_microsoft") {
+    return "microsoft";
+  }
+  return "pinyin";
+}
+
+std::string normalizeQuickPhraseCode(const std::string &raw) {
+  std::string out;
+  out.reserve(raw.size());
+  for (unsigned char byte : raw) {
+    char ch = static_cast<char>(byte);
+    if (ch == ' ' || ch == '\t' || ch == '\'' || ch == '\r' || ch == '\n') {
+      continue;
+    }
+    if (ch >= 'A' && ch <= 'Z') {
+      ch = static_cast<char>(ch - 'A' + 'a');
+    }
+    out.push_back(ch);
+  }
+  return out;
+}
+
+bool codeMatchesTable(const std::set<std::string> &tableCodes,
+                      const std::string &normInput) {
+  for (const auto &entryCode : tableCodes) {
+    if (entryCode == normInput || startsWith(normInput, entryCode)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+}  // namespace
+
+QuickPhraseLookup &QuickPhraseLookup::instance() {
+  static QuickPhraseLookup lookup;
+  return lookup;
+}
+
+void QuickPhraseLookup::reset() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  tablesBySuffix_.clear();
+}
+
+void QuickPhraseLookup::reloadLocked(TableCache &cache,
+                                     const std::string &path) {
+  const std::filesystem::path fsPath = utf8Path(path);
+  std::error_code ec;
+  const bool exists = std::filesystem::is_regular_file(fsPath, ec);
+  int64_t mtimeTicks = 0;
+  uintmax_t fileSize = 0;
+  if (exists && !ec) {
+    const auto ft = std::filesystem::last_write_time(fsPath, ec);
+    if (!ec) {
+      mtimeTicks = static_cast<int64_t>(ft.time_since_epoch().count());
+    }
+    ec.clear();
+    const auto sz = std::filesystem::file_size(fsPath, ec);
+    if (!ec) {
+      fileSize = sz;
+    }
+  }
+  if (cache.path == path && cache.exists == exists &&
+      cache.mtimeTicks == mtimeTicks && cache.fileSize == fileSize) {
+    return;
+  }
+  cache.path = path;
+  cache.exists = exists;
+  cache.mtimeTicks = mtimeTicks;
+  cache.fileSize = fileSize;
+  cache.codesByWord.clear();
+  if (!exists) {
+    return;
+  }
+  std::ifstream input(fsPath, std::ios::binary);
+  if (!input) {
+    return;
+  }
+  const auto &hv = HanVariant::instance();
+  const bool hvLoaded = hv.loaded();
+  std::string line;
+  while (std::getline(input, line)) {
+    if (!line.empty() && line.back() == '\r') {
+      line.pop_back();
+    }
+    if (line.empty() || line[0] == '#') {
+      continue;
+    }
+    const size_t tab1 = line.find('\t');
+    if (tab1 == std::string::npos || tab1 == 0) {
+      continue;
+    }
+    const size_t tab2 = line.find('\t', tab1 + 1);
+    const std::string word = trim(line.substr(0, tab1));
+    const std::string code = normalizeQuickPhraseCode(
+        tab2 == std::string::npos ? line.substr(tab1 + 1)
+                                  : line.substr(tab1 + 1, tab2 - tab1 - 1));
+    if (word.empty() || code.empty()) {
+      continue;
+    }
+    cache.codesByWord[word].insert(code);
+    if (hvLoaded) {
+      const std::string simp = hv.toSimplified(word);
+      if (!simp.empty() && simp != word) {
+        cache.codesByWord[simp].insert(code);
+      }
+    }
+  }
+}
+
+bool QuickPhraseLookup::matches(const std::string &schemaId,
+                                const std::string &code,
+                                const std::string &text) {
+  const std::string normCode = normalizeQuickPhraseCode(code);
+  const std::string cleanText = trim(text);
+  if (normCode.empty() || cleanText.empty()) {
+    return false;
+  }
+  const std::string suffix = schemaSuffixOf(schemaId);
+  const std::string path = userDir() + "/quick_phrase_" + suffix + ".txt";
+
+  std::lock_guard<std::mutex> lock(mutex_);
+  TableCache &cache = tablesBySuffix_[suffix];
+  reloadLocked(cache, path);
+  if (cache.codesByWord.empty()) {
+    return false;
+  }
+  if (const auto it = cache.codesByWord.find(cleanText);
+      it != cache.codesByWord.end() &&
+      codeMatchesTable(it->second, normCode)) {
+    return true;
+  }
+  const auto &hv = HanVariant::instance();
+  if (hv.loaded()) {
+    const std::string simp = hv.toSimplified(cleanText);
+    if (!simp.empty() && simp != cleanText) {
+      if (const auto it = cache.codesByWord.find(simp);
+          it != cache.codesByWord.end() &&
+          codeMatchesTable(it->second, normCode)) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 }  // namespace zg

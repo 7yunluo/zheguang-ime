@@ -73,6 +73,7 @@
 #include "core/paths.h"
 #include "core/pipeline.h"
 #include "core/punctuation.h"
+#include "core/quick_phrases.h"
 #include "core/sentence_guess_engine.h"
 #include "core/session_topic_cache.h"
 #include "core/settings.h"
@@ -275,6 +276,8 @@ class ZheGuangState : public InputContextProperty {
   // 部分选字攒下的文字与拼音，整串选完时合成一条学习词
   std::string pickedText;
   std::string pickedPinyin;
+  // 部分选字中选过的快捷短语片段（最终整串上屏时从打字统计中剔除）
+  std::vector<std::string> pickedQuickPhrases;
   // 组字里打进的大写字母：rime 的 speller 只认小写，先攒着，上屏时跟着一起出去
   std::vector<zg::Literal> literals;
   // 首字母大写触发的英文单词组字缓冲（非空即处于英文单词模式，不经过 rime）
@@ -414,6 +417,21 @@ void appendPicked(ZheGuangState *state, const std::string &word,
 void clearPicked(ZheGuangState *state) {
   state->pickedText.clear();
   state->pickedPinyin.clear();
+}
+
+bool isQuickPhraseSelection(const zg::Candidate &candidate,
+                            const std::string &activeCode,
+                            const std::string &schema) {
+  if (candidate.index < 0 &&
+      candidate.source == zg::CandidateSource::QuickPhrase) {
+    return true;
+  }
+  if (candidate.index >= 0 && candidate.comment.empty() &&
+      zg::QuickPhraseLookup::instance().matches(schema, activeCode,
+                                                candidate.text)) {
+    return true;
+  }
+  return false;
 }
 
 constexpr int kCandidateActionDelete = 1;
@@ -861,6 +879,7 @@ class ZheGuangEngine : public InputMethodEngineV2 {
     state->lastCommittedChunk.clear();
     cancelStateGuess(state);
     clearPicked(state);
+    state->pickedQuickPhrases.clear();
     event.inputContext()->inputPanel().reset();
     event.inputContext()->updatePreedit();
     event.inputContext()->updateUserInterface(UserInterfaceComponent::InputPanel);
@@ -1319,6 +1338,7 @@ class ZheGuangEngine : public InputMethodEngineV2 {
         FCITX_WARN() << "晢珖：重新部署没成功";
       }
       const uint64_t nextGen = deployGeneration_.fetch_add(1) + 1;
+      zg::QuickPhraseLookup::instance().reset();
       logDiag("deployNow done ok=" + std::string(ok ? "1" : "0") +
               " full=" + (fullCheck ? "1" : "0") +
               " reset=" + (resetRuntime ? "1" : "0") +
@@ -1397,6 +1417,7 @@ class ZheGuangEngine : public InputMethodEngineV2 {
       state->spelledInput.clear();
       state->fetchLimit = 0;
       clearPicked(state);
+      state->pickedQuickPhrases.clear();
     }
     // 会话级选项：中英、简繁、Emoji、全半角与当前状态对齐
     engine().setOption(state->session, "ascii_mode", asciiMode_);
@@ -1999,7 +2020,8 @@ class ZheGuangEngine : public InputMethodEngineV2 {
   void update(InputContext *ic, ZheGuangState *state);
 
   /** 把 rime 里已经确定的上屏文字交给应用。 */
-  void flushCommit(InputContext *ic, ZheGuangState *state);
+  void flushCommit(InputContext *ic, ZheGuangState *state,
+                   bool countInStats = true);
   std::string applyPanguAutoSpace(InputContext *ic,
                                   const std::string &incoming) const;
 
@@ -2036,7 +2058,10 @@ class ZheGuangEngine : public InputMethodEngineV2 {
   static int64_t nowMs();
   void recordKey(const std::string &label, zg::StatsKeyKind kind);
   void recordKeySym(InputContext *ic, uint32_t sym);
-  void recordCommit(InputContext *ic, const std::string &text, bool asWord);
+  void recordCommit(InputContext *ic, const std::string &text, bool asWord,
+                    bool countInStats = true);
+  void recordStatsCommit(InputContext *ic, const std::string &text,
+                         bool asWord);
   void flushStats();
 
   /** 起 15 秒一轮的空闲检查，判据在 core/auto_sync.h。 */
@@ -2269,7 +2294,7 @@ void ZheGuangEngine::recordKeySym(InputContext *ic, uint32_t sym) {
 }
 
 void ZheGuangEngine::recordCommit(InputContext *ic, const std::string &text,
-                                  bool asWord) {
+                                  bool asWord, bool countInStats) {
   if (text.empty() || isPrivateContext(ic)) {
     return;
   }
@@ -2283,6 +2308,17 @@ void ZheGuangEngine::recordCommit(InputContext *ic, const std::string &text,
       commitsSinceGrammarTrim_ = 0;
       engine().trimGrammarMemory(/*evictCache=*/false, kGrammarSoftCapMb);
     }
+  }
+  if (!countInStats) {
+    return;
+  }
+  recordStatsCommit(ic, text, asWord);
+}
+
+void ZheGuangEngine::recordStatsCommit(InputContext *ic,
+                                       const std::string &text, bool asWord) {
+  if (text.empty() || isPrivateContext(ic)) {
+    return;
   }
   const bool trackWord = asWord && settings_.typingWordsEnabled;
   if (!trackWord && !settings_.typingTodayEnabled) {
@@ -2817,7 +2853,8 @@ std::string ZheGuangEngine::applyPanguAutoSpace(
                               settings_.panguAutoSpace);
 }
 
-void ZheGuangEngine::flushCommit(InputContext *ic, ZheGuangState *state) {
+void ZheGuangEngine::flushCommit(InputContext *ic, ZheGuangState *state,
+                                 bool countInStats) {
   // selectCandidate 之后 rime 已经把 input 清空了，词面的音节边界只能用上屏前那份
   const std::string code = state->spelledInput;
   const std::string committed = engine().commit(state->session);
@@ -2829,10 +2866,22 @@ void ZheGuangEngine::flushCommit(InputContext *ic, ZheGuangState *state) {
     ic->commitString(spaced);
     state->lastCommittedChunk += spaced;
     state->smartPunct.onTextCommitted(out);
-    recordCommit(ic, committed, true);
+    if (!countInStats) {
+      recordCommit(ic, committed, /*asWord=*/false, /*countInStats=*/false);
+    } else if (!state->pickedQuickPhrases.empty()) {
+      const std::string statsText =
+          zg::stripQuickPhraseParts(committed, state->pickedQuickPhrases);
+      recordCommit(ic, committed, /*asWord=*/false, /*countInStats=*/false);
+      if (!statsText.empty()) {
+        recordStatsCommit(ic, statsText, /*asWord=*/true);
+      }
+    } else {
+      recordCommit(ic, committed, /*asWord=*/true, /*countInStats=*/true);
+    }
+    state->pickedQuickPhrases.clear();
     const std::string litText = zg::literalsText(state->literals);
     if (!litText.empty()) {
-      recordCommit(ic, litText, false);
+      recordCommit(ic, litText, /*asWord=*/false, /*countInStats=*/true);
     }
     state->literals.clear();
   }
@@ -3017,6 +3066,7 @@ void ZheGuangEngine::update(InputContext *ic, ZheGuangState *state) {
     // 已选片段被退格或换方案撤掉时，攒下的学习状态一起清掉
     if (!selected) {
       clearPicked(state);
+      state->pickedQuickPhrases.clear();
     }
     setPreeditDisplay(ic, display);
 
@@ -3091,6 +3141,7 @@ void ZheGuangEngine::update(InputContext *ic, ZheGuangState *state) {
   state->spelledInput.clear();
   state->literals.clear();
   clearPicked(state);
+  state->pickedQuickPhrases.clear();
   setPreeditDisplay(ic, "");
   panel.setCandidateList(nullptr);
   applyHorizontalSkinRowGuard(ic, false, false);
@@ -3261,10 +3312,12 @@ void ZheGuangEngine::commitFirstCandidate(InputContext *ic,
       settings_.fuzzyEnabled ? settings_.fuzzyRules : std::set<std::string>{};
   const auto &hv = zg::HanVariant::instance();
   const std::string learnFirst = hv.toSimplified(first.text);
+  const std::string activeCode = zg::appendedCode(
+      engine().snapshot(state->session, 0).preedit, state->spelledInput);
+  const bool isQuickPhrase =
+      isQuickPhraseSelection(first, activeCode, currentSchema);
   std::string selectedPinyin = pinyinOfComment(first.comment);
   if (selectedPinyin.empty() && isHanWord(learnFirst)) {
-    const std::string activeCode = zg::appendedCode(
-        engine().snapshot(state->session, 0).preedit, state->spelledInput);
     selectedPinyin = zg::UserWords::instance().pinyinFor(
         learnFirst, activeCode, currentSchema, fuzzyIds);
   }
@@ -3282,20 +3335,25 @@ void ZheGuangEngine::commitFirstCandidate(InputContext *ic,
     ic->commitString(spaced);
     state->lastCommittedChunk += spaced;
     state->smartPunct.onTextCommitted(full);
-    recordCommit(ic, first.text, true);
+    recordCommit(ic, first.text, /*asWord=*/!isQuickPhrase,
+                 /*countInStats=*/!isQuickPhrase);
     const std::string litText = zg::literalsText(state->literals);
     if (!litText.empty()) {
-      recordCommit(ic, litText, false);
+      recordCommit(ic, litText, /*asWord=*/false, /*countInStats=*/true);
     }
+    state->pickedQuickPhrases.clear();
     state->literals.clear();
     engine().clearComposition(state->session);
   }
-  flushCommit(ic, state);
+  flushCommit(ic, state, /*countInStats=*/!isQuickPhrase);
   if (first.index >= 0 && state->session != 0) {
     consumedAll = engine().input(state->session).empty();
     if (!consumedAll) {
+      if (isQuickPhrase) {
+        state->pickedQuickPhrases.push_back(first.text);
+      }
       engine().commitComposition(state->session);
-      flushCommit(ic, state);
+      flushCommit(ic, state, /*countInStats=*/true);
       if (!engine().input(state->session).empty()) {
         engine().clearComposition(state->session);
       }
@@ -3370,6 +3428,7 @@ void ZheGuangEngine::commitFirstCandidate(InputContext *ic,
   state->spelledInput.clear();
   state->literals.clear();
   clearPicked(state);
+  state->pickedQuickPhrases.clear();
   ic->inputPanel().reset();
   ic->updatePreedit();
 }
@@ -3424,11 +3483,13 @@ bool ZheGuangEngine::selectSlot(InputContext *ic, ZheGuangState *state,
   const std::string trailing =
       tailLiteralsOf(active->spelledInput, active->literals, &splitWord);
   const std::string currentSchema = engine().currentSchema(active->session);
+  const std::string activeCode = zg::appendedCode(
+      engine().snapshot(active->session, 0).preedit, active->spelledInput);
+  const bool isQuickPhrase =
+      isQuickPhraseSelection(candidate, activeCode, currentSchema);
   if (selectedPinyin.empty() && isHanWord(learnCandidate)) {
     const std::set<std::string> fuzzyIds =
         settings_.fuzzyEnabled ? settings_.fuzzyRules : std::set<std::string>{};
-    const std::string activeCode = zg::appendedCode(
-        engine().snapshot(active->session, 0).preedit, active->spelledInput);
     selectedPinyin = zg::UserWords::instance().pinyinFor(
         learnCandidate, activeCode, currentSchema, fuzzyIds);
   }
@@ -3442,16 +3503,19 @@ bool ZheGuangEngine::selectSlot(InputContext *ic, ZheGuangState *state,
     ic->commitString(spaced);
     active->lastCommittedChunk += spaced;
     active->smartPunct.onTextCommitted(full);
-    recordCommit(ic, candidate.text, true);
+    recordCommit(ic, candidate.text, /*asWord=*/!isQuickPhrase,
+                 /*countInStats=*/!isQuickPhrase);
     const std::string litText = zg::literalsText(active->literals);
     if (!litText.empty()) {
-      recordCommit(ic, litText, false);
+      recordCommit(ic, litText, /*asWord=*/false, /*countInStats=*/true);
     }
+    active->pickedQuickPhrases.clear();
     active->literals.clear();
     engine().clearComposition(active->session);
   }
-  flushCommit(ic, active);
+  flushCommit(ic, active, /*countInStats=*/!isQuickPhrase);
   if (engine().input(active->session).empty()) {
+    active->pickedQuickPhrases.clear();
     const bool hadPicked = !active->pickedText.empty();
     if (!slotPrivate) {
       reviveBlocked(active->pickedText + candidate.text);
@@ -3531,6 +3595,9 @@ bool ZheGuangEngine::selectSlot(InputContext *ic, ZheGuangState *state,
     ic->updatePreedit();
     ic->updateUserInterface(UserInterfaceComponent::InputPanel);
   } else {
+    if (isQuickPhrase && candidate.index >= 0) {
+      active->pickedQuickPhrases.push_back(candidate.text);
+    }
     // 部分选字时先把这段文字与拼音攒起来，整串选完再学成一个词；中途插入非汉字（如 emoji）则打断拼词学习
     if (!slotPrivate && isHanWord(learnCandidate) && !selectedPinyin.empty()) {
       appendPicked(active, candidate.text, selectedPinyin);
@@ -3595,6 +3662,7 @@ void ZheGuangEngine::commitPlainAndReset(InputContext *ic, ZheGuangState *state,
   state->highlighted = 0;
   state->fetchLimit = 0;
   clearPicked(state);
+  state->pickedQuickPhrases.clear();
   ic->inputPanel().reset();
   ic->updatePreedit();
   ic->updateUserInterface(UserInterfaceComponent::InputPanel);
@@ -3706,6 +3774,7 @@ void ZheGuangEngine::clearComposition(InputContext *ic, ZheGuangState *state) {
   state->highlighted = 0;
   state->fetchLimit = 0;
   clearPicked(state);
+  state->pickedQuickPhrases.clear();
   ic->inputPanel().reset();
   ic->updatePreedit();
   ic->updateUserInterface(UserInterfaceComponent::InputPanel);

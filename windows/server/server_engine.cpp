@@ -27,6 +27,7 @@
 #include "core/paths.h"
 #include "core/pipeline.h"
 #include "core/punctuation.h"
+#include "core/quick_phrases.h"
 #include "core/session_topic_cache.h"
 #include "core/shortcut.h"
 #include "core/smart_helpers.h"
@@ -162,6 +163,21 @@ void appendPicked(SessionState& s, const std::string& word, const std::string& p
 void clearPicked(SessionState& s) {
   s.pickedText.clear();
   s.pickedPinyin.clear();
+}
+
+bool isQuickPhraseSelection(const zg::Candidate& candidate,
+                            const std::string& activeCode,
+                            const std::string& schema) {
+  if (candidate.index < 0 &&
+      candidate.source == zg::CandidateSource::QuickPhrase) {
+    return true;
+  }
+  if (candidate.index >= 0 && candidate.comment.empty() &&
+      zg::QuickPhraseLookup::instance().matches(schema, activeCode,
+                                                candidate.text)) {
+    return true;
+  }
+  return false;
 }
 
 std::string tailLiteralsOf(const std::string& input,
@@ -913,6 +929,7 @@ void ServerEngine::applySchema(SessionState& s, bool resetAscii) {
   s.fetchLimit = 0;
   s.spelledInput.clear();
   clearPicked(s);
+  s.pickedQuickPhrases.clear();
   s.appliedSchema = settings_.schema;
   s.appliedConfigGen = configGeneration_;
   s.appliedDeployGen = deployGeneration_.load();
@@ -1426,6 +1443,7 @@ void ServerEngine::updateSessionAndPopup(SessionState& s, bool& outShowPopup,
     const std::string display = composingDisplay(s, snapshot.preedit, input, &selected);
     if (!selected) {
       clearPicked(s);
+      s.pickedQuickPhrases.clear();
     }
     const bool inlineMode = useInlinePreedit(s);
     outPreedit = inlineMode ? display : std::string();
@@ -1510,12 +1528,13 @@ void ServerEngine::updateSessionAndPopup(SessionState& s, bool& outShowPopup,
   s.spelledInput.clear();
   s.literals.clear();
   clearPicked(s);
+  s.pickedQuickPhrases.clear();
   outPreedit.clear();
   outShowPopup = false;
   popup_->hide();
 }
 
-std::string ServerEngine::flushCommit(SessionState& s) {
+std::string ServerEngine::flushCommit(SessionState& s, bool countInStats) {
   auto& rime = zg::RimeEngine::instance();
   const std::string code = s.spelledInput;
   const std::string committed = rime.commit(s.rimeSession);
@@ -1524,10 +1543,22 @@ std::string ServerEngine::flushCommit(SessionState& s) {
   }
   const std::string out =
       zg::splitByLiterals(committed, code, s.literals, doublePinyinSchema_);
-  recordCommit(committed, true);
+  if (!countInStats) {
+    recordCommitForSession(&s, committed, /*asWord=*/false, /*countInStats=*/false);
+  } else if (!s.pickedQuickPhrases.empty()) {
+    const std::string statsText =
+        zg::stripQuickPhraseParts(committed, s.pickedQuickPhrases);
+    recordCommitForSession(&s, committed, /*asWord=*/false, /*countInStats=*/false);
+    if (!statsText.empty()) {
+      recordStatsCommitForSession(&s, statsText, /*asWord=*/true);
+    }
+  } else {
+    recordCommitForSession(&s, committed, /*asWord=*/true, /*countInStats=*/true);
+  }
+  s.pickedQuickPhrases.clear();
   const std::string litText = zg::literalsText(s.literals);
   if (!litText.empty()) {
-    recordCommit(litText, false);
+    recordCommitForSession(&s, litText, /*asWord=*/false, /*countInStats=*/true);
   }
   s.literals.clear();
   return out;
@@ -1617,7 +1648,7 @@ std::string ServerEngine::commitFirstCandidate(SessionState& s) {
     const std::string out =
         !s.assembled.empty() ? s.assembled[static_cast<size_t>(slot)].text
                              : s.englishWord;
-    recordCommit(out, true);
+    recordCommitForSession(&s, out, true);
     if (!privateField && zg::EnglishLearned::isPureEnglish(out)) {
       zg::EnglishLearned::instance().learn(out);
     }
@@ -1632,6 +1663,7 @@ std::string ServerEngine::commitFirstCandidate(SessionState& s) {
     s.spelledInput.clear();
     s.literals.clear();
     clearPicked(s);
+    s.pickedQuickPhrases.clear();
     popup_->hide();
     return applyPanguAutoSpace(s, editorBeforeCommit, out);
   }
@@ -1650,10 +1682,12 @@ std::string ServerEngine::commitFirstCandidate(SessionState& s) {
       settings_.fuzzyEnabled ? settings_.fuzzyRules : std::set<std::string>{};
   const auto& hv = zg::HanVariant::instance();
   const std::string learnFirst = hv.toSimplified(first.text);
+  const std::string activeCode =
+      zg::appendedCode(rime.snapshot(s.rimeSession, 0).preedit, s.spelledInput);
+  const bool isQuickPhrase =
+      isQuickPhraseSelection(first, activeCode, currentSchema);
   std::string selectedPinyin = pinyinOfComment(first.comment);
   if (selectedPinyin.empty() && isHanWord(learnFirst)) {
-    const std::string activeCode =
-        zg::appendedCode(rime.snapshot(s.rimeSession, 0).preedit, s.spelledInput);
     selectedPinyin = zg::UserWords::instance().pinyinFor(
         learnFirst, activeCode, currentSchema, fuzzyIds);
   }
@@ -1664,11 +1698,14 @@ std::string ServerEngine::commitFirstCandidate(SessionState& s) {
   bool consumedAll = false;
   if (first.index >= 0) {
     rime.selectCandidate(s.rimeSession, first.index);
-    out = flushCommit(s);
+    out = flushCommit(s, /*countInStats=*/!isQuickPhrase);
     consumedAll = (s.rimeSession != 0 && rime.input(s.rimeSession).empty());
     if (s.rimeSession != 0 && !consumedAll) {
+      if (isQuickPhrase) {
+        s.pickedQuickPhrases.push_back(first.text);
+      }
       rime.commitComposition(s.rimeSession);
-      out += flushCommit(s);
+      out += flushCommit(s, /*countInStats=*/true);
       if (!rime.input(s.rimeSession).empty()) {
         rime.clearComposition(s.rimeSession);
       }
@@ -1676,11 +1713,13 @@ std::string ServerEngine::commitFirstCandidate(SessionState& s) {
   } else {
     consumedAll = true;
     out = injectedText(s.rimeSession, first.text, s.literals);
-    recordCommit(first.text, true);
+    recordCommitForSession(&s, first.text, /*asWord=*/!isQuickPhrase,
+                           /*countInStats=*/!isQuickPhrase);
     const std::string litText = zg::literalsText(s.literals);
     if (!litText.empty()) {
-      recordCommit(litText, false);
+      recordCommitForSession(&s, litText, /*asWord=*/false, /*countInStats=*/true);
     }
+    s.pickedQuickPhrases.clear();
     s.literals.clear();
     rime.clearComposition(s.rimeSession);
   }
@@ -1750,6 +1789,7 @@ std::string ServerEngine::commitFirstCandidate(SessionState& s) {
   s.spelledInput.clear();
   s.literals.clear();
   clearPicked(s);
+  s.pickedQuickPhrases.clear();
   popup_->hide();
   return applyPanguAutoSpace(s, editorBeforeCommit, out);
 }
@@ -1764,7 +1804,7 @@ bool ServerEngine::selectSlot(SessionState& s, int slot, std::string& outCommitt
       zg::AppSceneClassifier::isPrivateScope(toCoreScopeFlags(s.inputScopeFlags));
   if (!s.englishWord.empty()) {
     outCommitted = s.assembled[static_cast<size_t>(slot)].text;
-    recordCommit(outCommitted, true);
+    recordCommitForSession(&s, outCommitted, true);
     if (!privateField && zg::EnglishLearned::isPureEnglish(outCommitted)) {
       zg::EnglishLearned::instance().learn(outCommitted);
     }
@@ -1779,6 +1819,7 @@ bool ServerEngine::selectSlot(SessionState& s, int slot, std::string& outCommitt
     s.spelledInput.clear();
     s.literals.clear();
     clearPicked(s);
+    s.pickedQuickPhrases.clear();
     popup_->hide();
     outCommitted = applyPanguAutoSpace(s, editorBeforeCommit, outCommitted);
     return true;
@@ -1796,25 +1837,32 @@ bool ServerEngine::selectSlot(SessionState& s, int slot, std::string& outCommitt
   const std::string trailing =
       tailLiteralsOf(s.spelledInput, s.literals, &splitWord);
   const std::string currentSchema = rime.currentSchema(s.rimeSession);
+  const std::string activeCode =
+      zg::appendedCode(rime.snapshot(s.rimeSession, 0).preedit, s.spelledInput);
+  const bool isQuickPhrase =
+      isQuickPhraseSelection(candidate, activeCode, currentSchema);
   if (selectedPinyin.empty() && isHanWord(learnCandidate)) {
     const std::set<std::string> fuzzyIds =
         settings_.fuzzyEnabled ? settings_.fuzzyRules : std::set<std::string>{};
-    const std::string activeCode =
-        zg::appendedCode(rime.snapshot(s.rimeSession, 0).preedit, s.spelledInput);
     selectedPinyin = zg::UserWords::instance().pinyinFor(
         learnCandidate, activeCode, currentSchema, fuzzyIds);
   }
 
   if (candidate.index >= 0) {
     rime.selectCandidate(s.rimeSession, candidate.index);
-    outCommitted = flushCommit(s);
+    outCommitted = flushCommit(s, /*countInStats=*/!isQuickPhrase);
+    if (isQuickPhrase && !rime.input(s.rimeSession).empty()) {
+      s.pickedQuickPhrases.push_back(candidate.text);
+    }
   } else {
     outCommitted = injectedText(s.rimeSession, candidate.text, s.literals);
-    recordCommit(candidate.text, true);
+    recordCommitForSession(&s, candidate.text, /*asWord=*/!isQuickPhrase,
+                           /*countInStats=*/!isQuickPhrase);
     const std::string litText = zg::literalsText(s.literals);
     if (!litText.empty()) {
-      recordCommit(litText, false);
+      recordCommitForSession(&s, litText, /*asWord=*/false, /*countInStats=*/true);
     }
+    s.pickedQuickPhrases.clear();
     s.literals.clear();
     rime.clearComposition(s.rimeSession);
   }
@@ -1887,6 +1935,7 @@ bool ServerEngine::selectSlot(SessionState& s, int slot, std::string& outCommitt
     s.fetchLimit = 0;
     s.spelledInput.clear();
     s.literals.clear();
+    s.pickedQuickPhrases.clear();
     popup_->hide();
   } else {
     if (isHanWord(learnCandidate) && !selectedPinyin.empty()) {
@@ -1917,7 +1966,7 @@ std::string ServerEngine::commitRaw(SessionState& s) {
     if (!privateField && zg::EnglishLearned::isPureEnglish(out)) {
       zg::EnglishLearned::instance().learn(out);
     }
-    recordCommit(out, true);
+    recordCommitForSession(&s, out, true);
     s.demote.onNonTopCommit();
     s.directEnglish.reset();
     s.smartPunct.onTextCommitted(out);
@@ -1929,6 +1978,7 @@ std::string ServerEngine::commitRaw(SessionState& s) {
     s.fetchLimit = 0;
     s.spelledInput.clear();
     clearPicked(s);
+    s.pickedQuickPhrases.clear();
     popup_->hide();
     return out;
   }
@@ -1955,7 +2005,7 @@ std::string ServerEngine::commitRaw(SessionState& s) {
     s.directEnglish.reset();
   }
   out += rawOut;
-  recordCommit(rawOut, false);
+  recordCommitForSession(&s, rawOut, false);
   s.demote.onNonTopCommit();
   s.smartPunct.onTextCommitted(out);
   s.literals.clear();
@@ -1965,6 +2015,7 @@ std::string ServerEngine::commitRaw(SessionState& s) {
   s.fetchLimit = 0;
   s.spelledInput.clear();
   clearPicked(s);
+  s.pickedQuickPhrases.clear();
   popup_->hide();
   return out;
 }
@@ -1982,7 +2033,7 @@ std::string ServerEngine::commitComposing(SessionState& s) {
     rime.clearComposition(s.rimeSession);
   }
   out += display;
-  recordCommit(display, false);
+  recordCommitForSession(&s, display, false);
   s.demote.onNonTopCommit();
   s.smartPunct.onTextCommitted(out);
   s.literals.clear();
@@ -1992,6 +2043,7 @@ std::string ServerEngine::commitComposing(SessionState& s) {
   s.fetchLimit = 0;
   s.spelledInput.clear();
   clearPicked(s);
+  s.pickedQuickPhrases.clear();
   popup_->hide();
   return out;
 }
@@ -2017,6 +2069,7 @@ std::string ServerEngine::commitPreview(SessionState& s) {
             s.spelledInput.clear();
             s.literals.clear();
             clearPicked(s);
+            s.pickedQuickPhrases.clear();
             popup_->hide();
             return out;
           }
@@ -2045,6 +2098,7 @@ void ServerEngine::clearCompositionState(SessionState& s) {
   s.fetchLimit = 0;
   s.tapModVk = 0;
   clearPicked(s);
+  s.pickedQuickPhrases.clear();
 }
 
 void ServerEngine::handlePunctuation(SessionState& s, const TranslatedKey& tk,
@@ -2152,6 +2206,12 @@ void ServerEngine::recordKey(const std::string& label, zg::StatsKeyKind kind) {
 }
 
 void ServerEngine::recordKeySym(uint32_t sym) {
+  if (const SessionState* active = sessions_.find(activeSessionId_);
+      active != nullptr &&
+      zg::AppSceneClassifier::isPrivateScope(
+          toCoreScopeFlags(active->inputScopeFlags))) {
+    return;
+  }
   if (sym == kSymBackSpace) {
     recordKey("⌫", zg::StatsKeyKind::Delete);
   } else if (sym == ' ') {
@@ -2170,17 +2230,25 @@ void ServerEngine::recordKeySym(uint32_t sym) {
   }
 }
 
-void ServerEngine::recordCommit(const std::string& text, bool asWord) {
+void ServerEngine::recordCommit(const std::string& text, bool asWord,
+                                bool countInStats) {
+  recordCommitForSession(sessions_.find(activeSessionId_), text, asWord,
+                         countInStats);
+}
+
+void ServerEngine::recordCommitForSession(SessionState* session,
+                                          const std::string& text,
+                                          bool asWord,
+                                          bool countInStats) {
   if (text.empty()) {
     return;
   }
-  SessionState* active = sessions_.find(activeSessionId_);
-  if (active != nullptr) {
+  if (session != nullptr) {
     if (zg::AppSceneClassifier::isPrivateScope(
-            toCoreScopeFlags(active->inputScopeFlags))) {
+            toCoreScopeFlags(session->inputScopeFlags))) {
       return;
     }
-    updateEditorContextAfterCommit(*active, text);
+    updateEditorContextAfterCommit(*session, text);
   }
   // 静默推测：后台静默记录纯汉字/中英词对与跨句主题缓存，不弹额外预测窗
   zg::WordPairs::instance().onCommittedText(text);
@@ -2189,7 +2257,7 @@ void ServerEngine::recordCommit(const std::string& text, bool asWord) {
   recordEmailDomainIfPresent(text);
   if (asWord && zg::hanCount(text) > 0 &&
       zg::OnnxSentenceGuessRunner::isBundledRerankerLoaded()) {
-    const std::string warmCtx = buildPrecedingContext(active);
+    const std::string warmCtx = buildPrecedingContext(session);
     if (zg::hanCount(warmCtx) >= 2) {
       zg::OnnxSentenceGuessRunner::warmRerankerContext(warmCtx);
     }
@@ -2201,6 +2269,23 @@ void ServerEngine::recordCommit(const std::string& text, bool asWord) {
       commitsSinceGrammarTrim_ = 0;
       rime.trimGrammarMemory(/*evictCache=*/false, kGrammarSoftCapMb);
     }
+  }
+  if (!countInStats) {
+    return;
+  }
+  recordStatsCommitForSession(session, text, asWord);
+}
+
+void ServerEngine::recordStatsCommitForSession(SessionState* session,
+                                               const std::string& text,
+                                               bool asWord) {
+  if (text.empty()) {
+    return;
+  }
+  if (session != nullptr &&
+      zg::AppSceneClassifier::isPrivateScope(
+          toCoreScopeFlags(session->inputScopeFlags))) {
+    return;
   }
   const bool trackWord = asWord && settings_.typingWordsEnabled;
   if (!trackWord && !settings_.typingTodayEnabled) {
@@ -2331,6 +2416,7 @@ bool ServerEngine::deploySyncNow(bool fullCheck, bool resetRuntime) {
   probeDeployGen_ = deployGeneration_.load();
   ensureProbeSession(settings_.traditional);
   warmRimeSession(probeSession_);
+  zg::QuickPhraseLookup::instance().reset();
   lastTablesMs_ = zg::newestChangeMs(zg::rimeTablePaths());
   return ok;
 }
@@ -2402,6 +2488,7 @@ void ServerEngine::onIdleTick() {
       (deployThread_.joinable() || warmedProbeSession_.load() != 0)) {
     adoptWarmedProbeSession();
     zg::UserWords::instance().prepareIndex(settings_.schema);
+    zg::QuickPhraseLookup::instance().reset();
     lastTablesMs_ = zg::newestChangeMs(zg::rimeTablePaths());
   }
   const int64_t now = zg::monotonicMs();
@@ -3722,7 +3809,7 @@ std::vector<uint8_t> ServerEngine::handleRequest(uint64_t connectionId,
                 zg::toFullWidth(std::string(1, static_cast<char>(tk.sym)));
             resp.commitTextUTF8 = fw;
             s->smartPunct.onTextCommitted(fw);
-            recordCommit(fw, false);
+            recordCommitForSession(s, fw, false);
             resp.eaten = 1;
             fillFlags(false, "");
             return encodeFrame(OP_KEY_EVENT, kFlagNone, s->sessionId, encodeKeyEventResponse(resp));
@@ -3969,13 +4056,19 @@ void ServerEngine::clearVoicePreeditOnTarget() {
   voiceDraftText_.clear();
 }
 
-void ServerEngine::commitVoiceTextToTarget(const std::string& text, bool clearPreedit) {
+void ServerEngine::commitVoiceTextToTarget(const std::string& text,
+                                           bool clearPreedit,
+                                           bool isFinal) {
   SessionState* s = sessions_.find(voiceTargetClientSessionId_);
   if (s == nullptr) {
     s = sessions_.find(activeSessionId_);
   }
   if (s == nullptr) {
     if (clearPreedit) voiceDraftText_.clear();
+    if (isFinal) {
+      statsSession_.voiceCancel();
+      voiceSpeakingEndMs_ = 0;
+    }
     return;
   }
   bool changed = false;
@@ -3988,8 +4081,22 @@ void ServerEngine::commitVoiceTextToTarget(const std::string& text, bool clearPr
   }
   if (!text.empty()) {
     s->pendingCommits.push_back(text);
-    recordCommit(text, /*asWord=*/false);
+    lastActivityMs_ = zg::monotonicMs();
+    const bool privateTarget =
+        zg::AppSceneClassifier::isPrivateScope(toCoreScopeFlags(s->inputScopeFlags));
+    if (!privateTarget) {
+      recordCommitForSession(s, text, /*asWord=*/false, /*countInStats=*/false);
+      if (settings_.typingTodayEnabled) {
+        statsSession_.voiceCommit(text, steadyNowMs(),
+                                  settings_.typingTodayEnabled,
+                                  isFinal ? voiceSpeakingEndMs_ : 0);
+      }
+    }
     changed = true;
+  }
+  if (isFinal) {
+    statsSession_.voiceCancel();
+    voiceSpeakingEndMs_ = 0;
   }
   if (changed) {
     notifyClient(*s, zg::ipc::kNotifyPendingCommit, 0);
@@ -4062,6 +4169,7 @@ void ServerEngine::startVoiceRecognition(VoiceState targetState,
   voiceDraftText_.clear();
   voiceCommittedAnySegment_ = false;
   voiceStateSinceMs_ = zg::monotonicMs();
+  voiceSpeakingEndMs_ = 0;
   voiceLastKeyGuardCheckMs_ = voiceStateSinceMs_;
 
   // Hide candidate popup if any, and clear pending pinyin composition cleanly
@@ -4076,6 +4184,15 @@ void ServerEngine::startVoiceRecognition(VoiceState targetState,
         notifyClient(*s, zg::ipc::kNotifyPendingCommit, 0);
       }
     }
+    const bool privateTarget =
+        zg::AppSceneClassifier::isPrivateScope(toCoreScopeFlags(s->inputScopeFlags));
+    if (!privateTarget) {
+      statsSession_.voiceStart(steadyNowMs());
+    } else {
+      statsSession_.voiceCancel();
+    }
+  } else {
+    statsSession_.voiceStart(steadyNowMs());
   }
   popup_->hide();
 
@@ -4099,6 +4216,7 @@ void ServerEngine::finishVoiceListening() {
   voiceActiveHoldVk_ = 0;
   voiceTriggeredByKeyboard_ = false;
   voiceStateSinceMs_ = zg::monotonicMs();
+  voiceSpeakingEndMs_ = steadyNowMs();
   speechBridge_->stop(voiceSpeechSessionId_);
   syncVoiceTickTimer();
   broadcastVoiceConfigToClients();
@@ -4118,6 +4236,8 @@ void ServerEngine::cancelVoiceListening(bool clearError) {
   voiceLastRms_ = 0.0f;
   voiceSpeechSessionId_ = 0;
   voiceCommittedAnySegment_ = false;
+  voiceSpeakingEndMs_ = 0;
+  statsSession_.voiceCancel();
   if (clearError) {
     voiceErrorUntilMs_ = 0;
     voiceErrorText_.clear();
@@ -4212,7 +4332,7 @@ void ServerEngine::onVoiceTick() {
       if (timedOutSid != 0) {
         speechBridge_->cancel(timedOutSid);
       }
-      commitVoiceTextToTarget(fallback, /*clearPreedit=*/true);
+      commitVoiceTextToTarget(fallback, /*clearPreedit=*/true, /*isFinal=*/true);
       syncVoiceTickTimer();
       broadcastVoiceConfigToClients();
       updateVoiceBallPresentation();
@@ -4225,16 +4345,43 @@ void ServerEngine::onSpeechEvent(const SpeechEvent& ev) {
       ev.sessionId != voiceSpeechSessionId_) {
     return;
   }
+  auto refreshVoiceStatsStartIfReady = [this]() {
+    if (!voiceCommittedAnySegment_ && voiceDraftText_.empty() &&
+        (voiceState_ == VoiceState::ListeningPtt ||
+         voiceState_ == VoiceState::ListeningToggle)) {
+      const SessionState* s = sessions_.find(voiceTargetClientSessionId_);
+      if (s == nullptr) {
+        s = sessions_.find(activeSessionId_);
+      }
+      const bool privateTarget =
+          s != nullptr && zg::AppSceneClassifier::isPrivateScope(
+                              toCoreScopeFlags(s->inputScopeFlags));
+      if (!privateTarget) {
+        statsSession_.voiceStart(steadyNowMs());
+      } else {
+        statsSession_.voiceCancel();
+      }
+    }
+  };
   switch (ev.kind) {
-    case SpeechEventKind::Ready:
+    case SpeechEventKind::Ready: {
+      const bool wasLoading = voiceModelLoading_;
       voiceModelLoading_ = false;
+      if (wasLoading) {
+        refreshVoiceStatsStartIfReady();
+      }
       updateVoiceBallPresentation();
       break;
+    }
     case SpeechEventKind::State:
       if (ev.text == "loading") {
         voiceModelLoading_ = true;
       } else if (ev.text == "listening") {
+        const bool wasLoading = voiceModelLoading_;
         voiceModelLoading_ = false;
+        if (wasLoading) {
+          refreshVoiceStatsStartIfReady();
+        }
       }
       updateVoiceBallPresentation();
       break;
@@ -4267,7 +4414,7 @@ void ServerEngine::onSpeechEvent(const SpeechEvent& ev) {
         if (!ev.text.empty()) {
           voiceCommittedAnySegment_ = true;
         }
-        commitVoiceTextToTarget(ev.text, /*clearPreedit=*/true);
+        commitVoiceTextToTarget(ev.text, /*clearPreedit=*/true, /*isFinal=*/false);
         updateVoiceBallPresentation();
       }
       break;
@@ -4280,7 +4427,7 @@ void ServerEngine::onSpeechEvent(const SpeechEvent& ev) {
         voiceLastRms_ = 0.0f;
         voiceSpeechSessionId_ = 0;
         voiceCommittedAnySegment_ = false;
-        commitVoiceTextToTarget(ev.text, /*clearPreedit=*/true);
+        commitVoiceTextToTarget(ev.text, /*clearPreedit=*/true, /*isFinal=*/true);
         syncVoiceTickTimer();
         broadcastVoiceConfigToClients();
         updateVoiceBallPresentation();
@@ -4295,6 +4442,8 @@ void ServerEngine::onSpeechEvent(const SpeechEvent& ev) {
         voiceLastRms_ = 0.0f;
         voiceSpeechSessionId_ = 0;
         voiceCommittedAnySegment_ = false;
+        voiceSpeakingEndMs_ = 0;
+        statsSession_.voiceCancel();
         clearVoicePreeditOnTarget();
         syncVoiceTickTimer();
         broadcastVoiceConfigToClients();
@@ -4309,6 +4458,8 @@ void ServerEngine::onSpeechEvent(const SpeechEvent& ev) {
       voiceLastRms_ = 0.0f;
       voiceSpeechSessionId_ = 0;
       voiceCommittedAnySegment_ = false;
+      voiceSpeakingEndMs_ = 0;
+      statsSession_.voiceCancel();
       clearVoicePreeditOnTarget();
       broadcastVoiceConfigToClients();
       showVoiceErrorNotice(ev.text);

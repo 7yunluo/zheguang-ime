@@ -157,6 +157,7 @@ import dev.yunluo.zheguang.core.TranslateEngineMode
 import dev.yunluo.zheguang.core.TranslateLanguage
 import dev.yunluo.zheguang.translate.OnlineModelResolver
 import dev.yunluo.zheguang.translate.TranslateModelDownloadManager
+import dev.yunluo.zheguang.core.CommitSource
 import dev.yunluo.zheguang.core.TypingStats
 import dev.yunluo.zheguang.core.TypingStatsRepository
 import dev.yunluo.zheguang.core.TypingStatsSession
@@ -456,6 +457,10 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
     private val learningDisabled: Boolean
         get() = privateInput || activeFieldDecision.disableLearning ||
             ((currentInputEditorInfo?.imeOptions ?: 0) and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0
+
+    /** 当前是否暂停输入字数与速度统计（隐私/无痕输入框，或在剪贴板内置搜索框内检索剪贴板时）。 */
+    private val statsSuppressed: Boolean
+        get() = learningDisabled || (clipboardSearchOpen && clipboardSearchFocused)
 
     /**
      * 系统密码管理器交来的内联填充气泡，摆在候选栏那一行。
@@ -3165,7 +3170,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         blockedWords = ZgSettings.blockedWords(this)
         if (currentInputConnection != null) {
             PendingScreenTranslateInsert.consume(this)?.let { pending ->
-                insertText(pending, learn = false)
+                insertText(pending, learn = false, statsSource = CommitSource.CLIPBOARD_PASTE)
                 toast("已填入识屏译文")
             }
         }
@@ -4897,6 +4902,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         feedback.longPress(currentPosture(), keyboardView)
         voiceSessionSource = source
         streamingVoiceText.reset()
+        recordVoiceStart()
         // 异步刷新词库同音纠错表并预热随包语言模型，避免在主线程解析词典
         scope.launch(Dispatchers.IO) { refreshVoiceCorrector() }
         SentenceGuessEngine.warmupRanking(this)
@@ -5050,15 +5056,19 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
                     endVoiceUi()
                     if (text.isNotEmpty()) {
                         onVoiceFinalCommitted(text)
+                    } else {
+                        recordVoiceCancel()
                     }
                 }
 
                 override fun onError(message: String) {
+                    recordVoiceCancel()
                     endVoiceUi()
                     toast(message)
                 }
 
                 override fun onModelMissing() {
+                    recordVoiceCancel()
                     endVoiceUi()
                     toast(
                         if (mode == SpeechEngineMode.ONLINE_API) {
@@ -5085,6 +5095,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
     private fun stopVoiceSession() {
         val source = voiceSessionSource
         if (source == VoiceSessionSource.NONE) return
+        recordVoiceStop()
         SpeechEngineClient.stopListening()
         startVoiceUiWatchdog(source)
     }
@@ -5110,6 +5121,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
 
     private fun cancelVoiceSession() {
         cancelVoiceUiWatchdog()
+        recordVoiceCancel()
         SpeechEngineClient.cancelListening()
         endVoiceUi()
     }
@@ -5141,6 +5153,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         lastImeCommitUptimeMs = nowUptime
         lastVoiceCommittedText = text
         lastVoiceCommittedAtMs = nowUptime
+        recordVoiceCommit(text, nowUptime)
 
         val options = currentInputEditorInfo?.imeOptions ?: 0
         val noPersonalized = privateInput || activeFieldDecision.disableLearning ||
@@ -7604,8 +7617,12 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         ZgTrace.on("backspace") { "撤销删除：放回 ${text.length} 个字符" }
     }
 
-    /** 插入一段文字：结束当前组字与联想，再把候选栏收回工具条；[learn] 为假时只上屏不学习。 */
-    private fun insertText(text: String, learn: Boolean = true) {
+    /** 插入一段文字：结束当前组字与联想，再把候选栏收回工具条；[learn] 为假时只上屏不学习，[statsSource] 控制是否计入输入统计。 */
+    private fun insertText(
+        text: String,
+        learn: Boolean = true,
+        statsSource: CommitSource = CommitSource.TYPING,
+    ) {
         dismissPredictions()
         // 又插了别的文字，之前删掉或自动插入的那段不再撤销回来
         deleteUndo = null
@@ -7619,7 +7636,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         targetInputConnection()?.commitText(text, 1)
         backspaceDemote.onNonTopCommit()
         recallDemoteWord = null
-        recordCommit(text)
+        recordCommit(text, source = statsSource)
         if (learn) {
             recordEnglishWord(text)
             recordChineseText(text)
@@ -8348,7 +8365,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         feedback.pick(candidateBar)
         // 敏感内容不往 prefs 里记标记，直接上屏
         if (suggestion.sensitive) {
-            insertText(suggestion.text, learn = false)
+            insertText(suggestion.text, learn = false, statsSource = CommitSource.CLIPBOARD_PASTE)
             updateCandidates()
             return
         }
@@ -8357,7 +8374,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         } else if (clipboardRepository.currentText() == suggestion.rawText) {
             clipboardRepository.markHandled(suggestion.rawText, clipboardRepository.currentStamp())
         }
-        insertText(suggestion.text, learn = false)
+        insertText(suggestion.text, learn = false, statsSource = CommitSource.CLIPBOARD_PASTE)
         updateCandidates()
     }
 
@@ -8380,8 +8397,8 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             }
         }
         if (text != null) {
-            // 剪贴板里的整段文字不进用户词对与应用词频
-            insertText(text, learn = false)
+            // 剪贴板里的整段文字不进用户词对、应用词频与输入统计
+            insertText(text, learn = false, statsSource = CommitSource.CLIPBOARD_PASTE)
             return
         }
         // 图片走 InputConnection 提交，先把组字和已选文字落字
@@ -8708,7 +8725,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         recallSteps = emptyList()
         noCorrectionCode = null
         quickPhraseText = emptyMap()
-        insertText(text, learn = false)
+        insertText(text, learn = false, statsSource = CommitSource.QUICK_PHRASE)
     }
 
     /**
@@ -13828,7 +13845,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         ) {
             QuickPhrasePanelView(this, theme, panelFont(), ZgSettings.quickPhrases(this)) { phrase ->
                 feedback.pick(panelHost)
-                insertText(phrase.text, learn = false)
+                insertText(phrase.text, learn = false, statsSource = CommitSource.QUICK_PHRASE)
             }
         }
     }
@@ -13894,7 +13911,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
                 font,
                 clipboardRepository,
                 onPick = { commitClipEntry(it) },
-                onInsertText = { insertText(it, learn = false) },
+                onInsertText = { insertText(it, learn = false, statsSource = CommitSource.CLIPBOARD_PASTE) },
                 onStep = { feedback.step(panelHost) },
                 onOpenSearch = { openClipboardSearch() },
                 initialSplitKey = initialSplitKey,
@@ -15559,8 +15576,8 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
 
     /** 记一次按键，只统计打字用的键。 */
     private fun recordKey(spec: KeySpec) {
-        // 隐私或无痕输入框里的按键不进统计
-        if (learningDisabled) return
+        // 隐私或无痕输入框、剪贴板搜索框里的按键不进统计
+        if (statsSuppressed) return
         if (spec.action !in TYPING_ACTIONS) return
         val kind = when {
             spec.action == KeyAction.BACKSPACE -> KeyKind.DELETE
@@ -15576,7 +15593,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
 
     /** 记一次字母键的落点。 */
     private fun recordTouch(spec: KeySpec, fx: Float, fy: Float) {
-        if (learningDisabled) return
+        if (statsSuppressed) return
         if (!isLetterKey(spec)) return
         if (!ZgSettings.typingAnalysisEnabled(this)) return
         statsSession.touch(spec.label, fx, fy)
@@ -15586,16 +15603,57 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
     private fun isLetterKey(spec: KeySpec): Boolean =
         spec.action == KeyAction.TEXT && spec.label.isNotBlank() && spec.label.all { it.isLetterOrDigit() }
 
-    /** 记一次上屏，粘贴、剪贴板这类长文本不算打字，只有选词上屏才算进词频。 */
-    private fun recordCommit(text: String, asWord: Boolean = false) {
-        // 隐私或无痕输入框里的上屏不进统计
-        if (learningDisabled) return
+    /** 记一次语音输入开始，锚定说话起始时刻以计算语音输入速度。 */
+    private fun recordVoiceStart() {
+        if (statsSuppressed || !ZgSettings.typingTodayEnabled(this)) {
+            statsSession.voiceCancel()
+            return
+        }
+        statsSession.voiceStart(SystemClock.uptimeMillis())
+    }
+
+    /** 记一次语音停录，提前锁定说话结束时刻避免识别或润色等待拉低语速。 */
+    private fun recordVoiceStop() {
+        statsSession.voiceStop(SystemClock.uptimeMillis())
+    }
+
+    /** 取消或作废未定稿的语音计时。 */
+    private fun recordVoiceCancel() {
+        statsSession.voiceCancel()
+    }
+
+    /** 记一次语音定稿上屏：计入字数、上屏次数与说话有效时长（不受单次打字长度上限截断）。 */
+    private fun recordVoiceCommit(text: String, atMs: Long = SystemClock.uptimeMillis()) {
+        if (statsSuppressed || text.isEmpty() || !ZgSettings.typingTodayEnabled(this)) {
+            statsSession.voiceCancel()
+            return
+        }
+        statsSession.voiceCommit(text, atMs, trackToday = true)
+        scheduleStatsFlush()
+    }
+
+    /** 记一次上屏：剪贴板粘贴与快捷短语不计入统计，只有选词上屏才算进词频。 */
+    private fun recordCommit(
+        text: String,
+        asWord: Boolean = false,
+        source: CommitSource = CommitSource.TYPING,
+    ) {
+        if (source == CommitSource.CLIPBOARD_PASTE || source == CommitSource.QUICK_PHRASE) {
+            statsSession.commit(text, SystemClock.uptimeMillis(), trackWord = false, trackToday = false, source = source)
+            return
+        }
+        if (source == CommitSource.VOICE) {
+            recordVoiceCommit(text)
+            return
+        }
+        // 隐私或无痕输入框、剪贴板搜索框里的上屏不进统计
+        if (statsSuppressed) return
         if (text.isEmpty() || text.length > STATS_MAX_COMMIT) return
         // 词频、今日输入各有各的开关，都关掉就什么也不记
         val trackWord = asWord && ZgSettings.typingWordsEnabled(this)
         val today = ZgSettings.typingTodayEnabled(this)
         if (!trackWord && !today) return
-        statsSession.commit(text, SystemClock.uptimeMillis(), trackWord, today)
+        statsSession.commit(text, SystemClock.uptimeMillis(), trackWord, today, source)
         scheduleStatsFlush()
     }
 

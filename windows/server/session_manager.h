@@ -50,6 +50,7 @@ struct SessionState {
   std::string spelledInput;
   std::string pickedText;
   std::string pickedPinyin;
+  std::vector<std::string> pickedQuickPhrases;
   uint64_t guessGeneration = 0;
   std::string guessInput;
   std::string guessCandidate;
