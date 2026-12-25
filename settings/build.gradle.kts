@@ -25,6 +25,13 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+
+    testOptions {
+        unitTests {
+            isReturnDefaultValues = true
+            all { it.useJUnitPlatform() }
+        }
+    }
 }
 
 dependencies {
@@ -47,6 +54,9 @@ dependencies {
     implementation("com.github.luben:zstd-jni:1.5.7-26@aar")
     // WebDAV 要发 PROPFIND / MKCOL，HttpURLConnection 不支持这些方法
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+
+    testImplementation("org.junit.jupiter:junit-jupiter:5.11.4")
+    testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 
     androidTestImplementation("androidx.test:runner:1.7.0")
     androidTestImplementation("androidx.test.ext:junit:1.3.0")

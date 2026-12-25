@@ -9087,23 +9087,26 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         return result.text.ifEmpty { raw }
     }
 
-    /** 英文句首/词首/全大写自动 Shift（智能避开 Mr./Dr./e.g. 等缩写，密码/URL/代码框自动禁用）。 */
+    /** 英文句首/词首/全大写自动 Shift（受「首字母大写」开关控制，智能避开 Mr./Dr./e.g. 等缩写，密码/URL/代码框自动禁用）。 */
     private fun maybeAutoCapitalizeEnglish(rebuild: Boolean = true) {
+        if (!ZgSettings.englishAutoCapitalize(this)) return
         if (!english || page != Page.LETTERS || shiftState != ShiftState.OFF ||
-            privateInput || activeFieldDecision.disableAdaptiveHitTest || hardwareBar
+            privateInput || hardwareBar
         ) {
             return
         }
-        val mode = when {
-            activeFieldDecision.autoCapMode != AutoCapMode.NONE -> activeFieldDecision.autoCapMode
-            activeFieldDecision.isUrlOrEmail || activeFieldDecision.isCodeOrTerminal -> AutoCapMode.NONE
-            else -> AutoCapMode.SENTENCES
-        }
-        if (mode == AutoCapMode.NONE) return
+        if (EnglishFluency.resolveEnglishAutoCapMode(activeFieldDecision) == AutoCapMode.NONE) return
         val before = runCatching {
             targetInputConnection()?.getTextBeforeCursor(32, 0)
-        }.getOrNull()?.toString().orEmpty()
-        if (EnglishFluency.shouldAutoCapitalize(before, mode)) {
+        }.getOrNull() ?: return
+        if (
+            EnglishFluency.shouldAutoCapitalizeEnglish(
+                beforeCursor = before,
+                fieldDecision = activeFieldDecision,
+                enabled = true,
+                privateInput = privateInput,
+            )
+        ) {
             shiftState = ShiftState.ONCE
             if (rebuild && ::keyboardView.isInitialized) rebuildLayout("英文句首大写")
         }
@@ -14904,6 +14907,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         applyEngineMode()
         if (english) warmUpEnglishDictionary()
         persistMode()
+        maybeAutoCapitalizeEnglish(rebuild = false)
         rebuildLayout()
     }
 

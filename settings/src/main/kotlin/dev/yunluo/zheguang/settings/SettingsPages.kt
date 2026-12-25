@@ -511,6 +511,14 @@ private fun LazyListScope.keyboardGroups(
                 onCheckedChange = model::setShiftSeparatorEnabled,
             )
         }
+        GroupDivider()
+        GlassSwitchPreference(
+            title = "首字母大写",
+            summary = "英文输入句首时自动大写首字母",
+            startAction = { SettingIcon(MiuixIcons.Tune) },
+            checked = state.englishAutoCapitalize,
+            onCheckedChange = model::setEnglishAutoCapitalize,
+        )
     }
 
     group(title = "标点") {

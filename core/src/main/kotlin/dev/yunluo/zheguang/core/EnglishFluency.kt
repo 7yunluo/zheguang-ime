@@ -29,6 +29,10 @@ object EnglishFluency {
     /** 默认双击空格转句号的最大间隔。 */
     const val DOUBLE_SPACE_WINDOW_MS: Long = 500L
 
+    /** 英文「首字母大写」开关的设置键名与默认值（默认关闭）。 */
+    const val KEY_ENGLISH_AUTO_CAPITALIZE: String = "english_auto_capitalize"
+    const val DEFAULT_ENGLISH_AUTO_CAPITALIZE: Boolean = false
+
     /** 后面即使跟着空格也不代表新句子起头的常见英文缩写。 */
     private val ABBREVIATIONS: Set<String> = setOf(
         "mr", "mrs", "ms", "dr", "prof", "sr", "jr", "st", "vs", "etc",
@@ -98,8 +102,15 @@ object EnglishFluency {
      *
      * @param beforeCursor 光标前文本
      * @param mode 当前输入框的自动大写策略（来自 [FieldInputPolicy] 或英文默认句首模式）
+     * @param enabled 是否开启「首字母大写」开关
      */
-    fun shouldAutoCapitalize(beforeCursor: String, mode: AutoCapMode): Boolean = when (mode) {
+    fun shouldAutoCapitalize(
+        beforeCursor: String,
+        mode: AutoCapMode,
+        enabled: Boolean = true,
+    ): Boolean = if (!enabled) {
+        false
+    } else when (mode) {
         AutoCapMode.NONE -> false
         AutoCapMode.CHARACTERS -> true
         AutoCapMode.WORDS -> {
@@ -107,6 +118,37 @@ object EnglishFluency {
             else beforeCursor.last().let { it.isWhitespace() || it in "-\"/([{" }
         }
         AutoCapMode.SENTENCES -> isSentenceStart(beforeCursor)
+    }
+
+    /** 根据当前输入框策略解析英文自动大写的生效模式；密码、数字、URL/邮箱与终端/代码框一律禁用。 */
+    fun resolveEnglishAutoCapMode(fieldDecision: FieldInputDecision): AutoCapMode = when {
+        fieldDecision.isPrivate ||
+            fieldDecision.disableAdaptiveHitTest ||
+            fieldDecision.isUrlOrEmail ||
+            fieldDecision.isCodeOrTerminal -> AutoCapMode.NONE
+        fieldDecision.autoCapMode != AutoCapMode.NONE -> fieldDecision.autoCapMode
+        else -> AutoCapMode.SENTENCES
+    }
+
+    /**
+     * 综合「首字母大写」开关、输入框策略与光标前文本，判断是否应自动激活英文一次性大写（`ShiftState.ONCE`）。
+     *
+     * - [enabled] 为 `false` 时始终关闭，不触发自动大写；
+     * - [beforeCursor] 为 `null`（输入连接不可读，而非真正的空串 `""`）时返回 `false`，避免误触发；
+     * - 密码、数字、URL/邮箱与代码/终端框始终禁用；
+     * - 开启时保留智能句首大写（避开 `Mr.`/`Dr.`/`e.g.` 等缩写）及宿主 `EditorInfo` 大写模式。
+     */
+    fun shouldAutoCapitalizeEnglish(
+        beforeCursor: CharSequence?,
+        fieldDecision: FieldInputDecision = FieldInputDecision(),
+        enabled: Boolean = DEFAULT_ENGLISH_AUTO_CAPITALIZE,
+        privateInput: Boolean = false,
+    ): Boolean {
+        if (!enabled || privateInput) return false
+        val mode = resolveEnglishAutoCapMode(fieldDecision)
+        if (mode == AutoCapMode.NONE) return false
+        val text = beforeCursor?.toString() ?: return false
+        return shouldAutoCapitalize(text, mode)
     }
 
     /** 光标是否处于英文句子开头（空串、换行后、或 `.`/`?`/`!` 加空白之后，排除常见缩写）。 */

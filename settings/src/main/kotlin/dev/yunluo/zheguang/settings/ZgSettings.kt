@@ -18,6 +18,7 @@ import dev.yunluo.zheguang.core.EditRow
 import dev.yunluo.zheguang.core.EditRowLayout
 import dev.yunluo.zheguang.core.EditRowPreset
 import dev.yunluo.zheguang.core.EffectStickerPresets
+import dev.yunluo.zheguang.core.EnglishFluency
 import dev.yunluo.zheguang.core.FuzzyPinyinRules
 import dev.yunluo.zheguang.core.FuzzySchema
 import dev.yunluo.zheguang.core.GrammarModelId
@@ -410,6 +411,9 @@ object ZgSettingsKeys {
 
     /** 英文键盘是否使用单词补全模式。 */
     const val ENGLISH_WORD_MODE = "english_word_mode"
+
+    /** 英文键盘切换或句首时是否自动开启首字母大写。 */
+    const val ENGLISH_AUTO_CAPITALIZE = EnglishFluency.KEY_ENGLISH_AUTO_CAPITALIZE
 
     /** 特效总开关。 */
     const val EFFECTS_ENABLED = "effects_enabled"
@@ -911,6 +915,7 @@ object ZgSettings {
     const val DEFAULT_TYPING_ANALYSIS_ENABLED = true
     const val DEFAULT_ONBOARDING_DONE = false
     const val DEFAULT_ENGLISH_WORD_MODE = false
+    const val DEFAULT_ENGLISH_AUTO_CAPITALIZE = EnglishFluency.DEFAULT_ENGLISH_AUTO_CAPITALIZE
 
     private const val PREFS_NAME = "zheguang_settings"
 
@@ -1314,6 +1319,13 @@ object ZgSettings {
 
     fun setEnglishWordMode(context: Context, value: Boolean) =
         putBoolean(context, ZgSettingsKeys.ENGLISH_WORD_MODE, value)
+
+    /** 英文键盘切换或句首时是否自动开启首字母大写，默认关闭。 */
+    fun englishAutoCapitalize(context: Context): Boolean =
+        getBoolean(context, ZgSettingsKeys.ENGLISH_AUTO_CAPITALIZE, DEFAULT_ENGLISH_AUTO_CAPITALIZE)
+
+    fun setEnglishAutoCapitalize(context: Context, value: Boolean) =
+        putBoolean(context, ZgSettingsKeys.ENGLISH_AUTO_CAPITALIZE, value)
 
     fun correctionEnabled(context: Context): Boolean =
         getBoolean(context, ZgSettingsKeys.CORRECTION_ENABLED, DEFAULT_CORRECTION_ENABLED)

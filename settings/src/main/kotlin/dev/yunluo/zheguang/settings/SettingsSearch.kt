@@ -184,6 +184,11 @@ internal object SettingsSearch {
             listOf("分词", "分隔符", "shift"),
         ),
         SettingsEntry(
+            SettingsPage.KEYBOARD, "按键", "首字母大写",
+            "英文输入句首时自动大写首字母",
+            listOf("大写", "首字母", "自动大写", "英文", "shift", "句首"),
+        ),
+        SettingsEntry(
             SettingsPage.PUNCTUATION, "标点", "快捷标点",
             "26 键上滑或下滑标点、九键标点条与数字页符号条",
             listOf("标点", "符号", "上滑", "下滑", "成对符号"),

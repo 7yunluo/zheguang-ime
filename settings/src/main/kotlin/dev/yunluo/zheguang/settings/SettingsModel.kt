@@ -69,6 +69,7 @@ internal data class SettingsUiState(
     val panguAutoSpaceEnabled: Boolean,
     val rareCharsEnabled: Boolean,
     val shiftSeparatorEnabled: Boolean,
+    val englishAutoCapitalize: Boolean,
     val cursorMoveMode: CursorMoveMode,
     val voiceSpaceLongPress: Boolean,
     val voiceEngineMode: String,
@@ -347,6 +348,7 @@ internal class SettingsModel(context: Context) {
         panguAutoSpaceEnabled = ZgSettings.panguAutoSpaceEnabled(appContext),
         rareCharsEnabled = ZgSettings.rareCharsEnabled(appContext),
         shiftSeparatorEnabled = ZgSettings.shiftSeparatorEnabled(appContext),
+        englishAutoCapitalize = ZgSettings.englishAutoCapitalize(appContext),
         cursorMoveMode = ZgSettings.cursorMoveMode(appContext),
         voiceSpaceLongPress = ZgSettings.voiceSpaceLongPress(appContext),
         voiceEngineMode = ZgSettings.voiceEngineMode(appContext),
@@ -1052,6 +1054,11 @@ internal class SettingsModel(context: Context) {
     fun setShiftSeparatorEnabled(value: Boolean) {
         ZgSettings.setShiftSeparatorEnabled(appContext, value)
         syncSwipeMutualExclusionState()
+    }
+
+    fun setEnglishAutoCapitalize(value: Boolean) {
+        state = state.copy(englishAutoCapitalize = value)
+        ZgSettings.setEnglishAutoCapitalize(appContext, value)
     }
 
     fun setCursorMoveMode(value: CursorMoveMode) {
