@@ -1,515 +1,856 @@
 # Rime mixed cn_en table
-# 格式：词<TAB>块 块 …<TAB>块类型（p 拼音音节，l 拉丁字母段）
-# 数据由 dict/build_mixed.py 生成，来源 rime-ice，GPL-3.0
-2B铅笔	er b qian bi	plpp
-2D电影	er d dian ying	plpp
-2G网络	er g wang luo	plpp
-3C认证	san c ren zheng	plpp
-3D打印	san d da yin	plpp
-3D电影	san d dian ying	plpp
-3G流量	san g liu liang	plpp
-3G网络	san g wang luo	plpp
-4A级	si a ji	plp
-4G流量	si g liu liang	plpp
-4G网络	si g wang luo	plpp
-4S店	si s dian	plp
-5A级	wu a ji	plp
-5G流量	wu g liu liang	plpp
-5G网络	wu g wang luo	plpp
-A4纸	a si zhi	lpp
-A4腰	a si yao	lpp
-AAA级	aaa ji	lp
-AA制	aa zhi	lp
-AA吧	aa ba	lp
-ABO血型系统	abo xue xing xi tong	lpppp
-AB型	ab xing	lp
-AB型血	ab xing xue	lpp
-AB血型	ab xue xing	lpp
-AD钙奶	ad gai nai	lpp
-ASCII码	ascii ma	lp
-ATM机	atm ji	lp
-AV女优	av nv you	lpp
-Android版	android ban	lp
-Android版本	android ban ben	lpp
-Android端	android duan	lp
-A出口	a chu kou	lpp
-A区	a qu	lp
-A卡	a ka	lp
-A口	a kou	lp
-A和B	a he b	lpl
-A型	a xing	lp
-A型号	a xing hao	lpp
-A型血	a xing xue	lpp
-A塔	a ta	lp
-A壳	a ke	lp
-A屏	a ping	lp
-A座	a zuo	lp
-A杖	a zhang	lp
-A杯	a bei	lp
-A栋	a dong	lp
-A楼	a lou	lp
-A款	a kuan	lp
-A点	a dian	lp
-A片	a pian	lp
-A班	a ban	lp
-A盘	a pan	lp
-A级	a ji	lp
-A组	a zu	lp
-A罩	a zhao	lp
-A罩杯	a zhao bei	lpp
-A股	a gu	lp
-A血型	a xue xing	lpp
-A面	a mian	lp
-BB机	bb ji	lp
-BOSS直聘	boss zhi pin	lpp
-BP机	bp ji	lp
-Backspace键	backspace jian	lp
-Beta版	beta ban	lp
-Beta版本	beta ban ben	lpp
-Big胆	big dan	lp
-B出口	b chu kou	lpp
-B区	b qu	lp
-B口	b kou	lp
-B哥	b ge	lp
-B型	b xing	lp
-B型号	b xing hao	lpp
-B型血	b xing xue	lpp
-B型超声波	b xing chao sheng bo	lpppp
-B壳	b ke	lp
-B座	b zuo	lp
-B杯	b bei	lp
-B栋	b dong	lp
-B楼	b lou	lp
-B款	b kuan	lp
-B淋巴细胞	b lin ba xi bao	lpppp
-B点	b dian	lp
-B班	b ban	lp
-B盘	b pan	lp
-B站	b zhan	lp
-B级	b ji	lp
-B级片	b ji pian	lpp
-B组	b zu	lp
-B细胞	b xi bao	lpp
-B罩	b zhao	lp
-B罩杯	b zhao bei	lpp
-B股	b gu	lp
-B血型	b xue xing	lpp
-B超	b chao	lp
-B面	b mian	lp
-CNC加工	cnc jia gong	lpp
-CT检查	ct jian cha	lpp
-CapsLock键	capslock jian	lp
-Caps键	caps jian	lp
-Chrome系	chrome xi	lp
-Chromium系	chromium xi	lp
-Cinity厅	cinity ting	lp
-Cmd键	cmd jian	lp
-Command键	command jian	lp
-Control键	control jian	lp
-Ctrl键	ctrl jian	lp
-C出口	c chu kou	lpp
-C区	c qu	lp
-C口	c kou	lp
-C型	c xing	lp
-C型号	c xing hao	lpp
-C壳	c ke	lp
-C座	c zuo	lp
-C杯	c bei	lp
-C栋	c dong	lp
-C楼	c lou	lp
-C款	c kuan	lp
-C班	c ban	lp
-C盘	c pan	lp
-C级	c ji	lp
-C组	c zu	lp
-C罗	c luo	lp
-C罩	c zhao	lp
-C罩杯	c zhao bei	lpp
-C语言	c yu yan	lpp
-C谱号	c pu hao	lpp
-C面	c mian	lp
-DDoS攻击	ddos gong ji	lpp
-DJ版	dj ban	lp
-DJ舞曲	dj wu qu	lpp
-DNA检测	dna jian ce	lpp
-DNS劫持	dns jie chi	lpp
-DNS污染	dns wu ran	lpp
-DVD版	dvd ban	lp
-Delete键	delete jian	lp
-Del键	del jian	lp
-DoS攻击	dos gong ji	lpp
-Dock栏	dock lan	lp
-D之一族	d zhi yi zu	lppp
-D之国	d zhi guo	lpp
-D出口	d chu kou	lpp
-D区	d qu	lp
-D口	d kou	lp
-D型	d xing	lp
-D型号	d xing hao	lpp
-D壳	d ke	lp
-D座	d zuo	lp
-D杯	d bei	lp
-D栋	d dong	lp
-D楼	d lou	lp
-D款	d kuan	lp
-D班	d ban	lp
-D盘	d pan	lp
-D级	d ji	lp
-D组	d zu	lp
-D罩	d zhao	lp
-D罩杯	d zhao bei	lpp
-D面	d mian	lp
-Eject键	eject jian	lp
-Enter键	enter jian	lp
-Esc键	esc jian	lp
-Eul的神圣法杖	eul de shen sheng fa zhang	lppppp
-E出口	e chu kou	lpp
-E区	e qu	lp
-E口	e kou	lp
-E型	e xing	lp
-E型号	e xing hao	lpp
-E座	e zuo	lp
-E杯	e bei	lp
-E栋	e dong	lp
-E楼	e lou	lp
-E款	e kuan	lp
-E盘	e pan	lp
-E组	e zu	lp
-E罩	e zhao	lp
-E罩杯	e zhao bei	lpp
-Fn键	fn jian	lp
-F出口	f chu kou	lpp
-F区	f qu	lp
-F口	f kou	lp
-F型	f xing	lp
-F型号	f xing hao	lpp
-F座	f zuo	lp
-F杯	f bei	lp
-F栋	f dong	lp
-F楼	f lou	lp
-F款	f kuan	lp
-F盘	f pan	lp
-F组	f zu	lp
-F罩	f zhao	lp
-F罩杯	f zhao bei	lpp
-F谱号	f pu hao	lpp
-Go圣经	go sheng jing	lpp
-Go程	go cheng	lp
-Go语言	go yu yan	lpp
-G杯	g bei	lp
-G点	g dian	lp
-G盘	g pan	lp
-G罩	g zhao	lp
-G罩杯	g zhao bei	lpp
-G胖	g pang	lp
-G谱号	g pu hao	lpp
-HB铅笔	hb qian bi	lpp
-H杯	h bei	lp
-H版	h ban	lp
-H罩	h zhao	lp
-H罩杯	h zhao bei	lpp
-H股	h gu	lp
-ICP备案	icp bei an	lpp
-IE浏览器	ie liu lan qi	lppp
-IP卡	ip ka	lp
-IP地址	ip di zhi	lpp
-IP电话	ip dian hua	lpp
-IT业	it ye	lp
-IT界	it jie	lp
-IT行业	it hang ye	lpp
-J.K.罗琳	j k luo lin	llpp
-J.R.R.托尔金	j r r tuo er jin	lllppp
-J盘	j pan	lp
-K宝	k bao	lp
-K歌	k ge	lp
-K歌之王	k ge zhi wang	lppp
-K歌王	k ge wang	lpp
-K粉	k fen	lp
-K线	k xian	lp
-K线图	k xian tu	lpp
-K金	k jin	lp
-Lite版	lite ban	lp
-Lite版本	lite ban ben	lpp
-L码	l ma	lp
-MAC地址	mac di zhi	lpp
-Mac版	mac ban	lp
-Mac版本	mac ban ben	lpp
-Mac端	mac duan	lp
-M码	m ma	lp
-M系列	m xi lie	lpp
-N卡	n ka	lp
-N型半导体	n xing ban dao ti	lpppp
-N多	n duo	lp
-N多个	n duo ge	lpp
-N多人	n duo ren	lpp
-N年	n nian	lp
-N次	n ci	lp
-N股	n gu	lp
-N遍	n bian	lp
-OK不	ok bu	lp
-OK么	ok me	lp
-OK了	ok le	lp
-OK了吗	ok le ma	lpp
-OK吗	ok ma	lp
-OK呀	ok ya	lp
-OK啊	ok a	lp
-OK啦	ok la	lp
-OK嘛	ok ma	lp
-Option键	option jian	lp
-Opt键	opt jian	lp
-O不OK	o bu ok	lpl
-O型	o xing	lp
-O型血	o xing xue	lpp
-O血型	o xue xing	lpp
-PC版	pc ban	lp
-PC版本	pc ban ben	lpp
-PC端	pc duan	lp
-PIN码	pin ma	lp
-PK赛	pk sai	lp
-PN结	pn jie	lp
-POS机	pos ji	lp
-PUK码	puk ma	lp
-PVC管	pvc guan	lp
-Papi酱	papi jiang	lp
-Pro版	pro ban	lp
-Pro版本	pro ban ben	lpp
-P一下	p yi xia	lpp
-P个图	p ge tu	lpp
-P图	p tu	lp
-P型半导体	p xing ban dao ti	lpppp
-P波	p bo	lp
-P社	p she	lp
-P站	p zhan	lp
-QQ三国	qq san guo	lpp
-QQ会员	qq hui yuan	lpp
-QQ号	qq hao	lp
-QQ号码	qq hao ma	lpp
-QQ堂	qq tang	lp
-QQ好友	qq hao you	lpp
-QQ拼音	qq pin yin	lpp
-QQ游戏	qq you xi	lpp
-QQ游戏大厅	qq you xi da ting	lpppp
-QQ秀	qq xiu	lp
-QQ空间	qq kong jian	lpp
-QQ群	qq qun	lp
-QQ输入法	qq shu ru fa	lppp
-QQ邮箱	qq you xiang	lpp
-QQ音乐	qq yin yue	lpp
-QQ音速	qq yin su	lpp
-QQ飞车	qq fei che	lpp
-Q币	q bi	lp
-Q弹	q tan	lp
-Q我	q wo	lp
-Q版	q ban	lp
-Return键	return jian	lp
-Rh血型系统	rh xue xing xi tong	lpppp
-Rh阳性血	rh yang xing xue	lppp
-Rh阳性血型	rh yang xing xue xing	lpppp
-Rh阴性血	rh yin xing xue	lppp
-Rh阴性血型	rh yin xing xue xing	lpppp
-R级	r ji	lp
-R语言	r yu yan	lpp
-SD卡	sd ka	lp
-SIM卡	sim ka	lp
-Server酱	server jiang	lp
-Shift键	shift jian	lp
-Space键	space jian	lp
-Steam云	steam yun	lp
-Switch版	switch ban	lp
-Switch版本	switch ban ben	lpp
-S形	s xing	lp
-S曲线	s qu xian	lpp
-S波	s bo	lp
-S码	s ma	lp
-S级	s ji	lp
-S股	s gu	lp
-T.S.艾略特	t s ai lve te	llppp
-TF卡	tf ka	lp
-TF版	tf ban	lp
-TF版本	tf ban ben	lpp
-TG群	tg qun	lp
-TV版	tv ban	lp
-TV版本	tv ban ben	lpp
-Tab键	tab jian	lp
-Telegram群	telegram qun	lp
-T台	t tai	lp
-T型台	t xing tai	lpp
-T恤	t xu	lp
-T恤衫	t xu shan	lpp
-T淋巴细胞	t lin ba xi bao	lpppp
-T细胞	t xi bao	lpp
-UIM卡	uim ka	lp
-USB口	usb kou	lp
-USB接口	usb jie kou	lpp
-USB线	usb xian	lp
-USIM卡	usim ka	lp
-UU加速器	uu jia su qi	lppp
-Up主	up zhu	lp
-U型锁	u xing suo	lpp
-U形	u xing	lp
-U形管	u xing guan	lpp
-U盘	u pan	lp
-U盾	u dun	lp
-V8引擎	v ba yin qing	lppp
-VIP中P	vip zhong p	lpl
-VIP会员	vip hui yuan	lpp
-VIP卡	vip ka	lp
-V字仇杀队	v zi chou sha dui	lpppp
-V字形	v zi xing	lpp
-V字领	v zi ling	lpp
-V怪客	v guai ke	lpp
-V煞	v sha	lp
-V社	v she	lp
-V站	v zhan	lp
-V领	v ling	lp
-Web开发	web kai fa	lpp
-Web版	web ban	lp
-Web版本	web ban ben	lpp
-Web端	web duan	lp
-Wi-Fi密码	wi fi mi ma	llpp
-Windows版	windows ban	lp
-Windows版本	windows ban ben	lpp
-Windows端	windows duan	lp
-Win版	win ban	lp
-Win版本	win ban ben	lpp
-Win端	win duan	lp
-X·德雷克	x de lei ke	lppp
-X光	x guang	lp
-X光片	x guang pian	lpp
-X刀	x dao	lp
-X和Y	x he y	lpl
-X射线	x she xian	lpp
-X战警	x zhan jing	lpp
-X教授	x jiao shou	lpp
-X染色体	x ran se ti	lppp
-X档案	x dang an	lpp
-X轴	x zhou	lp
-YY语音	yy yu yin	lpp
-Y染色体	y ran se ti	lppp
-Y轴	y zhou	lp
-Z变换	z bian huan	lpp
-Z轴	z zhou	lp
-Z逆变换	z ni bian huan	lppp
-city不city	city bu city	lpl
-e招贷	e zhao dai	lpp
-hold住	hold zhu	lp
-iOS版	ios ban	lp
-iOS版本	ios ban ben	lpp
-iOS端	ios duan	lp
-i次幂	i ci mi	lpp
-i次方	i ci fang	lpp
-lambda演算	lambda yan suan	lpp
-macOS版	macos ban	lp
-macOS版本	macos ban ben	lpp
-macOS端	macos duan	lp
-nabla算子	nabla suan zi	lpp
-n次幂	n ci mi	lpp
-n次方	n ci fang	lpp
-pH值	ph zhi	lp
-p进数	p jin shu	lpp
-p进数域	p jin shu yu	lppp
-三K党	san k dang	plp
-三无Marblue	san wu marblue	ppl
-不OK	bu ok	pl
-乔治·R.R.马丁	qiao zhi r r ma ding	ppllpp
-二B	er b	pl
-互fo	hu fo	pl
-人均GDP	ren jun gdp	ppl
-做B超	zuo b chao	plp
-傻B	sha b	pl
-傻X	sha x	pl
-充Q币	chong q bi	plp
-公网IP	gong wang ip	ppl
-关底BOSS	guan di boss	ppl
-写bug	xie bug	pl
-减CD	jian cd	pl
-加Q	jia q	pl
-加QQ	jia qq	pl
-单边Z变换	dan bian z bian huan	pplpp
-卡bug	ka bug	pl
-卡拉OK	ka la ok	ppl
-双边Z变换	shuang bian z bian huan	pplpp
-发EMS	fa ems	pl
-周K线	zhou k xian	plp
-周刊少年Jump	zhou kan shao nian jump	ppppl
-哆啦A梦	duo la a meng	pplp
-哥尔·D·罗杰	ge er d luo jie	pplpp
-唱K	chang k	pl
-啥bug	sha bug	pl
-喊cut	han cut	pl
-嗑CP	ke cp	pl
-多边兽Z	duo bian shou z	pppl
-大V	da v	pl
-头文字D	tou wen zi d	pppl
-封IP	feng ip	pl
-小Baby	xiao baby	pl
-就OK	jiu ok	pl
-平A	ping a	pl
-开party	kai party	pl
-异维A酸	yi wei a suan	pplp
-很OK	hen ok	pl
-我OK啊	wo ok a	plp
-我叫MT	wo jiao mt	ppl
-打call	da call	pl
-找bug	zhao bug	pl
-拍CT	pai ct	pl
-换IP	huan ip	pl
-提bug	ti bug	pl
-改bug	gai bug	pl
-日K线	ri k xian	plp
-智能ABC	zhi neng abc	ppl
-智能ABC双拼	zhi neng abc shuang pin	pplpp
-智能ABC双拼方案	zhi neng abc shuang pin fang an	pplpppp
-智能ABC输入法	zhi neng abc shu ru fa	pplppp
-月K线	yue k xian	plp
-有bug	you bug	pl
-查IP	cha ip	pl
-查bug	cha bug	pl
-江南Style	jiang nan style	ppl
-没bug	mei bug	pl
-没有bug	mei you bug	ppl
-波特卡斯·D·艾斯	bo te ka si d ai si	pppplpp
-炒CP	chao cp	pl
-牛B	niu b	pl
-特拉法尔加·D·瓦铁尔·罗	te la fa er jia d wa tie er luo	ppppplpppp
-立Flag	li flag	pl
-第N次	di n ci	plp
-红Buff	hong buff	pl
-维A	wei a	pl
-维A酸	wei a suan	plp
-维B	wei b	pl
-维C	wei c	pl
-维D	wei d	pl
-维E	wei e	pl
-维E乳	wei e ru	plp
-维K	wei k	pl
-维生素A	wei sheng su a	pppl
-维生素B	wei sheng su b	pppl
-维生素C	wei sheng su c	pppl
-维生素D	wei sheng su d	pppl
-维生素E	wei sheng su e	pppl
-维生素E乳	wei sheng su e ru	ppplp
-维生素K	wei sheng su k	pppl
-老Baby	lao baby	pl
-老K	lao k	pl
-腾讯QQ	teng xun qq	ppl
-艾AA	ai aa	pl
-芒果TV	mang guo tv	ppl
-芭比Q	ba bi q	ppl
-芭比Q了	ba bi q le	pplp
-蒙奇·D·卡普	meng qi d ka pu	pplpp
-蒙奇·D·路飞	meng qi d lu fei	pplpp
-蒙奇·D·龙	meng qi d long	pplp
-蓝Buff	lan buff	pl
-藤子·F·不二雄	teng zi f bu er xiong	pplppp
-藤子不二雄A	teng zi bu er xiong a	pppppl
-装B	zhuang b	pl
-谜拟Q	mi ni q	ppl
-逆Z变换	ni z bian huan	plpp
-逗B	dou b	pl
-阿Q	a q	pl
-阿Q正传	a q zheng zhuan	plpp
-阿Q精神	a q jing shen	plpp
-阿Sir	a sir	pl
-随身Wi-Fi	sui shen wi fi	ppll
-马歇尔·D·蒂奇	ma xie er d di qi	ppplpp
+# 格式：词<TAB>块 块 …<TAB>块类型（p 拼音音节，l 拉丁字母段）<TAB>权重
+# 数据由 dict/build_mixed.py 生成，基础来源 rime-ice（GPL-3.0），补充高频日常中英混输短语与分层权重
+2B铅笔	er b qian bi	plpp	100
+2D	er d	pl	390
+2D电影	er d dian ying	plpp	100
+2G网络	er g wang luo	plpp	100
+3C认证	san c ren zheng	plpp	100
+3D	san d	pl	420
+3D打印	san d da yin	plpp	380
+3D电影	san d dian ying	plpp	360
+3G流量	san g liu liang	plpp	100
+3G网络	san g wang luo	plpp	100
+4A级	si a ji	plp	100
+4G	si g	pl	400
+4G信号	si g xin hao	plpp	390
+4G流量	si g liu liang	plpp	100
+4G网络	si g wang luo	plpp	360
+4K	si k	pl	410
+4K屏	si k ping	plp	400
+4K视频	si k shi pin	plpp	420
+4S店	si s dian	plp	100
+5A级	wu a ji	plp	100
+5G	wu g	pl	440
+5G信号	wu g xin hao	plpp	420
+5G手机	wu g shou ji	plpp	430
+5G流量	wu g liu liang	plpp	100
+5G网络	wu g wang luo	plpp	400
+8K视频	ba k shi pin	plpp	370
+A4	a si	lp	390
+A4纸	a si zhi	lpp	400
+A4腰	a si yao	lpp	100
+AAA级	aaa ji	lp	100
+AA制	aa zhi	lp	380
+AA吧	aa ba	lp	100
+ABO血型系统	abo xue xing xi tong	lpppp	100
+AB型	ab xing	lp	100
+AB型血	ab xing xue	lpp	100
+AB血型	ab xue xing	lpp	100
+AD钙奶	ad gai nai	lpp	100
+AI写作	ai xie zuo	lpp	410
+AI助手	ai zhu shou	lpp	440
+AI工具	ai gong ju	lpp	440
+AI模型	ai mo xing	lpp	440
+AI生成	ai sheng cheng	lpp	430
+AI绘图	ai hui tu	lpp	420
+AI编程	ai bian cheng	lpp	420
+ASCII码	ascii ma	lp	100
+ATM机	atm ji	lp	340
+AV女优	av nv you	lpp	100
+Android版	android ban	lp	340
+Android版本	android ban ben	lpp	100
+Android端	android duan	lp	340
+A出口	a chu kou	lpp	100
+A区	a qu	lp	100
+A卡	a ka	lp	100
+A口	a kou	lp	100
+A和B	a he b	lpl	100
+A型	a xing	lp	100
+A型号	a xing hao	lpp	100
+A型血	a xing xue	lpp	100
+A塔	a ta	lp	100
+A壳	a ke	lp	100
+A屏	a ping	lp	100
+A座	a zuo	lp	100
+A杖	a zhang	lp	100
+A杯	a bei	lp	100
+A栋	a dong	lp	100
+A楼	a lou	lp	100
+A款	a kuan	lp	100
+A点	a dian	lp	100
+A片	a pian	lp	100
+A班	a ban	lp	100
+A盘	a pan	lp	100
+A级	a ji	lp	100
+A组	a zu	lp	100
+A罩	a zhao	lp	100
+A罩杯	a zhao bei	lpp	100
+A股	a gu	lp	380
+A血型	a xue xing	lpp	100
+A面	a mian	lp	100
+B2B	b er b	lpl	390
+B2C	b er c	lpl	380
+BB机	bb ji	lp	100
+BOSS直聘	boss zhi pin	lpp	360
+BP机	bp ji	lp	100
+Backspace键	backspace jian	lp	100
+Beta版	beta ban	lp	100
+Beta版本	beta ban ben	lpp	100
+Big胆	big dan	lp	100
+B出口	b chu kou	lpp	100
+B区	b qu	lp	100
+B口	b kou	lp	100
+B哥	b ge	lp	100
+B型	b xing	lp	100
+B型号	b xing hao	lpp	100
+B型血	b xing xue	lpp	100
+B型超声波	b xing chao sheng bo	lpppp	100
+B壳	b ke	lp	100
+B座	b zuo	lp	100
+B杯	b bei	lp	100
+B栋	b dong	lp	100
+B楼	b lou	lp	100
+B款	b kuan	lp	100
+B淋巴细胞	b lin ba xi bao	lpppp	100
+B点	b dian	lp	100
+B班	b ban	lp	100
+B盘	b pan	lp	100
+B站	b zhan	lp	450
+B级	b ji	lp	100
+B级片	b ji pian	lpp	100
+B组	b zu	lp	100
+B细胞	b xi bao	lpp	100
+B罩	b zhao	lp	100
+B罩杯	b zhao bei	lpp	100
+B股	b gu	lp	100
+B血型	b xue xing	lpp	100
+B超	b chao	lp	100
+B面	b mian	lp	100
+C++	c jia jia	lpp	440
+CNC加工	cnc jia gong	lpp	100
+CT检查	ct jian cha	lpp	340
+CapsLock键	capslock jian	lp	100
+Caps键	caps jian	lp	100
+Chrome系	chrome xi	lp	100
+Chromium系	chromium xi	lp	100
+Cinity厅	cinity ting	lp	100
+Cmd键	cmd jian	lp	100
+Command键	command jian	lp	100
+Control键	control jian	lp	100
+Ctrl键	ctrl jian	lp	340
+C出口	c chu kou	lpp	100
+C区	c qu	lp	100
+C口	c kou	lp	100
+C型	c xing	lp	100
+C型号	c xing hao	lpp	100
+C壳	c ke	lp	100
+C座	c zuo	lp	100
+C杯	c bei	lp	100
+C栋	c dong	lp	100
+C楼	c lou	lp	100
+C款	c kuan	lp	100
+C班	c ban	lp	100
+C盘	c pan	lp	100
+C级	c ji	lp	100
+C组	c zu	lp	100
+C罗	c luo	lp	100
+C罩	c zhao	lp	100
+C罩杯	c zhao bei	lpp	100
+C语言	c yu yan	lpp	400
+C谱号	c pu hao	lpp	100
+C面	c mian	lp	100
+DDoS攻击	ddos gong ji	lpp	100
+DJ版	dj ban	lp	100
+DJ舞曲	dj wu qu	lpp	100
+DNA检测	dna jian ce	lpp	100
+DNS劫持	dns jie chi	lpp	100
+DNS污染	dns wu ran	lpp	100
+DVD版	dvd ban	lp	100
+Delete键	delete jian	lp	100
+Del键	del jian	lp	100
+DoS攻击	dos gong ji	lpp	100
+Dock栏	dock lan	lp	100
+D之一族	d zhi yi zu	lppp	100
+D之国	d zhi guo	lpp	100
+D出口	d chu kou	lpp	100
+D区	d qu	lp	100
+D口	d kou	lp	100
+D型	d xing	lp	100
+D型号	d xing hao	lpp	100
+D壳	d ke	lp	100
+D座	d zuo	lp	100
+D杯	d bei	lp	100
+D栋	d dong	lp	100
+D楼	d lou	lp	100
+D款	d kuan	lp	100
+D班	d ban	lp	100
+D盘	d pan	lp	100
+D级	d ji	lp	100
+D组	d zu	lp	100
+D罩	d zhao	lp	100
+D罩杯	d zhao bei	lpp	100
+D面	d mian	lp	100
+Eject键	eject jian	lp	100
+Enter键	enter jian	lp	340
+Esc键	esc jian	lp	340
+Eul的神圣法杖	eul de shen sheng fa zhang	lppppp	100
+E出口	e chu kou	lpp	100
+E区	e qu	lp	100
+E口	e kou	lp	100
+E型	e xing	lp	100
+E型号	e xing hao	lpp	100
+E座	e zuo	lp	100
+E杯	e bei	lp	100
+E栋	e dong	lp	100
+E楼	e lou	lp	100
+E款	e kuan	lp	100
+E盘	e pan	lp	100
+E组	e zu	lp	100
+E罩	e zhao	lp	100
+E罩杯	e zhao bei	lpp	100
+Fn键	fn jian	lp	100
+F出口	f chu kou	lpp	100
+F区	f qu	lp	100
+F口	f kou	lp	100
+F型	f xing	lp	100
+F型号	f xing hao	lpp	100
+F座	f zuo	lp	100
+F杯	f bei	lp	100
+F栋	f dong	lp	100
+F楼	f lou	lp	100
+F款	f kuan	lp	100
+F盘	f pan	lp	100
+F组	f zu	lp	100
+F罩	f zhao	lp	100
+F罩杯	f zhao bei	lpp	100
+F谱号	f pu hao	lpp	100
+GPT4	gpt si	lp	420
+GPT4o	gpt si o	lpl	430
+Go圣经	go sheng jing	lpp	100
+Go程	go cheng	lp	100
+Go语言	go yu yan	lpp	380
+G杯	g bei	lp	100
+G点	g dian	lp	100
+G盘	g pan	lp	100
+G罩	g zhao	lp	100
+G罩杯	g zhao bei	lpp	100
+G胖	g pang	lp	100
+G谱号	g pu hao	lpp	100
+H5	h wu	lp	400
+H5页面	h wu ye mian	lppp	410
+HB铅笔	hb qian bi	lpp	100
+H杯	h bei	lp	100
+H版	h ban	lp	100
+H罩	h zhao	lp	100
+H罩杯	h zhao bei	lpp	100
+H股	h gu	lp	100
+ICP备案	icp bei an	lpp	100
+IE浏览器	ie liu lan qi	lppp	100
+IP卡	ip ka	lp	100
+IP地址	ip di zhi	lpp	400
+IP电话	ip dian hua	lpp	100
+IT业	it ye	lp	100
+IT界	it jie	lp	100
+IT行业	it hang ye	lpp	100
+J.K.罗琳	j k luo lin	llpp	100
+J.R.R.托尔金	j r r tuo er jin	lllppp	100
+J盘	j pan	lp	100
+K8s	k ba s	lpl	410
+K宝	k bao	lp	100
+K歌	k ge	lp	360
+K歌之王	k ge zhi wang	lppp	100
+K歌王	k ge wang	lpp	100
+K粉	k fen	lp	100
+K线	k xian	lp	100
+K线图	k xian tu	lpp	100
+K金	k jin	lp	100
+Lite版	lite ban	lp	100
+Lite版本	lite ban ben	lpp	100
+L码	l ma	lp	100
+M4	m si	lp	380
+MAC地址	mac di zhi	lpp	100
+MP3	mp san	lp	390
+MP3音乐	mp san yin yue	lppp	390
+MP4	mp si	lp	410
+MP4格式	mp si ge shi	lppp	400
+Mac版	mac ban	lp	350
+Mac版本	mac ban ben	lpp	100
+Mac端	mac duan	lp	350
+M码	m ma	lp	100
+M系列	m xi lie	lpp	100
+N卡	n ka	lp	100
+N型半导体	n xing ban dao ti	lpppp	100
+N多	n duo	lp	100
+N多个	n duo ge	lpp	340
+N多人	n duo ren	lpp	100
+N年	n nian	lp	340
+N次	n ci	lp	100
+N股	n gu	lp	100
+N遍	n bian	lp	100
+OK不	ok bu	lp	100
+OK么	ok me	lp	100
+OK了	ok le	lp	420
+OK了吗	ok le ma	lpp	100
+OK吗	ok ma	lp	400
+OK呀	ok ya	lp	100
+OK啊	ok a	lp	100
+OK啦	ok la	lp	100
+OK嘛	ok ma	lp	100
+Option键	option jian	lp	100
+Opt键	opt jian	lp	100
+O不OK	o bu ok	lpl	100
+O型	o xing	lp	100
+O型血	o xing xue	lpp	100
+O血型	o xue xing	lpp	100
+PC版	pc ban	lp	100
+PC版本	pc ban ben	lpp	100
+PC端	pc duan	lp	360
+PIN码	pin ma	lp	100
+PK赛	pk sai	lp	100
+PN结	pn jie	lp	100
+POS机	pos ji	lp	340
+PS5	ps wu	lp	410
+PUK码	puk ma	lp	100
+PVC管	pvc guan	lp	100
+Papi酱	papi jiang	lp	100
+Pro版	pro ban	lp	100
+Pro版本	pro ban ben	lpp	100
+P一下	p yi xia	lpp	350
+P个图	p ge tu	lpp	360
+P图	p tu	lp	420
+P型半导体	p xing ban dao ti	lpppp	100
+P波	p bo	lp	100
+P社	p she	lp	100
+P站	p zhan	lp	100
+QQ三国	qq san guo	lpp	100
+QQ会员	qq hui yuan	lpp	100
+QQ号	qq hao	lp	400
+QQ号码	qq hao ma	lpp	100
+QQ堂	qq tang	lp	100
+QQ好友	qq hao you	lpp	100
+QQ拼音	qq pin yin	lpp	100
+QQ游戏	qq you xi	lpp	100
+QQ游戏大厅	qq you xi da ting	lpppp	100
+QQ秀	qq xiu	lp	100
+QQ空间	qq kong jian	lpp	100
+QQ群	qq qun	lp	420
+QQ输入法	qq shu ru fa	lppp	100
+QQ邮箱	qq you xiang	lpp	380
+QQ音乐	qq yin yue	lpp	100
+QQ音速	qq yin su	lpp	100
+QQ飞车	qq fei che	lpp	100
+Q币	q bi	lp	100
+Q弹	q tan	lp	100
+Q我	q wo	lp	100
+Q版	q ban	lp	100
+Return键	return jian	lp	100
+Rh血型系统	rh xue xing xi tong	lpppp	100
+Rh阳性血	rh yang xing xue	lppp	100
+Rh阳性血型	rh yang xing xue xing	lpppp	100
+Rh阴性血	rh yin xing xue	lppp	100
+Rh阴性血型	rh yin xing xue xing	lpppp	100
+R级	r ji	lp	100
+R语言	r yu yan	lpp	340
+SD卡	sd ka	lp	380
+SIM卡	sim ka	lp	380
+Server酱	server jiang	lp	100
+Shift键	shift jian	lp	340
+Space键	space jian	lp	100
+Steam云	steam yun	lp	100
+Switch版	switch ban	lp	100
+Switch版本	switch ban ben	lpp	100
+S形	s xing	lp	100
+S曲线	s qu xian	lpp	100
+S波	s bo	lp	100
+S码	s ma	lp	100
+S级	s ji	lp	100
+S股	s gu	lp	100
+T.S.艾略特	t s ai lve te	llppp	100
+TF卡	tf ka	lp	100
+TF版	tf ban	lp	100
+TF版本	tf ban ben	lpp	100
+TG群	tg qun	lp	100
+TV版	tv ban	lp	100
+TV版本	tv ban ben	lpp	100
+Tab键	tab jian	lp	340
+Telegram群	telegram qun	lp	100
+T台	t tai	lp	100
+T型台	t xing tai	lpp	100
+T恤	t xu	lp	420
+T恤衫	t xu shan	lpp	100
+T淋巴细胞	t lin ba xi bao	lpppp	100
+T细胞	t xi bao	lpp	100
+UIM卡	uim ka	lp	100
+USB口	usb kou	lp	100
+USB接口	usb jie kou	lpp	350
+USB线	usb xian	lp	350
+USIM卡	usim ka	lp	100
+UTF8	utf ba	lp	400
+UU加速器	uu jia su qi	lppp	100
+Up主	up zhu	lp	380
+U型锁	u xing suo	lpp	100
+U形	u xing	lp	100
+U形管	u xing guan	lpp	100
+U盘	u pan	lp	430
+U盾	u dun	lp	100
+V8引擎	v ba yin qing	lppp	100
+VIP中P	vip zhong p	lpl	100
+VIP会员	vip hui yuan	lpp	380
+VIP卡	vip ka	lp	100
+V字仇杀队	v zi chou sha dui	lpppp	100
+V字形	v zi xing	lpp	100
+V字领	v zi ling	lpp	100
+V怪客	v guai ke	lpp	100
+V煞	v sha	lp	100
+V社	v she	lp	100
+V站	v zhan	lp	100
+V领	v ling	lp	100
+Web开发	web kai fa	lpp	360
+Web版	web ban	lp	100
+Web版本	web ban ben	lpp	100
+Web端	web duan	lp	360
+Wi-Fi密码	wi fi mi ma	llpp	380
+WiFi信号	wifi xin hao	lpp	420
+WiFi密码	wifi mi ma	lpp	460
+Windows版	windows ban	lp	340
+Windows版本	windows ban ben	lpp	100
+Windows端	windows duan	lp	340
+Win版	win ban	lp	100
+Win版本	win ban ben	lpp	100
+Win端	win duan	lp	100
+X·德雷克	x de lei ke	lppp	100
+X光	x guang	lp	350
+X光片	x guang pian	lpp	100
+X刀	x dao	lp	100
+X和Y	x he y	lpl	100
+X射线	x she xian	lpp	100
+X战警	x zhan jing	lpp	100
+X教授	x jiao shou	lpp	100
+X染色体	x ran se ti	lppp	100
+X档案	x dang an	lpp	100
+X轴	x zhou	lp	100
+YY语音	yy yu yin	lpp	100
+Y染色体	y ran se ti	lppp	100
+Y轴	y zhou	lp	100
+Z变换	z bian huan	lpp	100
+Z轴	z zhou	lp	100
+Z逆变换	z ni bian huan	lppp	100
+city不city	city bu city	lpl	100
+e招贷	e zhao dai	lpp	100
+hold住	hold zhu	lp	350
+iOS版	ios ban	lp	350
+iOS版本	ios ban ben	lpp	100
+iOS端	ios duan	lp	350
+i次幂	i ci mi	lpp	100
+i次方	i ci fang	lpp	100
+lambda演算	lambda yan suan	lpp	100
+macOS版	macos ban	lp	340
+macOS版本	macos ban ben	lpp	100
+macOS端	macos duan	lp	100
+nabla算子	nabla suan zi	lpp	100
+n次幂	n ci mi	lpp	100
+n次方	n ci fang	lpp	100
+pH值	ph zhi	lp	100
+p进数	p jin shu	lpp	100
+p进数域	p jin shu yu	lppp	100
+三K党	san k dang	plp	100
+三无Marblue	san wu marblue	ppl	100
+上Buff	shang buff	pl	390
+上B站	shang b zhan	plp	440
+上GitHub	shang github	pl	420
+上K8s	shang k ba s	plpl	390
+上QQ	shang qq	pl	430
+上YouTube	shang youtube	pl	410
+下App	xia app	pl	420
+不OK	bu ok	pl	360
+乔治·R.R.马丁	qiao zhi r r ma ding	ppllpp	100
+买AirPods	mai airpods	pl	400
+买Mac	mai mac	pl	440
+买MacBook	mai macbook	pl	420
+买PS5	mai ps wu	plp	420
+买RTX	mai rtx	pl	380
+买SSD	mai ssd	pl	400
+买SUV	mai suv	pl	400
+买Switch	mai switch	pl	420
+买VIP	mai vip	pl	410
+买iPad	mai ipad	pl	440
+买iPhone	mai iphone	pl	460
+二B	er b	pl	100
+互fo	hu fo	pl	100
+人均GDP	ren jun gdp	ppl	100
+传GitHub	chuan github	pl	380
+修bug	xiu bug	pl	470
+做AI	zuo ai	pl	430
+做B超	zuo b chao	plp	360
+做Debug	zuo debug	pl	390
+做Demo	zuo demo	pl	410
+做Excel	zuo excel	pl	440
+做MVP	zuo mvp	pl	390
+做PPT	zuo ppt	pl	470
+做SPA	zuo spa	pl	400
+做ToB	zuo tob	pl	380
+做ToC	zuo toc	pl	380
+做UI	zuo ui	pl	440
+做UP主	zuo up zhu	plp	400
+做UX	zuo ux	pl	390
+傻B	sha b	pl	100
+傻X	sha x	pl	100
+充Q币	chong q bi	plp	100
+充VIP	chong vip	pl	420
+公网IP	gong wang ip	ppl	350
+关VPN	guan vpn	pl	430
+关WiFi	guan wifi	pl	430
+关底BOSS	guan di boss	ppl	100
+写API	xie api	pl	420
+写C++	xie c jia jia	plpp	420
+写CSS	xie css	pl	400
+写Code	xie code	pl	430
+写Demo	xie demo	pl	440
+写Doc	xie doc	pl	400
+写Email	xie email	pl	410
+写Excel	xie excel	pl	410
+写Go	xie go	pl	410
+写HTML	xie html	pl	400
+写JS	xie js	pl	410
+写JSON	xie json	pl	400
+写Java	xie java	pl	440
+写Kotlin	xie kotlin	pl	420
+写LeetCode	xie leetcode	pl	400
+写Markdown	xie markdown	pl	390
+写PPT	xie ppt	pl	440
+写PR	xie pr	pl	390
+写Prompt	xie prompt	pl	430
+写Python	xie python	pl	460
+写README	xie readme	pl	380
+写Rust	xie rust	pl	420
+写SQL	xie sql	pl	450
+写Shell	xie shell	pl	390
+写TS	xie ts	pl	410
+写Test	xie test	pl	410
+写Wiki	xie wiki	pl	400
+写Word	xie word	pl	420
+写bug	xie bug	pl	420
+减CD	jian cd	pl	100
+切Branch	qie branch	pl	430
+删App	shan app	pl	400
+删Branch	shan branch	pl	360
+别EMO	bie emo	pl	400
+刷App	shua app	pl	400
+刷B站	shua b zhan	plp	470
+刷LeetCode	shua leetcode	pl	450
+刷YouTube	shua youtube	pl	430
+剪Vlog	jian vlog	pl	400
+加Cache	jia cache	pl	380
+加Q	jia q	pl	100
+加QQ	jia qq	pl	420
+加RAM	jia ram	pl	380
+加WeChat	jia wechat	pl	410
+加个Buff	jia ge buff	ppl	390
+升iOS	sheng ios	pl	410
+升macOS	sheng macos	pl	400
+单边Z变换	dan bian z bian huan	pplpp	100
+占CPU	zhan cpu	pl	400
+占GPU	zhan gpu	pl	390
+卡bug	ka bug	pl	360
+卡拉OK	ka la ok	ppl	380
+去DIY	qu diy	pl	390
+去KTV	qu ktv	pl	430
+双边Z变换	shuang bian z bian huan	pplpp	100
+发EMS	fa ems	pl	100
+发Email	fa email	pl	450
+发Link	fa link	pl	400
+发Mail	fa mail	pl	390
+发PDF	fa pdf	pl	450
+发PPT	fa ppt	pl	430
+发PR	fa pr	pl	380
+发Slack	fa slack	pl	390
+发URL	fa url	pl	400
+发WeChat	fa wechat	pl	390
+发Word	fa word	pl	400
+发个Emoji	fa ge emoji	ppl	400
+发个PDF	fa ge pdf	ppl	470
+叠Buff	die buff	pl	400
+吃CPU	chi cpu	pl	390
+吃GPU	chi gpu	pl	390
+合Branch	he branch	pl	390
+合PR	he pr	pl	420
+听BGM	ting bgm	pl	400
+周K线	zhou k xian	plp	100
+周刊少年Jump	zhou kan shao nian jump	ppppl	100
+哆啦A梦	duo la a meng	pplp	380
+哥尔·D·罗杰	ge er d luo jie	pplpp	100
+唱K	chang k	pl	360
+啥bug	sha bug	pl	100
+喊cut	han cut	pl	100
+嗑CP	ke cp	pl	360
+回Email	hui email	pl	430
+回Mail	hui mail	pl	380
+复制URL	fu zhi url	ppl	400
+复现bug	fu xian bug	ppl	390
+多边兽Z	duo bian shou z	pppl	100
+大V	da v	pl	360
+太Cool了	tai cool le	plp	390
+太EMO了	tai emo le	plp	410
+太Nice了	tai nice le	plp	410
+头文字D	tou wen zi d	pppl	100
+学AI	xue ai	pl	420
+学C++	xue c jia jia	plpp	400
+学Java	xue java	pl	400
+学Python	xue python	pl	420
+学Rust	xue rust	pl	390
+定Meeting	ding meeting	pl	380
+定OKR	ding okr	pl	410
+审PR	shen pr	pl	400
+导Excel	dao excel	pl	420
+导PDF	dao pdf	pl	410
+封IP	feng ip	pl	100
+小Baby	xiao baby	pl	100
+就OK	jiu ok	pl	100
+平A	ping a	pl	100
+建Branch	jian branch	pl	390
+开Chrome	kai chrome	pl	410
+开Meeting	kai meeting	pl	410
+开SSH	kai ssh	pl	390
+开SUV	kai suv	pl	390
+开Teams	kai teams	pl	390
+开VIP	kai vip	pl	430
+开VPN	kai vpn	pl	470
+开VSCode	kai vscode	pl	410
+开WiFi	kai wifi	pl	450
+开Zoom	kai zoom	pl	410
+开party	kai party	pl	100
+异维A酸	yi wei a suan	pplp	100
+当UP主	dang up zhu	plp	400
+很Nice	hen nice	pl	420
+很OK	hen ok	pl	400
+我OK啊	wo ok a	plp	100
+我叫MT	wo jiao mt	ppl	100
+戴AirPods	dai airpods	pl	410
+打PK	da pk	pl	410
+打call	da call	pl	360
+打log	da log	pl	410
+打印PDF	da yin pdf	ppl	410
+打开GitHub	da kai github	ppl	460
+扫QR码	sao qr ma	plp	390
+找bug	zhao bug	pl	380
+抓bug	zhua bug	pl	370
+拉Git	la git	pl	440
+拉QQ群	la qq qun	plp	400
+拉Repo	la repo	pl	380
+拍CT	pai ct	pl	100
+拍Vlog	pai vlog	pl	420
+挂VPN	gua vpn	pl	430
+换Android	huan android	pl	390
+换BGM	huan bgm	pl	390
+换GPU	huan gpu	pl	380
+换IP	huan ip	pl	340
+换Mac	huan mac	pl	420
+换TypeC	huan typec	pl	400
+换VPN	huan vpn	pl	400
+换WiFi	huan wifi	pl	410
+换iPhone	huan iphone	pl	440
+接API	jie api	pl	430
+接MCP	jie mcp	pl	390
+接SDK	jie sdk	pl	420
+推Git	tui git	pl	420
+推GitHub	tui github	pl	380
+提Issue	ti issue	pl	420
+提PR	ti pr	pl	460
+提bug	ti bug	pl	380
+插USB	cha usb	pl	410
+搜WiFi	sou wifi	pl	400
+搞SaaS	gao saas	pl	370
+收Email	shou email	pl	400
+收OTP	shou otp	pl	380
+改Code	gai code	pl	430
+改Config	gai config	pl	390
+改DNS	gai dns	pl	400
+改JSON	gai json	pl	390
+改PPT	gai ppt	pl	450
+改Prompt	gai prompt	pl	400
+改UI	gai ui	pl	400
+改YAML	gai yaml	pl	380
+改bug	gai bug	pl	440
+放PPT	fang ppt	pl	410
+断WiFi	duan wifi	pl	410
+日K线	ri k xian	plp	100
+智能ABC	zhi neng abc	ppl	100
+智能ABC双拼	zhi neng abc shuang pin	pplpp	100
+智能ABC双拼方案	zhi neng abc shuang pin fang an	pplpppp	100
+智能ABC输入法	zhi neng abc shu ru fa	pplppp	100
+月K线	yue k xian	plp	100
+有bug	you bug	pl	420
+本地LLM	ben di llm	ppl	390
+查API	cha api	pl	400
+查BMI	cha bmi	pl	390
+查IP	cha ip	pl	340
+查Redis	cha redis	pl	380
+查SQL	cha sql	pl	410
+查bug	cha bug	pl	380
+查log	cha log	pl	420
+江南Style	jiang nan style	ppl	100
+没bug	mei bug	pl	380
+没有bug	mei you bug	ppl	360
+波特卡斯·D·艾斯	bo te ka si d ai si	pppplpp	100
+测IQ	ce iq	pl	380
+测Test	ce test	pl	360
+清Cache	qing cache	pl	430
+清Cookie	qing cookie	pl	400
+炒CP	chao cp	pl	100
+点Star	dian star	pl	380
+牛B	niu b	pl	100
+特拉法尔加·D·瓦铁尔·罗	te la fa er jia d wa tie er luo	ppppplpppp	100
+玩PS5	wan ps wu	plp	420
+玩Steam	wan steam	pl	420
+玩Switch	wan switch	pl	420
+用AI	yong ai	pl	480
+用Android	yong android	pl	420
+用ChatGPT	yong chatgpt	pl	450
+用Chrome	yong chrome	pl	420
+用Claude	yong claude	pl	440
+用Cursor	yong cursor	pl	410
+用DeepSeek	yong deepseek	pl	450
+用Docker	yong docker	pl	420
+用GPT	yong gpt	pl	440
+用Gemini	yong gemini	pl	430
+用Git	yong git	pl	420
+用Go	yong go	pl	390
+用Java	yong java	pl	410
+用Kotlin	yong kotlin	pl	400
+用LLM	yong llm	pl	400
+用Linux	yong linux	pl	430
+用Mac	yong mac	pl	460
+用MacBook	yong macbook	pl	430
+用Node	yong node	pl	390
+用Notion	yong notion	pl	410
+用Python	yong python	pl	440
+用Redis	yong redis	pl	400
+用Regex	yong regex	pl	370
+用Rust	yong rust	pl	400
+用SDK	yong sdk	pl	390
+用Safari	yong safari	pl	400
+用VSCode	yong vscode	pl	440
+用Windows	yong windows	pl	420
+用iOS	yong ios	pl	420
+用iPad	yong ipad	pl	430
+用iPhone	yong iphone	pl	440
+用macOS	yong macos	pl	410
+画Figma	hua figma	pl	400
+画UI	hua ui	pl	410
+登QQ	deng qq	pl	420
+看API	kan api	pl	390
+看B站	kan b zhan	plp	450
+看Code	kan code	pl	410
+看Demo	kan demo	pl	400
+看Doc	kan doc	pl	390
+看Email	kan email	pl	410
+看Excel	kan excel	pl	420
+看F1	kan f yi	plp	390
+看Figma	kan figma	pl	390
+看GitHub	kan github	pl	400
+看Issue	kan issue	pl	390
+看JSON	kan json	pl	380
+看NBA	kan nba	pl	430
+看OKR	kan okr	pl	380
+看PDF	kan pdf	pl	430
+看PPT	kan ppt	pl	470
+看PR	kan pr	pl	410
+看ROI	kan roi	pl	390
+看UFC	kan ufc	pl	380
+看Vlog	kan vlog	pl	410
+看Wiki	kan wiki	pl	390
+看YouTube	kan youtube	pl	430
+看log	kan log	pl	450
+真Nice	zhen nice	pl	400
+立Flag	li flag	pl	360
+第N次	di n ci	plp	360
+红Buff	hong buff	pl	320
+给Link	gei link	pl	380
+给个Star	gei ge star	ppl	390
+维A	wei a	pl	100
+维A酸	wei a suan	plp	100
+维B	wei b	pl	100
+维C	wei c	pl	360
+维D	wei d	pl	100
+维E	wei e	pl	100
+维E乳	wei e ru	plp	100
+维K	wei k	pl	100
+维生素A	wei sheng su a	pppl	100
+维生素B	wei sheng su b	pppl	100
+维生素C	wei sheng su c	pppl	360
+维生素D	wei sheng su d	pppl	100
+维生素E	wei sheng su e	pppl	100
+维生素E乳	wei sheng su e ru	ppplp	100
+维生素K	wei sheng su k	pppl	100
+翻log	fan log	pl	370
+老Baby	lao baby	pl	100
+老K	lao k	pl	100
+聊QQ	liao qq	pl	410
+背KPI	bei kpi	pl	410
+腾讯QQ	teng xun qq	ppl	100
+自己DIY	zi ji diy	ppl	400
+艾AA	ai aa	pl	100
+芒果TV	mang guo tv	ppl	100
+芭比Q	ba bi q	ppl	100
+芭比Q了	ba bi q le	pplp	100
+蒙奇·D·卡普	meng qi d ka pu	pplpp	100
+蒙奇·D·路飞	meng qi d lu fei	pplpp	100
+蒙奇·D·龙	meng qi d long	pplp	100
+蓝Buff	lan buff	pl	320
+藤子·F·不二雄	teng zi f bu er xiong	pplppp	100
+藤子不二雄A	teng zi bu er xiong a	pppppl	100
+装App	zhuang app	pl	420
+装B	zhuang b	pl	100
+装Docker	zhuang docker	pl	410
+装Linux	zhuang linux	pl	400
+装Node	zhuang node	pl	370
+装PyTorch	zhuang pytorch	pl	390
+装SDK	zhuang sdk	pl	390
+装VSCode	zhuang vscode	pl	390
+装Windows	zhuang windows	pl	420
+解bug	jie bug	pl	410
+读Code	du code	pl	380
+调API	diao api	pl	460
+调LLM	diao llm	pl	390
+调Prompt	tiao prompt	pl	410
+调UI	tiao ui	pl	400
+调bug	tiao bug	pl	410
+谜拟Q	mi ni q	ppl	100
+走SSH	zou ssh	pl	380
+赶DDL	gan ddl	pl	430
+起Docker	qi docker	pl	390
+跑Build	pao build	pl	390
+跑CI	pao ci	pl	390
+跑CUDA	pao cuda	pl	380
+跑Demo	pao demo	pl	420
+跑Docker	pao docker	pl	450
+跑LLM	pao llm	pl	410
+跑Node	pao node	pl	380
+跑Ollama	pao ollama	pl	390
+跑Python	pao python	pl	410
+跑SQL	pao sql	pl	400
+跑Script	pao script	pl	370
+跑Test	pao test	pl	430
+转JSON	zhuan json	pl	400
+转PDF	zhuan pdf	pl	450
+转Word	zhuan word	pl	420
+过CI	guo ci	pl	380
+过Review	guo review	pl	400
+连HDMI	lian hdmi	pl	390
+连Redis	lian redis	pl	380
+连SSH	lian ssh	pl	430
+连VPN	lian vpn	pl	450
+连WiFi	lian wifi	pl	480
+逆Z变换	ni z bian huan	plpp	100
+逗B	dou b	pl	100
+逛B站	guang b zhan	plp	400
+部署K8s	bu shu k ba s	pplpl	390
+配BGM	pei bgm	pl	400
+配DNS	pei dns	pl	380
+配Nginx	pei nginx	pl	400
+配SSH	pei ssh	pl	390
+问AI	wen ai	pl	460
+问ChatGPT	wen chatgpt	pl	460
+问Claude	wen claude	pl	440
+问DeepSeek	wen deepseek	pl	450
+问GPT	wen gpt	pl	450
+问Gemini	wen gemini	pl	430
+阿Q	a q	pl	100
+阿Q正传	a q zheng zhuan	plpp	100
+阿Q精神	a q jing shen	plpp	100
+阿Sir	a sir	pl	100
+随身Wi-Fi	sui shen wi fi	ppll	100
+靠AI	kao ai	pl	390
+马歇尔·D·蒂奇	ma xie er d di qi	ppplpp	100
+高EQ	gao eq	pl	390

@@ -111,6 +111,8 @@ speller:
     - xform/(.)v$/$1Y/
     # 上面的键位用大写占位，最后统一转小写
     - xlit/ABCDEFGHIJKLMNOPQRSTUVWXYZ/abcdefghijklmnopqrstuvwxyz/
+    # 双拼简拼：按双拼首键（含 zh→v / ch→i / sh→u 与零声母 o）取单键简拼
+    - abbrev/^([a-z]).+$/$1/
 
 # 语法模型：白霜自带的多字搭配表（zh-moqi.gram，GPL-3.0），给跨词候选路径与句尾打分
 grammar:
@@ -138,9 +140,9 @@ translator:
   # 单音节候选也要给出拼写提示，供部分选字换算消耗的按键数
   always_show_comments: true
   # 整句候选个数上限
-  max_sentences: 1
+  max_sentences: 4
   # 组句时每个音节段参与的同音词个数
-  max_homophones: 4
+  max_homophones: 8
 
 menu:
   # 一次取回足够多的候选，供输入法自己渲染候选栏和全部候选面板
