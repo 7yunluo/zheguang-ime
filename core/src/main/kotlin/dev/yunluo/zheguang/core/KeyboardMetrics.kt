@@ -56,6 +56,12 @@ data class KeyboardMetrics(
 
     fun hitTest(x: Float, y: Float): KeyRect? = hitBoxes.firstOrNull { it.contains(x, y) }?.key
 
+    /**
+     * 带个人拇指偏移与语言模型先验的动态热区命中判定；[adaptive] 为 null 或禁用时退回静态几何命中。
+     */
+    fun hitTest(x: Float, y: Float, adaptive: AdaptiveHitContext?): KeyRect? =
+        AdaptiveHitTest.hitTest(this, x, y, adaptive)
+
     private fun buildHitBoxes(): List<HitBox> {
         val expansion = hitExpansionPx.coerceAtLeast(0f)
         return keys.map { key ->

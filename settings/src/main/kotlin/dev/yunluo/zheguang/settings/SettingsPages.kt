@@ -303,6 +303,14 @@ private fun LazyListScope.inputGroups(
         )
         GroupDivider()
         GlassSwitchPreference(
+            title = "中英数字自动空格",
+            summary = "中文模式下在中英文或数字之间自动插入半角空格，按退格可撤回",
+            startAction = { SettingIcon(MiuixIcons.Tune) },
+            checked = state.panguAutoSpaceEnabled,
+            onCheckedChange = model::setPanguAutoSpaceEnabled,
+        )
+        GroupDivider()
+        GlassSwitchPreference(
             title = "生僻字候选",
             summary = "候选最后补上这个音节的生僻字",
             startAction = { SettingIcon(MiuixIcons.Tune) },

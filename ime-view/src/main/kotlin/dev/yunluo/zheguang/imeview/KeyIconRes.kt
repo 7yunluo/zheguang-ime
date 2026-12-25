@@ -25,6 +25,10 @@ object KeyIconRes {
         KeyIcon.BACKSPACE -> R.drawable.ic_backspace
         KeyIcon.RETURN -> R.drawable.ic_return
         KeyIcon.SEND -> R.drawable.ic_send
+        KeyIcon.SEARCH -> R.drawable.ic_search
+        KeyIcon.NEXT -> R.drawable.ic_next
+        KeyIcon.DONE -> R.drawable.ic_done
+        KeyIcon.GO -> R.drawable.ic_go
         KeyIcon.LOCK -> R.drawable.ic_lock
         KeyIcon.LOCK_OPEN -> R.drawable.ic_lock_open
         KeyIcon.BACK -> R.drawable.ic_back

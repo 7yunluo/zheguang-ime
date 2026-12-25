@@ -101,4 +101,28 @@ object Punctuation {
             for (char in value) append(map[char] ?: char)
         }
     }
+
+    /**
+     * 上下文感知标点转换的便捷入口：保留数字/URL/版本号/代码记号后的半角标点，
+     * 并按光标前文本平衡中英文引号，详见 [SmartPunctuation.resolve]。
+     */
+    fun convertSmart(
+        text: String,
+        language: PunctLanguage,
+        beforeCursor: String = "",
+        afterCursor: String = "",
+        quoteState: HardwareKeys.QuoteState = HardwareKeys.QuoteState(),
+        autoPair: Boolean = false,
+        englishAutoPair: Boolean = false,
+        hasAutoTrailingSpace: Boolean = false,
+    ): SmartPunctResult = SmartPunctuation.resolve(
+        raw = text,
+        language = language,
+        beforeCursor = beforeCursor,
+        afterCursor = afterCursor,
+        quoteState = quoteState,
+        autoPair = autoPair,
+        englishAutoPair = englishAutoPair,
+        hasAutoTrailingSpace = hasAutoTrailingSpace,
+    )
 }

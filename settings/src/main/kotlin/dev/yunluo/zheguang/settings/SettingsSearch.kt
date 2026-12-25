@@ -319,6 +319,11 @@ internal object SettingsSearch {
             listOf("混输", "英文", "补全", "字母", "english"),
         ),
         SettingsEntry(
+            SettingsPage.INPUT, "智能输入", "中英数字自动空格",
+            "中文模式下在中英文或数字之间自动插入半角空格，按退格可撤回",
+            listOf("自动空格", "空格", "盘古", "盘古化", "盘古之白", "中英", "数字", "混排"),
+        ),
+        SettingsEntry(
             SettingsPage.INPUT, "智能输入", "生僻字候选",
             "候选最后补上这个音节的生僻字",
             listOf("生僻字", "罕用字", "冷僻"),

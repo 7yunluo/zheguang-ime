@@ -27,6 +27,7 @@ import android.view.ViewConfiguration
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.LinearInterpolator
 import androidx.core.content.ContextCompat
+import dev.yunluo.zheguang.core.AdaptiveHitContext
 import dev.yunluo.zheguang.core.BackspaceSpeed
 import dev.yunluo.zheguang.core.BackspaceSwipe
 import dev.yunluo.zheguang.core.GlidePoint
@@ -82,6 +83,12 @@ class KeyboardView @JvmOverloads constructor(
 
     /** 手指按下时的落点，参数是按下的键与落点在键内的相对位置（0..1）。 */
     var onKeyTouch: ((KeyRect, Float, Float) -> Unit)? = null
+
+    /** 手指按下时相对键中心的归一化偏移 `(dx, dy)`（范围约 -0.5..+0.5），供自适应热区在线更新用。 */
+    var onKeyTouchOffset: ((KeyRect, Float, Float) -> Unit)? = null
+
+    /** 动态热区命中上下文提供器；为 null 时走纯静态几何命中。 */
+    var adaptiveHitContextProvider: (() -> AdaptiveHitContext?)? = null
 
     /** 按下按键时在键上方弹出字符气泡。 */
     var keyPreviewEnabled: Boolean = true
@@ -509,9 +516,11 @@ class KeyboardView @JvmOverloads constructor(
     }
 
     private fun notifyKeyTouch(key: KeyRect, x: Float, y: Float) {
-        val callback = onKeyTouch ?: return
         if (key.width <= 0f || key.height <= 0f) return
-        callback(key, (x - key.left) / key.width, (y - key.top) / key.height)
+        val fx = (x - key.left) / key.width
+        val fy = (y - key.top) / key.height
+        onKeyTouch?.invoke(key, fx, fy)
+        onKeyTouchOffset?.invoke(key, fx - 0.5f, fy - 0.5f)
     }
 
     /** 供外部手势控制器通知移动或高亮切换。 */
@@ -2400,7 +2409,7 @@ class KeyboardView @JvmOverloads constructor(
         val pointerId = event.getPointerId(index)
         val x = event.getX(index)
         val y = event.getY(index)
-        val key = current.hitTest(x, y)
+        val key = current.hitTest(x, y, adaptiveHitContextProvider?.invoke())
         if (key == null) {
             ViewTrace.on("key") { "按下没有落在键上 $x,$y" }
             return

@@ -111,6 +111,33 @@ object FormulaCalc {
         return formula.display.takeIf { it.isNotEmpty() }
     }
 
+    /**
+     * 全键盘 / 实体键盘通用的算式预览（不再局限于数字页）。
+     *
+     * 为避免普通文本里输入日期（如 `2026-12-25`）或带短横线的电话号码（如 `138-1234-5678`）误弹计算结果：
+     * - 算式以 `=` / `＝` 结尾时直接求值（如 `128*3=`、`200*10%=`、`2026-1995=`）；
+     * - 不带等号时跳过形如 ISO 日期或手机号分段的纯减号串；
+     * - [requireExplicitEquals] 为 true 时仅在以等号结尾时触发。
+     */
+    fun previewAnywhere(
+        before: String,
+        truncated: Boolean = false,
+        requireExplicitEquals: Boolean = false,
+    ): String? {
+        val formula = trailing(before, truncated) ?: return null
+        if (requireExplicitEquals && !formula.afterEquals) return null
+        if (!formula.afterEquals && looksLikeDateOrPhone(formula.text)) return null
+        return formula.display.takeIf { it.isNotEmpty() }
+    }
+
+    private val ISO_DATE_LIKE = Regex("""^\d{4}-\d{1,2}-\d{1,2}$""")
+    private val HYPHEN_PHONE_LIKE = Regex("""^(?:1[3-9]\d-\d{4}-\d{4}|0\d{2,3}-\d{7,8}|(?:400|800)-\d{3}-\d{4})$""")
+
+    private fun looksLikeDateOrPhone(expression: String): Boolean {
+        val compact = expression.replace(" ", "").replace("－", "-")
+        return ISO_DATE_LIKE.matches(compact) || HYPHEN_PHONE_LIKE.matches(compact)
+    }
+
     /** 全角运算符换成 exp4j 认的写法，单独结尾的 % 按百分比算。 */
     private fun normalize(expression: String): String {
         val out = StringBuilder(expression.length + 8)

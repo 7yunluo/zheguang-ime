@@ -3,8 +3,23 @@
 
 package dev.yunluo.zheguang.app
 
+import dev.yunluo.zheguang.core.EmojiSearch
+import dev.yunluo.zheguang.core.KaomojiCatalog
+import dev.yunluo.zheguang.core.KaomojiCategory
+
 /** 内置 Emoji 分类，由 dict/gen_emoji_catalog.py 从 Unicode emoji-test.txt 生成。 */
 object EmojiCatalog {
+
+    /** 颜文字分类列表（桥接 `core/KaomojiCatalog`，供表情面板接入颜文字标签页）。 */
+    val kaomojiCategories: List<KaomojiCategory>
+        get() = KaomojiCatalog.categories
+
+    /** 离线中英/拼音双语搜索表情与颜文字。 */
+    fun search(query: String, includeKaomoji: Boolean = true, limit: Int = 16): List<String> =
+        EmojiSearch.search(query, includeKaomoji = includeKaomoji, limit = limit)
+
+    /** 取手势/人物表情的肤色变体列表，不支持肤色时返回空表。 */
+    fun skinToneVariants(emoji: String): List<String> = EmojiSearch.skinToneVariants(emoji)
 
     val categories: List<Pair<String, List<String>>> = listOf(
         "笑脸" to split(

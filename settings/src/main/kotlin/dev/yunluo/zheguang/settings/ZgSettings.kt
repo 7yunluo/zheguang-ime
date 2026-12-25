@@ -268,6 +268,9 @@ object ZgSettingsKeys {
     /** 中英混输：中文候选里是否也出英文单词与含字母的词。 */
     const val MIXED_INPUT_ENABLED = "mixed_input_enabled"
 
+    /** 中英数字自动空格（盘古之白）：中文模式下在中英文或数字之间自动插入半角空格，默认关闭。 */
+    const val PANGU_AUTO_SPACE = "pangu_auto_space"
+
     /** 生僻字候选：候选末尾是否接上该音节的生僻字。 */
     const val RARE_CHARS_ENABLED = "rare_chars_enabled"
 
@@ -860,6 +863,7 @@ object ZgSettings {
     const val DEFAULT_EMOJI_SPELL_ENABLED = true
     const val DEFAULT_TRADITIONAL_ENABLED = false
     const val DEFAULT_MIXED_INPUT_ENABLED = true
+    const val DEFAULT_PANGU_AUTO_SPACE = false
     const val DEFAULT_RARE_CHARS_ENABLED = false
     const val DEFAULT_SHIFT_SEPARATOR_ENABLED = true
     const val DEFAULT_FORMULA_CALC_ENABLED = true
@@ -1415,6 +1419,13 @@ object ZgSettings {
 
     fun setMixedInputEnabled(context: Context, value: Boolean) =
         putBoolean(context, ZgSettingsKeys.MIXED_INPUT_ENABLED, value)
+
+    /** 中英数字自动空格（盘古之白）开关，默认关闭。 */
+    fun panguAutoSpaceEnabled(context: Context): Boolean =
+        getBoolean(context, ZgSettingsKeys.PANGU_AUTO_SPACE, DEFAULT_PANGU_AUTO_SPACE)
+
+    fun setPanguAutoSpaceEnabled(context: Context, value: Boolean) =
+        putBoolean(context, ZgSettingsKeys.PANGU_AUTO_SPACE, value)
 
     /** 生僻字候选开关。 */
     fun rareCharsEnabled(context: Context): Boolean =

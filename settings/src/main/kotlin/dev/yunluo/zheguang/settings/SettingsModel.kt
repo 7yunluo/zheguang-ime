@@ -64,6 +64,7 @@ internal data class SettingsUiState(
     val sentenceGuessEnabled: Boolean,
     val emojiSpellEnabled: Boolean,
     val mixedInputEnabled: Boolean,
+    val panguAutoSpaceEnabled: Boolean,
     val rareCharsEnabled: Boolean,
     val shiftSeparatorEnabled: Boolean,
     val cursorMoveMode: CursorMoveMode,
@@ -330,6 +331,7 @@ internal class SettingsModel(context: Context) {
         sentenceGuessEnabled = ZgSettings.sentenceGuessEnabled(appContext),
         emojiSpellEnabled = ZgSettings.emojiSpellEnabled(appContext),
         mixedInputEnabled = ZgSettings.mixedInputEnabled(appContext),
+        panguAutoSpaceEnabled = ZgSettings.panguAutoSpaceEnabled(appContext),
         rareCharsEnabled = ZgSettings.rareCharsEnabled(appContext),
         shiftSeparatorEnabled = ZgSettings.shiftSeparatorEnabled(appContext),
         cursorMoveMode = ZgSettings.cursorMoveMode(appContext),
@@ -990,6 +992,11 @@ internal class SettingsModel(context: Context) {
     fun setMixedInputEnabled(value: Boolean) {
         state = state.copy(mixedInputEnabled = value)
         ZgSettings.setMixedInputEnabled(appContext, value)
+    }
+
+    fun setPanguAutoSpaceEnabled(value: Boolean) {
+        state = state.copy(panguAutoSpaceEnabled = value)
+        ZgSettings.setPanguAutoSpaceEnabled(appContext, value)
     }
 
     fun setRareCharsEnabled(value: Boolean) {

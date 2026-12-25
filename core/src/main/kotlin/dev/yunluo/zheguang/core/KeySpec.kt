@@ -6,7 +6,7 @@ package dev.yunluo.zheguang.core
 /** 键面图标，具体图形由视图层映射。 */
 enum class KeyIcon {
     GRID, LAYOUT, SPLIT, EMOJI, EDIT, CUT, DIALPAD, HIDE,
-    SHIFT, CAPS, BACKSPACE, RETURN, SEND,
+    SHIFT, CAPS, BACKSPACE, RETURN, SEND, SEARCH, NEXT, DONE, GO,
     LOCK, LOCK_OPEN, BACK, MIC, LANGUAGE, SPACE,
     DICTIONARY, DICTIONARY_OPEN,
     TUNE, TRANSLATE, INSTANT_TRANSLATE, SCREEN_TRANSLATE, PHRASE, NIGHT, LIGHT, SOUND, HANDWRITING, FLOATING, ONE_HANDED, SETTINGS,
@@ -159,4 +159,20 @@ fun KeyboardSpec.withToolState(state: ToolBarShortcuts.State): KeyboardSpec = co
         }
     },
 )
+
+/** 按宿主输入框语义（[EnterAction]）更新右下角发送/回车键的图标与文案。 */
+fun KeyboardSpec.withEnterAction(action: EnterAction): KeyboardSpec {
+    if (action == EnterAction.RETURN) return this
+    return copy(
+        rows = rows.map { row ->
+            row.map { key ->
+                if (key.action == KeyAction.SEND || key.action == KeyAction.ENTER) {
+                    key.copy(label = action.label, icon = action.icon)
+                } else {
+                    key
+                }
+            }
+        },
+    )
+}
 

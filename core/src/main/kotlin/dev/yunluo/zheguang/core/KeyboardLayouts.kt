@@ -97,6 +97,7 @@ object KeyboardLayouts {
         languageLabel: String?,
         languageCode: String,
         swipe: QuickPunctuation.Swipe,
+        enterAction: EnterAction = EnterAction.RETURN,
     ): List<KeySpec> {
         val preset = row.preset
         val flickUp = swipe != QuickPunctuation.Swipe.DOWN
@@ -113,9 +114,9 @@ object KeyboardLayouts {
             val token = EditRow.tokenAt(row, slot)
             keys += when {
                 slot == preset.spaceSlot -> KeySpec(KeyAction.SPACE, "空格", " ", weight = weight)
-                // 发送键画回车图标：点它的实际行为是「编辑器默认动作，没有就换行」
+                // 发送键跟随宿主输入框语义（回车/搜索/发送/下一项/完成/前往）
                 slot == preset.sendSlot ->
-                    KeySpec(KeyAction.SEND, "回车", weight = weight, icon = KeyIcon.RETURN)
+                    KeySpec(KeyAction.SEND, enterAction.label, weight = weight, icon = enterAction.icon)
                 else -> tokenKey(
                     token ?: EditRowToken.SYMBOLS,
                     weight,
@@ -217,6 +218,7 @@ object KeyboardLayouts {
         shiftSeparator: Boolean = true,
         tools: List<String> = ToolBarShortcuts.defaults,
         toolbarAppIcon: Boolean = true,
+        enterAction: EnterAction = EnterAction.RETURN,
     ): KeyboardSpec {
         val shiftIcon = if (caps) KeyIcon.CAPS else KeyIcon.SHIFT
         // 关掉分词键后，分词改挂到 Shift 的上下滑，方向跟随快捷标点（关掉快捷标点时按上滑）
@@ -271,6 +273,7 @@ object KeyboardLayouts {
                     languageLabel,
                     languageCode,
                     punctuationSwipe,
+                    enterAction,
                 ),
             ),
             rowWeights = if (showToolbar) listOf(0.55f, 1f, 1f, 1f, 1f) else listOf(1f, 1f, 1f, 1f),
@@ -656,6 +659,7 @@ object KeyboardLayouts {
         showToolbar: Boolean = true,
         tools: List<String> = ToolBarShortcuts.defaults,
         toolbarAppIcon: Boolean = true,
+        enterAction: EnterAction = EnterAction.RETURN,
     ): KeyboardSpec = KeyboardSpec(
         rows = listOfNotNull(
             if (showToolbar) toolRow(tools, toolbarAppIcon) else null,
@@ -687,7 +691,7 @@ object KeyboardLayouts {
                 KeySpec(KeyAction.NUMPAD, "返回", weight = DIGIT_WEIGHT),
                 KeySpec(KeyAction.TEXT, "0", "0", weight = DIGIT_WEIGHT),
                 KeySpec(KeyAction.SPACE, "空格", " ", weight = DIGIT_WEIGHT),
-                KeySpec(KeyAction.SEND, "回车", weight = COLUMN_WEIGHT, icon = KeyIcon.RETURN),
+                KeySpec(KeyAction.SEND, enterAction.label, weight = COLUMN_WEIGHT, icon = enterAction.icon),
             ),
         ),
         rowWeights = if (showToolbar) listOf(0.55f, 1f, 1f, 1f, 1f) else listOf(1f, 1f, 1f, 1f),

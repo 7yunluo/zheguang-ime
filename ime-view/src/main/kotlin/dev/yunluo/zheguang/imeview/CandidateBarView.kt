@@ -42,12 +42,35 @@ class CandidateBarView @JvmOverloads constructor(
         }
     }
 
-    /** 剪贴板建议占整个工具栏时显示的居中标签。 */
+    /** 剪贴板建议 / 撤销胶囊占整个工具栏时显示的居中标签。 */
     private val suggestionView = PasteSuggestionView(context).apply {
         visibility = View.GONE
-        onPaste = { onPasteRequested?.invoke() }
-        onDismiss = { onDismissSuggestion?.invoke() }
+        onPaste = {
+            val undo = activeUndoCallback
+            if (undo != null) {
+                activeUndoCallback = null
+                activeUndoDismiss = null
+                undo()
+            } else {
+                onPasteRequested?.invoke()
+            }
+        }
+        onDismiss = {
+            val dismissUndo = activeUndoDismiss
+            if (activeUndoCallback != null) {
+                activeUndoCallback = null
+                activeUndoDismiss = null
+                visibility = View.GONE
+                dismissUndo?.invoke() ?: onDismissSuggestion?.invoke()
+            } else {
+                onDismissSuggestion?.invoke()
+            }
+        }
     }
+
+    /** 当前是否正在展示撤销胶囊及其动作回调。 */
+    private var activeUndoCallback: (() -> Unit)? = null
+    private var activeUndoDismiss: (() -> Unit)? = null
 
     /** 内联填充气泡（系统密码管理器给的视图）居中摆放的容器。 */
     private val inlineSlot = FrameLayout(context).apply { visibility = View.GONE }
@@ -151,6 +174,8 @@ class CandidateBarView @JvmOverloads constructor(
     ) {
         val scrollX = scroller.scrollX
         val previousCount = this.candidates.size
+        activeUndoCallback = null
+        activeUndoDismiss = null
         this.candidates = candidates
         this.hasMore = hasMore
         awaitingMore = false
@@ -194,8 +219,18 @@ class CandidateBarView @JvmOverloads constructor(
         }
     }
 
-    /** 把剪贴板建议居中显示，右端留一个叉用来收起；[fromCloud] 为真时显示云朵图标。 */
-    fun bindSuggestion(text: String, textColor: Int, fromCloud: Boolean = false) {
+    /**
+     * 把剪贴板建议居中显示，右端留一个叉用来收起；
+     * [fromCloud] 为真时显示云朵图标，[badge] 非空时显示意图短标签（如 `验证码`、`链接`、`电话`、`单号`）。
+     */
+    fun bindSuggestion(
+        text: String,
+        textColor: Int,
+        fromCloud: Boolean = false,
+        badge: String = "",
+    ) {
+        activeUndoCallback = null
+        activeUndoDismiss = null
         hasMore = false
         awaitingMore = false
         candidates = emptyList()
@@ -204,9 +239,47 @@ class CandidateBarView @JvmOverloads constructor(
         moreButton.visibility = View.GONE
         hideInline()
         suggestionView.visibility = View.VISIBLE
-        suggestionView.setColors(textColor, skin.cornerRadiusDp)
-        suggestionView.bind(text, fromCloud)
+        suggestionView.setColors(textColor, skin.cornerRadiusDp, skin.candidateHighlight)
+        suggestionView.bind(text, fromCloud, badge)
     }
+
+    /**
+     * 在候选栏居中展示可见的 `[↩ 撤销]` 胶囊（如清空输入框、左滑连删、误触预测后一键撤回）。
+     */
+    fun showUndoPill(
+        label: String,
+        onUndo: () -> Unit,
+        onDismiss: (() -> Unit)? = null,
+    ) {
+        if (label.isEmpty()) {
+            hideUndoPill()
+            return
+        }
+        activeUndoCallback = onUndo
+        activeUndoDismiss = onDismiss
+        hasMore = false
+        awaitingMore = false
+        candidates = emptyList()
+        strip.setCandidates(emptyList())
+        scroller.visibility = View.GONE
+        moreButton.visibility = View.GONE
+        hideInline()
+        suggestionView.visibility = View.VISIBLE
+        suggestionView.setColors(skin.candidateText, skin.cornerRadiusDp, skin.candidateHighlight)
+        suggestionView.bindUndo(label)
+    }
+
+    /** 收起当前撤销胶囊。 */
+    fun hideUndoPill() {
+        if (activeUndoCallback == null) return
+        activeUndoCallback = null
+        activeUndoDismiss = null
+        suggestionView.visibility = View.GONE
+    }
+
+    /** 当前是否正在展示撤销胶囊。 */
+    val isUndoPillVisible: Boolean
+        get() = activeUndoCallback != null && suggestionView.visibility == View.VISIBLE
 
     /**
      * 把系统内联填充气泡（密码管理器给的视图）居中摆到整行上，候选与展开箭头一起收起。
@@ -218,6 +291,8 @@ class CandidateBarView @JvmOverloads constructor(
             hideInline()
             return
         }
+        activeUndoCallback = null
+        activeUndoDismiss = null
         hasMore = false
         awaitingMore = false
         candidates = emptyList()
@@ -304,7 +379,7 @@ class CandidateBarView @JvmOverloads constructor(
         strip.setPillColor(value.candidatePillColor)
         moreButton.color = withAlpha(value.candidateText, 0xCC)
         inlineClose.color = withAlpha(value.candidateText, 0xCC)
-        suggestionView.setColors(value.candidateText, value.cornerRadiusDp)
+        suggestionView.setColors(value.candidateText, value.cornerRadiusDp, value.candidateHighlight)
         suggestionView.setFont(value.typeface(), value.fontScale)
     }
 

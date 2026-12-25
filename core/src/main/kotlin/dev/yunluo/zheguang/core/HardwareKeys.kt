@@ -187,6 +187,28 @@ object HardwareKeys {
         return Punctuation.convert(raw, chinese = !japanese, japanese = japanese) to quoteOpen
     }
 
+    /**
+     * 上下文感知版实体键盘标点转换：统一复用 [SmartPunctuation]，
+     * 支持数字（`3.14`、`12:30`）、URL/版本号/代码记号（`https://`、`v1.2`、`foo_bar`、`user@host`、`a/b`）
+     * 及基于上文自动平衡的引号开合状态。
+     */
+    fun punctuation(
+        char: Char,
+        japanese: Boolean,
+        beforeCursor: String,
+        quoteOpen: QuoteState,
+    ): Pair<String, QuoteState> {
+        val result = SmartPunctuation.resolve(
+            raw = char.toString(),
+            language = if (japanese) PunctLanguage.JAPANESE else PunctLanguage.CHINESE,
+            beforeCursor = beforeCursor,
+            quoteState = quoteOpen,
+            autoPair = false,
+            desktopExtras = true,
+        )
+        return result.text to result.nextQuoteState
+    }
+
     /** 中文引号已经开了一半（下一个要合上）。 */
     data class QuoteState(val double: Boolean = false, val single: Boolean = false)
 }

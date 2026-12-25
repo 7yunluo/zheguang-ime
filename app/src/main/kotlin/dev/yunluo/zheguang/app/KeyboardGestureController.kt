@@ -84,6 +84,9 @@ class KeyboardGestureController(
     /** 语言滑块取消。 */
     var onLanguagePickerCancel: (() -> Unit)? = null
 
+    /** 落指相对键中心的归一化偏移 `(dx, dy)` 回调（-0.5..+0.5），供在线统计或热区校准挂接。 */
+    var onTouchOffset: ((KeyRect, Float, Float) -> Unit)? = null
+
     /** 快捷标点气泡里显示的文字，按当前语言转换后的上屏内容。 */
     var flickBubbleText: ((KeySpec, KeyFlick) -> String)? = null
 
@@ -233,7 +236,14 @@ class KeyboardGestureController(
                 val metrics = keyboardView.currentMetrics()
                 val downX = event.getX(index)
                 val downY = event.getY(index)
-                val key = metrics?.hitTest(downX, downY)
+                val key = metrics?.hitTest(downX, downY, keyboardView.adaptiveHitContextProvider?.invoke())
+                if (key != null && key.width > 0f && key.height > 0f) {
+                    onTouchOffset?.invoke(
+                        key,
+                        (downX - (key.left + key.right) * 0.5f) / key.width,
+                        (downY - (key.top + key.bottom) * 0.5f) / key.height,
+                    )
+                }
                 if (cursorMoveMode == CursorMoveMode.TWO_FINGER && !hasExclusiveGesture() &&
                     isInKeyboardArea(metrics, key, downY)
                 ) {
