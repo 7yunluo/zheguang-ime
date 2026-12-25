@@ -51,14 +51,24 @@ data class SyncManifest(
     val dictionaries: List<SyncDictManifest> = emptyList(),
     val meta: SyncBundle.Meta = SyncBundle.Meta(),
     val statsMonths: List<SyncStatsManifest> = emptyList(),
+    val pairsZhHash: String = SyncShards.EMPTY_HASH,
+    val enLearnedHash: String = SyncShards.EMPTY_HASH,
+    val recentHash: String = SyncShards.EMPTY_HASH,
+    val blockedHash: String = SyncShards.EMPTY_HASH,
+    val quickPhrasesHash: String = SyncShards.EMPTY_HASH,
 ) {
 
-    /** 没有任何词条与输入统计。 */
+    /** 没有任何词条、输入统计与个人智能分片。 */
     fun isEmpty(): Boolean =
         baseHash == SyncShards.EMPTY_HASH &&
             learnedHash == SyncShards.EMPTY_HASH &&
             dictionaries.all { it.entriesHash == SyncShards.EMPTY_HASH } &&
-            statsMonths.all { it.hash == SyncShards.EMPTY_HASH }
+            statsMonths.all { it.hash == SyncShards.EMPTY_HASH } &&
+            pairsZhHash == SyncShards.EMPTY_HASH &&
+            enLearnedHash == SyncShards.EMPTY_HASH &&
+            recentHash == SyncShards.EMPTY_HASH &&
+            blockedHash == SyncShards.EMPTY_HASH &&
+            quickPhrasesHash == SyncShards.EMPTY_HASH
 
     /** 分片哈希、词库元数据与统计分片哈希完全一致（忽略时间戳与设备名）。 */
     fun contentEquals(other: SyncManifest?): Boolean =
@@ -66,7 +76,22 @@ data class SyncManifest(
             baseHash == other.baseHash &&
             learnedHash == other.learnedHash &&
             dictionaries == other.dictionaries &&
-            statsMonths == other.statsMonths
+            statsMonths == other.statsMonths &&
+            pairsZhHash == other.pairsZhHash &&
+            enLearnedHash == other.enLearnedHash &&
+            recentHash == other.recentHash &&
+            blockedHash == other.blockedHash &&
+            quickPhrasesHash == other.quickPhrasesHash
+
+    /** 按分片 id 取对应的可选个人智能分片哈希。 */
+    fun intelHash(shardId: String): String = when (shardId) {
+        SyncShards.PAIRS_ZH_SHARD_ID -> pairsZhHash
+        SyncShards.EN_LEARNED_SHARD_ID -> enLearnedHash
+        SyncShards.RECENT_SHARD_ID -> recentHash
+        SyncShards.BLOCKED_SHARD_ID -> blockedHash
+        SyncShards.QUICK_PHRASES_SHARD_ID -> quickPhrasesHash
+        else -> SyncShards.EMPTY_HASH
+    }
 
     /** 整份清单的稳定指纹。 */
     fun fingerprint(): String = SyncShards.fingerprint(this)
@@ -95,6 +120,30 @@ object SyncShards {
     /** 按月输入统计分片 id 前缀。 */
     const val STATS_SHARD_PREFIX = "auto-stats-"
 
+    /** 中文词对分片 id（v2.1 可选加密分片）。 */
+    const val PAIRS_ZH_SHARD_ID = "auto-pairs-zh"
+
+    /** 英文学习词分片 id（v2.1 可选加密分片，保留大小写）。 */
+    const val EN_LEARNED_SHARD_ID = "auto-en-learned"
+
+    /** 近期热词时间戳分片 id（v2.1 可选加密分片）。 */
+    const val RECENT_SHARD_ID = "auto-recent"
+
+    /** 屏蔽词集合分片 id（v2.1 可选加密分片）。 */
+    const val BLOCKED_SHARD_ID = "auto-blocked"
+
+    /** 快捷短语集合分片 id（v2.1 可选加密分片）。 */
+    const val QUICK_PHRASES_SHARD_ID = "auto-quick-phrases"
+
+    /** v2.1 全部个人智能分片 id（严格排除 app_words 与完整剪贴板历史以保护隐私）。 */
+    val INTEL_SHARD_IDS: List<String> = listOf(
+        PAIRS_ZH_SHARD_ID,
+        EN_LEARNED_SHARD_ID,
+        RECENT_SHARD_ID,
+        BLOCKED_SHARD_ID,
+        QUICK_PHRASES_SHARD_ID,
+    )
+
     /** 空词表的 SHA-256。 */
     const val EMPTY_HASH = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 
@@ -107,6 +156,11 @@ object SyncShards {
     private const val KEY_NAME = "zheguang.sync.name"
     private const val KEY_BASE_HASH = "zheguang.sync.baseHash"
     private const val KEY_LEARNED_HASH = "zheguang.sync.learnedHash"
+    private const val KEY_PAIRS_ZH_HASH = "zheguang.sync.pairsZhHash"
+    private const val KEY_EN_LEARNED_HASH = "zheguang.sync.enLearnedHash"
+    private const val KEY_RECENT_HASH = "zheguang.sync.recentHash"
+    private const val KEY_BLOCKED_HASH = "zheguang.sync.blockedHash"
+    private const val KEY_QUICK_PHRASES_HASH = "zheguang.sync.quickPhrasesHash"
     private const val MAX_DICTIONARIES = 256
     private val SAFE_ID = Regex("[\\p{L}\\p{N}][\\p{L}\\p{N}._-]{0,127}")
 
@@ -132,10 +186,23 @@ object SyncShards {
         val dictionaries: List<SyncDictManifest> = emptyList(),
         val dictionariesChanged: Boolean = false,
         val updatedStatsMonths: Map<String, List<TypingStats>> = emptyMap(),
+        val newPairsZh: List<WordPairEntry>? = null,
+        val newEnLearned: List<EnglishLearnedEntry>? = null,
+        val newRecent: List<RecentWordEntry>? = null,
+        val newBlocked: List<String>? = null,
+        val newQuickPhrases: List<QuickPhrase>? = null,
     ) {
         /** 本地是否有任何分片或词库元数据需要写盘。 */
         val hasChanges: Boolean
-            get() = newBase != null || newLearned != null || dictionariesChanged || updatedStatsMonths.isNotEmpty()
+            get() = newBase != null ||
+                newLearned != null ||
+                dictionariesChanged ||
+                updatedStatsMonths.isNotEmpty() ||
+                newPairsZh != null ||
+                newEnLearned != null ||
+                newRecent != null ||
+                newBlocked != null ||
+                newQuickPhrases != null
     }
 
     /** 一次分片增量对账的完整计划。 */
@@ -154,15 +221,11 @@ object SyncShards {
         val skippedShards: Int,
         val statsShardsToUpload: Map<String, List<TypingStats>> = emptyMap(),
         val baseStatsShardsToSave: Map<String, List<TypingStats>> = emptyMap(),
-        /**
-         * 这一轮从本机读到的分片原文（词库按分片 id、统计按分片 id）。
-         *
-         * 上传成功后发现本机又有了新输入、合并结果没能落盘时，下一轮的基线必须是「这一轮读到的本机」
-         * 而不是合并结果，也不能留着旧基线（远端已经含有本机这轮的增量，留旧基线会把它再加一遍）。
-         * 只要某分片本机哈希与旧基线不同，这里就一定有它的原文。
-         */
         val localShardsRead: Map<String, List<UserWordEntry>> = emptyMap(),
         val localStatsShardsRead: Map<String, List<TypingStats>> = emptyMap(),
+        val intelShardsToUpload: Map<String, String> = emptyMap(),
+        val baseIntelShardsToSave: Map<String, String> = emptyMap(),
+        val localIntelShardsRead: Map<String, String> = emptyMap(),
     )
 
     /** 把导入词库 id 映射成安全分片 id（只含字母、数字与横线，兼容云端与 WebDAV）。 */
@@ -174,6 +237,22 @@ object SyncShards {
 
     /** 是否是按月输入统计的分片 id。 */
     fun isStatsShardId(shardId: String): Boolean = shardId.startsWith(STATS_SHARD_PREFIX)
+
+    /** 是否是 v2.1 个人智能分片 id。 */
+    fun isIntelShardId(shardId: String): Boolean = shardId in INTEL_SHARD_IDS
+
+    /** 统一 Android（`word_pairs/zh.tsv`）与桌面端（`word_pairs_zh.tsv`）相对文件名到规范分片 id。 */
+    fun normalizePairsZhRelativePath(path: String): String? {
+        val norm = path.trim().replace('\\', '/').removePrefix("./").removePrefix("/")
+        return when (norm) {
+            "word_pairs_zh.tsv",
+            "word_pairs/zh.tsv",
+            "userdict/word_pairs_zh.tsv",
+            "userdict/word_pairs/zh.tsv",
+            -> PAIRS_ZH_SHARD_ID
+            else -> null
+        }
+    }
 
     /** 分片在 WebDAV 或本地目录里的文件名。 */
     fun shardFileName(shardId: String): String = "$shardId.$SHARD_EXTENSION"
@@ -188,6 +267,9 @@ object SyncShards {
         }
         for (stat in manifest.statsMonths) {
             if (stat.hash != EMPTY_HASH) ids.add(statsShardId(stat.month))
+        }
+        for (shardId in INTEL_SHARD_IDS) {
+            if (manifest.intelHash(shardId) != EMPTY_HASH) ids.add(shardId)
         }
         return ids
     }
@@ -348,8 +430,256 @@ object SyncShards {
                 writer.write("\n")
             }
         }
+        val intelRows = listOf(
+            "pairs_zh" to manifest.pairsZhHash,
+            "en_learned" to manifest.enLearnedHash,
+            "recent" to manifest.recentHash,
+            "blocked" to manifest.blockedHash,
+            "quick_phrases" to manifest.quickPhrasesHash,
+        )
+        if (intelRows.any { it.second != EMPTY_HASH }) {
+            writer.write("intel\n")
+            for ((k, h) in intelRows) {
+                if (h != EMPTY_HASH) {
+                    writer.write(k)
+                    writer.write("\t")
+                    writer.write(h)
+                    writer.write("\n")
+                }
+            }
+        }
         writer.flush()
         return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    /* ---------------- v2.1 个人智能分片规范编解码与哈希 ---------------- */
+
+    private fun sha256Utf8(text: String): String {
+        if (text.isEmpty()) return EMPTY_HASH
+        val digest = MessageDigest.getInstance("SHA-256")
+        digest.update(text.toByteArray(Charsets.UTF_8))
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    fun canonicalWordPairs(entries: Iterable<WordPairEntry>): List<WordPairEntry> {
+        val map = HashMap<Pair<String, String>, Int>()
+        for (entry in entries) {
+            val prev = entry.prev.trim()
+            val next = entry.next.trim()
+            if (prev.isEmpty() || next.isEmpty() || prev == next) continue
+            if ('\t' in prev || '\n' in prev || '\r' in prev) continue
+            if ('\t' in next || '\n' in next || '\r' in next) continue
+            val count = entry.count.coerceIn(1, UserWords.MAX_COUNT)
+            val key = prev to next
+            val old = map[key]
+            if (old == null || count > old) map[key] = count
+        }
+        return map.entries
+            .map { (k, c) -> WordPairEntry(k.first, k.second, c) }
+            .sortedWith(compareBy({ it.prev }, { it.next }))
+    }
+
+    fun parseWordPairs(raw: String): List<WordPairEntry> {
+        if (raw.isEmpty()) return emptyList()
+        val list = ArrayList<WordPairEntry>()
+        for (rawLine in raw.lineSequence()) {
+            val line = rawLine.removeSuffix("\r")
+            val trimmed = line.trim()
+            if (trimmed.isEmpty() || trimmed.startsWith('#')) continue
+            val parts = line.split('\t')
+            if (parts.size < 3) continue
+            val count = parts[2].trim().toIntOrNull() ?: continue
+            if (count <= 0) continue
+            list.add(WordPairEntry(parts[0], parts[1], count))
+        }
+        return canonicalWordPairs(list)
+    }
+
+    fun formatWordPairs(entries: Iterable<WordPairEntry>): String {
+        val canonical = canonicalWordPairs(entries)
+        if (canonical.isEmpty()) return ""
+        return buildString(canonical.size * 16) {
+            for (e in canonical) {
+                append(e.prev).append('\t').append(e.next).append('\t').append(e.count).append('\n')
+            }
+        }
+    }
+
+    fun wordPairsHash(entries: Iterable<WordPairEntry>): String = sha256Utf8(formatWordPairs(entries))
+
+    fun canonicalEnglishLearned(entries: Iterable<EnglishLearnedEntry>): List<EnglishLearnedEntry> {
+        val map = HashMap<String, Int>()
+        for (entry in entries) {
+            val word = entry.word.trim()
+            if (word.isEmpty() || '\t' in word || '\n' in word || '\r' in word) continue
+            val count = entry.count.coerceIn(1, UserWords.MAX_COUNT)
+            val old = map[word]
+            if (old == null || count > old) map[word] = count
+        }
+        return map.entries
+            .map { (w, c) -> EnglishLearnedEntry(w, c) }
+            .sortedBy { it.word }
+    }
+
+    fun parseEnglishLearned(raw: String): List<EnglishLearnedEntry> {
+        if (raw.isEmpty()) return emptyList()
+        val list = ArrayList<EnglishLearnedEntry>()
+        for (rawLine in raw.lineSequence()) {
+            val line = rawLine.removeSuffix("\r")
+            val trimmed = line.trim()
+            if (trimmed.isEmpty() || trimmed.startsWith('#')) continue
+            val tab = line.indexOf('\t')
+            if (tab <= 0) continue
+            val count = line.substring(tab + 1).trim().toIntOrNull() ?: continue
+            if (count <= 0) continue
+            list.add(EnglishLearnedEntry(line.substring(0, tab), count))
+        }
+        return canonicalEnglishLearned(list)
+    }
+
+    fun formatEnglishLearned(entries: Iterable<EnglishLearnedEntry>): String {
+        val canonical = canonicalEnglishLearned(entries)
+        if (canonical.isEmpty()) return ""
+        return buildString(canonical.size * 14) {
+            for (e in canonical) {
+                append(e.word).append('\t').append(e.count).append('\n')
+            }
+        }
+    }
+
+    fun englishLearnedHash(entries: Iterable<EnglishLearnedEntry>): String =
+        sha256Utf8(formatEnglishLearned(entries))
+
+    fun canonicalRecentWords(entries: Iterable<RecentWordEntry>): List<RecentWordEntry> {
+        val map = HashMap<String, Long>()
+        for (entry in entries) {
+            val word = entry.word.trim()
+            if (word.isEmpty() || '\t' in word || '\n' in word || '\r' in word) continue
+            if (entry.lastUsedSec <= 0L) continue
+            val old = map[word]
+            if (old == null || entry.lastUsedSec > old) map[word] = entry.lastUsedSec
+        }
+        return map.entries
+            .map { (w, ts) -> RecentWordEntry(w, ts) }
+            .sortedBy { it.word }
+    }
+
+    fun parseRecentWords(raw: String): List<RecentWordEntry> {
+        if (raw.isEmpty()) return emptyList()
+        val list = ArrayList<RecentWordEntry>()
+        for (rawLine in raw.lineSequence()) {
+            val line = rawLine.removeSuffix("\r")
+            val trimmed = line.trim()
+            if (trimmed.isEmpty() || trimmed.startsWith('#')) continue
+            val tab = line.indexOf('\t')
+            if (tab <= 0) continue
+            val ts = line.substring(tab + 1).trim().toLongOrNull() ?: continue
+            if (ts <= 0L) continue
+            list.add(RecentWordEntry(line.substring(0, tab), ts))
+        }
+        return canonicalRecentWords(list)
+    }
+
+    fun formatRecentWords(entries: Iterable<RecentWordEntry>): String {
+        val canonical = canonicalRecentWords(entries)
+        if (canonical.isEmpty()) return ""
+        return buildString(canonical.size * 18) {
+            for (e in canonical) {
+                append(e.word).append('\t').append(e.lastUsedSec).append('\n')
+            }
+        }
+    }
+
+    fun recentWordsHash(entries: Iterable<RecentWordEntry>): String =
+        sha256Utf8(formatRecentWords(entries))
+
+    fun canonicalBlockedWords(words: Iterable<String>): List<String> {
+        val set = HashSet<String>()
+        for (w in words) {
+            val trimmed = w.trim()
+            if (trimmed.isEmpty() || ',' in trimmed || '\t' in trimmed || '\n' in trimmed || '\r' in trimmed) continue
+            set.add(trimmed)
+        }
+        return set.sorted()
+    }
+
+    fun parseBlockedWords(raw: String): List<String> =
+        if (raw.isEmpty()) emptyList() else canonicalBlockedWords(raw.lineSequence().map { it.removeSuffix("\r") }.asIterable())
+
+    fun parseBlockedWordsCsv(csv: String): List<String> =
+        if (csv.isEmpty()) emptyList() else canonicalBlockedWords(csv.split(','))
+
+    fun formatBlockedWords(words: Iterable<String>): String {
+        val canonical = canonicalBlockedWords(words)
+        if (canonical.isEmpty()) return ""
+        return buildString(canonical.size * 10) {
+            for (w in canonical) {
+                append(w).append('\n')
+            }
+        }
+    }
+
+    fun blockedWordsHash(words: Iterable<String>): String = sha256Utf8(formatBlockedWords(words))
+
+    fun canonicalQuickPhrases(items: Iterable<QuickPhrase>): List<QuickPhrase> {
+        val seen = HashSet<Pair<String, String>>()
+        val out = ArrayList<QuickPhrase>()
+        for (item in items) {
+            val text = QuickPhrases.cleanText(item.text)
+            if (text.isEmpty()) continue
+            val title = QuickPhrases.cleanTitle(item.title)
+            if (seen.add(title to text)) {
+                out.add(QuickPhrase(title, text))
+            }
+        }
+        out.sortWith(compareBy({ it.title }, { it.text }))
+        return out
+    }
+
+    fun formatQuickPhrases(items: Iterable<QuickPhrase>): String {
+        val canonical = canonicalQuickPhrases(items)
+        if (canonical.isEmpty()) return ""
+        val encoded = QuickPhrases.encode(canonical)
+        return if (encoded.isEmpty()) "" else "$encoded\n"
+    }
+
+    fun quickPhrasesHash(items: Iterable<QuickPhrase>): String = sha256Utf8(formatQuickPhrases(items))
+
+    fun canonicalIntelText(shardId: String, rawUtf8: String): String = when (shardId) {
+        PAIRS_ZH_SHARD_ID -> formatWordPairs(parseWordPairs(rawUtf8))
+        EN_LEARNED_SHARD_ID -> formatEnglishLearned(parseEnglishLearned(rawUtf8))
+        RECENT_SHARD_ID -> formatRecentWords(parseRecentWords(rawUtf8))
+        BLOCKED_SHARD_ID -> formatBlockedWords(parseBlockedWords(rawUtf8))
+        QUICK_PHRASES_SHARD_ID -> formatQuickPhrases(QuickPhrases.decode(rawUtf8))
+        else -> ""
+    }
+
+    fun intelShardHash(shardId: String, rawUtf8: String): String =
+        sha256Utf8(canonicalIntelText(shardId, rawUtf8))
+
+    /** 把规整 UTF-8 个人智能分片编码成 GZIP 压缩字节流。 */
+    fun encodeIntelShard(canonicalUtf8: String): ByteArray {
+        val out = ByteArrayOutputStream()
+        val limited = CountingSink(out, SyncBundle.MAX_TOTAL_BYTES)
+        GZIPOutputStream(limited).use { gzip ->
+            gzip.write(canonicalUtf8.toByteArray(Charsets.UTF_8))
+        }
+        return out.toByteArray()
+    }
+
+    /** 解码个人智能 GZIP 分片并返回规整 UTF-8 文本。 */
+    fun decodeIntelShard(shardId: String, bytes: ByteArray): String {
+        if (bytes.isEmpty()) return ""
+        val raw = try {
+            GZIPInputStream(ByteArrayInputStream(bytes)).use { gzip ->
+                readLimited(gzip, SyncBundle.MAX_TOTAL_BYTES)
+            }
+        } catch (e: SyncBundleException) {
+            throw e
+        } catch (e: Exception) {
+            throw SyncBundleException("个人智能分片损坏")
+        }
+        return canonicalIntelText(shardId, raw.toString(Charsets.UTF_8))
     }
 
     /** 把单个分片编码成 GZIP 压缩字节流。 */
@@ -400,6 +730,21 @@ object SyncShards {
             props.setProperty(KEY_NAME, meta.name)
             props.setProperty(KEY_BASE_HASH, manifest.baseHash)
             props.setProperty(KEY_LEARNED_HASH, manifest.learnedHash)
+            if (manifest.pairsZhHash != EMPTY_HASH) {
+                props.setProperty(KEY_PAIRS_ZH_HASH, manifest.pairsZhHash)
+            }
+            if (manifest.enLearnedHash != EMPTY_HASH) {
+                props.setProperty(KEY_EN_LEARNED_HASH, manifest.enLearnedHash)
+            }
+            if (manifest.recentHash != EMPTY_HASH) {
+                props.setProperty(KEY_RECENT_HASH, manifest.recentHash)
+            }
+            if (manifest.blockedHash != EMPTY_HASH) {
+                props.setProperty(KEY_BLOCKED_HASH, manifest.blockedHash)
+            }
+            if (manifest.quickPhrasesHash != EMPTY_HASH) {
+                props.setProperty(KEY_QUICK_PHRASES_HASH, manifest.quickPhrasesHash)
+            }
             zip.putNextEntry(ZipEntry(MANIFEST))
             val writer = OutputStreamWriter(zip, Charsets.UTF_8)
             props.store(writer, null)
@@ -526,6 +871,11 @@ object SyncShards {
                 dictionaries = dictionaries.sortedBy { it.id }.distinctBy { it.id },
                 meta = meta,
                 statsMonths = statsMonths.sortedBy { it.month }.distinctBy { it.month },
+                pairsZhHash = props.getProperty(KEY_PAIRS_ZH_HASH)?.trim()?.takeIf { it.isNotEmpty() } ?: EMPTY_HASH,
+                enLearnedHash = props.getProperty(KEY_EN_LEARNED_HASH)?.trim()?.takeIf { it.isNotEmpty() } ?: EMPTY_HASH,
+                recentHash = props.getProperty(KEY_RECENT_HASH)?.trim()?.takeIf { it.isNotEmpty() } ?: EMPTY_HASH,
+                blockedHash = props.getProperty(KEY_BLOCKED_HASH)?.trim()?.takeIf { it.isNotEmpty() } ?: EMPTY_HASH,
+                quickPhrasesHash = props.getProperty(KEY_QUICK_PHRASES_HASH)?.trim()?.takeIf { it.isNotEmpty() } ?: EMPTY_HASH,
             ),
         )
     }
@@ -551,21 +901,30 @@ object SyncShards {
         loadBaseStatsShard: (shardId: String) -> List<TypingStats>? = { null },
         loadLocalStatsShard: (month: String) -> List<TypingStats> = { emptyList() },
         fetchRemoteStatsShard: (shardId: String) -> List<TypingStats>? = { null },
+        loadBaseIntelShard: (shardId: String) -> String? = { null },
+        loadLocalIntelShard: (shardId: String) -> String = { "" },
+        fetchRemoteIntelShard: (shardId: String) -> String? = { null },
     ): ReconcilePlan {
         val shardsToUpload = LinkedHashMap<String, List<UserWordEntry>>()
         val statsShardsToUpload = LinkedHashMap<String, List<TypingStats>>()
+        val intelShardsToUpload = LinkedHashMap<String, String>()
         val remoteShardsToDelete = LinkedHashSet<String>()
         val baseShardsToSave = LinkedHashMap<String, List<UserWordEntry>>()
         val baseStatsShardsToSave = LinkedHashMap<String, List<TypingStats>>()
+        val baseIntelShardsToSave = LinkedHashMap<String, String>()
         val baseShardsToDelete = LinkedHashSet<String>()
         val updatedDictionaries = LinkedHashMap<String, List<UserWordEntry>>()
         val updatedStatsMonths = LinkedHashMap<String, List<TypingStats>>()
+        val updatedIntelShards = LinkedHashMap<String, String>()
         val localShardsRead = LinkedHashMap<String, List<UserWordEntry>>()
         val localStatsShardsRead = LinkedHashMap<String, List<TypingStats>>()
+        val localIntelShardsRead = LinkedHashMap<String, String>()
         fun readLocalShard(shardId: String): List<UserWordEntry> =
             localShardsRead.getOrPut(shardId) { loadLocalShard(shardId) }
         fun readLocalStatsShard(month: String): List<TypingStats> =
             localStatsShardsRead.getOrPut(statsShardId(month)) { loadLocalStatsShard(month) }
+        fun readLocalIntelShard(shardId: String): String =
+            localIntelShardsRead.getOrPut(shardId) { canonicalIntelText(shardId, loadLocalIntelShard(shardId)) }
         var downloaded = 0
         var uploaded = 0
         var skipped = 0
@@ -622,6 +981,17 @@ object SyncShards {
                         skipped++
                     }
                 }
+                for (shardId in INTEL_SHARD_IDS) {
+                    val lHash = localManifest.intelHash(shardId)
+                    if (lHash != EMPTY_HASH) {
+                        val text = readLocalIntelShard(shardId)
+                        intelShardsToUpload[shardId] = text
+                        if (baseManifest?.intelHash(shardId) != lHash) {
+                            baseIntelShardsToSave[shardId] = text
+                        }
+                        uploaded++
+                    }
+                }
             }
             val merged = localManifest.copy(meta = meta)
             val mergedHash = merged.fingerprint()
@@ -642,6 +1012,9 @@ object SyncShards {
                 baseStatsShardsToSave = baseStatsShardsToSave,
                 localShardsRead = localShardsRead,
                 localStatsShardsRead = localStatsShardsRead,
+                intelShardsToUpload = intelShardsToUpload,
+                baseIntelShardsToSave = baseIntelShardsToSave,
+                localIntelShardsRead = localIntelShardsRead,
             )
         }
 
@@ -1050,22 +1423,150 @@ object SyncShards {
             }
         }
 
+        fun reconcileIntelShard(
+            shardId: String,
+            bHash: String?,
+            lHash: String,
+            rHash: String,
+        ): String {
+            if ((bHash ?: EMPTY_HASH) == EMPTY_HASH && lHash == EMPTY_HASH && rHash == EMPTY_HASH) {
+                return EMPTY_HASH
+            }
+            fun remoteIntelTrusted(text: String, expectedHash: String): Boolean =
+                remoteIsLegacy || intelShardHash(shardId, text) == expectedHash
+
+            if (lHash == rHash) {
+                val forceUpload = remoteMissingOnServer(shardId, lHash)
+                val needBaseSave = bHash != lHash
+                if (lHash == EMPTY_HASH) {
+                    if (needBaseSave) baseShardsToDelete.add(shardId)
+                    skipped++
+                } else if (forceUpload || needBaseSave) {
+                    val text = readLocalIntelShard(shardId)
+                    if (forceUpload) {
+                        intelShardsToUpload[shardId] = text
+                        uploaded++
+                    } else {
+                        skipped++
+                    }
+                    if (needBaseSave) baseIntelShardsToSave[shardId] = text
+                } else {
+                    skipped++
+                }
+                return lHash
+            }
+
+            if (rHash == bHash || (bHash == null && rHash == EMPTY_HASH)) {
+                if (lHash == EMPTY_HASH) {
+                    if (rHash != EMPTY_HASH && !remoteIsLegacy) remoteShardsToDelete.add(shardId)
+                    baseShardsToDelete.add(shardId)
+                    skipped++
+                } else {
+                    val text = readLocalIntelShard(shardId)
+                    intelShardsToUpload[shardId] = text
+                    baseIntelShardsToSave[shardId] = text
+                    uploaded++
+                }
+                return lHash
+            }
+
+            var prefetchedRemote: String? = null
+            if (lHash == bHash || (bHash == null && lHash == EMPTY_HASH)) {
+                val raw = if (rHash == EMPTY_HASH) {
+                    skipped++
+                    ""
+                } else {
+                    downloaded++
+                    fetchRemoteIntelShard(shardId)
+                        ?: throw SyncBundleException("远端缺少个人智能分片：$shardId")
+                }
+                val canonicalRemote = canonicalIntelText(shardId, raw)
+                if (remoteIntelTrusted(canonicalRemote, rHash)) {
+                    if (rHash == EMPTY_HASH) {
+                        baseShardsToDelete.add(shardId)
+                    } else {
+                        baseIntelShardsToSave[shardId] = canonicalRemote
+                        if (remoteMissingOnServer(shardId, rHash)) {
+                            intelShardsToUpload[shardId] = canonicalRemote
+                            uploaded++
+                        }
+                    }
+                    updatedIntelShards[shardId] = canonicalRemote
+                    return rHash
+                }
+                prefetchedRemote = canonicalRemote
+            }
+
+            val lText = if (lHash == EMPTY_HASH) "" else readLocalIntelShard(shardId)
+            val rText = prefetchedRemote ?: if (rHash == EMPTY_HASH) {
+                ""
+            } else {
+                downloaded++
+                val raw = fetchRemoteIntelShard(shardId)
+                    ?: throw SyncBundleException("远端缺少个人智能分片：$shardId")
+                canonicalIntelText(shardId, raw)
+            }
+            val remoteTrusted = prefetchedRemote == null && remoteIntelTrusted(rText, rHash)
+            val loadedBase = if (!remoteTrusted || bHash == null || bHash == EMPTY_HASH) {
+                null
+            } else {
+                loadBaseIntelShard(shardId)
+            }
+            val missingBaseFile = bHash != null && bHash != EMPTY_HASH && loadedBase == null
+            val bText = loadedBase.orEmpty()
+            val mergedText = SyncMerge.mergeIntelShardText(shardId, bText, lText, rText)
+            val mHash = intelShardHash(shardId, mergedText)
+            if (mHash == EMPTY_HASH) {
+                if (rHash != EMPTY_HASH && !remoteIsLegacy) remoteShardsToDelete.add(shardId)
+                if (bHash != EMPTY_HASH) baseShardsToDelete.add(shardId)
+            } else {
+                if (mHash != rHash || !remoteTrusted || remoteMissingOnServer(shardId, mHash)) {
+                    intelShardsToUpload[shardId] = mergedText
+                    uploaded++
+                }
+                if (mHash != bHash || missingBaseFile) {
+                    baseIntelShardsToSave[shardId] = mergedText
+                }
+            }
+            if (mHash != lHash) {
+                updatedIntelShards[shardId] = mergedText
+            }
+            return mHash
+        }
+
+        val mergedIntelHashes = LinkedHashMap<String, String>()
+        for (shardId in INTEL_SHARD_IDS) {
+            mergedIntelHashes[shardId] = reconcileIntelShard(
+                shardId = shardId,
+                bHash = baseManifest?.intelHash(shardId),
+                lHash = localManifest.intelHash(shardId),
+                rHash = remoteManifest.intelHash(shardId),
+            )
+        }
+
         val mergedManifest = SyncManifest(
             baseHash = baseOutcome.mergedHash,
             learnedHash = learnedOutcome.mergedHash,
             dictionaries = sortedMergedDicts,
             meta = meta,
             statsMonths = mergedStatsMonths,
+            pairsZhHash = mergedIntelHashes[PAIRS_ZH_SHARD_ID] ?: EMPTY_HASH,
+            enLearnedHash = mergedIntelHashes[EN_LEARNED_SHARD_ID] ?: EMPTY_HASH,
+            recentHash = mergedIntelHashes[RECENT_SHARD_ID] ?: EMPTY_HASH,
+            blockedHash = mergedIntelHashes[BLOCKED_SHARD_ID] ?: EMPTY_HASH,
+            quickPhrasesHash = mergedIntelHashes[QUICK_PHRASES_SHARD_ID] ?: EMPTY_HASH,
         )
         val mergedHash = mergedManifest.fingerprint()
         val needManifestUpload = remoteIsLegacy ||
             !mergedManifest.contentEquals(remoteManifest) ||
             shardsToUpload.isNotEmpty() ||
             statsShardsToUpload.isNotEmpty() ||
+            intelShardsToUpload.isNotEmpty() ||
             remoteShardsToDelete.isNotEmpty()
         val needBaseManifestSave = !mergedManifest.contentEquals(baseManifest) ||
             baseShardsToSave.isNotEmpty() ||
             baseStatsShardsToSave.isNotEmpty() ||
+            baseIntelShardsToSave.isNotEmpty() ||
             baseShardsToDelete.isNotEmpty()
 
         return ReconcilePlan(
@@ -1081,6 +1582,13 @@ object SyncShards {
                 dictionaries = sortedMergedDicts,
                 dictionariesChanged = dictionariesChanged,
                 updatedStatsMonths = updatedStatsMonths,
+                newPairsZh = updatedIntelShards[PAIRS_ZH_SHARD_ID]?.let(::parseWordPairs),
+                newEnLearned = updatedIntelShards[EN_LEARNED_SHARD_ID]?.let(::parseEnglishLearned),
+                newRecent = updatedIntelShards[RECENT_SHARD_ID]?.let(::parseRecentWords),
+                newBlocked = updatedIntelShards[BLOCKED_SHARD_ID]?.let(::parseBlockedWords),
+                newQuickPhrases = updatedIntelShards[QUICK_PHRASES_SHARD_ID]?.let {
+                    canonicalQuickPhrases(QuickPhrases.decode(it))
+                },
             ),
             baseShardsToSave = baseShardsToSave,
             baseShardsToDelete = baseShardsToDelete,
@@ -1092,6 +1600,9 @@ object SyncShards {
             baseStatsShardsToSave = baseStatsShardsToSave,
             localShardsRead = localShardsRead,
             localStatsShardsRead = localStatsShardsRead,
+            intelShardsToUpload = intelShardsToUpload,
+            baseIntelShardsToSave = baseIntelShardsToSave,
+            localIntelShardsRead = localIntelShardsRead,
         )
     }
 

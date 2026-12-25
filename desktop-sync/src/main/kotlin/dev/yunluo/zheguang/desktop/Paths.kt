@@ -67,8 +67,34 @@ object Paths {
     /** 同步配置文件。 */
     fun syncConfigFile(): Path = configDir().resolve("sync.conf")
 
+    /** 输入法主配置文件（含 `blocked_words` 等开关）。 */
+    fun settingsFile(): Path = configDir().resolve("settings.conf")
+
+    /** 快捷短语文件（`phrases.tsv`）。 */
+    fun quickPhrasesFile(): Path = configDir().resolve("phrases.tsv")
+
     /** 用户词库（手动词、学习词、导入的用户词库）的存放目录。 */
     fun userDictRoot(): Path = dataDir().resolve("userdict")
+
+    /** 中文词对文件（桌面端标准路径 `<userdict>/word_pairs_zh.tsv`）。 */
+    fun wordPairsZhFile(): Path = userDictRoot().resolve("word_pairs_zh.tsv")
+
+    /** 英文学习词文件（`<userdict>/english_learned.tsv`）。 */
+    fun englishLearnedFile(): Path = userDictRoot().resolve("english_learned.tsv")
+
+    /** 近期使用热词时间戳文件（`<userdict>/learned_recent.tsv`）。 */
+    fun learnedRecentFile(): Path = userDictRoot().resolve("learned_recent.tsv")
+
+    /** 兼容桌面端 `word_pairs_zh.tsv` 与 Android `word_pairs/zh.tsv` 读取路径。 */
+    fun resolveWordPairsZhReadPath(userDictRoot: Path, dataDir: Path): Path {
+        val desktop = userDictRoot.resolve("word_pairs_zh.tsv")
+        if (Files.isRegularFile(desktop)) return desktop
+        val androidInUd = userDictRoot.resolve("word_pairs").resolve("zh.tsv")
+        if (Files.isRegularFile(androidInUd)) return androidInUd
+        val androidInData = dataDir.resolve("word_pairs").resolve("zh.tsv")
+        if (Files.isRegularFile(androidInData)) return androidInData
+        return desktop
+    }
 
     /** 输入统计的存放目录（与 linux/src/core/paths.cpp 的 typingStatsDir 对齐）。 */
     fun typingStatsRoot(): Path = dataDir().resolve("typing_stats")

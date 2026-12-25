@@ -12,6 +12,7 @@ use crate::config::{SyncConfig, SyncMode, SyncStateStore};
 use crate::crypto::{self, SyncKeys};
 use crate::error::{Result, SyncError};
 use crate::paths;
+use crate::personal_intel::{self, PersonalIntelRepository};
 use crate::rime_bridge;
 use crate::sync_bundle::SyncSnapshot;
 use crate::sync_shards::{self, AutoReadResult, ReconcilePlan, SyncManifest, SyncMeta};
@@ -88,19 +89,25 @@ impl<'a> SyncService<'a> {
             .stats_repo
             .sync_own_device_name(&paths::persistent_device_id(), &paths::device_name());
 
+        let intel_repo = PersonalIntelRepository::new(
+            paths::user_dict_root(),
+            paths::data_dir(),
+            paths::config_dir(),
+        );
         let mut local_manifest = self.repo.sync_manifest(self.meta());
         local_manifest.stats_months = self.stats_repo.sync_stats_manifest();
+        intel_repo.populate_manifest_hashes(&mut local_manifest);
         let base_manifest = load_base_manifest(out);
 
         let (plan, next_remote_hash, remote_device) = match self.config.mode {
             SyncMode::WebDav => {
                 let (plan, remote_dev) = self
-                    .sync_webdav(base_manifest.as_ref(), &local_manifest, out)
+                    .sync_webdav(&intel_repo, base_manifest.as_ref(), &local_manifest, out)
                     .await?;
                 (plan, String::new(), remote_dev)
             }
             SyncMode::Cloud => {
-                self.sync_cloud(base_manifest.as_ref(), &local_manifest, out)
+                self.sync_cloud(&intel_repo, base_manifest.as_ref(), &local_manifest, out)
                     .await?
             }
             SyncMode::None => return Ok(1),
@@ -118,6 +125,7 @@ impl<'a> SyncService<'a> {
         for (month, days) in &plan.local_delta.updated_stats_months {
             self.stats_repo.apply_month(month, days)?;
         }
+        let quick_phrases_changed = intel_repo.apply_sync_delta(&plan.local_delta)?;
         apply_base_delta(&plan)?;
 
         let self_device = paths::device_name();
@@ -155,7 +163,16 @@ impl<'a> SyncService<'a> {
         ));
         out(&summary);
 
-        if imported > 0 || restored_words || !rime_tables_exist() {
+        if imported > 0 || restored_words || quick_phrases_changed || !rime_tables_exist() {
+            if quick_phrases_changed {
+                let qp_file = paths::quick_phrases_file();
+                if qp_file.is_file() {
+                    let _ = crate::cli::quick_phrase(
+                        &[qp_file.to_string_lossy().into_owned()],
+                        out,
+                    );
+                }
+            }
             out("同步后重写 rime 表");
             rime_bridge::export(self.repo, out)?;
             if self.deploy {
@@ -171,6 +188,7 @@ impl<'a> SyncService<'a> {
 
     async fn sync_webdav(
         &self,
+        intel_repo: &PersonalIntelRepository,
         base_manifest: Option<&SyncManifest>,
         local_manifest: &SyncManifest,
         out: &mut dyn FnMut(&str),
@@ -208,7 +226,7 @@ impl<'a> SyncService<'a> {
             .unwrap_or_default();
 
         let rt = tokio::runtime::Handle::current();
-        let plan = sync_shards::reconcile(
+        let plan = sync_shards::reconcile_with_intel(
             base_manifest,
             local_manifest,
             remote_auto.as_ref(),
@@ -239,6 +257,18 @@ impl<'a> SyncService<'a> {
                     None => Ok(None),
                 }
             },
+            load_base_intel_shard,
+            |shard_id| intel_repo.read_sync_shard_text(shard_id),
+            |shard_id| {
+                let fname = sync_shards::shard_file_name(shard_id);
+                let raw_opt = tokio::task::block_in_place(|| rt.block_on(client.get(&fname)))?;
+                match raw_opt {
+                    Some(raw) => Ok(Some(personal_intel::decode_intel_shard(shard_id, &raw).map_err(|_| {
+                        SyncError::msg(format!("WebDAV 上的个人智能分片损坏：{}", shard_id))
+                    })?)),
+                    None => Ok(None),
+                }
+            },
         )?;
 
         if plan.need_manifest_upload {
@@ -254,6 +284,12 @@ impl<'a> SyncService<'a> {
                     .put(&sync_shards::shard_file_name(shard_id), &encoded)
                     .await?;
             }
+            for (shard_id, text) in &plan.intel_shards_to_upload {
+                let encoded = personal_intel::encode_intel_shard(text)?;
+                client
+                    .put(&sync_shards::shard_file_name(shard_id), &encoded)
+                    .await?;
+            }
             let manifest_bytes = sync_shards::encode_manifest(&plan.merged_manifest)?;
             client.put(AUTO_FILE, &manifest_bytes).await?;
             for shard_id in &plan.remote_shards_to_delete {
@@ -265,6 +301,7 @@ impl<'a> SyncService<'a> {
 
     async fn sync_cloud(
         &mut self,
+        intel_repo: &PersonalIntelRepository,
         base_manifest: Option<&SyncManifest>,
         local_manifest: &SyncManifest,
         out: &mut dyn FnMut(&str),
@@ -318,7 +355,7 @@ impl<'a> SyncService<'a> {
         let token_clone = session.token.clone();
         let enc_key = session.keys.encryption_key;
 
-        let plan = sync_shards::reconcile(
+        let plan = sync_shards::reconcile_with_intel(
             base_manifest,
             local_manifest,
             remote_auto.as_ref(),
@@ -361,6 +398,26 @@ impl<'a> SyncService<'a> {
                     None => Ok(None),
                 }
             },
+            load_base_intel_shard,
+            |shard_id| intel_repo.read_sync_shard_text(shard_id),
+            |shard_id| {
+                let raw_opt = tokio::task::block_in_place(|| {
+                    rt.block_on(client_clone.download_or_null(&token_clone, shard_id))
+                })?;
+                match raw_opt {
+                    Some(enc) => {
+                        let plain = crypto::decrypt_data(&enc_key, &enc, shard_id.as_bytes())
+                            .map_err(|_| {
+                                SyncError::msg(format!("云端个人智能分片解密失败：{}", shard_id))
+                            })?;
+                        let text = personal_intel::decode_intel_shard(shard_id, &plain).map_err(|_| {
+                            SyncError::msg(format!("云端个人智能分片损坏：{}", shard_id))
+                        })?;
+                        Ok(Some(text))
+                    }
+                    None => Ok(None),
+                }
+            },
         )?;
 
         let mut remote_hash = match &auto {
@@ -399,6 +456,14 @@ impl<'a> SyncService<'a> {
         }
         for (shard_id, days) in &plan.stats_shards_to_upload {
             let bytes = sync_shards::encode_stats_shard(days)?;
+            let enc = crypto::encrypt_data(&session.keys.encryption_key, &bytes, shard_id.as_bytes())?;
+            session
+                .client
+                .upload(&session.token, shard_id, AUTO_ID, &shard_name, &enc)
+                .await?;
+        }
+        for (shard_id, text) in &plan.intel_shards_to_upload {
+            let bytes = personal_intel::encode_intel_shard(text)?;
             let enc = crypto::encrypt_data(&session.keys.encryption_key, &bytes, shard_id.as_bytes())?;
             session
                 .client
@@ -566,6 +631,15 @@ fn load_base_stats_shard(shard_id: &str) -> Option<Vec<TypingStats>> {
     sync_shards::decode_stats_shard(&bytes).ok()
 }
 
+fn load_base_intel_shard(shard_id: &str) -> Option<String> {
+    let file = paths::shard_file(shard_id);
+    if !file.is_file() {
+        return None;
+    }
+    let bytes = fs::read(&file).ok()?;
+    personal_intel::decode_intel_shard(shard_id, &bytes).ok()
+}
+
 fn apply_base_delta(plan: &ReconcilePlan) -> Result<()> {
     paths::ensure_dir(&paths::sync_dir())?;
     paths::ensure_dir(&paths::shards_dir())?;
@@ -581,6 +655,10 @@ fn apply_base_delta(plan: &ReconcilePlan) -> Result<()> {
     }
     for (shard_id, days) in &plan.base_stats_shards_to_save {
         let encoded = sync_shards::encode_stats_shard(days)?;
+        fs::write(paths::shard_file(shard_id), encoded)?;
+    }
+    for (shard_id, text) in &plan.base_intel_shards_to_save {
+        let encoded = personal_intel::encode_intel_shard(text)?;
         fs::write(paths::shard_file(shard_id), encoded)?;
     }
     if plan.need_base_manifest_save || !paths::base_bundle().is_file() {

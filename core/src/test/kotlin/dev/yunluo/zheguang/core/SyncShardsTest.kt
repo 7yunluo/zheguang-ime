@@ -230,4 +230,117 @@ class SyncShardsTest {
         assertEquals(setOf(dictShardId), plan.baseShardsToDelete)
         assertFalse(plan.localDelta.hasChanges)
     }
+
+    @Test
+    fun `v2_1 可选个人智能分片兼容旧版v2清单且编解码哈希与Rust一致`() {
+        val baseManifest = SyncShards.manifestOf(sampleSnapshot())
+        val v2Fp = baseManifest.fingerprint()
+
+        // 未启用个人智能分片时，清单指纹与 v2 完全一致，且不包含 app_words 或剪贴板
+        val decodedV2 = assertIs<SyncShards.AutoReadResult.Sharded>(
+            SyncShards.readAuto(SyncShards.encodeManifest(baseManifest)),
+        ).manifest
+        assertEquals(v2Fp, decodedV2.fingerprint())
+        assertEquals(SyncShards.EMPTY_HASH, decodedV2.pairsZhHash)
+
+        // Android word_pairs/zh.tsv 与桌面端 word_pairs_zh.tsv 映射到同一规范分片 id
+        assertEquals(SyncShards.PAIRS_ZH_SHARD_ID, SyncShards.normalizePairsZhRelativePath("word_pairs/zh.tsv"))
+        assertEquals(SyncShards.PAIRS_ZH_SHARD_ID, SyncShards.normalizePairsZhRelativePath("word_pairs_zh.tsv"))
+        assertNull(SyncShards.normalizePairsZhRelativePath("app_words/code.tsv"))
+
+        // 与 Rust desktop-sync-rs 完全一致的规范文本哈希
+        val pairs = listOf(WordPairEntry("我们", "一起", 4))
+        val en = listOf(EnglishLearnedEntry("GitHub", 3))
+        val recent = listOf(RecentWordEntry("晢珖", 1_700_000_500L))
+        val blocked = listOf("错别字")
+        val phrases = listOf(QuickPhrase("yx", "hello@example.com"))
+
+        assertEquals(
+            SyncCrypto.sha256Hex("我们\t一起\t4\n".toByteArray(Charsets.UTF_8)),
+            SyncShards.wordPairsHash(pairs),
+        )
+        assertEquals(
+            SyncCrypto.sha256Hex("GitHub\t3\n".toByteArray(Charsets.UTF_8)),
+            SyncShards.englishLearnedHash(en),
+        )
+
+        val v21 = baseManifest.copy(
+            pairsZhHash = SyncShards.wordPairsHash(pairs),
+            enLearnedHash = SyncShards.englishLearnedHash(en),
+            recentHash = SyncShards.recentWordsHash(recent),
+            blockedHash = SyncShards.blockedWordsHash(blocked),
+            quickPhrasesHash = SyncShards.quickPhrasesHash(phrases),
+        )
+        val roundtrip = assertIs<SyncShards.AutoReadResult.Sharded>(
+            SyncShards.readAuto(SyncShards.encodeManifest(v21)),
+        ).manifest
+        assertEquals(v21, roundtrip)
+        assertEquals(v21.fingerprint(), roundtrip.fingerprint())
+        assertTrue(SyncShards.INTEL_SHARD_IDS.all { it in SyncShards.activeShardIds(roundtrip) })
+
+        // GZIP 个人智能分片编解码往返一致
+        val gzPairs = SyncShards.encodeIntelShard(SyncShards.formatWordPairs(pairs))
+        assertEquals(SyncShards.formatWordPairs(pairs), SyncShards.decodeIntelShard(SyncShards.PAIRS_ZH_SHARD_ID, gzPairs))
+    }
+
+    @Test
+    fun `v2_1 个人智能分片增量对账跳过未变更分片并三路合并并发改动`() {
+        val basePairs = SyncShards.formatWordPairs(listOf(WordPairEntry("我们", "一起", 3)))
+        val baseEn = SyncShards.formatEnglishLearned(listOf(EnglishLearnedEntry("GitHub", 2)))
+        val localEn = SyncShards.formatEnglishLearned(listOf(EnglishLearnedEntry("GitHub", 4), EnglishLearnedEntry("Rust", 2)))
+        val remoteEn = SyncShards.formatEnglishLearned(listOf(EnglishLearnedEntry("GitHub", 5), EnglishLearnedEntry("Kotlin", 3)))
+        val remoteRecent = SyncShards.formatRecentWords(listOf(RecentWordEntry("晢珖", 1_700_001_000L)))
+
+        val baseM = SyncManifest(
+            pairsZhHash = SyncShards.intelShardHash(SyncShards.PAIRS_ZH_SHARD_ID, basePairs),
+            enLearnedHash = SyncShards.intelShardHash(SyncShards.EN_LEARNED_SHARD_ID, baseEn),
+        )
+        val localM = baseM.copy(
+            enLearnedHash = SyncShards.intelShardHash(SyncShards.EN_LEARNED_SHARD_ID, localEn),
+        )
+        val remoteM = baseM.copy(
+            enLearnedHash = SyncShards.intelShardHash(SyncShards.EN_LEARNED_SHARD_ID, remoteEn),
+            recentHash = SyncShards.intelShardHash(SyncShards.RECENT_SHARD_ID, remoteRecent),
+        )
+
+        val fetched = ArrayList<String>()
+        val plan = SyncShards.reconcile(
+            baseManifest = baseM,
+            localManifest = localM,
+            remoteAuto = SyncShards.AutoReadResult.Sharded(remoteM),
+            loadBaseShard = { fail("未变更词库分片不应读取") },
+            loadLocalShard = { fail("未变更词库分片不应读取") },
+            fetchRemoteShard = { fail("未变更词库分片不应下载") },
+            loadBaseIntelShard = { id ->
+                assertEquals(SyncShards.EN_LEARNED_SHARD_ID, id)
+                baseEn
+            },
+            loadLocalIntelShard = { id ->
+                assertEquals(SyncShards.EN_LEARNED_SHARD_ID, id)
+                localEn
+            },
+            fetchRemoteIntelShard = { id ->
+                fetched.add(id)
+                when (id) {
+                    SyncShards.EN_LEARNED_SHARD_ID -> remoteEn
+                    SyncShards.RECENT_SHARD_ID -> remoteRecent
+                    else -> fail("不该下载未变化的智能分片：$id")
+                }
+            },
+        )
+
+        assertFalse(SyncShards.PAIRS_ZH_SHARD_ID in fetched)
+        assertTrue(plan.needManifestUpload)
+        assertNull(plan.localDelta.newPairsZh)
+        assertEquals(
+            listOf(
+                EnglishLearnedEntry("GitHub", 7),
+                EnglishLearnedEntry("Kotlin", 3),
+                EnglishLearnedEntry("Rust", 2),
+            ),
+            plan.localDelta.newEnLearned,
+        )
+        assertEquals(listOf(RecentWordEntry("晢珖", 1_700_001_000L)), plan.localDelta.newRecent)
+        assertEquals(setOf(SyncShards.EN_LEARNED_SHARD_ID), plan.intelShardsToUpload.keys)
+    }
 }

@@ -59,14 +59,16 @@ internal class SyncService(
 
         runCatching { statsRepo.syncOwnDeviceName(Paths.persistentDeviceId(), Workspace.deviceName()) }
 
-        val localManifest = repo.syncManifest(meta())
-            .copy(statsMonths = statsRepo.syncStatsManifest())
+        val intelRepo = PersonalIntelRepository(Paths.userDictRoot(), Paths.dataDir(), Paths.configDir())
+        val localManifest = intelRepo.withManifestHashes(
+            repo.syncManifest(meta()).copy(statsMonths = statsRepo.syncStatsManifest()),
+        )
         val baseManifest = loadBaseManifest()
         var nextRemoteHash = ""
         val plan = when (config.mode) {
-            SyncMode.WEBDAV -> syncWebDav(baseManifest, localManifest)
+            SyncMode.WEBDAV -> syncWebDav(intelRepo, baseManifest, localManifest)
             SyncMode.CLOUD -> {
-                val (cloudPlan, remoteHash) = syncCloud(baseManifest, localManifest)
+                val (cloudPlan, remoteHash) = syncCloud(intelRepo, baseManifest, localManifest)
                 nextRemoteHash = remoteHash
                 cloudPlan
             }
@@ -84,6 +86,7 @@ internal class SyncService(
         for ((month, days) in plan.localDelta.updatedStatsMonths) {
             statsRepo.applyMonth(month, days)
         }
+        val quickPhrasesChanged = intelRepo.applySyncDelta(plan.localDelta)
         applyBaseDelta(plan)
 
         val summary = when {
@@ -96,7 +99,7 @@ internal class SyncService(
         out("分片：下载 ${plan.downloadedShards} 份、上传 ${plan.uploadedShards} 份、未变跳过 ${plan.skippedShards} 份")
         out(summary)
 
-        if (imported > 0 || restoredWords || !rimeTablesExist()) {
+        if (imported > 0 || restoredWords || quickPhrasesChanged || !rimeTablesExist()) {
             out("同步后重写 rime 表")
             RimeBridge.export(repo, out)
             if (deploy) {
@@ -117,6 +120,7 @@ internal class SyncService(
     /* ---------------- 远端分片对账 ---------------- */
 
     private fun syncWebDav(
+        intelRepo: PersonalIntelRepository,
         baseManifest: SyncManifest?,
         localManifest: SyncManifest,
     ): SyncShards.ReconcilePlan {
@@ -153,6 +157,14 @@ internal class SyncService(
                         .getOrElse { throw IOException("WebDAV 上的输入统计分片损坏：$shardId") }
                 }
             },
+            loadBaseIntelShard = ::loadBaseIntelShard,
+            loadLocalIntelShard = intelRepo::readSyncShardText,
+            fetchRemoteIntelShard = { shardId ->
+                client.get(SyncShards.shardFileName(shardId))?.let { raw ->
+                    runCatching { SyncShards.decodeIntelShard(shardId, raw) }
+                        .getOrElse { throw IOException("WebDAV 上的个人智能分片损坏：$shardId") }
+                }
+            },
         )
         if (plan.needManifestUpload) {
             for ((shardId, entries) in plan.shardsToUpload) {
@@ -160,6 +172,9 @@ internal class SyncService(
             }
             for ((shardId, days) in plan.statsShardsToUpload) {
                 client.put(SyncShards.shardFileName(shardId), SyncShards.encodeStatsShard(days))
+            }
+            for ((shardId, text) in plan.intelShardsToUpload) {
+                client.put(SyncShards.shardFileName(shardId), SyncShards.encodeIntelShard(text))
             }
             client.put(autoFile, SyncShards.encodeManifest(plan.mergedManifest))
             for (shardId in plan.remoteShardsToDelete) {
@@ -170,6 +185,7 @@ internal class SyncService(
     }
 
     private fun syncCloud(
+        intelRepo: PersonalIntelRepository,
         baseManifest: SyncManifest?,
         localManifest: SyncManifest,
     ): Pair<SyncShards.ReconcilePlan, String> {
@@ -234,6 +250,24 @@ internal class SyncService(
                         .getOrElse { throw IOException("云端输入统计分片损坏：$shardId") }
                 }
             },
+            loadBaseIntelShard = ::loadBaseIntelShard,
+            loadLocalIntelShard = intelRepo::readSyncShardText,
+            fetchRemoteIntelShard = { shardId ->
+                val result = withCloudSession { s ->
+                    s.client.downloadOrNull(s.token, shardId)?.let { it to s.keys }
+                }
+                result?.let { (encrypted, keys) ->
+                    val plain = runCatching {
+                        SyncCrypto.decryptData(
+                            keys.encryptionKey,
+                            encrypted,
+                            shardId.toByteArray(Charsets.UTF_8),
+                        )
+                    }.getOrElse { throw IOException("云端个人智能分片解密失败：$shardId") }
+                    runCatching { SyncShards.decodeIntelShard(shardId, plain) }
+                        .getOrElse { throw IOException("云端个人智能分片损坏：$shardId") }
+                }
+            },
         )
         var remoteHash = if (auto != null && auto.sha256.isNotEmpty()) {
             "${plan.mergedHash}|${auto.sha256}"
@@ -254,6 +288,15 @@ internal class SyncService(
                 }
                 for ((shardId, days) in plan.statsShardsToUpload) {
                     val bytes = SyncShards.encodeStatsShard(days)
+                    val encrypted = SyncCrypto.encryptData(
+                        session.keys.encryptionKey,
+                        bytes,
+                        shardId.toByteArray(Charsets.UTF_8),
+                    )
+                    session.client.upload(session.token, shardId, AUTO_ID, shardName, encrypted)
+                }
+                for ((shardId, text) in plan.intelShardsToUpload) {
+                    val bytes = SyncShards.encodeIntelShard(text)
                     val encrypted = SyncCrypto.encryptData(
                         session.keys.encryptionKey,
                         bytes,
@@ -395,6 +438,12 @@ internal class SyncService(
         return runCatching { SyncShards.decodeStatsShard(Files.readAllBytes(file)) }.getOrNull()
     }
 
+    private fun loadBaseIntelShard(shardId: String): String? {
+        val file = Paths.shardFile(shardId)
+        if (!Files.isRegularFile(file)) return null
+        return runCatching { SyncShards.decodeIntelShard(shardId, Files.readAllBytes(file)) }.getOrNull()
+    }
+
     private fun applyBaseDelta(plan: SyncShards.ReconcilePlan) {
         Paths.ensureDir(Paths.syncDir())
         Paths.ensureDir(Paths.shardsDir())
@@ -406,6 +455,9 @@ internal class SyncService(
         }
         for ((shardId, days) in plan.baseStatsShardsToSave) {
             Files.write(Paths.shardFile(shardId), SyncShards.encodeStatsShard(days))
+        }
+        for ((shardId, text) in plan.baseIntelShardsToSave) {
+            Files.write(Paths.shardFile(shardId), SyncShards.encodeIntelShard(text))
         }
         if (plan.needBaseManifestSave || !Files.isRegularFile(Paths.baseBundle())) {
             Files.write(Paths.baseBundle(), SyncShards.encodeManifest(plan.mergedManifest))

@@ -15,6 +15,7 @@ mod han_variant;
 mod leveldb;
 mod lock;
 mod paths;
+mod personal_intel;
 mod pinyin_lexicon;
 mod quick_phrases;
 mod rime_bridge;

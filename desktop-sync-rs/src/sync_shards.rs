@@ -14,6 +14,10 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::crypto;
 use crate::error::{Result, SyncError};
+use crate::personal_intel::{
+    self, EnglishLearnedEntry, PersonalIntelRepository, RecentWordEntry, WordPairEntry,
+};
+use crate::quick_phrases::QuickPhrase;
 use crate::sync_bundle::{
     self, BundleContents, SyncSnapshot, DICTS_MANIFEST, KEY_CREATED, KEY_DEVICE, KEY_FORMAT,
     KEY_NAME, MANIFEST, MAX_TOTAL_BYTES,
@@ -28,11 +32,28 @@ pub const BASE_SHARD_ID: &str = "auto-base";
 pub const LEARNED_SHARD_ID: &str = "auto-learned";
 pub const DICT_SHARD_PREFIX: &str = "auto-dict-";
 pub const STATS_SHARD_PREFIX: &str = "auto-stats-";
+pub const PAIRS_ZH_SHARD_ID: &str = "auto-pairs-zh";
+pub const EN_LEARNED_SHARD_ID: &str = "auto-en-learned";
+pub const RECENT_SHARD_ID: &str = "auto-recent";
+pub const BLOCKED_SHARD_ID: &str = "auto-blocked";
+pub const QUICK_PHRASES_SHARD_ID: &str = "auto-quick-phrases";
+pub const INTEL_SHARD_IDS: &[&str] = &[
+    PAIRS_ZH_SHARD_ID,
+    EN_LEARNED_SHARD_ID,
+    RECENT_SHARD_ID,
+    BLOCKED_SHARD_ID,
+    QUICK_PHRASES_SHARD_ID,
+];
 pub const EMPTY_HASH: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
 const STATS_MANIFEST: &str = "stats.tsv";
 const KEY_BASE_HASH: &str = "zheguang.sync.baseHash";
 const KEY_LEARNED_HASH: &str = "zheguang.sync.learnedHash";
+const KEY_PAIRS_ZH_HASH: &str = "zheguang.sync.pairsZhHash";
+const KEY_EN_LEARNED_HASH: &str = "zheguang.sync.enLearnedHash";
+const KEY_RECENT_HASH: &str = "zheguang.sync.recentHash";
+const KEY_BLOCKED_HASH: &str = "zheguang.sync.blockedHash";
+const KEY_QUICK_PHRASES_HASH: &str = "zheguang.sync.quickPhrasesHash";
 const MAX_DICTIONARIES: usize = 256;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -96,6 +117,11 @@ pub struct SyncManifest {
     pub dictionaries: Vec<SyncDictManifest>,
     pub meta: SyncMeta,
     pub stats_months: Vec<SyncStatsManifest>,
+    pub pairs_zh_hash: String,
+    pub en_learned_hash: String,
+    pub recent_hash: String,
+    pub blocked_hash: String,
+    pub quick_phrases_hash: String,
 }
 
 impl Default for SyncManifest {
@@ -106,6 +132,11 @@ impl Default for SyncManifest {
             dictionaries: Vec::new(),
             meta: SyncMeta::default(),
             stats_months: Vec::new(),
+            pairs_zh_hash: EMPTY_HASH.to_string(),
+            en_learned_hash: EMPTY_HASH.to_string(),
+            recent_hash: EMPTY_HASH.to_string(),
+            blocked_hash: EMPTY_HASH.to_string(),
+            quick_phrases_hash: EMPTY_HASH.to_string(),
         }
     }
 }
@@ -116,6 +147,11 @@ impl SyncManifest {
             && self.learned_hash == EMPTY_HASH
             && self.dictionaries.iter().all(|d| d.entries_hash == EMPTY_HASH)
             && self.stats_months.iter().all(|s| s.hash == EMPTY_HASH)
+            && self.pairs_zh_hash == EMPTY_HASH
+            && self.en_learned_hash == EMPTY_HASH
+            && self.recent_hash == EMPTY_HASH
+            && self.blocked_hash == EMPTY_HASH
+            && self.quick_phrases_hash == EMPTY_HASH
     }
 
     pub fn content_equals(&self, other: Option<&Self>) -> bool {
@@ -125,8 +161,35 @@ impl SyncManifest {
                     && self.learned_hash == o.learned_hash
                     && self.dictionaries == o.dictionaries
                     && self.stats_months == o.stats_months
+                    && self.pairs_zh_hash == o.pairs_zh_hash
+                    && self.en_learned_hash == o.en_learned_hash
+                    && self.recent_hash == o.recent_hash
+                    && self.blocked_hash == o.blocked_hash
+                    && self.quick_phrases_hash == o.quick_phrases_hash
             }
             None => false,
+        }
+    }
+
+    pub fn intel_hash(&self, shard_id: &str) -> &str {
+        match shard_id {
+            PAIRS_ZH_SHARD_ID => &self.pairs_zh_hash,
+            EN_LEARNED_SHARD_ID => &self.en_learned_hash,
+            RECENT_SHARD_ID => &self.recent_hash,
+            BLOCKED_SHARD_ID => &self.blocked_hash,
+            QUICK_PHRASES_SHARD_ID => &self.quick_phrases_hash,
+            _ => EMPTY_HASH,
+        }
+    }
+
+    pub fn set_intel_hash(&mut self, shard_id: &str, hash: String) {
+        match shard_id {
+            PAIRS_ZH_SHARD_ID => self.pairs_zh_hash = hash,
+            EN_LEARNED_SHARD_ID => self.en_learned_hash = hash,
+            RECENT_SHARD_ID => self.recent_hash = hash,
+            BLOCKED_SHARD_ID => self.blocked_hash = hash,
+            QUICK_PHRASES_SHARD_ID => self.quick_phrases_hash = hash,
+            _ => {}
         }
     }
 
@@ -161,6 +224,11 @@ pub struct SyncLocalDelta {
     pub dictionaries: Vec<SyncDictManifest>,
     pub dictionaries_changed: bool,
     pub updated_stats_months: HashMap<String, Vec<TypingStats>>,
+    pub new_pairs_zh: Option<Vec<WordPairEntry>>,
+    pub new_en_learned: Option<Vec<EnglishLearnedEntry>>,
+    pub new_recent: Option<Vec<RecentWordEntry>>,
+    pub new_blocked: Option<Vec<String>>,
+    pub new_quick_phrases: Option<Vec<QuickPhrase>>,
 }
 
 impl SyncLocalDelta {
@@ -169,6 +237,11 @@ impl SyncLocalDelta {
             || self.new_learned.is_some()
             || self.dictionaries_changed
             || !self.updated_stats_months.is_empty()
+            || self.new_pairs_zh.is_some()
+            || self.new_en_learned.is_some()
+            || self.new_recent.is_some()
+            || self.new_blocked.is_some()
+            || self.new_quick_phrases.is_some()
     }
 }
 
@@ -178,16 +251,23 @@ pub struct ReconcilePlan {
     pub merged_hash: String,
     pub shards_to_upload: Vec<(String, Vec<UserWordEntry>)>,
     pub stats_shards_to_upload: Vec<(String, Vec<TypingStats>)>,
+    pub intel_shards_to_upload: Vec<(String, String)>,
     pub remote_shards_to_delete: Vec<String>,
     pub need_manifest_upload: bool,
     pub local_delta: SyncLocalDelta,
     pub base_shards_to_save: Vec<(String, Vec<UserWordEntry>)>,
     pub base_stats_shards_to_save: Vec<(String, Vec<TypingStats>)>,
+    pub base_intel_shards_to_save: Vec<(String, String)>,
     pub base_shards_to_delete: Vec<String>,
     pub need_base_manifest_save: bool,
     pub downloaded_shards: usize,
     pub uploaded_shards: usize,
     pub skipped_shards: usize,
+}
+
+#[allow(dead_code)]
+pub fn is_intel_shard_id(shard_id: &str) -> bool {
+    INTEL_SHARD_IDS.contains(&shard_id)
 }
 
 pub fn dict_shard_id(dict_id: &str) -> String {
@@ -219,6 +299,11 @@ pub fn active_shard_ids(manifest: &SyncManifest) -> HashSet<String> {
     for stat in &manifest.stats_months {
         if stat.hash != EMPTY_HASH {
             ids.insert(stats_shard_id(&stat.month));
+        }
+    }
+    for &shard_id in INTEL_SHARD_IDS {
+        if manifest.intel_hash(shard_id) != EMPTY_HASH {
+            ids.insert(shard_id.to_string());
         }
     }
     ids
@@ -294,6 +379,11 @@ pub fn manifest_of(snapshot: &SyncSnapshot, meta: SyncMeta) -> SyncManifest {
             .collect(),
         meta,
         stats_months,
+        pairs_zh_hash: EMPTY_HASH.to_string(),
+        en_learned_hash: EMPTY_HASH.to_string(),
+        recent_hash: EMPTY_HASH.to_string(),
+        blocked_hash: EMPTY_HASH.to_string(),
+        quick_phrases_hash: EMPTY_HASH.to_string(),
     }
 }
 
@@ -333,6 +423,21 @@ pub fn fingerprint(manifest: &SyncManifest) -> String {
         let _ = writeln!(w, "stats");
         for s in stats_dedup {
             let _ = writeln!(w, "{}\t{}", s.month, s.hash);
+        }
+    }
+    let intel_rows: [(&str, &str); 5] = [
+        ("pairs_zh", &manifest.pairs_zh_hash),
+        ("en_learned", &manifest.en_learned_hash),
+        ("recent", &manifest.recent_hash),
+        ("blocked", &manifest.blocked_hash),
+        ("quick_phrases", &manifest.quick_phrases_hash),
+    ];
+    if intel_rows.iter().any(|(_, h)| *h != EMPTY_HASH) {
+        let _ = writeln!(w, "intel");
+        for (k, h) in intel_rows {
+            if h != EMPTY_HASH {
+                let _ = writeln!(w, "{}\t{}", k, h);
+            }
         }
     }
     crypto::hex_lower(&w.0.finalize())
@@ -379,6 +484,24 @@ pub fn decode_stats_shard(bytes: &[u8]) -> Result<Vec<TypingStats>> {
     Ok(typing_stats::read_days(&text))
 }
 
+pub fn encode_intel_shard_bytes(raw_utf8: &[u8]) -> Result<Vec<u8>> {
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+    encoder.write_all(raw_utf8)?;
+    let bytes = encoder.finish()?;
+    if bytes.len() as u64 > MAX_TOTAL_BYTES {
+        return Err(SyncError::bundle("同步分片太大了"));
+    }
+    Ok(bytes)
+}
+
+pub fn decode_intel_shard_bytes(bytes: &[u8]) -> Result<String> {
+    if bytes.is_empty() {
+        return Ok(String::new());
+    }
+    let raw = gunzip_limited(bytes, MAX_TOTAL_BYTES, "个人智能分片损坏")?;
+    String::from_utf8(raw).map_err(|_| SyncError::bundle("个人智能分片损坏"))
+}
+
 fn gunzip_limited(bytes: &[u8], limit: u64, err_msg: &str) -> Result<Vec<u8>> {
     let mut decoder = GzDecoder::new(bytes);
     let mut out = Vec::new();
@@ -421,14 +544,30 @@ pub fn encode_manifest(manifest: &SyncManifest) -> Result<Vec<u8>> {
 
         let fmt_str = FORMAT_VERSION.to_string();
         let created_str = manifest.meta.created_at.to_string();
-        let props_text = sync_bundle::format_java_properties(&[
+        let mut prop_pairs: Vec<(&str, &str)> = vec![
             (KEY_FORMAT, &fmt_str),
             (KEY_CREATED, &created_str),
             (KEY_DEVICE, &manifest.meta.device),
             (KEY_NAME, &manifest.meta.name),
             (KEY_BASE_HASH, &manifest.base_hash),
             (KEY_LEARNED_HASH, &manifest.learned_hash),
-        ]);
+        ];
+        if manifest.pairs_zh_hash != EMPTY_HASH {
+            prop_pairs.push((KEY_PAIRS_ZH_HASH, &manifest.pairs_zh_hash));
+        }
+        if manifest.en_learned_hash != EMPTY_HASH {
+            prop_pairs.push((KEY_EN_LEARNED_HASH, &manifest.en_learned_hash));
+        }
+        if manifest.recent_hash != EMPTY_HASH {
+            prop_pairs.push((KEY_RECENT_HASH, &manifest.recent_hash));
+        }
+        if manifest.blocked_hash != EMPTY_HASH {
+            prop_pairs.push((KEY_BLOCKED_HASH, &manifest.blocked_hash));
+        }
+        if manifest.quick_phrases_hash != EMPTY_HASH {
+            prop_pairs.push((KEY_QUICK_PHRASES_HASH, &manifest.quick_phrases_hash));
+        }
+        let props_text = sync_bundle::format_java_properties(&prop_pairs);
         zip.start_file(MANIFEST, options)
             .map_err(|e| SyncError::bundle(format!("写清单失败：{e}")))?;
         zip.write_all(props_text.as_bytes())?;
@@ -603,12 +742,26 @@ pub fn read_auto(raw: &[u8]) -> Result<AutoReadResult> {
         name: props.get(KEY_NAME).cloned().unwrap_or_default(),
     };
 
+    let opt_hash = |key: &str| -> String {
+        props
+            .get(key)
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| EMPTY_HASH.to_string())
+    };
+
     Ok(AutoReadResult::Sharded(SyncManifest {
         base_hash,
         learned_hash,
         dictionaries,
         meta,
         stats_months,
+        pairs_zh_hash: opt_hash(KEY_PAIRS_ZH_HASH),
+        en_learned_hash: opt_hash(KEY_EN_LEARNED_HASH),
+        recent_hash: opt_hash(KEY_RECENT_HASH),
+        blocked_hash: opt_hash(KEY_BLOCKED_HASH),
+        quick_phrases_hash: opt_hash(KEY_QUICK_PHRASES_HASH),
     }))
 }
 
@@ -617,18 +770,24 @@ struct ReconcileAcc {
     shards_upload_order: Vec<String>,
     stats_to_upload: HashMap<String, Vec<TypingStats>>,
     stats_upload_order: Vec<String>,
+    intel_to_upload: HashMap<String, String>,
+    intel_upload_order: Vec<String>,
     remote_to_delete: Vec<String>,
     remote_delete_set: HashSet<String>,
     base_to_save: HashMap<String, Vec<UserWordEntry>>,
     base_save_order: Vec<String>,
     base_stats_to_save: HashMap<String, Vec<TypingStats>>,
     base_stats_order: Vec<String>,
+    base_intel_to_save: HashMap<String, String>,
+    base_intel_order: Vec<String>,
     base_to_delete: Vec<String>,
     base_delete_set: HashSet<String>,
     updated_dictionaries: HashMap<String, Vec<UserWordEntry>>,
     updated_stats_months: HashMap<String, Vec<TypingStats>>,
+    updated_intel_shards: HashMap<String, String>,
     local_shards_cache: HashMap<String, Vec<UserWordEntry>>,
     local_stats_cache: HashMap<String, Vec<TypingStats>>,
+    local_intel_cache: HashMap<String, String>,
     downloaded: usize,
     uploaded: usize,
     skipped: usize,
@@ -641,18 +800,24 @@ impl ReconcileAcc {
             shards_upload_order: Vec::new(),
             stats_to_upload: HashMap::new(),
             stats_upload_order: Vec::new(),
+            intel_to_upload: HashMap::new(),
+            intel_upload_order: Vec::new(),
             remote_to_delete: Vec::new(),
             remote_delete_set: HashSet::new(),
             base_to_save: HashMap::new(),
             base_save_order: Vec::new(),
             base_stats_to_save: HashMap::new(),
             base_stats_order: Vec::new(),
+            base_intel_to_save: HashMap::new(),
+            base_intel_order: Vec::new(),
             base_to_delete: Vec::new(),
             base_delete_set: HashSet::new(),
             updated_dictionaries: HashMap::new(),
             updated_stats_months: HashMap::new(),
+            updated_intel_shards: HashMap::new(),
             local_shards_cache: HashMap::new(),
             local_stats_cache: HashMap::new(),
+            local_intel_cache: HashMap::new(),
             downloaded: 0,
             uploaded: 0,
             skipped: 0,
@@ -673,6 +838,13 @@ impl ReconcileAcc {
         self.stats_to_upload.insert(id.to_string(), days);
     }
 
+    fn push_intel_upload(&mut self, id: &str, text: String) {
+        if !self.intel_to_upload.contains_key(id) {
+            self.intel_upload_order.push(id.to_string());
+        }
+        self.intel_to_upload.insert(id.to_string(), text);
+    }
+
     fn push_base_save(&mut self, id: &str, entries: Vec<UserWordEntry>) {
         if !self.base_to_save.contains_key(id) {
             self.base_save_order.push(id.to_string());
@@ -685,6 +857,189 @@ impl ReconcileAcc {
             self.base_stats_order.push(id.to_string());
         }
         self.base_stats_to_save.insert(id.to_string(), days);
+    }
+
+    fn push_base_intel_save(&mut self, id: &str, text: String) {
+        if !self.base_intel_to_save.contains_key(id) {
+            self.base_intel_order.push(id.to_string());
+        }
+        self.base_intel_to_save.insert(id.to_string(), text);
+    }
+
+    fn read_local_intel<F8: FnMut(&str) -> String>(
+        &mut self,
+        shard_id: &str,
+        loader: &mut F8,
+    ) -> String {
+        if let Some(v) = self.local_intel_cache.get(shard_id) {
+            return v.clone();
+        }
+        let v = personal_intel::canonical_intel_text(shard_id, &loader(shard_id));
+        self.local_intel_cache
+            .insert(shard_id.to_string(), v.clone());
+        v
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn reconcile_intel_shard<F7, F8, F9>(
+        &mut self,
+        shard_id: &str,
+        b_hash: Option<&str>,
+        l_hash: &str,
+        r_hash: &str,
+        remote_is_legacy: bool,
+        existing_remote: Option<&HashSet<String>>,
+        load_base_intel: &mut F7,
+        load_local_intel: &mut F8,
+        fetch_remote_intel: &mut F9,
+    ) -> Result<String>
+    where
+        F7: FnMut(&str) -> Option<String>,
+        F8: FnMut(&str) -> String,
+        F9: FnMut(&str) -> Result<Option<String>>,
+    {
+        // Unused optional intelligence shard: preserve exact skippedShards count for legacy v2 clients.
+        if b_hash.unwrap_or(EMPTY_HASH) == EMPTY_HASH
+            && l_hash == EMPTY_HASH
+            && r_hash == EMPTY_HASH
+        {
+            return Ok(EMPTY_HASH.to_string());
+        }
+        let remote_missing = |hash: &str| -> bool {
+            if hash == EMPTY_HASH {
+                return false;
+            }
+            if remote_is_legacy {
+                return true;
+            }
+            existing_remote
+                .map(|ids| !ids.contains(shard_id))
+                .unwrap_or(false)
+        };
+        let remote_trusted_fn = |text: &str, rh: &str| -> bool {
+            remote_is_legacy || personal_intel::intel_shard_hash(shard_id, text) == rh
+        };
+
+        if l_hash == r_hash {
+            let force_upload = remote_missing(l_hash);
+            let need_base_save = b_hash != Some(l_hash);
+            if l_hash == EMPTY_HASH {
+                if need_base_save {
+                    self.push_base_delete(shard_id);
+                }
+                self.skipped += 1;
+            } else if force_upload || need_base_save {
+                let text = self.read_local_intel(shard_id, load_local_intel);
+                if force_upload {
+                    self.push_intel_upload(shard_id, text.clone());
+                    self.uploaded += 1;
+                } else {
+                    self.skipped += 1;
+                }
+                if need_base_save {
+                    self.push_base_intel_save(shard_id, text);
+                }
+            } else {
+                self.skipped += 1;
+            }
+            return Ok(l_hash.to_string());
+        }
+
+        if Some(r_hash) == b_hash || (b_hash.is_none() && r_hash == EMPTY_HASH) {
+            if l_hash == EMPTY_HASH {
+                if r_hash != EMPTY_HASH && !remote_is_legacy {
+                    self.push_remote_delete(shard_id);
+                }
+                self.push_base_delete(shard_id);
+                self.skipped += 1;
+            } else {
+                let text = self.read_local_intel(shard_id, load_local_intel);
+                self.push_base_intel_save(shard_id, text.clone());
+                self.push_intel_upload(shard_id, text);
+                self.uploaded += 1;
+            }
+            return Ok(l_hash.to_string());
+        }
+
+        let mut prefetched_remote: Option<String> = None;
+        if Some(l_hash) == b_hash || (b_hash.is_none() && l_hash == EMPTY_HASH) {
+            let text = if r_hash == EMPTY_HASH {
+                self.skipped += 1;
+                String::new()
+            } else {
+                self.downloaded += 1;
+                fetch_remote_intel(shard_id)?
+                    .ok_or_else(|| SyncError::bundle(format!("远端缺少个人智能分片：{}", shard_id)))?
+            };
+            let canonical_remote = personal_intel::canonical_intel_text(shard_id, &text);
+            if remote_trusted_fn(&canonical_remote, r_hash) {
+                if r_hash == EMPTY_HASH {
+                    self.push_base_delete(shard_id);
+                } else {
+                    self.push_base_intel_save(shard_id, canonical_remote.clone());
+                    if remote_missing(r_hash) {
+                        self.push_intel_upload(shard_id, canonical_remote.clone());
+                        self.uploaded += 1;
+                    }
+                }
+                self.updated_intel_shards
+                    .insert(shard_id.to_string(), canonical_remote);
+                return Ok(r_hash.to_string());
+            }
+            prefetched_remote = Some(canonical_remote);
+        }
+
+        let l_text = if l_hash == EMPTY_HASH {
+            String::new()
+        } else {
+            self.read_local_intel(shard_id, load_local_intel)
+        };
+        let had_prefetch = prefetched_remote.is_some();
+        let r_text = match prefetched_remote {
+            Some(v) => v,
+            None => {
+                if r_hash == EMPTY_HASH {
+                    String::new()
+                } else {
+                    self.downloaded += 1;
+                    let raw = fetch_remote_intel(shard_id)?.ok_or_else(|| {
+                        SyncError::bundle(format!("远端缺少个人智能分片：{}", shard_id))
+                    })?;
+                    personal_intel::canonical_intel_text(shard_id, &raw)
+                }
+            }
+        };
+        let remote_trusted = !had_prefetch && remote_trusted_fn(&r_text, r_hash);
+        let loaded_base = match b_hash {
+            Some(bh) if remote_trusted && bh != EMPTY_HASH => load_base_intel(shard_id),
+            _ => None,
+        };
+        let missing_base_file =
+            matches!(b_hash, Some(bh) if bh != EMPTY_HASH) && loaded_base.is_none();
+        let b_text = loaded_base.unwrap_or_default();
+        let merged_text = sync_merge::merge_intel_shard_text(shard_id, &b_text, &l_text, &r_text);
+        let m_hash = personal_intel::intel_shard_hash(shard_id, &merged_text);
+        if m_hash == EMPTY_HASH {
+            if r_hash != EMPTY_HASH && !remote_is_legacy {
+                self.push_remote_delete(shard_id);
+            }
+            if b_hash != Some(EMPTY_HASH) {
+                self.push_base_delete(shard_id);
+            }
+        } else {
+            if m_hash != r_hash || !remote_trusted || remote_missing(&m_hash) {
+                self.push_intel_upload(shard_id, merged_text.clone());
+                self.uploaded += 1;
+            }
+            if Some(m_hash.as_str()) != b_hash || missing_base_file {
+                self.push_base_intel_save(shard_id, merged_text.clone());
+            }
+        }
+        if m_hash != l_hash {
+            self.updated_intel_shards
+                .insert(shard_id.to_string(), merged_text);
+        }
+        Ok(m_hash)
     }
 
     fn push_base_delete(&mut self, id: &str) {
@@ -1031,6 +1386,22 @@ impl ReconcileAcc {
         dictionaries: Vec<SyncDictManifest>,
         dictionaries_changed: bool,
     ) -> ReconcilePlan {
+        let mut local_delta = SyncLocalDelta {
+            new_base,
+            new_learned,
+            updated_dictionaries: self.updated_dictionaries,
+            dictionaries,
+            dictionaries_changed,
+            updated_stats_months: self.updated_stats_months,
+            new_pairs_zh: None,
+            new_en_learned: None,
+            new_recent: None,
+            new_blocked: None,
+            new_quick_phrases: None,
+        };
+        for (shard_id, text) in &self.updated_intel_shards {
+            PersonalIntelRepository::assign_delta_from_text(&mut local_delta, shard_id, text);
+        }
         ReconcilePlan {
             merged_manifest,
             merged_hash,
@@ -1044,16 +1415,14 @@ impl ReconcileAcc {
                 .into_iter()
                 .filter_map(|k| self.stats_to_upload.remove(&k).map(|v| (k, v)))
                 .collect(),
+            intel_shards_to_upload: self
+                .intel_upload_order
+                .into_iter()
+                .filter_map(|k| self.intel_to_upload.remove(&k).map(|v| (k, v)))
+                .collect(),
             remote_shards_to_delete: self.remote_to_delete,
             need_manifest_upload,
-            local_delta: SyncLocalDelta {
-                new_base,
-                new_learned,
-                updated_dictionaries: self.updated_dictionaries,
-                dictionaries,
-                dictionaries_changed,
-                updated_stats_months: self.updated_stats_months,
-            },
+            local_delta,
             base_shards_to_save: self
                 .base_save_order
                 .into_iter()
@@ -1064,6 +1433,11 @@ impl ReconcileAcc {
                 .into_iter()
                 .filter_map(|k| self.base_stats_to_save.remove(&k).map(|v| (k, v)))
                 .collect(),
+            base_intel_shards_to_save: self
+                .base_intel_order
+                .into_iter()
+                .filter_map(|k| self.base_intel_to_save.remove(&k).map(|v| (k, v)))
+                .collect(),
             base_shards_to_delete: self.base_to_delete,
             need_base_manifest_save,
             downloaded_shards: self.downloaded,
@@ -1073,8 +1447,48 @@ impl ReconcileAcc {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, dead_code)]
 pub fn reconcile<F1, F2, F3, F4, F5, F6>(
+    base_manifest: Option<&SyncManifest>,
+    local_manifest: &SyncManifest,
+    remote_auto: Option<&AutoReadResult>,
+    meta: SyncMeta,
+    existing_remote_shard_ids: Option<&HashSet<String>>,
+    load_base_shard: F1,
+    load_local_shard: F2,
+    fetch_remote_shard: F3,
+    load_base_stats_shard: F4,
+    load_local_stats_shard: F5,
+    fetch_remote_stats_shard: F6,
+) -> Result<ReconcilePlan>
+where
+    F1: FnMut(&str) -> Option<Vec<UserWordEntry>>,
+    F2: FnMut(&str) -> Vec<UserWordEntry>,
+    F3: FnMut(&str) -> Result<Option<Vec<UserWordEntry>>>,
+    F4: FnMut(&str) -> Option<Vec<TypingStats>>,
+    F5: FnMut(&str) -> Vec<TypingStats>,
+    F6: FnMut(&str) -> Result<Option<Vec<TypingStats>>>,
+{
+    reconcile_with_intel(
+        base_manifest,
+        local_manifest,
+        remote_auto,
+        meta,
+        existing_remote_shard_ids,
+        load_base_shard,
+        load_local_shard,
+        fetch_remote_shard,
+        load_base_stats_shard,
+        load_local_stats_shard,
+        fetch_remote_stats_shard,
+        |_| None,
+        |_| String::new(),
+        |_| Ok(None),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn reconcile_with_intel<F1, F2, F3, F4, F5, F6, F7, F8, F9>(
     base_manifest: Option<&SyncManifest>,
     local_manifest: &SyncManifest,
     remote_auto: Option<&AutoReadResult>,
@@ -1086,6 +1500,9 @@ pub fn reconcile<F1, F2, F3, F4, F5, F6>(
     mut load_base_stats_shard: F4,
     mut load_local_stats_shard: F5,
     mut fetch_remote_stats_shard: F6,
+    mut load_base_intel_shard: F7,
+    mut load_local_intel_shard: F8,
+    mut fetch_remote_intel_shard: F9,
 ) -> Result<ReconcilePlan>
 where
     F1: FnMut(&str) -> Option<Vec<UserWordEntry>>,
@@ -1094,6 +1511,9 @@ where
     F4: FnMut(&str) -> Option<Vec<TypingStats>>,
     F5: FnMut(&str) -> Vec<TypingStats>,
     F6: FnMut(&str) -> Result<Option<Vec<TypingStats>>>,
+    F7: FnMut(&str) -> Option<String>,
+    F8: FnMut(&str) -> String,
+    F9: FnMut(&str) -> Result<Option<String>>,
 {
     let mut acc = ReconcileAcc::new();
 
@@ -1165,6 +1585,17 @@ where
                     acc.uploaded += 1;
                 } else {
                     acc.skipped += 1;
+                }
+            }
+            for &shard_id in INTEL_SHARD_IDS {
+                let l_hash = local_manifest.intel_hash(shard_id);
+                if l_hash != EMPTY_HASH {
+                    let text = acc.read_local_intel(shard_id, &mut load_local_intel_shard);
+                    if base_manifest.map(|m| m.intel_hash(shard_id)) != Some(l_hash) {
+                        acc.push_base_intel_save(shard_id, text.clone());
+                    }
+                    acc.push_intel_upload(shard_id, text);
+                    acc.uploaded += 1;
                 }
             }
         }
@@ -1542,22 +1973,43 @@ where
         }
     }
 
-    let merged_manifest = SyncManifest {
+    let mut merged_manifest = SyncManifest {
         base_hash: base_merged_hash,
         learned_hash: learned_merged_hash,
         dictionaries: merged_dicts.clone(),
         meta,
         stats_months: merged_stats_months,
+        pairs_zh_hash: EMPTY_HASH.to_string(),
+        en_learned_hash: EMPTY_HASH.to_string(),
+        recent_hash: EMPTY_HASH.to_string(),
+        blocked_hash: EMPTY_HASH.to_string(),
+        quick_phrases_hash: EMPTY_HASH.to_string(),
     };
+    for &shard_id in INTEL_SHARD_IDS {
+        let m_hash = acc.reconcile_intel_shard(
+            shard_id,
+            base_manifest.map(|m| m.intel_hash(shard_id)),
+            local_manifest.intel_hash(shard_id),
+            remote_manifest.intel_hash(shard_id),
+            remote_is_legacy,
+            existing_remote_shard_ids,
+            &mut load_base_intel_shard,
+            &mut load_local_intel_shard,
+            &mut fetch_remote_intel_shard,
+        )?;
+        merged_manifest.set_intel_hash(shard_id, m_hash);
+    }
     let merged_hash = merged_manifest.fingerprint();
     let need_manifest_upload = remote_is_legacy
         || !merged_manifest.content_equals(Some(remote_manifest))
         || !acc.shards_to_upload.is_empty()
         || !acc.stats_to_upload.is_empty()
+        || !acc.intel_to_upload.is_empty()
         || !acc.remote_to_delete.is_empty();
     let need_base_manifest_save = !merged_manifest.content_equals(base_manifest)
         || !acc.base_to_save.is_empty()
         || !acc.base_stats_to_save.is_empty()
+        || !acc.base_intel_to_save.is_empty()
         || !acc.base_to_delete.is_empty();
 
     Ok(acc.into_plan(

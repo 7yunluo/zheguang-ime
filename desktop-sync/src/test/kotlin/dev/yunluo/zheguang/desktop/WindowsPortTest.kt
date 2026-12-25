@@ -295,4 +295,51 @@ class WindowsPortTest {
             dir.toFile().deleteRecursively()
         }
     }
+
+    @Test
+    fun personalIntelRepoNormalizesPathsAndPreservesSettingsConf() {
+        val dir = Files.createTempDirectory("zg_intel_repo_test_")
+        try {
+            val ud = dir.resolve("data/userdict")
+            val data = dir.resolve("data")
+            val cfg = dir.resolve("config")
+            Files.createDirectories(ud)
+            Files.createDirectories(data.resolve("word_pairs"))
+            Files.createDirectories(cfg)
+
+            Files.writeString(
+                cfg.resolve("settings.conf"),
+                "schema=zheguang_flypy\nblocked_words=旧词,测试\nskin_preset=qingci\n",
+                Charsets.UTF_8,
+            )
+            // Seed Android-style word_pairs/zh.tsv and verify repository reads it cleanly
+            Files.writeString(data.resolve("word_pairs/zh.tsv"), "我们\t一起\t3\n", Charsets.UTF_8)
+
+            val repo = PersonalIntelRepository(ud, data, cfg)
+            assertEquals(listOf(dev.yunluo.zheguang.core.WordPairEntry("我们", "一起", 3)), repo.readPairsZh())
+            assertEquals(listOf("旧词", "测试"), repo.readBlocked())
+
+            val delta = dev.yunluo.zheguang.core.SyncShards.SyncLocalDelta(
+                newPairsZh = listOf(dev.yunluo.zheguang.core.WordPairEntry("我们", "一起", 8)),
+                newEnLearned = listOf(dev.yunluo.zheguang.core.EnglishLearnedEntry("GitHub", 7)),
+                newRecent = listOf(dev.yunluo.zheguang.core.RecentWordEntry("晢珖", 1_700_001_000L)),
+                newBlocked = listOf("屏蔽甲", "屏蔽乙"),
+                newQuickPhrases = listOf(dev.yunluo.zheguang.core.QuickPhrase("yx", "hello@example.com")),
+            )
+            assertTrue(repo.applySyncDelta(delta))
+            assertTrue(Files.isRegularFile(ud.resolve("word_pairs_zh.tsv")))
+            assertEquals(8, repo.readPairsZh().single().count)
+            assertEquals("GitHub", repo.readEnLearned().single().word)
+            assertEquals(1_700_001_000L, repo.readRecent().single().lastUsedSec)
+            assertEquals(listOf("屏蔽乙", "屏蔽甲"), repo.readBlocked())
+            assertEquals(1, repo.readQuickPhrases().size)
+
+            val confAfter = Files.readString(cfg.resolve("settings.conf"), Charsets.UTF_8)
+            assertTrue(confAfter.contains("schema=zheguang_flypy"))
+            assertTrue(confAfter.contains("skin_preset=qingci"))
+            assertTrue(confAfter.contains("blocked_words=屏蔽乙,屏蔽甲"))
+        } finally {
+            dir.toFile().deleteRecursively()
+        }
+    }
 }

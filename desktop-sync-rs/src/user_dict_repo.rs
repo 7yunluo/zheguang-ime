@@ -340,6 +340,7 @@ impl UserDictRepository {
             dictionaries,
             meta,
             stats_months: Vec::new(),
+            ..Default::default()
         }
     }
 

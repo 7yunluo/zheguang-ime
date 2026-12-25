@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::collections::{BTreeMap, HashSet};
+use std::fs;
 use std::path::Path;
 
 use crate::clipboard_sync::{
@@ -11,6 +12,7 @@ use crate::crypto;
 use crate::fuzzy;
 use crate::han_variant;
 use crate::paths;
+use crate::personal_intel;
 use crate::pinyin_lexicon;
 use crate::quick_phrases;
 use crate::rime_bridge;
@@ -102,6 +104,7 @@ fn manifest_and_shard_roundtrip() {
             name: "桌面端自动同步".to_string(),
         },
         stats_months: vec![],
+        ..Default::default()
     };
     let zip_bytes = sync_shards::encode_manifest(&manifest).unwrap();
     let read_back = sync_shards::read_auto(&zip_bytes).unwrap();
@@ -646,4 +649,369 @@ fn rime_bridge_export_filters_non_manual_single_chars() {
     assert_eq!(phrase[0].word, "晢珖");
     let user_words: Vec<&str> = user.iter().map(|e| e.word.as_str()).collect();
     assert_eq!(user_words, vec!["喵", "晢珖"]);
+}
+
+#[test]
+fn sync_v21_manifest_backward_compat_and_optional_intel_keys() {
+    let base_manifest = SyncManifest {
+        base_hash: sync_shards::canonical_entries_hash(&[UserWordEntry::new("晢珖", "zhe guang", 2)]),
+        meta: SyncMeta {
+            created_at: 1_700_000_000_000,
+            device: "dev-a".to_string(),
+            name: "auto".to_string(),
+        },
+        ..Default::default()
+    };
+    let legacy_fp = base_manifest.fingerprint();
+    let encoded_v2 = sync_shards::encode_manifest(&base_manifest).unwrap();
+    let decoded_v2 = match sync_shards::read_auto(&encoded_v2).unwrap() {
+        AutoReadResult::Sharded(m) => m,
+        _ => panic!("expected Sharded"),
+    };
+    assert_eq!(decoded_v2.fingerprint(), legacy_fp);
+    assert_eq!(decoded_v2.pairs_zh_hash, sync_shards::EMPTY_HASH);
+    assert_eq!(decoded_v2.en_learned_hash, sync_shards::EMPTY_HASH);
+    assert_eq!(decoded_v2.recent_hash, sync_shards::EMPTY_HASH);
+    assert_eq!(decoded_v2.blocked_hash, sync_shards::EMPTY_HASH);
+    assert_eq!(decoded_v2.quick_phrases_hash, sync_shards::EMPTY_HASH);
+
+    let pairs = vec![personal_intel::WordPairEntry::new("我们", "一起", 4)];
+    let en = vec![personal_intel::EnglishLearnedEntry::new("GitHub", 3)];
+    let recent = vec![personal_intel::RecentWordEntry::new("晢珖", 1_700_000_500)];
+    let blocked = vec!["错别字".to_string()];
+    let phrases = vec![quick_phrases::QuickPhrase {
+        title: "yx".to_string(),
+        text: "hello@example.com".to_string(),
+    }];
+
+    let mut v21 = base_manifest.clone();
+    v21.pairs_zh_hash = personal_intel::word_pairs_hash(&pairs);
+    v21.en_learned_hash = personal_intel::english_learned_hash(&en);
+    v21.recent_hash = personal_intel::recent_words_hash(&recent);
+    v21.blocked_hash = personal_intel::blocked_words_hash(&blocked);
+    v21.quick_phrases_hash = personal_intel::quick_phrases_hash(&phrases);
+
+    assert_ne!(v21.fingerprint(), legacy_fp);
+    assert_eq!(
+        sync_shards::active_shard_ids(&v21).contains(sync_shards::PAIRS_ZH_SHARD_ID),
+        true
+    );
+    assert_eq!(
+        sync_shards::active_shard_ids(&v21).contains(sync_shards::EN_LEARNED_SHARD_ID),
+        true
+    );
+    assert_eq!(
+        sync_shards::active_shard_ids(&v21).contains(sync_shards::RECENT_SHARD_ID),
+        true
+    );
+    assert_eq!(
+        sync_shards::active_shard_ids(&v21).contains(sync_shards::BLOCKED_SHARD_ID),
+        true
+    );
+    assert_eq!(
+        sync_shards::active_shard_ids(&v21).contains(sync_shards::QUICK_PHRASES_SHARD_ID),
+        true
+    );
+
+    let encoded_v21 = sync_shards::encode_manifest(&v21).unwrap();
+    let decoded_v21 = match sync_shards::read_auto(&encoded_v21).unwrap() {
+        AutoReadResult::Sharded(m) => m,
+        _ => panic!("expected Sharded"),
+    };
+    assert!(decoded_v21.content_equals(Some(&v21)));
+    assert_eq!(decoded_v21.fingerprint(), v21.fingerprint());
+    assert_eq!(decoded_v21.pairs_zh_hash, v21.pairs_zh_hash);
+    assert_eq!(decoded_v21.en_learned_hash, v21.en_learned_hash);
+    assert_eq!(decoded_v21.recent_hash, v21.recent_hash);
+    assert_eq!(decoded_v21.blocked_hash, v21.blocked_hash);
+    assert_eq!(decoded_v21.quick_phrases_hash, v21.quick_phrases_hash);
+}
+
+#[test]
+fn sync_v21_three_way_merge_all_five_intel_shards() {
+    use crate::personal_intel::{EnglishLearnedEntry, RecentWordEntry, WordPairEntry};
+    use crate::quick_phrases::QuickPhrase;
+
+    // 1. auto-pairs-zh: 3-way delta-sum merge + Android/Desktop filename normalization
+    assert_eq!(
+        personal_intel::normalize_pairs_zh_relative_path("word_pairs/zh.tsv"),
+        Some(sync_shards::PAIRS_ZH_SHARD_ID)
+    );
+    assert_eq!(
+        personal_intel::normalize_pairs_zh_relative_path("word_pairs_zh.tsv"),
+        Some(sync_shards::PAIRS_ZH_SHARD_ID)
+    );
+    let pairs_b = vec![
+        WordPairEntry::new("我们", "一起", 3),
+        WordPairEntry::new("今天", "天气", 2),
+    ];
+    let pairs_l = vec![
+        WordPairEntry::new("我们", "一起", 5), // +2
+        WordPairEntry::new("今天", "天气", 2), // unchanged
+        WordPairEntry::new("开始", "工作", 1), // added locally
+    ];
+    let pairs_r = vec![
+        WordPairEntry::new("我们", "一起", 6), // +3 -> 3 + 2 + 3 = 8
+        // ("今天", "天气") deleted remotely while local unchanged -> deleted
+        WordPairEntry::new("晚上", "散步", 4), // added remotely
+    ];
+    let pairs_m = sync_merge::merge_word_pairs(&pairs_b, &pairs_l, &pairs_r);
+    assert_eq!(
+        pairs_m,
+        vec![
+            WordPairEntry::new("开始", "工作", 1),
+            WordPairEntry::new("我们", "一起", 8),
+            WordPairEntry::new("晚上", "散步", 4),
+        ]
+    );
+
+    // 2. auto-en-learned: 3-way delta-sum merge preserving exact casing
+    let en_b = vec![EnglishLearnedEntry::new("GitHub", 2)];
+    let en_l = vec![
+        EnglishLearnedEntry::new("GitHub", 4), // +2
+        EnglishLearnedEntry::new("ZheGuang", 1),
+    ];
+    let en_r = vec![
+        EnglishLearnedEntry::new("GitHub", 5), // +3 -> 7
+        EnglishLearnedEntry::new("github", 2), // distinct casing preserved!
+    ];
+    let en_m = sync_merge::merge_english_learned(&en_b, &en_l, &en_r);
+    assert_eq!(
+        en_m,
+        vec![
+            EnglishLearnedEntry::new("GitHub", 7),
+            EnglishLearnedEntry::new("ZheGuang", 1),
+            EnglishLearnedEntry::new("github", 2),
+        ]
+    );
+
+    // 3. auto-recent: max-timestamp merge + deletion propagation
+    let rec_b = vec![
+        RecentWordEntry::new("旧词", 1000),
+        RecentWordEntry::new("热词", 2000),
+    ];
+    let rec_l = vec![
+        RecentWordEntry::new("旧词", 1000),
+        RecentWordEntry::new("热词", 2500),
+        RecentWordEntry::new("本地新词", 3000),
+    ];
+    let rec_r = vec![
+        // "旧词" deleted remotely while unchanged locally -> dropped
+        RecentWordEntry::new("热词", 2900), // max(2500, 2900) -> 2900
+        RecentWordEntry::new("远端新词", 2800),
+    ];
+    let rec_m = sync_merge::merge_recent_words(&rec_b, &rec_l, &rec_r);
+    assert_eq!(
+        rec_m,
+        vec![
+            RecentWordEntry::new("本地新词", 3000),
+            RecentWordEntry::new("热词", 2900),
+            RecentWordEntry::new("远端新词", 2800),
+        ]
+    );
+
+    // 4. auto-blocked: 3-way set merge
+    let blk_b = vec!["旧屏蔽".to_string(), "保留屏蔽".to_string()];
+    let blk_l = vec!["保留屏蔽".to_string(), "本地屏蔽".to_string()]; // removed 旧屏蔽
+    let blk_r = vec![
+        "旧屏蔽".to_string(),
+        "保留屏蔽".to_string(),
+        "远端屏蔽".to_string(),
+    ];
+    let blk_m = sync_merge::merge_string_set(&blk_b, &blk_l, &blk_r);
+    assert_eq!(
+        blk_m,
+        vec![
+            "保留屏蔽".to_string(),
+            "本地屏蔽".to_string(),
+            "远端屏蔽".to_string(),
+        ]
+    );
+
+    // 5. auto-quick-phrases: 3-way set merge (including multiline escaping)
+    let qp_b = vec![QuickPhrase {
+        title: "old".to_string(),
+        text: "drop me".to_string(),
+    }];
+    let qp_l = vec![QuickPhrase {
+        title: "sig".to_string(),
+        text: "Line1\nLine2".to_string(),
+    }];
+    let qp_r = vec![
+        QuickPhrase {
+            title: "old".to_string(),
+            text: "drop me".to_string(),
+        },
+        QuickPhrase {
+            title: "yx".to_string(),
+            text: "me@example.com".to_string(),
+        },
+    ];
+    let qp_m = sync_merge::merge_quick_phrases(&qp_b, &qp_l, &qp_r);
+    assert_eq!(
+        qp_m,
+        vec![
+            QuickPhrase {
+                title: "sig".to_string(),
+                text: "Line1\nLine2".to_string(),
+            },
+            QuickPhrase {
+                title: "yx".to_string(),
+                text: "me@example.com".to_string(),
+            },
+        ]
+    );
+}
+
+#[test]
+fn sync_v21_reconcile_with_intel_and_repo_roundtrip() {
+    use crate::personal_intel::{
+        EnglishLearnedEntry, PersonalIntelRepository, RecentWordEntry, WordPairEntry,
+    };
+    use crate::quick_phrases::QuickPhrase;
+    use std::collections::HashMap;
+
+    let tmp = std::env::temp_dir().join(format!(
+        "zg_sync_v21_test_{}_{}",
+        std::process::id(),
+        sync_shards::now_millis()
+    ));
+    let ud = tmp.join("data/userdict");
+    let data = tmp.join("data");
+    let cfg = tmp.join("config");
+    fs::create_dir_all(&ud).unwrap();
+    fs::create_dir_all(&cfg).unwrap();
+
+    // Seed settings.conf with unrelated keys + blocked_words, and Android-style word_pairs/zh.tsv
+    fs::write(
+        cfg.join("settings.conf"),
+        "schema=zheguang_flypy\nblocked_words=旧词,测试\nskin_preset=qingci\n",
+    )
+    .unwrap();
+    fs::create_dir_all(data.join("word_pairs")).unwrap();
+    fs::write(data.join("word_pairs/zh.tsv"), "我们\t一起\t3\n").unwrap();
+
+    let repo = PersonalIntelRepository::new(ud.clone(), data.clone(), cfg.clone());
+    assert_eq!(repo.read_pairs_zh(), vec![WordPairEntry::new("我们", "一起", 3)]);
+    assert_eq!(
+        repo.read_blocked(),
+        vec!["旧词".to_string(), "测试".to_string()]
+    );
+
+    // Concurrent reconcile on auto-en-learned while auto-pairs-zh is unchanged
+    let base_pairs = personal_intel::format_word_pairs(&[WordPairEntry::new("我们", "一起", 3)]);
+    let base_en = personal_intel::format_english_learned(&[EnglishLearnedEntry::new("GitHub", 2)]);
+    let local_en = personal_intel::format_english_learned(&[
+        EnglishLearnedEntry::new("GitHub", 4),
+        EnglishLearnedEntry::new("Rust", 2),
+    ]);
+    let remote_en = personal_intel::format_english_learned(&[
+        EnglishLearnedEntry::new("GitHub", 5),
+        EnglishLearnedEntry::new("Kotlin", 3),
+    ]);
+
+    let mut base_m = SyncManifest::default();
+    base_m.pairs_zh_hash = personal_intel::intel_shard_hash(sync_shards::PAIRS_ZH_SHARD_ID, &base_pairs);
+    base_m.en_learned_hash = personal_intel::intel_shard_hash(sync_shards::EN_LEARNED_SHARD_ID, &base_en);
+
+    let mut local_m = base_m.clone();
+    local_m.en_learned_hash = personal_intel::intel_shard_hash(sync_shards::EN_LEARNED_SHARD_ID, &local_en);
+
+    let mut remote_m = base_m.clone();
+    remote_m.en_learned_hash = personal_intel::intel_shard_hash(sync_shards::EN_LEARNED_SHARD_ID, &remote_en);
+    let remote_rec = personal_intel::format_recent_words(&[RecentWordEntry::new("晢珖", 1_700_001_000)]);
+    remote_m.recent_hash = personal_intel::intel_shard_hash(sync_shards::RECENT_SHARD_ID, &remote_rec);
+
+    let mut remote_store: HashMap<&str, String> = HashMap::new();
+    remote_store.insert(sync_shards::EN_LEARNED_SHARD_ID, remote_en.clone());
+    remote_store.insert(sync_shards::RECENT_SHARD_ID, remote_rec.clone());
+
+    let mut fetched = Vec::new();
+    let plan = sync_shards::reconcile_with_intel(
+        Some(&base_m),
+        &local_m,
+        Some(&AutoReadResult::Sharded(remote_m)),
+        SyncMeta::default(),
+        None,
+        |_| None,
+        |_| Vec::new(),
+        |_| Ok(None),
+        |_| None,
+        |_| Vec::new(),
+        |_| Ok(None),
+        |id| {
+            if id == sync_shards::EN_LEARNED_SHARD_ID {
+                Some(base_en.clone())
+            } else {
+                panic!("should not read unchanged base shard {}", id);
+            }
+        },
+        |id| {
+            if id == sync_shards::EN_LEARNED_SHARD_ID {
+                local_en.clone()
+            } else {
+                panic!("should not read unchanged local shard {}", id);
+            }
+        },
+        |id| {
+            fetched.push(id.to_string());
+            Ok(remote_store.get(id).cloned())
+        },
+    )
+    .unwrap();
+
+    // Unchanged auto-pairs-zh was NOT fetched!
+    assert!(!fetched.contains(&sync_shards::PAIRS_ZH_SHARD_ID.to_string()));
+    assert!(plan.need_manifest_upload);
+    assert_eq!(
+        plan.local_delta.new_en_learned,
+        Some(vec![
+            EnglishLearnedEntry::new("GitHub", 7),
+            EnglishLearnedEntry::new("Kotlin", 3),
+            EnglishLearnedEntry::new("Rust", 2),
+        ])
+    );
+    assert_eq!(
+        plan.local_delta.new_recent,
+        Some(vec![RecentWordEntry::new("晢珖", 1_700_001_000)])
+    );
+    assert!(plan.local_delta.new_pairs_zh.is_none());
+
+    // Apply delta + blocked + quick_phrases and verify settings.conf preservation
+    let mut delta = plan.local_delta.clone();
+    delta.new_blocked = Some(vec!["屏蔽甲".to_string(), "屏蔽乙".to_string()]);
+    delta.new_quick_phrases = Some(vec![QuickPhrase {
+        title: "mail".to_string(),
+        text: "user@example.com".to_string(),
+    }]);
+    let qp_changed = repo.apply_sync_delta(&delta).unwrap();
+    assert!(qp_changed);
+    assert_eq!(repo.read_en_learned().len(), 3);
+    assert_eq!(repo.read_recent(), vec![RecentWordEntry::new("晢珖", 1_700_001_000)]);
+    assert_eq!(
+        repo.read_blocked(),
+        vec!["屏蔽乙".to_string(), "屏蔽甲".to_string()]
+    );
+    let conf_after = fs::read_to_string(cfg.join("settings.conf")).unwrap();
+    assert!(conf_after.contains("schema=zheguang_flypy"));
+    assert!(conf_after.contains("skin_preset=qingci"));
+    assert_eq!(
+        repo.read_quick_phrases(),
+        vec![QuickPhrase {
+            title: "mail".to_string(),
+            text: "user@example.com".to_string(),
+        }]
+    );
+
+    // Cross-platform deterministic SHA-256 vector (asserted identically in Kotlin SyncShardsTest!)
+    assert_eq!(
+        personal_intel::word_pairs_hash(&[WordPairEntry::new("我们", "一起", 4)]),
+        crypto::sha256_hex("我们\t一起\t4\n".as_bytes())
+    );
+    assert_eq!(
+        personal_intel::english_learned_hash(&[EnglishLearnedEntry::new("GitHub", 3)]),
+        crypto::sha256_hex("GitHub\t3\n".as_bytes())
+    );
+
+    let _ = fs::remove_dir_all(&tmp);
 }

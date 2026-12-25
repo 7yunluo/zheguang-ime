@@ -111,4 +111,74 @@ class SyncMergeTest {
     }
 
     private fun contractCount(local: Int, remote: Int): Int = 1 + (local - 1) + (remote - 1)
+
+    @Test
+    fun `v2_1 五类个人智能分片三路合并语义正确`() {
+        // 1. auto-pairs-zh: delta-sum merge + deletion propagation
+        val pairsMerged = SyncMerge.mergeWordPairs(
+            base = listOf(WordPairEntry("我们", "一起", 3), WordPairEntry("今天", "天气", 2)),
+            local = listOf(WordPairEntry("我们", "一起", 5), WordPairEntry("今天", "天气", 2), WordPairEntry("开始", "工作", 1)),
+            remote = listOf(WordPairEntry("我们", "一起", 6), WordPairEntry("晚上", "散步", 4)),
+        )
+        assertEquals(
+            listOf(
+                WordPairEntry("开始", "工作", 1),
+                WordPairEntry("我们", "一起", 8),
+                WordPairEntry("晚上", "散步", 4),
+            ),
+            pairsMerged,
+        )
+
+        // 2. auto-en-learned: delta-sum merge preserving exact casing
+        val enMerged = SyncMerge.mergeEnglishLearned(
+            base = listOf(EnglishLearnedEntry("GitHub", 2)),
+            local = listOf(EnglishLearnedEntry("GitHub", 4), EnglishLearnedEntry("ZheGuang", 1)),
+            remote = listOf(EnglishLearnedEntry("GitHub", 5), EnglishLearnedEntry("github", 2)),
+        )
+        assertEquals(
+            listOf(
+                EnglishLearnedEntry("GitHub", 7),
+                EnglishLearnedEntry("ZheGuang", 1),
+                EnglishLearnedEntry("github", 2),
+            ),
+            enMerged,
+        )
+
+        // 3. auto-recent: max-timestamp merge + deletion propagation
+        val recentMerged = SyncMerge.mergeRecentWords(
+            base = listOf(RecentWordEntry("旧词", 1000L), RecentWordEntry("热词", 2000L)),
+            local = listOf(RecentWordEntry("旧词", 1000L), RecentWordEntry("热词", 2500L), RecentWordEntry("本地新词", 3000L)),
+            remote = listOf(RecentWordEntry("热词", 2900L), RecentWordEntry("远端新词", 2800L)),
+        )
+        assertEquals(
+            listOf(
+                RecentWordEntry("本地新词", 3000L),
+                RecentWordEntry("热词", 2900L),
+                RecentWordEntry("远端新词", 2800L),
+            ),
+            recentMerged,
+        )
+
+        // 4. auto-blocked: 3-way set merge
+        val blockedMerged = SyncMerge.mergeStringSet(
+            base = listOf("旧屏蔽", "保留屏蔽"),
+            local = listOf("保留屏蔽", "本地屏蔽"),
+            remote = listOf("旧屏蔽", "保留屏蔽", "远端屏蔽"),
+        )
+        assertEquals(listOf("保留屏蔽", "本地屏蔽", "远端屏蔽"), blockedMerged)
+
+        // 5. auto-quick-phrases: 3-way set merge preserving multiline content
+        val phrasesMerged = SyncMerge.mergeQuickPhrases(
+            base = listOf(QuickPhrase("old", "drop me")),
+            local = listOf(QuickPhrase("sig", "Line1\nLine2")),
+            remote = listOf(QuickPhrase("old", "drop me"), QuickPhrase("yx", "me@example.com")),
+        )
+        assertEquals(
+            listOf(
+                QuickPhrase("sig", "Line1\nLine2"),
+                QuickPhrase("yx", "me@example.com"),
+            ),
+            phrasesMerged,
+        )
+    }
 }

@@ -44,13 +44,27 @@ fn user_home() -> PathBuf {
     PathBuf::from(".")
 }
 
+fn is_absolute_for(os: TargetOs, raw: &str) -> bool {
+    match os {
+        TargetOs::MacOS | TargetOs::Linux => raw.starts_with('/'),
+        TargetOs::Windows => {
+            let bytes = raw.as_bytes();
+            let has_drive = bytes.len() >= 3
+                && bytes[0].is_ascii_alphabetic()
+                && bytes[1] == b':'
+                && (bytes[2] == b'\\' || bytes[2] == b'/');
+            has_drive || raw.starts_with("\\\\") || raw.starts_with("//") || Path::new(raw).is_absolute()
+        }
+    }
+}
+
 pub fn resolve_home_for<F>(os: TargetOs, env_lookup: F, user_home_path: &Path) -> PathBuf
 where
     F: Fn(&str) -> Option<String>,
 {
     if let Some(zg) = env_lookup("ZHEGUANG_HOME").filter(|s| !s.trim().is_empty()) {
-        let p = PathBuf::from(zg);
-        if p.is_absolute() {
+        let p = PathBuf::from(&zg);
+        if is_absolute_for(os, &zg) {
             return p;
         }
         return env::current_dir().map(|c| c.join(&p)).unwrap_or(p);
@@ -154,8 +168,49 @@ pub fn sync_config_file() -> PathBuf {
     config_dir().join("sync.conf")
 }
 
+#[allow(dead_code)]
+pub fn settings_file() -> PathBuf {
+    config_dir().join("settings.conf")
+}
+
+pub fn quick_phrases_file() -> PathBuf {
+    config_dir().join("phrases.tsv")
+}
+
 pub fn user_dict_root() -> PathBuf {
     data_dir().join("userdict")
+}
+
+#[allow(dead_code)]
+pub fn word_pairs_zh_file() -> PathBuf {
+    user_dict_root().join("word_pairs_zh.tsv")
+}
+
+#[allow(dead_code)]
+pub fn english_learned_file() -> PathBuf {
+    user_dict_root().join("english_learned.tsv")
+}
+
+#[allow(dead_code)]
+pub fn learned_recent_file() -> PathBuf {
+    user_dict_root().join("learned_recent.tsv")
+}
+
+/// Normalizes Desktop (`<userdict>/word_pairs_zh.tsv`) vs Android (`word_pairs/zh.tsv`) paths.
+pub fn resolve_word_pairs_zh_read_path(user_dict_root: &Path, data_dir: &Path) -> PathBuf {
+    let desktop = user_dict_root.join("word_pairs_zh.tsv");
+    if desktop.is_file() {
+        return desktop;
+    }
+    let android_in_ud = user_dict_root.join("word_pairs").join("zh.tsv");
+    if android_in_ud.is_file() {
+        return android_in_ud;
+    }
+    let android_in_data = data_dir.join("word_pairs").join("zh.tsv");
+    if android_in_data.is_file() {
+        return android_in_data;
+    }
+    desktop
 }
 
 pub fn typing_stats_root() -> PathBuf {
