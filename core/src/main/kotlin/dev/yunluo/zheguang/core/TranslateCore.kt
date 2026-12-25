@@ -309,50 +309,134 @@ object TranslateHelper {
             trimmed.contains('_')
     }
 
-    /** 按 Unicode 码点区间判断原文语种：谚文=韩文、假名=日文、汉字=中文，以及西里尔/阿拉伯/泰文等主要文字。 */
+    /** 离线 NMT 占位符保护结果（屏蔽句子内嵌 URL/邮箱/行内代码/@提及/格式占位符，译后无损还原）。 */
+    data class MaskedText(
+        val masked: String,
+        val placeholders: List<String>,
+    )
+
+    private val INLINE_NON_TRANSLATABLE = Regex(
+        "`[^`\\n]+`" +
+            "|(?:https?|ftp|mailto)://[^\\s\\u3000<>()\\[\\]\"'“”‘’]+" +
+            "|\\bwww\\.[^\\s\\u3000<>()\\[\\]\"'“”‘’]+" +
+            "|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}" +
+            "|(?<![A-Za-z0-9_])@[A-Za-z0-9_.-]+" +
+            "|\\$\\{[A-Za-z_][A-Za-z0-9_.]*\\}" +
+            "|\\{[A-Za-z0-9_]+(?:\\.[A-Za-z0-9_]+)*\\}" +
+            "|%(?:\\d+\\$)?[-+# 0,(]*\\d*(?:\\.\\d+)?[diouxXeEfFgGaAcspn]",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /** 将长句内嵌的网址、邮箱、行内代码、@提及与格式占位符替换为 NMT 安全的哨兵 token。 */
+    fun maskNonTranslatable(text: String): MaskedText {
+        if (text.isEmpty()) return MaskedText(text, emptyList())
+        val placeholders = ArrayList<String>()
+        val masked = INLINE_NON_TRANSLATABLE.replace(text) { m ->
+            val idx = placeholders.size
+            placeholders.add(m.value)
+            "ZXQ${idx}X"
+        }
+        return MaskedText(masked, placeholders)
+    }
+
+    /** 将 [maskNonTranslatable] 替换出的哨兵 token 还原为原样片段（容忍 NMT 改写大小写或插空格）。 */
+    fun restoreNonTranslatable(text: String, placeholders: List<String>): String {
+        if (text.isEmpty() || placeholders.isEmpty()) return text
+        var out = text
+        for (i in placeholders.indices) {
+            val tokenRegex = Regex("(?i)ZXQ\\s*$i\\s*X")
+            out = tokenRegex.replace(out) { Regex.escapeReplacement(placeholders[i]) }
+        }
+        return out
+    }
+
+    /** 按全句各文字系统频次统计判断原文语种（避免单字夹杂如「我的の手机」被误判为日文/韩文）。 */
     fun detectLanguageCode(text: String): String {
-        var hasHan = false
-        var hasCyrillic = false
-        var hasUkrainian = false
-        var hasArabic = false
-        var hasVietnamese = false
+        var han = 0
+        var kana = 0
+        var hangul = 0
+        var latin = 0
+        var cyrillic = 0
+        var ukrainian = 0
+        var arabic = 0
+        var vietnamese = 0
+        var thai = 0
+        var hebrew = 0
+        var greek = 0
+        var devanagari = 0
+        var bengali = 0
+        var gujarati = 0
+        var tamil = 0
+        var telugu = 0
+        var kannada = 0
+        var malayalam = 0
         var i = 0
         while (i < text.length) {
             val cp = Character.codePointAt(text, i)
             i += Character.charCount(cp)
             when {
-                cp in 0xAC00..0xD7A3 || cp in 0x1100..0x11FF || cp in 0x3130..0x318F -> return TranslateLanguage.KO.code
-                cp in 0x3040..0x30FF || cp in 0xFF66..0xFF9F -> return TranslateLanguage.JA.code
-                cp in 0x0E00..0x0E7F -> return TranslateLanguage.TH.code
-                cp in 0x0590..0x05FF -> return TranslateLanguage.HE.code
-                cp in 0x0370..0x03FF || cp in 0x1F00..0x1FFF -> return TranslateLanguage.EL.code
-                cp in 0x0900..0x097F -> return TranslateLanguage.HI.code
-                cp in 0x0980..0x09FF -> return TranslateLanguage.BN.code
-                cp in 0x0A80..0x0AFF -> return TranslateLanguage.GU.code
-                cp in 0x0B80..0x0BFF -> return TranslateLanguage.TA.code
-                cp in 0x0C00..0x0C7F -> return TranslateLanguage.TE.code
-                cp in 0x0C80..0x0CFF -> return TranslateLanguage.KN.code
-                cp in 0x0D00..0x0D7F -> return TranslateLanguage.ML.code
-                cp in 0x0600..0x06FF || cp in 0x0750..0x077F || cp in 0x08A0..0x08FF -> hasArabic = true
+                cp in 0xAC00..0xD7A3 || cp in 0x1100..0x11FF || cp in 0x3130..0x318F -> hangul++
+                cp in 0x3040..0x30FF || cp in 0xFF66..0xFF9F -> kana++
+                cp in 0x4E00..0x9FFF || cp in 0x3400..0x4DBF || cp in 0x20000..0x2EBFF -> han++
+                cp in 0x0E00..0x0E7F -> thai++
+                cp in 0x0590..0x05FF -> hebrew++
+                cp in 0x0370..0x03FF || cp in 0x1F00..0x1FFF -> greek++
+                cp in 0x0900..0x097F -> devanagari++
+                cp in 0x0980..0x09FF -> bengali++
+                cp in 0x0A80..0x0AFF -> gujarati++
+                cp in 0x0B80..0x0BFF -> tamil++
+                cp in 0x0C00..0x0C7F -> telugu++
+                cp in 0x0C80..0x0CFF -> kannada++
+                cp in 0x0D00..0x0D7F -> malayalam++
+                cp in 0x0600..0x06FF || cp in 0x0750..0x077F || cp in 0x08A0..0x08FF -> arabic++
                 cp == 0x0404 || cp == 0x0454 || cp == 0x0406 || cp == 0x0456 ||
                     cp == 0x0407 || cp == 0x0457 || cp == 0x0490 || cp == 0x0491 -> {
-                    hasCyrillic = true
-                    hasUkrainian = true
+                    cyrillic++
+                    ukrainian++
                 }
-                cp in 0x0400..0x04FF || cp in 0x0500..0x052F -> hasCyrillic = true
+                cp in 0x0400..0x04FF || cp in 0x0500..0x052F -> cyrillic++
                 cp == 0x0110 || cp == 0x0111 || cp == 0x01A0 || cp == 0x01A1 ||
-                    cp == 0x01AF || cp == 0x01B0 || cp in 0x1EA0..0x1EF9 -> hasVietnamese = true
-                cp in 0x4E00..0x9FFF || cp in 0x3400..0x4DBF || cp in 0x20000..0x2EBFF -> hasHan = true
+                    cp == 0x01AF || cp == 0x01B0 || cp in 0x1EA0..0x1EF9 -> {
+                    vietnamese++
+                    latin++
+                }
+                cp in 'A'.code..'Z'.code || cp in 'a'.code..'z'.code || cp in 0x00C0..0x024F -> latin++
             }
         }
-        return when {
-            hasHan -> TranslateLanguage.ZH.code
-            hasUkrainian -> TranslateLanguage.UK.code
-            hasCyrillic -> TranslateLanguage.RU.code
-            hasArabic -> TranslateLanguage.AR.code
-            hasVietnamese -> TranslateLanguage.VI.code
-            else -> TranslateLanguage.EN.code
+        // 日文：出现假名且非极少数装饰夹杂（如「我的の手机」4 汉字 + 1 假名 -> 中文；「行く」1+1 -> 日文）
+        if (kana > 0 && (han == 0 || kana * 3 >= han || kana >= 2)) {
+            if (kana + han >= hangul) return TranslateLanguage.JA.code
         }
+        // 韩文：谚文显著多于汉字夹杂
+        if (hangul > 0 && (han == 0 || hangul * 2 >= han)) {
+            return TranslateLanguage.KO.code
+        }
+        val otherScripts = listOf(
+            TranslateLanguage.TH.code to thai,
+            TranslateLanguage.HE.code to hebrew,
+            TranslateLanguage.EL.code to greek,
+            TranslateLanguage.HI.code to devanagari,
+            TranslateLanguage.BN.code to bengali,
+            TranslateLanguage.GU.code to gujarati,
+            TranslateLanguage.TA.code to tamil,
+            TranslateLanguage.TE.code to telugu,
+            TranslateLanguage.KN.code to kannada,
+            TranslateLanguage.ML.code to malayalam,
+            TranslateLanguage.AR.code to arabic,
+            (if (ukrainian > 0) TranslateLanguage.UK.code else TranslateLanguage.RU.code) to cyrillic,
+        )
+        val topOther = otherScripts.maxByOrNull { it.second }
+        if (topOther != null && topOther.second > 0 && topOther.second >= han && topOther.second >= hangul) {
+            return topOther.first
+        }
+        if (han > 0 && (latin == 0 || han * 3 >= latin)) {
+            return TranslateLanguage.ZH.code
+        }
+        if (hangul > 0) return TranslateLanguage.KO.code
+        if (kana > 0) return TranslateLanguage.JA.code
+        if (vietnamese > 0) return TranslateLanguage.VI.code
+        if (han > 0) return TranslateLanguage.ZH.code
+        return TranslateLanguage.EN.code
     }
 
     /** 根据源语言、目标语言与母语计算实际翻译方向；源与目标相同时返回 null（原样保留）。 */

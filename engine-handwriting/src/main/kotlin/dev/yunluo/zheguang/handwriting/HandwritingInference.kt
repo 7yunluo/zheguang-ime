@@ -33,6 +33,7 @@ import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.exp
+import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.roundToInt
 import org.json.JSONObject
@@ -186,6 +187,7 @@ internal class HandwritingInference(private val context: Context) {
     private data class PpOcrOutput(
         val singleChars: List<Pair<String, Float>>,
         val multiPhrases: List<Pair<String, Float>>,
+        val aspectRatio: Float = 1f,
     )
 
     @Synchronized
@@ -344,22 +346,46 @@ internal class HandwritingInference(private val context: Context) {
 
         val ppSingle = ppOcr?.singleChars.orEmpty()
         val ppMulti = ppOcr?.multiPhrases.orEmpty()
-        val mergedScores = LinkedHashMap<String, Float>()
-        for ((text, score) in ochwPairs) {
-            mergedScores[text] = score
+        val aspectRatio = ppOcr?.aspectRatio ?: 1f
+
+        // 温度校准对数几率融合：消除 OchwPro（尖锐 softmax）与 PP-OCRv5（CTC 步峰概率）尺度失配，
+        // 双模一致命中时额外给予共识加成，避免一方高估吞掉另一方。
+        val ochwMap = LinkedHashMap<String, Float>(ochwPairs.size * 2)
+        for ((text, score) in ochwPairs) ochwMap[text] = score
+        val ppMap = LinkedHashMap<String, Float>(ppSingle.size * 2)
+        for ((text, score) in ppSingle) ppMap[text] = score
+
+        val allKeys = LinkedHashSet<String>(ochwMap.size + ppMap.size)
+        allKeys.addAll(ochwMap.keys)
+        allKeys.addAll(ppMap.keys)
+
+        val mergedScores = LinkedHashMap<String, Float>(allKeys.size * 2)
+        for (text in allKeys) {
+            val o = ochwMap[text]
+            val p = ppMap[text]
+            val fused = when {
+                o != null && p != null ->
+                    (OCHW_CAL_WEIGHT * calibratedProb(o, OCHW_TEMP) +
+                        PPOCR_CAL_WEIGHT * calibratedProb(p, PPOCR_TEMP)) * CONSENSUS_BOOST
+                o != null -> OCHW_CAL_WEIGHT * calibratedProb(o, OCHW_TEMP)
+                p != null -> PPOCR_CAL_WEIGHT * calibratedProb(p, PPOCR_TEMP)
+                else -> 0f
+            }
+            if (fused > 0f) mergedScores[text] = fused
         }
-        for ((text, score) in ppSingle) {
-            val prev = mergedScores[text] ?: 0f
-            mergedScores[text] = prev + PPOCR_FUSION_WEIGHT * score
-        }
-        val maxScore = mergedScores.values.maxOrNull()?.coerceAtLeast(1f) ?: 1f
+        val maxScore = mergedScores.values.maxOrNull()?.coerceAtLeast(1e-4f) ?: 1f
         val fusedSingles = mergedScores.entries
             .sortedByDescending { it.value }
             .take(limit)
             .map { (text, score) -> text to (score / maxScore).coerceIn(1e-4f, 1f) }
 
         val ochwHead = ochwPairs.firstOrNull()?.second ?: 0f
-        val finalNormal = if (ppMulti.isNotEmpty() && ochwHead < MULTI_CHAR_OCHW_CEILING) {
+        val ppMultiHead = ppMulti.firstOrNull()?.second ?: 0f
+        val promoteMulti = ppMulti.isNotEmpty() && (
+            ochwHead < MULTI_CHAR_OCHW_CEILING ||
+                (ppMultiHead >= MULTI_CHAR_PPOCR_PROMOTE_SCORE && aspectRatio >= MULTI_CHAR_PROMOTE_ASPECT)
+            )
+        val finalNormal = if (promoteMulti) {
             val list = ArrayList<Pair<String, Float>>(limit)
             val seen = HashSet<String>()
             for (item in ppMulti.take(4)) {
@@ -1001,9 +1027,11 @@ internal class HandwritingInference(private val context: Context) {
             for (c in 1 until validClasses) {
                 val p = buf.get(base + c)
                 if (p <= score4) continue
-                if (!isHanzi(dict[c])) continue
+                val tok = dict[c]
+                if (!isAllowedPpOcrToken(tok)) continue
+                val adjP = if (isHanzi(tok)) p else p * NON_HANZI_PRIOR
                 val prevMax = charMax[c] ?: 0f
-                if (p > prevMax) charMax[c] = p
+                if (adjP > prevMax) charMax[c] = adjP
                 when {
                     p > score1 -> {
                         best4 = best3; score4 = score3
@@ -1079,16 +1107,17 @@ internal class HandwritingInference(private val context: Context) {
                     .take(4)
                     .map { (cls, p) -> HandwritingCandidate(dict[cls], p) }
             }
-            val topPeakAvg = segments.map { it.firstOrNull()?.score ?: 0f }.average().toFloat()
-            val phrases = HandwritingPhrases.assemble(segments, limit = limit)
-            phrases.mapIndexed { index, text ->
-                text to (topPeakAvg * (1f - index * 0.06f)).coerceIn(0.05f, 1f)
+            val scoredPhrases = HandwritingPhrases.assembleScored(segments, limit = limit)
+            val segCount = segments.size.coerceAtLeast(1).toDouble()
+            scoredPhrases.map { phrase ->
+                val avgProb = exp(phrase.score / segCount).toFloat().coerceIn(0.05f, 1f)
+                phrase.text to avgProb
             }
         } else {
             emptyList()
         }
 
-        return PpOcrOutput(singleChars = singles, multiPhrases = multiPhrases)
+        return PpOcrOutput(singleChars = singles, multiPhrases = multiPhrases, aspectRatio = aspectRatio)
     }
 
     /** softmax 之后在汉字类里取 topK；概率按从高到低排，同一个字只留一条。 */
@@ -1280,15 +1309,42 @@ internal class HandwritingInference(private val context: Context) {
     private fun isHanzi(text: String): Boolean =
         text.length == 1 && (text[0] in HANZI_FIRST..HANZI_LAST || text[0] in EXT_A_FIRST..EXT_A_LAST)
 
+    /** PP-OCRv5 手写支持汉字 + ASCII 数字/字母 + 常用中英文标点（排除句点以兼容 AIDL 过滤规则）。 */
+    private fun isAllowedPpOcrToken(text: String): Boolean {
+        if (text.length != 1) return false
+        val ch = text[0]
+        if (isHanzi(text)) return true
+        if (ch in '0'..'9' || ch in 'A'..'Z' || ch in 'a'..'z') return true
+        return ch in ALLOWED_HANDWRITING_PUNCT
+    }
+
+    /** 温度校准对数几率映射：`sigmoid(logOdds(p) / temp)`，用于双模概率对齐。 */
+    private fun calibratedProb(prob: Float, temperature: Float): Float {
+        val p = prob.coerceIn(1e-4f, 0.9999f).toDouble()
+        val logit = ln(p / (1.0 - p)) / temperature.toDouble()
+        return (1.0 / (1.0 + exp(-logit))).toFloat()
+    }
+
     private companion object {
         const val INTRA_OP_THREADS = 2
         const val MAX_TOP_K = 50
 
-        /** 双模融合时 PP-OCRv5 概率相对 OchwPro 的权重。 */
-        const val PPOCR_FUSION_WEIGHT = 0.85f
+        /** 双模对数几率校准参数与共识加成。 */
+        const val OCHW_TEMP = 1.35f
+        const val PPOCR_TEMP = 1.10f
+        const val OCHW_CAL_WEIGHT = 0.55f
+        const val PPOCR_CAL_WEIGHT = 0.45f
+        const val CONSENSUS_BOOST = 1.18f
 
-        /** OchwPro 单字首选分低于此阈值且 PP-OCRv5 检出多字峰时，把整行多字候选置前。 */
+        /** 非汉字单字（数字/字母/标点）在孤立场景下相对汉字的轻先验系数，避免孤立「一」误成「1」。 */
+        const val NON_HANZI_PRIOR = 0.85f
+
+        /** OchwPro 单字首选分低于此阈值或 PP-OCRv5 多字置信度高且宽高比明显时，把整行多字候选置前。 */
         const val MULTI_CHAR_OCHW_CEILING = 0.42f
+        const val MULTI_CHAR_PPOCR_PROMOTE_SCORE = 0.78f
+        const val MULTI_CHAR_PROMOTE_ASPECT = 1.40f
+
+        const val ALLOWED_HANDWRITING_PUNCT = "，。？！、：；,?!+-*/=@#%&()（）"
 
         /** 生僻字最多取几条候选、余弦门限与插入权重。 */
         const val RARE_QUERY_LIMIT = 8

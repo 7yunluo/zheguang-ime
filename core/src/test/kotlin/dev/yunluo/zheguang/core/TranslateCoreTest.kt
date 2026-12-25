@@ -269,4 +269,31 @@ class TranslateCoreTest {
         val divider = "=".repeat(60)
         assertEquals(null, TranslateHelper.trimRepetitionLoop("标题\n$divider", source = "Title\n$divider"))
     }
+
+    @Test
+    fun `按文字系统频次判定语种避免单字夹杂误判，并保护内嵌链接代码与占位符`() {
+        // 中文里偶夹 1 个假名「の」仍判中文；真正日文句判日文
+        assertEquals("zh", TranslateHelper.detectLanguageCode("我的の手机坏了"))
+        assertEquals("ja", TranslateHelper.detectLanguageCode("日本語のテスト"))
+        assertEquals("ja", TranslateHelper.detectLanguageCode("行く"))
+        assertEquals("ko", TranslateHelper.detectLanguageCode("안녕하세요 반갑습니다"))
+
+        val src = "请看 https://example.com/a?x=1 发给 user@test.com 并执行 `git status`，通知 @alice_dev，进度 %d%% 模板 \${user_name} 和 {id}"
+        val masked = TranslateHelper.maskNonTranslatable(src)
+        assertEquals(7, masked.placeholders.size)
+        assertFalse(masked.masked.contains("https://example.com"))
+        assertFalse(masked.masked.contains("user@test.com"))
+        assertFalse(masked.masked.contains("`git status`"))
+
+        // 模拟 NMT 译文对哨兵偶发大小写或加空格的变化，依然无损还原
+        val simulatedMt = "Please see zxq0x send to ZXQ 1 X and run ZXQ2X, notify ZXQ3X, progress ZXQ4X% template ZXQ5X and ZXQ6X"
+        val restored = TranslateHelper.restoreNonTranslatable(simulatedMt, masked.placeholders)
+        assertTrue(restored.contains("https://example.com/a?x=1"))
+        assertTrue(restored.contains("user@test.com"))
+        assertTrue(restored.contains("`git status`"))
+        assertTrue(restored.contains("@alice_dev"))
+        assertTrue(restored.contains("%d"))
+        assertTrue(restored.contains("\${user_name}"))
+        assertTrue(restored.contains("{id}"))
+    }
 }

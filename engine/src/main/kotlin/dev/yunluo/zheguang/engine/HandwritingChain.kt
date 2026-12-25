@@ -37,11 +37,19 @@ class HandwritingChain(
     private val cache = HashMap<Int, List<HandwritingCandidate>>()
     private var probes = 0
 
+    /** Beam-K Viterbi 切分假设：同步记录切分区间、文本路径、视觉总分与语言/搭配迁移总分。 */
+    private data class BeamHypothesis(
+        val text: String,
+        val ranges: List<Pair<Int, Int>>,
+        val scoreSum: Float,
+    )
+
     /**
      * 切分一板笔迹。
      *
      * [mergedScore] 是整段那一次识别的首选分（预览算过就传进来，省一次推理）。
      * [predict] 给出最终每段的候选；[probe] 只用来给 DP 打分，应当更便宜（只看原序）。
+     * [context] 可选左侧上文、个人搭配与神经 LM，用于 Beam-K Viterbi 联合选择最通顺的切分边界。
      */
     suspend fun segment(
         strokes: List<InkStroke>,
@@ -49,6 +57,7 @@ class HandwritingChain(
         mergedScore: Float? = null,
         predict: suspend (List<InkStroke>) -> List<HandwritingCandidate>,
         probe: suspend (List<InkStroke>) -> List<HandwritingCandidate> = predict,
+        context: HandwritingContext = HandwritingContext(),
     ): List<InkSegment> {
         val usable = strokes.filter { !it.isEmpty }
         if (usable.isEmpty()) return emptyList()
@@ -67,8 +76,9 @@ class HandwritingChain(
         // 切开只会把「你」拼成「仃尔」。切分只认停顿、并排与叠写回跳这三种明确信号。
         if (!boundary) return single(usable, predict)
 
-        val ranges = runCatching { enumerate(usable, gaps, boundary, sideBreak || overlapBreak, wholeScore, probe) }
-            .getOrElse { fail() }
+        val ranges = runCatching {
+            enumerate(usable, gaps, boundary, sideBreak || overlapBreak, wholeScore, probe, context)
+        }.getOrElse { fail() }
         if (ranges.size <= 1) return single(usable, predict)
 
         // 每段的最终候选走 predict（可以比 probe 贵，段数不多），不吃 probe 的缓存
@@ -92,6 +102,7 @@ class HandwritingChain(
         sideBreak: Boolean,
         wholeScore: Float,
         probe: suspend (List<InkStroke>) -> List<HandwritingCandidate>,
+        context: HandwritingContext,
     ): List<Pair<Int, Int>> {
         if (boundary) {
             val blocks = blocks(strokes, gaps)
@@ -102,64 +113,107 @@ class HandwritingChain(
             }
         }
         return if (strokes.size <= DP_MAX_STROKES) {
-            overSplit(strokes, gaps, wholeScore, probe, ignoreWhole = sideBreak)
+            overSplit(strokes, gaps, wholeScore, probe, ignoreWhole = sideBreak, context = context)
         } else {
             fail()
         }
     }
 
-    /** 过分割 + DP：枚举段长不超过上限的所有区间，按「段均分 − 切分惩罚」选最好的一组。 */
+    /**
+     * 过分割 + Beam-K Viterbi DP：枚举段长不超过上限的所有区间，
+     * 结合「视觉分 + 停顿偏置 + 词典/个人搭配/左侧上文迁移分 + 可选神经 LM 终审」选最优切分。
+     */
     private suspend fun overSplit(
         strokes: List<InkStroke>,
         gaps: List<Long>,
         wholeScore: Float,
         probe: suspend (List<InkStroke>) -> List<HandwritingCandidate>,
         ignoreWhole: Boolean,
+        context: HandwritingContext = HandwritingContext(),
     ): List<Pair<Int, Int>> {
         val n = strokes.size
-        val best = Array(maxSegments + 1) { FloatArray(n + 1) { Float.NEGATIVE_INFINITY } }
-        val back = Array(maxSegments + 1) { IntArray(n + 1) { -1 } }
-        best[0][0] = 0f
+        val leftHan = HandwritingCandidates.extractSimplifiedHanTail(context.leftContext, 64)
+        val hasLangContext = !context.isEmpty
+        val beam = Array(maxSegments + 1) { Array<List<BeamHypothesis>>(n + 1) { emptyList() } }
+        beam[0][0] = listOf(BeamHypothesis(text = "", ranges = emptyList(), scoreSum = 0f))
+
         for (k in 1..maxSegments) {
             for (end in 1..n) {
                 val from = maxOf(0, end - maxStrokesPerSegment)
+                val candidatesAtCell = ArrayList<BeamHypothesis>()
                 for (start in from until end) {
-                    if (best[k - 1][start] == Float.NEGATIVE_INFINITY) continue
-                    val candidates = ask(strokes, start, end, probe)
-                    if (candidates.isEmpty()) continue
-                    val score = best[k - 1][start] + candidates.first().score +
-                        gapBias(gaps.getOrNull(start) ?: 0L)
-                    if (score > best[k][end]) {
-                        best[k][end] = score
-                        back[k][end] = start
+                    val prevBeam = beam[k - 1][start]
+                    if (prevBeam.isEmpty()) continue
+                    val segCands = ask(strokes, start, end, probe)
+                    if (segCands.isEmpty()) continue
+                    val gapScore = gapBias(gaps.getOrNull(start) ?: 0L)
+                    val topSegs = segCands.take(if (hasLangContext) BEAM_PER_SEG else 1)
+                    for (prevHyp in prevBeam) {
+                        val history = leftHan + prevHyp.text
+                        for (cand in topSegs) {
+                            val transitionBonus = if (hasLangContext || prevHyp.text.isNotEmpty()) {
+                                (HandwritingPhrases.boundaryTransitionBonus(history, cand.text, context) * BEAM_COHERENCE_SCALE)
+                                    .toFloat()
+                            } else {
+                                0f
+                            }
+                            val nextScore = prevHyp.scoreSum + cand.score + gapScore + transitionBonus
+                            candidatesAtCell.add(
+                                BeamHypothesis(
+                                    text = prevHyp.text + cand.text,
+                                    ranges = prevHyp.ranges + (start to end),
+                                    scoreSum = nextScore,
+                                ),
+                            )
+                        }
                     }
+                }
+                if (candidatesAtCell.isNotEmpty()) {
+                    beam[k][end] = candidatesAtCell
+                        .sortedByDescending { it.scoreSum }
+                        .distinctBy { it.ranges }
+                        .take(BEAM_K)
                 }
             }
         }
-        var bestK = 0
-        var bestNorm = Float.NEGATIVE_INFINITY
-        for (k in 1..maxSegments) {
-            if (best[k][n] == Float.NEGATIVE_INFINITY) continue
-            val norm = best[k][n] / k - segmentPenalty * (k - 1)
-            if (norm > bestNorm) {
-                bestNorm = norm
-                bestK = k
+
+        val finalCandidates = ArrayList<Pair<BeamHypothesis, Float>>()
+        for (k in 2..maxSegments) {
+            for (hyp in beam[k][n]) {
+                val norm = hyp.scoreSum / k - segmentPenalty * (k - 1)
+                finalCandidates.add(hyp to norm)
             }
         }
-        if (bestK < 2) return fail()
-        // 切开不如整段（就是把字拆散了）就不切。但并排写出来的例外：两个字的笔迹凑在一起时整段分照样很高
-        if (!ignoreWhole && wholeScore > bestNorm) return fail()
-        val ranges = ArrayList<Pair<Int, Int>>(bestK)
-        var end = n
-        var k = bestK
-        while (k > 0 && end > 0) {
-            val start = back[k][end]
-            if (start < 0) return fail()
-            ranges.add(0, start to end)
-            end = start
-            k--
+        if (finalCandidates.isEmpty()) return fail()
+
+        // 若注入神经 LM，对前几条切分假设做整串上下文终审加权
+        val lmFn = context.lmScorer
+        val scoredFinals = if (lmFn != null && finalCandidates.size >= 2) {
+            val top = finalCandidates.sortedByDescending { it.second }.take(BEAM_K * 2)
+            val texts = top.map { it.first.text }
+            val lmScores = if (texts.all { t -> t.isNotEmpty() && (context.inLmVocab == null || context.inLmVocab.invoke(t)) }) {
+                runCatching { lmFn(leftHan, texts) }.getOrNull()
+            } else {
+                null
+            }
+            if (lmScores != null && lmScores.size == top.size) {
+                top.mapIndexed { idx, (hyp, norm) ->
+                    val sc = lmScores[idx]
+                    val adj = if (sc.isFinite()) norm + BEAM_LM_WEIGHT * sc.coerceAtLeast(-8f) else norm
+                    hyp to adj
+                }
+            } else {
+                top
+            }
+        } else {
+            finalCandidates
         }
-        return if (ranges.first().first == 0) ranges else fail()
+
+        val best = scoredFinals.maxByOrNull { it.second } ?: return fail()
+        // 切开不如整段（就是把字拆散了）就不切。但并排写出来的例外：两个字的笔迹凑在一起时整段分照样很高
+        if (!ignoreWhole && wholeScore > best.second) return fail()
+        val ranges = best.first.ranges
+        return if (ranges.size >= 2 && ranges.first().first == 0) ranges else fail()
     }
 
     /** 相邻块是不是其实是一个字被写成了两段：合并后首选分不明显下降就合回去（并排边界不合并）。 */
@@ -343,6 +397,11 @@ class HandwritingChain(
         const val DP_MAX_STROKES = 14
         /** 一次切分最多问多少次识别。 */
         const val PROBE_BUDGET = 60
+        /** Beam-K Viterbi 宽度与每段保留候选数。 */
+        const val BEAM_K = 3
+        const val BEAM_PER_SEG = 2
+        const val BEAM_COHERENCE_SCALE = 0.08f
+        const val BEAM_LM_WEIGHT = 0.03f
     }
 }
 

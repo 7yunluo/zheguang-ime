@@ -4,6 +4,7 @@
 package dev.yunluo.zheguang.translate
 
 import android.content.Context
+import dev.yunluo.zheguang.core.HanVariant
 import dev.yunluo.zheguang.core.TranslateDirection
 import dev.yunluo.zheguang.core.TranslateHelper
 import java.io.File
@@ -95,7 +96,8 @@ object OfflineTranslation {
             if (id != newestId || id == cancelledId) return@execute
             idleClose?.cancel(false)
             val result = runCatching {
-                var current = text
+                val masked = TranslateHelper.maskNonTranslatable(text)
+                var current = masked.masked
                 for ((index, spec) in specs.withIndex()) {
                     if (index > 0 && (id != newestId || id == cancelledId)) {
                         return@runCatching null
@@ -104,7 +106,8 @@ object OfflineTranslation {
                     current = OfflineTranslatorNative.nativeTranslate(handle, current)
                     if (current.isEmpty()) break
                 }
-                current
+                if (current.isEmpty()) current
+                else TranslateHelper.restoreNonTranslatable(current, masked.placeholders)
             }
             idleClose = worker.schedule({ closeAllEngines() }, IDLE_CLOSE_MS, TimeUnit.MILLISECONDS)
             if (id == cancelledId) return@execute
@@ -154,7 +157,8 @@ object OfflineTranslation {
                     val specs = legs.mapNotNull { TranslateModelCatalog.specFor(it) }
                     if (legs.isEmpty() || specs.size != legs.size) continue
                     if (specs.any { !TranslateModelCatalog.isInstalled(app, it) }) continue
-                    var current = text
+                    val masked = TranslateHelper.maskNonTranslatable(text)
+                    var current = masked.masked
                     val ok = runCatching {
                         for (spec in specs) {
                             if (cancelled.get()) break
@@ -164,7 +168,12 @@ object OfflineTranslation {
                         }
                     }.isSuccess
                     if (ok && current.isNotBlank() && !cancelled.get()) {
-                        onItemDone(id, current.trim())
+                        var restored = TranslateHelper.restoreNonTranslatable(current, masked.placeholders).trim()
+                        if (target == dev.yunluo.zheguang.core.TranslateLanguage.ZH_HANT) {
+                            HanVariant.warm()
+                            restored = HanVariant.toTraditional(restored)
+                        }
+                        onItemDone(id, restored)
                         translatedCount++
                     }
                 }

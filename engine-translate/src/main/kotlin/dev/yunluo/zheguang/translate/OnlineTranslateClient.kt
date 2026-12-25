@@ -35,6 +35,8 @@ data class OnlineTranslateConfig(
     val model: String,
     val itsAppId: String = "",
     val itsSecret: String = "",
+    val glossary: Map<String, String> = emptyMap(),
+    val protectedTerms: List<String> = emptyList(),
 ) {
     /** 实际下发的密钥：随包内置的服务商固定用内置那把，其余用自己的。 */
     fun effectiveApiKey(): String {
@@ -304,7 +306,13 @@ object OnlineTranslateClient {
         rawChatCompletionsBlocking(
             config = config,
             systemPrompt = SYSTEM_PROMPT,
-            userMessage = buildUserMessage(text, direction, extraInstruction),
+            userMessage = buildUserMessage(
+                text = text,
+                direction = direction,
+                extraInstruction = extraInstruction,
+                glossary = config.glossary,
+                protectedTerms = config.protectedTerms,
+            ),
             stream = stream,
             allowTemperatureRetry = allowTemperatureRetry,
             allowModelRetry = allowModelRetry,
@@ -721,17 +729,54 @@ object OnlineTranslateClient {
         return if (!found.isNullOrBlank()) found else config.effectiveModel().ifBlank { config.provider.defaultModel }
     }
 
-    private fun buildUserMessage(
+    internal fun buildUserMessage(
         text: String,
         direction: TranslateDirection,
         extraInstruction: String = "",
+        glossary: Map<String, String> = emptyMap(),
+        protectedTerms: List<String> = emptyList(),
     ): String {
         val head = if (direction.from == TranslateLanguage.AUTO) {
             "把下面这段话翻译成${direction.to.label}。"
         } else {
             "把下面这段${direction.from.label}翻译成${direction.to.label}。"
         }
-        return "$head$extraInstruction\n\n<原文>\n$text\n</原文>"
+        val glossaryNote = buildGlossaryInstruction(text, glossary, protectedTerms)
+        return "$head$glossaryNote$extraInstruction\n\n<原文>\n$text\n</原文>"
+    }
+
+    private fun buildGlossaryInstruction(
+        text: String,
+        glossary: Map<String, String>,
+        protectedTerms: List<String>,
+    ): String {
+        if (glossary.isEmpty() && protectedTerms.isEmpty()) return ""
+        val matchedPairs = ArrayList<String>()
+        for ((src, dst) in glossary) {
+            val s = src.trim()
+            val d = dst.trim()
+            if (s.isNotEmpty() && d.isNotEmpty() && text.contains(s, ignoreCase = true)) {
+                matchedPairs.add("$s -> $d")
+                if (matchedPairs.size >= 12) break
+            }
+        }
+        val matchedKeep = ArrayList<String>()
+        for (term in protectedTerms) {
+            val t = term.trim()
+            if (t.isNotEmpty() && text.contains(t, ignoreCase = true) && matchedKeep.none { it.equals(t, ignoreCase = true) }) {
+                matchedKeep.add(t)
+                if (matchedKeep.size >= 10) break
+            }
+        }
+        if (matchedPairs.isEmpty() && matchedKeep.isEmpty()) return ""
+        val parts = ArrayList<String>(2)
+        if (matchedPairs.isNotEmpty()) {
+            parts.add("术语参考（优先采用）：${matchedPairs.joinToString("；")}")
+        }
+        if (matchedKeep.isNotEmpty()) {
+            parts.add("保留专有词写法：${matchedKeep.joinToString("、")}")
+        }
+        return "\n" + parts.joinToString("。") + "。"
     }
 
     private fun extractSseDelta(jsonStr: String): String? = runCatching {
