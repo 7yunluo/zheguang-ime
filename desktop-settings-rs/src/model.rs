@@ -194,6 +194,7 @@ pub struct CoreInputSettings {
     pub correction_strength: String,
     pub rare_chars: bool,
     pub mixed_input: bool,
+    pub pangu_auto_space: bool,
     pub capital_english_compose: bool,
     pub chinese_punct: bool,
     pub auto_pair: bool,
@@ -274,6 +275,7 @@ impl Default for CoreInputSettings {
             correction_strength: "careful".into(),
             rare_chars: false,
             mixed_input: true,
+            pangu_auto_space: false,
             capital_english_compose: true,
             chinese_punct: true,
             auto_pair: cfg!(any(windows, target_os = "macos")),
@@ -525,6 +527,7 @@ fn is_core_settings_key(key: &str) -> bool {
             | "correction_strength"
             | "rare_chars"
             | "mixed_input"
+            | "pangu_auto_space"
             | "context_reorder"
             | "capital_english_compose"
             | "chinese_punct"
@@ -712,6 +715,10 @@ pub fn parse_app_settings_content(content: &str) -> AppSettingsState {
             "rare_chars" => state.core.rare_chars = parse_bool_loose(value, state.core.rare_chars),
             "mixed_input" => {
                 state.core.mixed_input = parse_bool_loose(value, state.core.mixed_input)
+            }
+            "pangu_auto_space" => {
+                state.core.pangu_auto_space =
+                    parse_bool_loose(value, state.core.pangu_auto_space)
             }
             "capital_english_compose" => {
                 state.core.capital_english_compose =
@@ -976,6 +983,10 @@ pub fn serialize_app_settings(input: &AppSettingsState) -> String {
     ));
     out.push_str(&format!("rare_chars={}\n", bool_str(state.core.rare_chars)));
     out.push_str(&format!("mixed_input={}\n", bool_str(state.core.mixed_input)));
+    out.push_str(&format!(
+        "pangu_auto_space={}\n",
+        bool_str(state.core.pangu_auto_space)
+    ));
     out.push_str(&format!(
         "capital_english_compose={}\n",
         bool_str(state.core.capital_english_compose)
@@ -2199,5 +2210,25 @@ custom_plugin_flag=hello_world\n";
 
         let bad_preset = parse_app_settings_content("voice_polish_preset=unknown_mode\n");
         assert_eq!(bad_preset.core.voice_polish_preset, "cleanup");
+    }
+
+    #[test]
+    fn pangu_auto_space_defaults_off_and_roundtrips() {
+        let def = AppSettingsState::default();
+        assert!(!def.core.pangu_auto_space);
+        let serialized_default = serialize_app_settings(&def);
+        assert!(serialized_default.contains("pangu_auto_space=false\n"));
+
+        let mut on = AppSettingsState::default();
+        on.core.pangu_auto_space = true;
+        let serialized_on = serialize_app_settings(&on);
+        assert!(serialized_on.contains("pangu_auto_space=true\n"));
+        let parsed_on = parse_app_settings_content(&serialized_on);
+        assert!(parsed_on.core.pangu_auto_space);
+        assert!(parsed_on.extras.is_empty());
+
+        let parsed_off = parse_app_settings_content("pangu_auto_space=false\n");
+        assert!(!parsed_off.core.pangu_auto_space);
+        assert!(parsed_off.extras.is_empty());
     }
 }

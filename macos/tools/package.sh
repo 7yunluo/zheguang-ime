@@ -97,7 +97,7 @@ cp "$REPO_ROOT/desktop-sync-rs/$CARGO_REL_SUBDIR/zheguang-sync" "$MACOS_BIN/zheg
 chmod +x "$MACOS_BIN/ZheGuang" "$MACOS_BIN/zheguang-cli" "$MACOS_BIN/zheguang-sync"
 
 python3 "$MAC_ROOT/tools/gen_icons.py" "$RES_DIR"
-python3 "$REPO_ROOT/linux/tools/build_assets.py" --target-os macos --out "$RES_DIR/shared" >/dev/null
+python3 "$REPO_ROOT/linux/tools/build_assets.py" --target-os macos --native-correction --out "$RES_DIR/shared" >/dev/null
 cp -R "$MAC_ROOT/Resources/en.lproj" "$RES_DIR/"
 cp -R "$MAC_ROOT/Resources/zh-Hans.lproj" "$RES_DIR/"
 

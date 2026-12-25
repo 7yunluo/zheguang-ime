@@ -362,14 +362,40 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 8 AND NOT ZG_TSF_ONLY)
       add_custom_command(
         OUTPUT "${ZG_TEST_SHARED_DIR}/default.yaml"
         COMMAND "${ZG_PYTHON_EXE}" "${ZG_LINUX_DIR}/tools/build_assets.py"
-          --target-os windows --out "${ZG_TEST_SHARED_DIR}"
+          --target-os windows --native-correction --out "${ZG_TEST_SHARED_DIR}"
         DEPENDS "${ZG_LINUX_DIR}/tools/build_assets.py"
+                "${CMAKE_CURRENT_SOURCE_DIR}/../engine-rime/src/main/assets/rime/zheguang_pinyin.schema.yaml"
+                "${CMAKE_CURRENT_SOURCE_DIR}/../engine-rime/src/main/assets/rime/zheguang_flypy.schema.yaml"
+                "${CMAKE_CURRENT_SOURCE_DIR}/../engine-rime/src/main/assets/rime/zheguang_ziranma.schema.yaml"
+                "${CMAKE_CURRENT_SOURCE_DIR}/../engine-rime/src/main/assets/rime/zheguang_microsoft.schema.yaml"
+                "${CMAKE_CURRENT_SOURCE_DIR}/../engine-rime/src/main/assets/rime/mixed/en.txt"
+                "${CMAKE_CURRENT_SOURCE_DIR}/../engine-rime/src/main/assets/rime/mixed/cn_en.txt"
+                "${ZG_LINUX_DIR}/src/rime/zheguang_pinyin.schema.yaml"
+                "${ZG_LINUX_DIR}/src/rime/zheguang_flypy.schema.yaml"
+                "${ZG_LINUX_DIR}/src/rime/zheguang_ziranma.schema.yaml"
+                "${ZG_LINUX_DIR}/src/rime/zheguang_microsoft.schema.yaml"
+                "${ZG_LINUX_DIR}/src/rime/mixed/en.txt"
+                "${ZG_LINUX_DIR}/src/rime/mixed/cn_en.txt"
                 "${CMAKE_CURRENT_SOURCE_DIR}/../engine-handwriting/src/main/assets/rerank/lm_step.ort"
                 "${CMAKE_CURRENT_SOURCE_DIR}/../engine-handwriting/src/main/assets/rerank/rerank-vocab.json"
                 "${CMAKE_CURRENT_SOURCE_DIR}/../engine-handwriting/src/main/assets/rerank/rerank-model.json"
-        COMMENT "Building desktop Rime assets for test_server_session"
+        COMMENT "Building desktop Rime assets for test_server_session and zheguang-cli"
       )
       add_custom_target(zg_test_assets DEPENDS "${ZG_TEST_SHARED_DIR}/default.yaml")
+      add_dependencies(zheguang-cli zg_test_assets)
+      add_custom_command(TARGET zheguang-cli POST_BUILD
+        COMMAND "${CMAKE_COMMAND}" -E copy_directory "${ZG_TEST_SHARED_DIR}" "$<TARGET_FILE_DIR:zheguang-cli>/shared"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:zheguang-cli>/data"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${ZG_DATA_DIR}/han_t2s.tsv.gz" "$<TARGET_FILE_DIR:zheguang-cli>/data/han_t2s.tsv.gz"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${ZG_DATA_DIR}/han_s2t.tsv.gz" "$<TARGET_FILE_DIR:zheguang-cli>/data/han_s2t.tsv.gz"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${ZG_DATA_DIR}/symbol_names.tsv" "$<TARGET_FILE_DIR:zheguang-cli>/data/symbol_names.tsv"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${ZG_DATA_DIR}/assoc_zh.tsv.gz" "$<TARGET_FILE_DIR:zheguang-cli>/data/assoc_zh.tsv.gz"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${ZG_DATA_DIR}/assoc_char.tsv.gz" "$<TARGET_FILE_DIR:zheguang-cli>/data/assoc_char.tsv.gz"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${ZG_ENGINE_DATA_DIR}/rare_chars.tsv.gz" "$<TARGET_FILE_DIR:zheguang-cli>/data/rare_chars.tsv.gz"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${ZG_ENGINE_DATA_DIR}/common_chars.txt" "$<TARGET_FILE_DIR:zheguang-cli>/data/common_chars.txt"
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${ZG_ONNXRUNTIME_DLL}" "$<TARGET_FILE_DIR:zheguang-cli>/onnxruntime.dll"
+        COMMENT "Staging fresh shared/, data/, and onnxruntime.dll next to zheguang-cli.exe"
+      )
     endif()
 
     add_executable(test_server_session

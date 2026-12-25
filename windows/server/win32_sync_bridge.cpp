@@ -9,6 +9,7 @@
 
 #include "core/clipboard_history.h"
 #include "core/paths.h"
+#include "core/session_topic_cache.h"
 #include "core/settings.h"
 
 namespace zg::server {
@@ -295,6 +296,7 @@ void Win32SyncBridge::onClipboardUpdate() {
   }
   lastClipboard_ = current;
   if (!current.empty() && current.size() <= config_.maxClipboardBytes) {
+    zg::SessionTopicCache::instance().seedFromClipboard(current, /*privateInput=*/false);
     if (historyEnabled) {
       zg::recordLocalClipboardText(current);
     }

@@ -14,7 +14,10 @@
 #include <set>
 #include <system_error>
 
+#include "core/app_scene.h"
 #include "core/auto_sync.h"
+#include "core/candidate_gate.h"
+#include "core/contextual_regret.h"
 #include "core/correction.h"
 #include "core/english_learned.h"
 #include "core/fuzzy.h"
@@ -24,7 +27,9 @@
 #include "core/paths.h"
 #include "core/pipeline.h"
 #include "core/punctuation.h"
+#include "core/session_topic_cache.h"
 #include "core/shortcut.h"
+#include "core/smart_helpers.h"
 #include "core/syllable.h"
 #include "core/text.h"
 #include "core/user_words.h"
@@ -43,8 +48,70 @@ constexpr int kGrammarTrimEveryCommits = 12;
 constexpr int kGrammarSoftCapMb = 64;
 constexpr int64_t kGrammarIdleTrimMs = 15000;
 constexpr size_t kProbeCacheMaxEntries = 256;
+constexpr size_t kEditorContextBeforeMaxChars = 64;
+constexpr size_t kEditorContextAfterMaxChars = 16;
 constexpr uint32_t kSymBackSpace = 0xFF08u;
 constexpr uint32_t kSymReturn = 0xFF0Du;
+
+std::string trimUtf8TailChars(const std::string& text, size_t maxChars) {
+  if (text.empty() || maxChars == 0) return {};
+  const auto cps = zg::utf8Split(text);
+  if (cps.size() <= maxChars) return text;
+  std::string out;
+  for (size_t i = cps.size() - maxChars; i < cps.size(); ++i) {
+    out += cps[i];
+  }
+  return out;
+}
+
+std::string trimUtf8HeadChars(const std::string& text, size_t maxChars) {
+  if (text.empty() || maxChars == 0) return {};
+  const auto cps = zg::utf8Split(text);
+  if (cps.size() <= maxChars) return text;
+  std::string out;
+  for (size_t i = 0; i < maxChars; ++i) {
+    out += cps[i];
+  }
+  return out;
+}
+
+bool isNavigationOrEditResetVk(uint16_t vk) {
+  switch (vk) {
+    case VK_LEFT:
+    case VK_RIGHT:
+    case VK_UP:
+    case VK_DOWN:
+    case VK_HOME:
+    case VK_END:
+    case VK_PRIOR:
+    case VK_NEXT:
+    case VK_DELETE:
+      return true;
+    default:
+      return false;
+  }
+}
+
+void recordEmailDomainIfPresent(const std::string& text) {
+  const size_t at = text.rfind('@');
+  if (at == std::string::npos || at + 3 >= text.size()) {
+    return;
+  }
+  std::string dom = text.substr(at + 1);
+  while (!dom.empty()) {
+    const unsigned char c = static_cast<unsigned char>(dom.back());
+    const bool validEnd = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                          (c >= '0' && c <= '9');
+    if (validEnd) {
+      break;
+    }
+    dom.pop_back();
+  }
+  if (dom.size() >= 3 && dom.find('.') != std::string::npos &&
+      dom.find(' ') == std::string::npos) {
+    zg::EmailDomainMemory::instance().record(dom);
+  }
+}
 
 bool isWireRectZero(const zg::ipc::WireRect& r) {
   return r.left == 0 && r.top == 0 && r.right == 0 && r.bottom == 0;
@@ -372,7 +439,12 @@ void ServerEngine::scheduleSessionGuess(SessionState& s, const std::string& inpu
   req.candidate = top.text;
   req.rawInput = input;
   req.reading = pinyinOfComment(top.comment);
-  req.precedingContext = zg::WordPairs::instance().activeRecentContext();
+  req.precedingContext = buildPrecedingContext(&s);
+  const bool privateField =
+      zg::AppSceneClassifier::isPrivateScope(toCoreScopeFlags(s.inputScopeFlags));
+  if (!privateField && !s.editorContextAfter.empty()) {
+    req.rightContext = s.editorContextAfter;
+  }
   req.schema = schema;
   req.doublePinyin = doublePinyinSchema_;
   req.traditional = traditional;
@@ -516,6 +588,9 @@ bool ServerEngine::initialize(bool deferStartupWork) {
     return false;
   }
   configWatcher_.loadInitial(settings_);
+  const std::string intelDir = zg::userDataDir() + "/userdict";
+  zg::ensureDir(intelDir);
+  zg::AppModeMemory::instance().load(intelDir + "/app_modes.tsv");
   traditionalAtomic_.store(settings_.traditional, std::memory_order_relaxed);
   updateDoublePinyinFlag();
   publishTrayMenuState();
@@ -540,10 +615,14 @@ bool ServerEngine::initialize(bool deferStartupWork) {
     speechBridge_->setIdleTimeoutSec(settings_.voiceKeepModelResident ? 0 : 300);
     initialized_ = true;
     deployRunning_.store(true);
-    deployThread_ = std::thread([this, dDir, sDir, uDir, targetSchema, targetTrad,
+    deployThread_ = std::thread([this, dDir, sDir, uDir, intelDir, targetSchema, targetTrad,
                                  targetEmoji, startupNeedsDeploy]() {
-      std::thread pipelineThread([dDir, sDir, targetSchema]() {
+      std::thread pipelineThread([dDir, sDir, intelDir, targetSchema]() {
         zg::preparePipeline(dDir, sDir);
+        zg::ContextualRegret::instance().load(intelDir + "/contextual_regret.tsv");
+        zg::AppModeMemory::instance().load(intelDir + "/app_modes.tsv");
+        zg::AppWords::instance().load(intelDir + "/app_words.tsv");
+        zg::EmailDomainMemory::instance().load(intelDir + "/email_domains.tsv");
         zg::UserWords::instance().prepareIndex(targetSchema);
       });
 
@@ -581,8 +660,12 @@ bool ServerEngine::initialize(bool deferStartupWork) {
 
   // Load pure C++ lookup tables (HanVariant, RareChars, SymbolNames, WordSet, CodeWeights,
   // UserWords + current-schema index) in parallel with librime initialization & session warmup.
-  std::thread pipelineThread([dDir, sDir, targetSchema]() {
+  std::thread pipelineThread([dDir, sDir, intelDir, targetSchema]() {
     zg::preparePipeline(dDir, sDir);
+    zg::ContextualRegret::instance().load(intelDir + "/contextual_regret.tsv");
+    zg::AppModeMemory::instance().load(intelDir + "/app_modes.tsv");
+    zg::AppWords::instance().load(intelDir + "/app_words.tsv");
+    zg::EmailDomainMemory::instance().load(intelDir + "/email_domains.tsv");
     zg::UserWords::instance().prepareIndex(targetSchema);
   });
 
@@ -930,6 +1013,136 @@ zg::Candidates ServerEngine::probeCandidates(const std::string& code, bool tradi
   return result;
 }
 
+uint32_t ServerEngine::toCoreScopeFlags(uint32_t ipcScopeFlags) {
+  uint32_t out = zg::kScopeNone;
+  if ((ipcScopeFlags & zg::ipc::kInputScopePassword) != 0u) out |= zg::kScopePassword;
+  if ((ipcScopeFlags & zg::ipc::kInputScopeUrl) != 0u) out |= zg::kScopeUrl;
+  if ((ipcScopeFlags & zg::ipc::kInputScopeEmail) != 0u) out |= zg::kScopeEmail;
+  if ((ipcScopeFlags & zg::ipc::kInputScopeNumber) != 0u) out |= zg::kScopeNumber;
+  if ((ipcScopeFlags & zg::ipc::kInputScopeSearch) != 0u) out |= zg::kScopeSearch;
+  if ((ipcScopeFlags & zg::ipc::kInputScopeCode) != 0u) out |= zg::kScopeCode;
+  return out;
+}
+
+bool ServerEngine::scopeForcesAscii(uint32_t ipcScopeFlags) {
+  return zg::AppSceneClassifier::isForcedAsciiScope(toCoreScopeFlags(ipcScopeFlags));
+}
+
+bool ServerEngine::preferredAsciiForApp(const std::string& appId) const {
+  return zg::AppModeMemory::instance().resolveAsciiMode(appId, zg::kScopeNone, menuAsciiMode_);
+}
+
+void ServerEngine::rememberAppAsciiPref(const std::string& appId, bool asciiMode) {
+  if (appId.empty()) return;
+  zg::AppModeMemory::instance().rememberMode(appId, asciiMode);
+}
+
+void ServerEngine::applyAppAndScopePolicy(SessionState& s,
+                                          const std::string& incomingAppId,
+                                          uint32_t incomingScopeFlags,
+                                          bool wasFocused,
+                                          bool notifyClientOnChange) {
+  const std::string normApp = SessionManager::normalizeAppId(incomingAppId);
+  const bool appChanged = (!normApp.empty() && normApp != s.appId);
+  if (!normApp.empty()) {
+    s.appId = normApp;
+  }
+  s.inputScopeFlags = incomingScopeFlags;
+  const uint32_t coreScope = toCoreScopeFlags(s.inputScopeFlags);
+  if (zg::AppSceneClassifier::isPrivateScope(coreScope)) {
+    s.editorContextBefore.clear();
+    s.editorContextAfter.clear();
+  }
+
+  auto& rime = zg::RimeEngine::instance();
+  const bool currentAscii =
+      (s.rimeSession != 0) ? rime.getOption(s.rimeSession, "ascii_mode") : s.savedAsciiMode;
+  bool targetAscii = currentAscii;
+  auto& modeMem = zg::AppModeMemory::instance();
+
+  if (modeMem.isTemporaryAsciiForced(coreScope)) {
+    if (!s.forcedAsciiByScope) {
+      s.preScopeAsciiMode = currentAscii;
+      s.forcedAsciiByScope = true;
+    }
+    targetAscii = true;
+  } else if (s.forcedAsciiByScope) {
+    s.forcedAsciiByScope = false;
+    targetAscii = s.preScopeAsciiMode;
+    if (!s.appId.empty()) {
+      if (const auto saved = modeMem.savedMode(s.appId); saved.has_value()) {
+        targetAscii = *saved;
+      }
+    }
+  } else if (!s.appId.empty() && (!wasFocused || appChanged)) {
+    targetAscii = modeMem.resolveAsciiMode(s.appId, coreScope, currentAscii);
+  }
+
+  if (targetAscii != currentAscii || targetAscii != s.savedAsciiMode) {
+    s.savedAsciiMode = targetAscii;
+    if (s.rimeSession != 0) {
+      rime.setOption(s.rimeSession, "ascii_mode", targetAscii);
+    }
+    if (notifyClientOnChange) {
+      notifyClient(s, zg::ipc::kNotifyAsciiMode, targetAscii ? 1u : 0u);
+    }
+  }
+}
+
+void ServerEngine::updateEditorContextAfterCommit(SessionState& s,
+                                                  const std::string& text) {
+  if (text.empty()) return;
+  if ((s.inputScopeFlags & zg::ipc::kInputScopePassword) != 0u) {
+    s.editorContextBefore.clear();
+    s.editorContextAfter.clear();
+    return;
+  }
+  s.editorContextBefore =
+      trimUtf8TailChars(s.editorContextBefore + text, kEditorContextBeforeMaxChars);
+}
+
+void ServerEngine::popEditorContextChar(SessionState& s) {
+  if (s.editorContextBefore.empty()) return;
+  auto cps = zg::utf8Split(s.editorContextBefore);
+  if (cps.empty()) {
+    s.editorContextBefore.clear();
+    return;
+  }
+  cps.pop_back();
+  std::string out;
+  for (const auto& c : cps) out += c;
+  s.editorContextBefore = std::move(out);
+}
+
+std::string ServerEngine::buildPrecedingContext(const SessionState* s) const {
+  if (s != nullptr && (s->inputScopeFlags & zg::ipc::kInputScopePassword) != 0u) {
+    return {};
+  }
+  const std::string recent = zg::WordPairs::instance().activeRecentContext();
+  const std::string editorBefore = (s != nullptr) ? s->editorContextBefore : std::string();
+  const std::string picked = (s != nullptr) ? s->pickedText : std::string();
+  return zg::extractContextForReranker(editorBefore, recent, picked,
+                                       /*privateInput=*/false,
+                                       /*noPersonalized=*/false);
+}
+
+std::string ServerEngine::applyPanguAutoSpace(const SessionState& s,
+                                              const std::string& beforeUTF8,
+                                              const std::string& incoming) const {
+  if (!settings_.panguAutoSpace || incoming.empty()) {
+    return incoming;
+  }
+  const uint32_t coreScope = toCoreScopeFlags(s.inputScopeFlags);
+  if (zg::AppSceneClassifier::isPrivateScope(coreScope) ||
+      zg::AppSceneClassifier::isForcedAsciiScope(coreScope)) {
+    return incoming;
+  }
+  const zg::InputScene scene =
+      zg::AppSceneClassifier::classify(s.appId, coreScope);
+  return zg::autoSpaceBetween(beforeUTF8, incoming, scene,
+                              settings_.panguAutoSpace);
+}
+
 bool ServerEngine::readsAsPinyin(const std::string& input) const {
   if (doublePinyinSchema_) {
     return zg::readsDoublePinyin(input, settings_.schema);
@@ -937,7 +1150,8 @@ bool ServerEngine::readsAsPinyin(const std::string& input) const {
   return zg::strictPinyinSplits(zg::asciiLetters(input));
 }
 
-zg::AssembleOptions ServerEngine::assembleOptions(const std::string& input) const {
+zg::AssembleOptions ServerEngine::assembleOptions(const std::string& input,
+                                                  const SessionState* s) const {
   zg::AssembleOptions options;
   options.doublePinyin = doublePinyinSchema_;
   options.correction = settings_.correction;
@@ -949,7 +1163,22 @@ zg::AssembleOptions ServerEngine::assembleOptions(const std::string& input) cons
   options.rareChars = settings_.rareChars;
   options.mixed = settings_.mixedInput;
   options.mixedPinyinValid = readsAsPinyin(input);
-  options.precedingContext = zg::WordPairs::instance().activeRecentContext();
+  const uint32_t coreScope =
+      (s != nullptr) ? toCoreScopeFlags(s->inputScopeFlags) : zg::kScopeNone;
+  const bool privateField = zg::AppSceneClassifier::isPrivateScope(coreScope);
+  options.precedingContext =
+      privateField ? std::string() : zg::WordPairs::instance().activeRecentContext();
+  options.editorContext =
+      (!privateField && s != nullptr) ? s->editorContextBefore : std::string();
+  options.pickedText =
+      (!privateField && s != nullptr) ? s->pickedText : std::string();
+  options.rightContext =
+      (!privateField && s != nullptr) ? s->editorContextAfter : std::string();
+  options.appId = (s != nullptr) ? s->appId : std::string();
+  options.inputScopeFlags = coreScope;
+  options.privateInput = privateField;
+  options.allowZeroContextNBest = true;
+  options.enableSmartHelpers = true;
   options.traditional = settings_.traditional;
   options.blocked.insert(settings_.blockedWords.begin(), settings_.blockedWords.end());
   return options;
@@ -1102,7 +1331,7 @@ void ServerEngine::updateSessionAndPopup(SessionState& s, bool& outShowPopup,
       const std::set<std::string> fuzzyIds =
           settings_.fuzzyEnabled ? settings_.fuzzyRules : std::set<std::string>{};
       const std::string currentSchema = rime.currentSchema(s.rimeSession);
-      zg::AssembleOptions options = assembleOptions(input);
+      zg::AssembleOptions options = assembleOptions(input, &s);
       options.schema = currentSchema;
       options.fuzzyRules = fuzzyIds;
       options.demoted = s.demote.activeDemoted();
@@ -1367,6 +1596,9 @@ bool ServerEngine::deleteCandidateSlot(SessionState& s, int localIndex) {
 
 std::string ServerEngine::commitFirstCandidate(SessionState& s) {
   const int pageSize = std::max(1, settings_.pageSize);
+  const std::string editorBeforeCommit = s.editorContextBefore;
+  const bool privateField =
+      zg::AppSceneClassifier::isPrivateScope(toCoreScopeFlags(s.inputScopeFlags));
   if (!s.englishWord.empty()) {
     const int slot = s.assembled.empty()
                          ? 0
@@ -1376,7 +1608,7 @@ std::string ServerEngine::commitFirstCandidate(SessionState& s) {
         !s.assembled.empty() ? s.assembled[static_cast<size_t>(slot)].text
                              : s.englishWord;
     recordCommit(out, true);
-    if (zg::EnglishLearned::isPureEnglish(out)) {
+    if (!privateField && zg::EnglishLearned::isPureEnglish(out)) {
       zg::EnglishLearned::instance().learn(out);
     }
     s.demote.onNonTopCommit();
@@ -1391,7 +1623,7 @@ std::string ServerEngine::commitFirstCandidate(SessionState& s) {
     s.literals.clear();
     clearPicked(s);
     popup_->hide();
-    return out;
+    return applyPanguAutoSpace(s, editorBeforeCommit, out);
   }
   auto& rime = zg::RimeEngine::instance();
   if (s.assembled.empty()) {
@@ -1399,6 +1631,8 @@ std::string ServerEngine::commitFirstCandidate(SessionState& s) {
   }
   const int slot = std::clamp(s.page * pageSize + s.highlighted, 0,
                               static_cast<int>(s.assembled.size()) - 1);
+  const std::string topBeforeCommit = s.assembled.front().text;
+  const std::string commitCtx = buildPrecedingContext(&s);
   const zg::Candidate first = s.assembled[static_cast<size_t>(slot)];
   s.spelledInput = rime.input(s.rimeSession);
   const std::string currentSchema = rime.currentSchema(s.rimeSession);
@@ -1441,8 +1675,10 @@ std::string ServerEngine::commitFirstCandidate(SessionState& s) {
     rime.clearComposition(s.rimeSession);
   }
   const bool hadPicked = !s.pickedText.empty();
-  reviveBlocked(s.pickedText + first.text);
-  if (consumedAll && !first.guessed && !splitWord) {
+  if (!privateField) {
+    reviveBlocked(s.pickedText + first.text);
+  }
+  if (!privateField && consumedAll && !first.guessed && !splitWord) {
     if (hadPicked) {
       if (!selectedPinyin.empty()) {
         std::string composed = hv.toSimplified(s.pickedText + first.text);
@@ -1464,13 +1700,35 @@ std::string ServerEngine::commitFirstCandidate(SessionState& s) {
       zg::UserWords::instance().learn(learnFirst, s.spelledInput, currentSchema, slot == 0);
     }
   }
-  if (!splitWord && !hadPicked &&
+  if (!privateField && !splitWord && !hadPicked &&
       zg::EnglishLearned::isPureEnglish(first.text)) {
     zg::EnglishLearned::instance().learn(first.text);
   }
+  if (!privateField && consumedAll && !splitWord && !first.text.empty()) {
+    if (const auto replaced = s.demote.takeLastReplaced();
+        replaced.has_value() && replaced->word != first.text) {
+      const std::string regCode =
+          !replaced->code.empty() ? replaced->code : s.spelledInput;
+      zg::ContextualRegret::instance().recordBackspaceReplace(
+          replaced->context, regCode, replaced->word, first.text);
+      zg::ContextualRegret::instance().flush(/*force=*/false);
+    } else if (slot > 0 && !topBeforeCommit.empty() &&
+               topBeforeCommit != first.text) {
+      zg::ContextualRegret::instance().recordSkipTop1(
+          commitCtx, s.spelledInput, topBeforeCommit, first.text);
+      zg::ContextualRegret::instance().flush(/*force=*/false);
+    } else {
+      zg::ContextualRegret::instance().recordIntentionalPick(
+          commitCtx, s.spelledInput, first.text);
+    }
+    if (!s.appId.empty()) {
+      zg::AppWords::instance().record(s.appId, first.text, s.spelledInput);
+      zg::AppWords::instance().flush(/*force=*/false);
+    }
+  }
   s.directEnglish.reset();
   if (slot == 0 && !splitWord && !first.text.empty()) {
-    s.demote.onTopCommit(first.text, trailing);
+    s.demote.onTopCommitWithMeta(first.text, s.spelledInput, commitCtx, trailing);
   } else {
     s.demote.onNonTopCommit();
   }
@@ -1483,7 +1741,7 @@ std::string ServerEngine::commitFirstCandidate(SessionState& s) {
   s.literals.clear();
   clearPicked(s);
   popup_->hide();
-  return out;
+  return applyPanguAutoSpace(s, editorBeforeCommit, out);
 }
 
 bool ServerEngine::selectSlot(SessionState& s, int slot, std::string& outCommitted) {
@@ -1491,10 +1749,13 @@ bool ServerEngine::selectSlot(SessionState& s, int slot, std::string& outCommitt
   if (slot < 0 || slot >= static_cast<int>(s.assembled.size())) {
     return false;
   }
+  const std::string editorBeforeCommit = s.editorContextBefore;
+  const bool privateField =
+      zg::AppSceneClassifier::isPrivateScope(toCoreScopeFlags(s.inputScopeFlags));
   if (!s.englishWord.empty()) {
     outCommitted = s.assembled[static_cast<size_t>(slot)].text;
     recordCommit(outCommitted, true);
-    if (zg::EnglishLearned::isPureEnglish(outCommitted)) {
+    if (!privateField && zg::EnglishLearned::isPureEnglish(outCommitted)) {
       zg::EnglishLearned::instance().learn(outCommitted);
     }
     s.demote.onNonTopCommit();
@@ -1509,9 +1770,12 @@ bool ServerEngine::selectSlot(SessionState& s, int slot, std::string& outCommitt
     s.literals.clear();
     clearPicked(s);
     popup_->hide();
+    outCommitted = applyPanguAutoSpace(s, editorBeforeCommit, outCommitted);
     return true;
   }
   auto& rime = zg::RimeEngine::instance();
+  const std::string topBeforeSlot = s.assembled.front().text;
+  const std::string slotCtx = buildPrecedingContext(&s);
   const zg::Candidate candidate = s.assembled[static_cast<size_t>(slot)];
   cancelSessionGuess(s);
   const auto& hv = zg::HanVariant::instance();
@@ -1547,8 +1811,10 @@ bool ServerEngine::selectSlot(SessionState& s, int slot, std::string& outCommitt
 
   if (rime.input(s.rimeSession).empty()) {
     const bool hadPicked = !s.pickedText.empty();
-    reviveBlocked(s.pickedText + candidate.text);
-    if (!candidate.guessed) {
+    if (!privateField) {
+      reviveBlocked(s.pickedText + candidate.text);
+    }
+    if (!privateField && !candidate.guessed) {
       if (hadPicked) {
         if (!selectedPinyin.empty()) {
           std::string composed = hv.toSimplified(s.pickedText + candidate.text);
@@ -1573,13 +1839,35 @@ bool ServerEngine::selectSlot(SessionState& s, int slot, std::string& outCommitt
     } else if (hadPicked) {
       clearPicked(s);
     }
-    if (!splitWord && !hadPicked &&
+    if (!privateField && !splitWord && !hadPicked &&
         zg::EnglishLearned::isPureEnglish(candidate.text)) {
       zg::EnglishLearned::instance().learn(candidate.text);
     }
+    if (!privateField && !splitWord && !candidate.text.empty()) {
+      if (const auto replaced = s.demote.takeLastReplaced();
+          replaced.has_value() && replaced->word != candidate.text) {
+        const std::string regCode =
+            !replaced->code.empty() ? replaced->code : s.spelledInput;
+        zg::ContextualRegret::instance().recordBackspaceReplace(
+            replaced->context, regCode, replaced->word, candidate.text);
+        zg::ContextualRegret::instance().flush(/*force=*/false);
+      } else if (slot > 0 && !topBeforeSlot.empty() &&
+                 topBeforeSlot != candidate.text) {
+        zg::ContextualRegret::instance().recordSkipTop1(
+            slotCtx, s.spelledInput, topBeforeSlot, candidate.text);
+        zg::ContextualRegret::instance().flush(/*force=*/false);
+      } else {
+        zg::ContextualRegret::instance().recordIntentionalPick(
+            slotCtx, s.spelledInput, candidate.text);
+      }
+      if (!s.appId.empty()) {
+        zg::AppWords::instance().record(s.appId, candidate.text, s.spelledInput);
+        zg::AppWords::instance().flush(/*force=*/false);
+      }
+    }
     s.directEnglish.reset();
     if (slot == 0 && !splitWord && !candidate.text.empty()) {
-      s.demote.onTopCommit(candidate.text, trailing);
+      s.demote.onTopCommitWithMeta(candidate.text, s.spelledInput, slotCtx, trailing);
     } else {
       s.demote.onNonTopCommit();
     }
@@ -1593,7 +1881,7 @@ bool ServerEngine::selectSlot(SessionState& s, int slot, std::string& outCommitt
   } else {
     if (isHanWord(learnCandidate) && !selectedPinyin.empty()) {
       appendPicked(s, candidate.text, selectedPinyin);
-      if (zg::utf8Length(learnCandidate) == 1) {
+      if (!privateField && zg::utf8Length(learnCandidate) == 1) {
         zg::UserWords::instance().learnPinyin(learnCandidate, selectedPinyin, slot == 0, true);
       }
     } else {
@@ -1607,13 +1895,16 @@ bool ServerEngine::selectSlot(SessionState& s, int slot, std::string& outCommitt
     updateSessionAndPopup(s, showPopup, preedit);
   }
   s.smartPunct.onTextCommitted(outCommitted);
+  outCommitted = applyPanguAutoSpace(s, editorBeforeCommit, outCommitted);
   return true;
 }
 
 std::string ServerEngine::commitRaw(SessionState& s) {
+  const bool privateField =
+      zg::AppSceneClassifier::isPrivateScope(toCoreScopeFlags(s.inputScopeFlags));
   if (!s.englishWord.empty()) {
     const std::string out = s.englishWord;
-    if (zg::EnglishLearned::isPureEnglish(out)) {
+    if (!privateField && zg::EnglishLearned::isPureEnglish(out)) {
       zg::EnglishLearned::instance().learn(out);
     }
     recordCommit(out, true);
@@ -1645,7 +1936,7 @@ std::string ServerEngine::commitRaw(SessionState& s) {
   std::string out = flushCommit(s);
   rime.clearComposition(s.rimeSession);
   const std::string rawOut = zg::insertLiterals(cleaned, s.literals);
-  if (!hasSelected && s.pickedText.empty()) {
+  if (!privateField && !hasSelected && s.pickedText.empty()) {
     const std::string learned = s.directEnglish.consumeWithRaw(rawOut);
     if (!learned.empty()) {
       zg::EnglishLearned::instance().learn(learned);
@@ -1764,9 +2055,13 @@ void ServerEngine::handlePunctuation(SessionState& s, const TranslatedKey& tk,
     }
     outCommit += justCommitted;
   } else {
-    const std::string flushed = s.directEnglish.onKeySym(tk.sym);
-    if (!flushed.empty()) {
-      zg::EnglishLearned::instance().learn(flushed);
+    if (zg::AppSceneClassifier::isPrivateScope(toCoreScopeFlags(s.inputScopeFlags))) {
+      s.directEnglish.reset();
+    } else {
+      const std::string flushed = s.directEnglish.onKeySym(tk.sym);
+      if (!flushed.empty()) {
+        zg::EnglishLearned::instance().learn(flushed);
+      }
     }
   }
   const std::string symbol(1, static_cast<char>(tk.sym));
@@ -1792,10 +2087,12 @@ void ServerEngine::handlePunctuation(SessionState& s, const TranslatedKey& tk,
       !ev.surroundingBeforeUTF8.empty() || !ev.surroundingAfterUTF8.empty();
   const bool suppressQuoteHalf =
       (tk.sym == '\'' && !settings_.autoPair && s.closeSingleQuote);
+  const auto punctScene =
+      zg::AppSceneClassifier::classify(s.appId, toCoreScopeFlags(s.inputScopeFlags));
   const bool keepHalf =
       !asciiMode && settings_.chinesePunct && !suppressQuoteHalf &&
-      s.smartPunct.shouldKeepHalf(tk.sym, justCommitted, surroundingValid,
-                                  ev.surroundingBeforeUTF8);
+      s.smartPunct.shouldKeepHalfWithScene(tk.sym, justCommitted, surroundingValid,
+                                           ev.surroundingBeforeUTF8, punctScene);
   if (!asciiMode && !keepHalf && settings_.chinesePunct && ev.hasSelection == 0) {
     if (tk.sym == '.' && outCommit.empty() &&
         (ev.surroundingBeforeUTF8.ends_with("\xE3\x80\x82\xE3\x80\x82") ||
@@ -1867,8 +2164,26 @@ void ServerEngine::recordCommit(const std::string& text, bool asWord) {
   if (text.empty()) {
     return;
   }
-  // 静默推测：后台静默记录纯汉字词对（遇到标点/英文/数字自动断句清上文），不弹额外预测窗
+  SessionState* active = sessions_.find(activeSessionId_);
+  if (active != nullptr) {
+    if (zg::AppSceneClassifier::isPrivateScope(
+            toCoreScopeFlags(active->inputScopeFlags))) {
+      return;
+    }
+    updateEditorContextAfterCommit(*active, text);
+  }
+  // 静默推测：后台静默记录纯汉字/中英词对与跨句主题缓存，不弹额外预测窗
   zg::WordPairs::instance().onCommittedText(text);
+  zg::WordPairs::instance().flush(/*force=*/false);
+  zg::SessionTopicCache::instance().recordCommitted(text);
+  recordEmailDomainIfPresent(text);
+  if (asWord && zg::hanCount(text) > 0 &&
+      zg::OnnxSentenceGuessRunner::isBundledRerankerLoaded()) {
+    const std::string warmCtx = buildPrecedingContext(active);
+    if (zg::hanCount(warmCtx) >= 2) {
+      zg::OnnxSentenceGuessRunner::warmRerankerContext(warmCtx);
+    }
+  }
   auto& rime = zg::RimeEngine::instance();
   if (rime.externalGrammarActive()) {
     ++commitsSinceGrammarTrim_;
@@ -1888,6 +2203,10 @@ void ServerEngine::recordCommit(const std::string& text, bool asWord) {
 
 void ServerEngine::flushStats() {
   zg::WordPairs::instance().flush(/*force=*/true);
+  zg::ContextualRegret::instance().flush(/*force=*/true);
+  zg::AppModeMemory::instance().flush(/*force=*/true);
+  zg::AppWords::instance().flush(/*force=*/true);
+  zg::EmailDomainMemory::instance().flush(/*force=*/true);
   if (!statsSession_.hasPending()) {
     return;
   }
@@ -2293,6 +2612,11 @@ void ServerEngine::switchInputModeFromMenu(bool asciiMode, const std::string& sc
     configWatcher_.saveKeysPreservingExtras(updates, settings_);
   }
   menuAsciiMode_ = asciiMode;
+  if (SessionState* active = sessions_.find(activeSessionId_)) {
+    if (!active->appId.empty() && !active->forcedAsciiByScope) {
+      rememberAppAsciiPref(active->appId, asciiMode);
+    }
+  }
   auto& rime = zg::RimeEngine::instance();
   sessions_.forEach([&](SessionState& s) {
     const bool composing =
@@ -2306,6 +2630,7 @@ void ServerEngine::switchInputModeFromMenu(bool asciiMode, const std::string& sc
         notifyClient(s, zg::ipc::kNotifyPendingCommit, 0);
       }
     }
+    s.forcedAsciiByScope = false;
     s.savedAsciiMode = asciiMode;
     if (s.rimeSession != 0) {
       if (schemaChanged) {
@@ -2435,6 +2760,11 @@ void ServerEngine::toggleAsciiModeFromPopup(uint64_t sessionId) {
   }
   rime.setOption(s->rimeSession, "ascii_mode", next);
   s->savedAsciiMode = next;
+  if (s->forcedAsciiByScope) {
+    s->forcedAsciiByScope = false;
+  } else if (!s->appId.empty()) {
+    rememberAppAsciiPref(s->appId, next);
+  }
   notifyClient(*s, zg::ipc::kNotifyAsciiMode, next ? 1u : 0u);
   publishTrayMenuState();
   bool showPopup = false;
@@ -2457,7 +2787,7 @@ std::vector<uint8_t> ServerEngine::handleRequest(uint64_t connectionId,
       }
       maybeReloadSettings(false);
       SessionState& s = sessions_.createSession(connectionId, req);
-      s.savedAsciiMode = menuAsciiMode_;
+      s.savedAsciiMode = preferredAsciiForApp(s.appId);
       s.savedTraditional = settings_.traditional;
       s.appliedSchema = settings_.schema;
       s.appliedDeployGen = deployGeneration_.load();
@@ -2536,6 +2866,8 @@ std::vector<uint8_t> ServerEngine::handleRequest(uint64_t connectionId,
         }
       }
       clearCompositionState(*s);
+      s->editorContextBefore.clear();
+      s->editorContextAfter.clear();
       if (s->rimeSession != 0) {
         rime.clearCommitHistory(s->rimeSession);
       }
@@ -2564,6 +2896,8 @@ std::vector<uint8_t> ServerEngine::handleRequest(uint64_t connectionId,
         s->caretRect = {};
         s->tapModVk = 0;
         s->smartPunct.reset();
+        s->editorContextBefore.clear();
+        s->editorContextAfter.clear();
         if (activeSessionId_ == s->sessionId) {
           popup_->hide();
         }
@@ -2574,6 +2908,8 @@ std::vector<uint8_t> ServerEngine::handleRequest(uint64_t connectionId,
       } else {
         if (activeSessionId_ != 0 && activeSessionId_ != s->sessionId) {
           zg::WordPairs::instance().clearActiveContext();
+          s->editorContextBefore.clear();
+          s->editorContextAfter.clear();
           if (s->rimeSession != 0 && !rime.composing(s->rimeSession)) {
             rime.clearCommitHistory(s->rimeSession);
           }
@@ -2584,6 +2920,8 @@ std::vector<uint8_t> ServerEngine::handleRequest(uint64_t connectionId,
         maybeReloadSettings(false);
         if (!wasFocused) {
           s->smartPunct.reset();
+          s->editorContextBefore.clear();
+          s->editorContextAfter.clear();
           voiceBallHiddenWhileTyping_ = false;
         }
         activeSessionId_ = s->sessionId;
@@ -2605,6 +2943,14 @@ std::vector<uint8_t> ServerEngine::handleRequest(uint64_t connectionId,
             ensureClientSession(*s);
           }
           zg::UserWords::instance().prepareIndex(settings_.schema);
+        }
+        applyAppAndScopePolicy(*s, req.appId, req.inputScopeFlags, wasFocused,
+                               /*notifyClientOnChange=*/true);
+        if (!zg::AppSceneClassifier::isPrivateScope(
+                toCoreScopeFlags(s->inputScopeFlags)) &&
+            (!s->editorContextBefore.empty() || !s->editorContextAfter.empty())) {
+          zg::SessionTopicCache::instance().seedFromEditor(
+              s->editorContextBefore, s->editorContextAfter, false);
         }
         publishTrayMenuState();
         if (hasPopupContent(*s)) {
@@ -2632,6 +2978,11 @@ std::vector<uint8_t> ServerEngine::handleRequest(uint64_t connectionId,
       rime.setOption(s->rimeSession, req.optionName, val);
       if (req.optionName == "ascii_mode") {
         s->savedAsciiMode = val;
+        if (s->forcedAsciiByScope) {
+          s->forcedAsciiByScope = false;
+        } else if (!s->appId.empty()) {
+          rememberAppAsciiPref(s->appId, val);
+        }
         publishTrayMenuState();
       } else if (req.optionName == "traditional") {
         s->savedTraditional = val;
@@ -2714,6 +3065,23 @@ std::vector<uint8_t> ServerEngine::handleRequest(uint64_t connectionId,
       if (!isWireRectZero(ev.caret)) {
         s->caretRect = ev.caret;
       }
+      if ((s->inputScopeFlags & kInputScopePassword) != 0u) {
+        s->editorContextBefore.clear();
+        s->editorContextAfter.clear();
+      } else if (!ev.surroundingBeforeUTF8.empty() || !ev.surroundingAfterUTF8.empty()) {
+        const std::string nextBefore =
+            trimUtf8TailChars(ev.surroundingBeforeUTF8, kEditorContextBeforeMaxChars);
+        const std::string nextAfter =
+            trimUtf8HeadChars(ev.surroundingAfterUTF8, kEditorContextAfterMaxChars);
+        const bool ctxChanged =
+            (nextBefore != s->editorContextBefore || nextAfter != s->editorContextAfter);
+        s->editorContextBefore = nextBefore;
+        s->editorContextAfter = nextAfter;
+        if (ctxChanged) {
+          zg::SessionTopicCache::instance().seedFromEditor(
+              s->editorContextBefore, s->editorContextAfter, false);
+        }
+      }
       s->focused = true;
       activeSessionId_ = s->sessionId;
       if (!lastPublishedImeActive_) {
@@ -2763,6 +3131,11 @@ std::vector<uint8_t> ServerEngine::handleRequest(uint64_t connectionId,
         const bool nextAscii = !rime.getOption(s->rimeSession, "ascii_mode");
         rime.setOption(s->rimeSession, "ascii_mode", nextAscii);
         s->savedAsciiMode = nextAscii;
+        if (s->forcedAsciiByScope) {
+          s->forcedAsciiByScope = false;
+        } else if (!s->appId.empty()) {
+          rememberAppAsciiPref(s->appId, nextAscii);
+        }
         s->demote.reset();
         s->smartPunct.clearSuppression();
         publishTrayMenuState();
@@ -3113,9 +3486,12 @@ std::vector<uint8_t> ServerEngine::handleRequest(uint64_t connectionId,
             // Ctrl+Backspace deletes the whole word just committed -> activate backspace demotion
             s->demote.onBackspaceWholeWord();
             s->smartPunct.onBackspace();
+            s->editorContextBefore.clear();
           } else if (!isModifierVk(tk.vkCode)) {
             s->demote.reset();
             s->smartPunct.reset();
+            s->editorContextBefore.clear();
+            s->editorContextAfter.clear();
           }
           fillFlags(showPopup, preedit);
           return encodeFrame(OP_KEY_EVENT, kFlagNone, s->sessionId, encodeKeyEventResponse(resp));
@@ -3306,11 +3682,27 @@ std::vector<uint8_t> ServerEngine::handleRequest(uint64_t connectionId,
               s->demote.onBackspaceChars(1);
               s->smartPunct.onBackspace();
               s->directEnglish.onBackspace();
+              if (ev.surroundingBeforeUTF8.empty() && ev.surroundingAfterUTF8.empty()) {
+                popEditorContextChar(*s);
+              }
             } else if (!isModifierVk(tk.vkCode)) {
               s->demote.reset();
-              const std::string flushed = s->directEnglish.onKeySym(tk.sym);
-              if (!flushed.empty()) {
-                zg::EnglishLearned::instance().learn(flushed);
+              const bool isPriv = zg::AppSceneClassifier::isPrivateScope(
+                  toCoreScopeFlags(s->inputScopeFlags));
+              if (isPriv) {
+                s->directEnglish.reset();
+              } else {
+                const std::string flushed = s->directEnglish.onKeySym(tk.sym);
+                if (!flushed.empty()) {
+                  zg::EnglishLearned::instance().learn(flushed);
+                }
+              }
+              if (isNavigationOrEditResetVk(tk.vkCode)) {
+                s->editorContextBefore.clear();
+                s->editorContextAfter.clear();
+              } else if (tk.sym >= 0x20u && tk.sym <= 0x7Eu && !isPriv) {
+                updateEditorContextAfterCommit(
+                    *s, std::string(1, static_cast<char>(tk.sym)));
               }
             }
           }
@@ -3432,6 +3824,9 @@ std::vector<uint8_t> ServerEngine::handleRequest(uint64_t connectionId,
             if (!probe.composing && tk.sym == kSymBackSpace) {
               s->demote.onBackspaceChars(1);
               s->smartPunct.onBackspace();
+              if (ev.surroundingBeforeUTF8.empty() && ev.surroundingAfterUTF8.empty()) {
+                popEditorContextChar(*s);
+              }
             }
             resp.eaten = 0;
             fillFlags(hasPopupContent(*s), currentPreedit(*s));

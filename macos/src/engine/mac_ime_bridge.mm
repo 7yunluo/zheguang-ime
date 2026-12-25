@@ -329,7 +329,7 @@ bool MacImeBridge::decodeReply(const std::vector<uint8_t>& frame,
   return zg::ipc::decodeBodyHeader(frame.data() + 4, frame.size() - 4, outHdr, outPayload, outLen);
 }
 
-uint64_t MacImeBridge::createSession(uint64_t connectionId) {
+uint64_t MacImeBridge::createSession(uint64_t connectionId, const std::string& appId) {
   if (!ensureStarted()) {
     return 0;
   }
@@ -340,6 +340,7 @@ uint64_t MacImeBridge::createSession(uint64_t connectionId) {
   zg::ipc::HelloRequest req{};
   req.pid = static_cast<uint32_t>(getpid());
   req.arch = 64;
+  req.appId = appId;
   const auto payload = zg::ipc::encodeHelloRequest(req);
   const auto reply = engine_.handleRequest(conn, hdr, payload.data(), payload.size());
   zg::ipc::MsgHeader outHdr{};
@@ -392,7 +393,9 @@ bool MacImeBridge::sendKeyEvent(uint64_t connectionId,
 void MacImeBridge::sendFocus(uint64_t connectionId,
                              uint64_t sessionId,
                              bool focused,
-                             const zg::ipc::WireRect& caret) {
+                             const zg::ipc::WireRect& caret,
+                             const std::string& appId,
+                             uint32_t inputScopeFlags) {
   if (!started_ || sessionId == 0) {
     return;
   }
@@ -400,8 +403,10 @@ void MacImeBridge::sendFocus(uint64_t connectionId,
   hdr.op = zg::ipc::OP_FOCUS;
   hdr.sessionId = sessionId;
   zg::ipc::FocusRequest req{};
-  req.focused = focused;
+  req.focused = focused ? zg::ipc::kFocusFlagFocused : 0u;
   req.caret = caret;
+  req.appId = appId;
+  req.inputScopeFlags = focused ? inputScopeFlags : zg::ipc::kInputScopeNone;
   const auto payload = zg::ipc::encodeFocusRequest(req);
   (void)engine_.handleRequest(connectionId, hdr, payload.data(), payload.size());
 }

@@ -39,7 +39,7 @@ class MacImeBridge final {
   void unregisterController(uint64_t sessionId);
 
   // IPC-equivalent typed entry points dispatched directly into ServerEngine on main thread.
-  uint64_t createSession(uint64_t connectionId);
+  uint64_t createSession(uint64_t connectionId, const std::string& appId = {});
   void endSession(uint64_t connectionId, uint64_t sessionId);
   void disconnectConnection(uint64_t connectionId);
   bool sendKeyEvent(uint64_t connectionId,
@@ -49,7 +49,9 @@ class MacImeBridge final {
   void sendFocus(uint64_t connectionId,
                  uint64_t sessionId,
                  bool focused,
-                 const zg::ipc::WireRect& caret);
+                 const zg::ipc::WireRect& caret,
+                 const std::string& appId = {},
+                 uint32_t inputScopeFlags = zg::ipc::kInputScopeNone);
   bool sendReset(uint64_t connectionId,
                  uint64_t sessionId,
                  zg::ipc::ResetResponse& outResp);

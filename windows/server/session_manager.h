@@ -34,6 +34,14 @@ struct SessionState {
   zg::ipc::WireRect caretRect{};
   bool focused = true;
 
+  // Foreground app & editor semantic context (populated by TSF / IMK / IPC).
+  std::string appId;
+  uint32_t inputScopeFlags = zg::ipc::kInputScopeNone;
+  std::string editorContextBefore;
+  std::string editorContextAfter;
+  bool forcedAsciiByScope = false;
+  bool preScopeAsciiMode = false;
+
   int64_t rimeSession = 0;
   zg::Candidates assembled;
   int page = 0;
@@ -89,6 +97,8 @@ class SessionManager {
   }
 
   size_t count() const { return sessions_.size(); }
+
+  static std::string normalizeAppId(const std::string& raw);
 
  private:
   uint64_t nextSessionId_ = 1;

@@ -117,8 +117,9 @@ class RecordingPopup final : public IPopupPresenter {
   int skinChangedCount = 0;
 };
 
-uint64_t sendHello(ServerEngine& eng, uint64_t connId, uint64_t notifyHwnd = 0, uint32_t notifyMsg = 0) {
-  HelloRequest req{GetCurrentProcessId(), 64, 0, notifyHwnd, notifyMsg};
+uint64_t sendHello(ServerEngine& eng, uint64_t connId, uint64_t notifyHwnd = 0,
+                   uint32_t notifyMsg = 0, const std::string& appId = "") {
+  HelloRequest req{GetCurrentProcessId(), 64, 0, notifyHwnd, notifyMsg, appId};
   const auto p = encodeHelloRequest(req);
   MsgHeader hdr{kMagic, kProtocolVersion, OP_HELLO, kFlagNone, 0};
   const auto frame = eng.handleRequest(connId, hdr, p.data(), p.size());
@@ -162,8 +163,10 @@ KeyEventResponse sendKey(ServerEngine& eng, uint64_t connId, uint64_t sid,
   return resp;
 }
 
-FocusResponse sendFocus(ServerEngine& eng, uint64_t connId, uint64_t sid, uint8_t focused) {
-  FocusRequest req{focused, {}};
+FocusResponse sendFocus(ServerEngine& eng, uint64_t connId, uint64_t sid, uint8_t focused,
+                        const std::string& appId = "",
+                        uint32_t inputScopeFlags = kInputScopeNone) {
+  FocusRequest req{focused, {}, appId, inputScopeFlags};
   const auto p = encodeFocusRequest(req);
   MsgHeader hdr{kMagic, kProtocolVersion, OP_FOCUS, kFlagNone, sid};
   const auto frame = eng.handleRequest(connId, hdr, p.data(), p.size());
@@ -798,8 +801,9 @@ int runTests() {
     ZG_CHECK(zg::utf8Length(popup->lastState.candidates.front().text) == 2);
     sendKey(eng, 10, s, 0, VK_ESCAPE);
 
-    //   2) When only one 2-char word exists ("nihao" -> "你好"), backspacing it must NOT promote
-    //      a single-char prefix ("你") into slot 0.
+    //   2) Backspacing "你好" must NEVER promote a single-char prefix ("你") into slot 0:
+    //      with native correction enabled, only another full-length (2-char) word may take slot 0;
+    //      with correction=false (when only one 2-char word exists), "你好" stays in slot 0.
     for (char c : std::string("nihao")) sendKey(eng, 10, s, c, c);
     auto cNiHao = sendKey(eng, 10, s, 0, VK_SPACE);
     ZG_CHECK(cNiHao.commitTextUTF8 == "你好");
@@ -807,8 +811,32 @@ int runTests() {
     sendKey(eng, 10, s, 0, VK_BACK);
     for (char c : std::string("nihao")) sendKey(eng, 10, s, c, c);
     ZG_CHECK(popup->visible && !popup->lastState.candidates.empty());
+    ZG_CHECK(zg::utf8Length(popup->lastState.candidates.front().text) == 2);
+    sendKey(eng, 10, s, 0, VK_ESCAPE);
+
+    ZG_CHECK(zg::writeFile(zg::settingsFilePath(),
+                         "schema=zheguang_pinyin\n"
+                         "page_size=5\n"
+                         "delete_candidate_shortcut=both\n"
+                         "full_shape=false\n"
+                         "correction=false\n"));
+    eng.onIdleTick();
+    for (char c : std::string("nihao")) sendKey(eng, 10, s, c, c);
+    auto cNiHaoExact = sendKey(eng, 10, s, 0, VK_SPACE);
+    ZG_CHECK(cNiHaoExact.commitTextUTF8 == "你好");
+    sendKey(eng, 10, s, 0, VK_BACK);
+    sendKey(eng, 10, s, 0, VK_BACK);
+    for (char c : std::string("nihao")) sendKey(eng, 10, s, c, c);
+    ZG_CHECK(popup->visible && !popup->lastState.candidates.empty());
     ZG_CHECK(popup->lastState.candidates.front().text == "你好");
     sendKey(eng, 10, s, 0, VK_ESCAPE);
+
+    ZG_CHECK(zg::writeFile(zg::settingsFilePath(),
+                         "schema=zheguang_pinyin\n"
+                         "page_size=5\n"
+                         "delete_candidate_shortcut=both\n"
+                         "full_shape=false\n"));
+    eng.onIdleTick();
 
     // (c) Ctrl+Delete blocks current top candidate and refreshes immediately
     for (char c : std::string("ceshi")) sendKey(eng, 10, s, c, c);
@@ -1355,6 +1383,204 @@ int runTests() {
     ZG_CHECK(!popup->visible);
 
     sendEnd(eng, 17, sFull);
+  }
+
+  // 17. Real editor surrounding context, per-app CN/EN memory, and InputScope forced ASCII
+  {
+    ZG_CHECK(zg::writeFile(zg::settingsFilePath(),
+                         "schema=zheguang_pinyin\n"
+                         "correction=false\n"
+                         "mixed_input=false\n"));
+    eng.onIdleTick();
+
+    // (a) Real editor surrounding context drives candidate ranking without prior Rime commits
+    const uint64_t sDoc = sendHello(eng, 18, 0, 0, "notepad.exe");
+    sendFocus(eng, 18, sDoc, 1, "notepad.exe", kInputScopeNone);
+    // First key carries editor surrounding text "我们要尊重", subsequent keys carry empty (mid-word)
+    sendKey(eng, 18, sDoc, 's', 's', 0, "我们要尊重", "");
+    for (char c : std::string("hishi")) sendKey(eng, 18, sDoc, c, c);
+    ZG_CHECK(popup->visible && !popup->lastState.candidates.empty());
+    ZG_CHECK(popup->lastState.candidates.front().text == "事实");
+    sendKey(eng, 18, sDoc, 0, VK_ESCAPE);
+
+    // Switching editor context to "我来" ranks "试试" at #1
+    sendKey(eng, 18, sDoc, 's', 's', 0, "我来", "");
+    for (char c : std::string("hishi")) sendKey(eng, 18, sDoc, c, c);
+    ZG_CHECK(popup->visible && !popup->lastState.candidates.empty());
+    ZG_CHECK(popup->lastState.candidates.front().text == "试试");
+    sendKey(eng, 18, sDoc, 0, VK_ESCAPE);
+    sendEnd(eng, 18, sDoc);
+
+    // (b) Terminal / IDE apps default to EN; manual Shift remembers per-app preference
+    const uint64_t sTerm = sendHello(eng, 19, 0, 0, "WindowsTerminal.exe");
+    const uint64_t sCode = sendHello(eng, 20, 0, 0, "Code.exe");
+    const uint64_t sChat = sendHello(eng, 21, 0, 0, "WeChat.exe");
+    const uint64_t sMacTerm = sendHello(eng, 22, 0, 0, "com.apple.Terminal");
+
+    auto rTerm = sendKey(eng, 19, sTerm, 'a', 'a');
+    ZG_CHECK(rTerm.eaten == 0 && rTerm.asciiMode == 1);
+    auto rCode = sendKey(eng, 20, sCode, 'a', 'a');
+    ZG_CHECK(rCode.eaten == 0 && rCode.asciiMode == 1);
+    auto rMac = sendKey(eng, 22, sMacTerm, 'a', 'a');
+    ZG_CHECK(rMac.eaten == 0 && rMac.asciiMode == 1);
+    auto rChat = sendKey(eng, 21, sChat, 'n', 'n');
+    ZG_CHECK(rChat.eaten == 1 && rChat.asciiMode == 0);
+    sendKey(eng, 21, sChat, 0, VK_ESCAPE);
+
+    // Manual Shift inside Code.exe switches to CN and persists across a new Code.exe session
+    auto shiftCode = sendKey(eng, 20, sCode, 0, 0, kModShiftTap);
+    ZG_CHECK(shiftCode.eaten == 1 && shiftCode.asciiMode == 0);
+    const uint64_t sCode2 = sendHello(eng, 23, 0, 0, "code.exe");
+    auto rCode2 = sendKey(eng, 23, sCode2, 'n', 'n');
+    ZG_CHECK(rCode2.eaten == 1 && rCode2.asciiMode == 0);
+    sendKey(eng, 23, sCode2, 0, VK_ESCAPE);
+    // WindowsTerminal.exe still defaults to EN
+    const uint64_t sTerm2 = sendHello(eng, 24, 0, 0, "windowsterminal.exe");
+    auto rTerm2 = sendKey(eng, 24, sTerm2, 'a', 'a');
+    ZG_CHECK(rTerm2.eaten == 0 && rTerm2.asciiMode == 1);
+
+    sendEnd(eng, 19, sTerm);
+    sendEnd(eng, 20, sCode);
+    sendEnd(eng, 21, sChat);
+    sendEnd(eng, 22, sMacTerm);
+    sendEnd(eng, 23, sCode2);
+    sendEnd(eng, 24, sTerm2);
+
+    // (c) InputScope forced temporary ASCII (URL / Email / Number / Password) and restore
+    const uint64_t sBrowser = sendHello(eng, 25, 0, 0, "chrome.exe");
+    sendFocus(eng, 25, sBrowser, 1, "chrome.exe", kInputScopeNone);
+    auto rNormal = sendKey(eng, 25, sBrowser, 'n', 'n');
+    ZG_CHECK(rNormal.eaten == 1 && rNormal.asciiMode == 0);
+    sendKey(eng, 25, sBrowser, 0, VK_ESCAPE);
+
+    // Focusing URL bar forces temporary ASCII
+    sendFocus(eng, 25, sBrowser, 1, "chrome.exe", kInputScopeUrl);
+    auto rUrl = sendKey(eng, 25, sBrowser, 'h', 'h');
+    ZG_CHECK(rUrl.eaten == 0 && rUrl.asciiMode == 1);
+
+    // Focusing Password field forces ASCII and suppresses context caching
+    sendFocus(eng, 25, sBrowser, 1, "chrome.exe", kInputScopePassword);
+    auto rPwd = sendKey(eng, 25, sBrowser, 's', 's', 0, "我们要尊重", "");
+    ZG_CHECK(rPwd.eaten == 0 && rPwd.asciiMode == 1);
+
+    // Leaving scope back to normal field restores CN mode cleanly
+    sendFocus(eng, 25, sBrowser, 1, "chrome.exe", kInputScopeNone);
+    auto rRestored = sendKey(eng, 25, sBrowser, 'n', 'n');
+    ZG_CHECK(rRestored.eaten == 1 && rRestored.asciiMode == 0);
+    sendKey(eng, 25, sBrowser, 0, VK_ESCAPE);
+
+    sendEnd(eng, 25, sBrowser);
+  }
+
+  // 18. Wave 2B desktop intelligence wiring: 1-shot ContextualRegret, SmartHelpers, rightContext & TopicCache
+  {
+    ZG_CHECK(zg::writeFile(zg::settingsFilePath(),
+                         "schema=zheguang_pinyin\n"
+                         "correction=false\n"
+                         "mixed_input=false\n"));
+    eng.onIdleTick();
+
+    const uint64_t sIntel = sendHello(eng, 26, 0, 0, "notepad.exe");
+    sendFocus(eng, 26, sIntel, 1, "notepad.exe", kInputScopeNone);
+
+    // (a) SmartHelpers: typing "riqi" keeps "日期" at slot #1 and injects formatted date at slot #2
+    for (char c : std::string("riqi")) sendKey(eng, 26, sIntel, c, c);
+    ZG_CHECK(popup->visible && popup->lastState.candidates.size() >= 2);
+    ZG_CHECK(popup->lastState.candidates[0].text == "\xE6\x97\xA5\xE6\x9C\x9F");  // 日期
+    ZG_CHECK(popup->lastState.candidates[1].text.find("\xE5\xB9\xB4") != std::string::npos ||
+             popup->lastState.candidates[1].text.find('-') != std::string::npos);
+    sendKey(eng, 26, sIntel, 0, VK_ESCAPE);
+
+    // (b) 1-shot ContextualRegret: commit slot #1, backspace-delete it, pick slot #2, commit intervening word,
+    // then retype same code in same context -> replacement stays at #1!
+    sendKey(eng, 26, sIntel, 'j', 'j', 0, "\xE4\xBB\x8A\xE5\xA4\xA9", "");  // 今天
+    for (char c : std::string("iashi")) sendKey(eng, 26, sIntel, c, c);
+    ZG_CHECK(popup->visible && popup->lastState.candidates.size() >= 2);
+    const std::string wrongTop = popup->lastState.candidates[0].text;
+    const std::string rightAlt = popup->lastState.candidates[1].text;
+    ZG_CHECK(wrongTop != rightAlt);
+    auto cWrong = sendKey(eng, 26, sIntel, ' ', VK_SPACE);
+    ZG_CHECK(cWrong.eaten == 1 && cWrong.commitTextUTF8 == wrongTop);
+    // Backspace out the 2-char committed word
+    sendKey(eng, 26, sIntel, 0, VK_BACK);
+    sendKey(eng, 26, sIntel, 0, VK_BACK);
+    // Retype "jiashi" and pick the replacement (already demoted to #1 or pick it explicitly)
+    sendKey(eng, 26, sIntel, 'j', 'j', 0, "\xE4\xBB\x8A\xE5\xA4\xA9", "");
+    for (char c : std::string("iashi")) sendKey(eng, 26, sIntel, c, c);
+    ZG_CHECK(popup->visible && !popup->lastState.candidates.empty());
+    size_t rightSlot = 0;
+    for (size_t i = 0; i < popup->lastState.candidates.size(); ++i) {
+      if (popup->lastState.candidates[i].text == rightAlt) {
+        rightSlot = i;
+        break;
+      }
+    }
+    const char pickDigit = static_cast<char>('1' + rightSlot);
+    auto cRight = sendKey(eng, 26, sIntel, pickDigit, pickDigit);
+    ZG_CHECK(cRight.eaten == 1 && cRight.commitTextUTF8 == rightAlt);
+    // Commit an intervening unrelated sentence to clear ephemeral BackspaceDemoteTracker
+    for (char c : std::string("haode")) sendKey(eng, 26, sIntel, c, c);
+    sendKey(eng, 26, sIntel, ' ', VK_SPACE);
+    sendKey(eng, 26, sIntel, '.', VK_OEM_PERIOD);
+    // Retype "jiashi" under same context "今天": ContextualRegret keeps rightAlt at #1!
+    sendKey(eng, 26, sIntel, 'j', 'j', 0, "\xE4\xBB\x8A\xE5\xA4\xA9", "");
+    for (char c : std::string("iashi")) sendKey(eng, 26, sIntel, c, c);
+    ZG_CHECK(popup->visible && !popup->lastState.candidates.empty());
+    ZG_CHECK(popup->lastState.candidates[0].text == rightAlt);
+    sendKey(eng, 26, sIntel, 0, VK_ESCAPE);
+
+    // (c) Bidirectional rightContext passed through OP_KEY_EVENT disambiguates candidates
+    sendKey(eng, 26, sIntel, 's', 's', 0, "\xE6\x88\x91\xE4\xBB\xAC\xE8\xA6\x81", "\xE8\xBF\x99\xE4\xB8\xAA\xE6\x96\xB9\xE6\xA1\x88");
+    for (char c : std::string("hishi")) sendKey(eng, 26, sIntel, c, c);
+    ZG_CHECK(popup->visible && !popup->lastState.candidates.empty());
+    ZG_CHECK(popup->lastState.candidates[0].text == "\xE5\xAE\x9E\xE6\x96\xBD");  // 实施 (我们要__这个方案)
+    sendKey(eng, 26, sIntel, 0, VK_ESCAPE);
+
+    sendEnd(eng, 26, sIntel);
+  }
+
+  // 19. Pangu auto-spacing toggle: default OFF, opt-in ON, suppressed in CodeTerminal
+  {
+    ZG_CHECK(zg::writeFile(zg::settingsFilePath(),
+                         "schema=zheguang_pinyin\n"
+                         "mixed_input=true\n"
+                         "skin_preset=qingci\n"));
+    eng.onIdleTick();
+    // Default OFF: committing Chinese after ASCII "Python" does NOT insert leading space
+    const uint64_t sOff = sendHello(eng, 27, 0, 0, "notepad.exe");
+    sendFocus(eng, 27, sOff, 1, "notepad.exe", kInputScopeNone);
+    sendKey(eng, 27, sOff, 'c', 'c', 0, "Python", "");
+    for (char c : std::string("eshi")) sendKey(eng, 27, sOff, c, c);
+    auto cOff = sendKey(eng, 27, sOff, ' ', VK_SPACE);
+    ZG_CHECK(cOff.eaten == 1 && !cOff.commitTextUTF8.empty() &&
+             cOff.commitTextUTF8[0] != ' ');
+    sendEnd(eng, 27, sOff);
+
+    // Explicitly enabled: committing Chinese after ASCII "Python" inserts a single leading space
+    ZG_CHECK(zg::writeFile(zg::settingsFilePath(),
+                         "schema=zheguang_pinyin\n"
+                         "mixed_input=true\n"
+                         "pangu_auto_space=true\n"
+                         "skin_preset=qingci\n"));
+    eng.onIdleTick();
+    const uint64_t sOn = sendHello(eng, 28, 0, 0, "notepad.exe");
+    sendFocus(eng, 28, sOn, 1, "notepad.exe", kInputScopeNone);
+    sendKey(eng, 28, sOn, 'c', 'c', 0, "Python", "");
+    for (char c : std::string("eshi")) sendKey(eng, 28, sOn, c, c);
+    auto cOn = sendKey(eng, 28, sOn, ' ', VK_SPACE);
+    ZG_CHECK(cOn.eaten == 1 && cOn.commitTextUTF8.size() > 1 &&
+             cOn.commitTextUTF8[0] == ' ');
+    sendEnd(eng, 28, sOn);
+
+    // Even when enabled and manually in CN mode, CodeTerminal (code.exe) suppresses auto-spacing
+    const uint64_t sCode = sendHello(eng, 29, 0, 0, "code.exe");
+    sendFocus(eng, 29, sCode, 1, "code.exe", kInputScopeNone);
+    sendKey(eng, 29, sCode, 'c', 'c', 0, "Python", "");
+    for (char c : std::string("eshi")) sendKey(eng, 29, sCode, c, c);
+    auto cCode = sendKey(eng, 29, sCode, ' ', VK_SPACE);
+    ZG_CHECK(cCode.eaten == 1 && !cCode.commitTextUTF8.empty() &&
+             cCode.commitTextUTF8[0] != ' ');
+    sendEnd(eng, 29, sCode);
   }
 
   eng.shutdown();

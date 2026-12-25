@@ -3,6 +3,9 @@
 
 #import "imk/ZheGuangInputController.h"
 
+#import <Carbon/Carbon.h>
+
+#include <algorithm>
 #include <atomic>
 #include <string>
 
@@ -16,8 +19,36 @@
 namespace {
 
 constexpr NSRange kEmptyRange = {NSNotFound, 0};
+constexpr NSUInteger kSurroundingBeforeMaxUnits = 64;
+constexpr NSUInteger kSurroundingAfterMaxUnits = 16;
 
 std::atomic<uint64_t> gNextControllerConnId{100};
+
+std::string resolveClientBundleId(id client) {
+  NSString* bundleId = nil;
+  if (client && [client respondsToSelector:@selector(bundleIdentifier)]) {
+    @try {
+      bundleId = [client bundleIdentifier];
+    } @catch (NSException*) {
+      bundleId = nil;
+    }
+  }
+  if (bundleId.length == 0) {
+    bundleId = NSWorkspace.sharedWorkspace.frontmostApplication.bundleIdentifier;
+  }
+  if (bundleId.length == 0) {
+    return {};
+  }
+  const char* utf8 = [bundleId.lowercaseString UTF8String];
+  return utf8 ? std::string(utf8) : std::string();
+}
+
+uint32_t queryClientInputScopeFlags() {
+  if (IsSecureEventInputEnabled()) {
+    return zg::ipc::kInputScopePassword;
+  }
+  return zg::ipc::kInputScopeNone;
+}
 
 NSRange queryClientMarkedRange(id client) {
   if (!client || ![client respondsToSelector:@selector(markedRange)]) {
@@ -66,6 +97,60 @@ NSUInteger utf16OffsetForUtf8ByteOffset(const std::string& utf8, uint32_t byteOf
   return prefix ? prefix.length : 0;
 }
 
+void populateSurroundingForClient(id client, zg::ipc::WireKeyEvent& wire) {
+  if (!client || IsSecureEventInputEnabled()) {
+    return;
+  }
+  if (![client respondsToSelector:@selector(selectedRange)]) {
+    return;
+  }
+  NSRange sel = kEmptyRange;
+  @try {
+    sel = [client selectedRange];
+  } @catch (NSException*) {
+    return;
+  }
+  if (sel.location == NSNotFound) {
+    return;
+  }
+  wire.hasSelection = (sel.length > 0) ? 1 : 0;
+  if (![client respondsToSelector:@selector(attributedSubstringFromRange:)]) {
+    return;
+  }
+  const NSRange mr = queryClientMarkedRange(client);
+  const NSUInteger beforeEnd = (mr.location != NSNotFound) ? mr.location : sel.location;
+  const NSUInteger afterStart =
+      (mr.location != NSNotFound) ? (mr.location + mr.length) : (sel.location + sel.length);
+
+  if (beforeEnd > 0) {
+    const NSUInteger len = std::min<NSUInteger>(beforeEnd, kSurroundingBeforeMaxUnits);
+    const NSRange beforeRange = NSMakeRange(beforeEnd - len, len);
+    @try {
+      NSAttributedString* sub = [client attributedSubstringFromRange:beforeRange];
+      if (sub.string.length > 0) {
+        const char* utf8 = [sub.string UTF8String];
+        if (utf8) {
+          wire.surroundingBeforeUTF8.assign(utf8);
+        }
+      }
+    } @catch (NSException*) {
+    }
+  }
+  if (afterStart != NSNotFound) {
+    const NSRange afterRange = NSMakeRange(afterStart, kSurroundingAfterMaxUnits);
+    @try {
+      NSAttributedString* sub = [client attributedSubstringFromRange:afterRange];
+      if (sub.string.length > 0) {
+        const char* utf8 = [sub.string UTF8String];
+        if (utf8) {
+          wire.surroundingAfterUTF8.assign(utf8);
+        }
+      }
+    } @catch (NSException*) {
+    }
+  }
+}
+
 }  // namespace
 
 @implementation ZheGuangInputController {
@@ -92,7 +177,8 @@ NSUInteger utf16OffsetForUtf8ByteOffset(const std::string& utf8, uint32_t byteOf
     _connectionId = gNextControllerConnId.fetch_add(1);
     _activeClient = inputClient;
     auto& bridge = zg::macos::MacImeBridge::shared();
-    _sessionId = bridge.createSession(_connectionId);
+    const std::string appId = resolveClientBundleId(inputClient);
+    _sessionId = bridge.createSession(_connectionId, appId);
     if (_sessionId != 0) {
       bridge.registerController(_sessionId, self);
     }
@@ -340,7 +426,8 @@ NSUInteger utf16OffsetForUtf8ByteOffset(const std::string& utf8, uint32_t byteOf
   _activeClient = sender ? sender : _activeClient;
   auto& bridge = zg::macos::MacImeBridge::shared();
   if (_sessionId == 0) {
-    _sessionId = bridge.createSession(_connectionId);
+    const std::string appId = resolveClientBundleId(_activeClient);
+    _sessionId = bridge.createSession(_connectionId, appId);
     if (_sessionId != 0) {
       bridge.registerController(_sessionId, self);
     }
@@ -417,6 +504,17 @@ NSUInteger utf16OffsetForUtf8ByteOffset(const std::string& utf8, uint32_t byteOf
 
   zg::ipc::WireKeyEvent wire = zg::macos::translateMacKeyEvent(event);
   wire.caret = [self queryCaretRectForClient:sender];
+  const bool composing = bridge.isSessionComposing(_sessionId);
+  const bool isAsciiPunct =
+      (wire.charCode >= 0x21 && wire.charCode <= 0x7E &&
+       !((wire.charCode >= 'a' && wire.charCode <= 'z') ||
+         (wire.charCode >= 'A' && wire.charCode <= 'Z') ||
+         (wire.charCode >= '0' && wire.charCode <= '9')));
+  const bool isBoundaryKey =
+      (wire.vkCode == VK_BACK || wire.vkCode == VK_SPACE || wire.vkCode == VK_RETURN);
+  if (!composing || isAsciiPunct || isBoundaryKey) {
+    populateSurroundingForClient(sender ? sender : _activeClient, wire);
+  }
   zg::ipc::KeyEventResponse resp{};
   if (!bridge.sendKeyEvent(_connectionId, _sessionId, wire, resp)) {
     return NO;
@@ -438,13 +536,15 @@ NSUInteger utf16OffsetForUtf8ByteOffset(const std::string& utf8, uint32_t byteOf
   _hasValidCaretRect = false;
   _lastValidCocoaCaretRect = NSZeroRect;
   auto& bridge = zg::macos::MacImeBridge::shared();
+  const std::string appId = resolveClientBundleId(sender);
+  const uint32_t scopeFlags = queryClientInputScopeFlags();
   if (_sessionId == 0) {
-    _sessionId = bridge.createSession(_connectionId);
+    _sessionId = bridge.createSession(_connectionId, appId);
   }
   if (_sessionId != 0) {
     bridge.registerController(_sessionId, self);
     const zg::ipc::WireRect caret = [self queryCaretRectForClient:sender];
-    bridge.sendFocus(_connectionId, _sessionId, true, caret);
+    bridge.sendFocus(_connectionId, _sessionId, true, caret, appId, scopeFlags);
     bridge.warmupPopupForCaret(caret);
   }
   if (!bridge.settings().embedPreedit) {

@@ -138,6 +138,7 @@ IFACEMETHODIMP TextService::OnSetFocus(BOOL fForeground) {
     popupVisible_ = false;
     lastKeyCaretExact_ = false;
     lastSentCaret_ = {};
+    lastInputScopeFlags_ = zg::ipc::kInputScopeNone;
     popupProxy_.hide();
     if (focusSentActive_) {
       focusSentActive_ = false;
@@ -185,6 +186,7 @@ HRESULT TextService::handleTestKey(ITfContext* pic, WPARAM wParam, LPARAM lParam
     }
     focusSentActive_ = false;
     contextDisabled_ = true;
+    lastInputScopeFlags_ = zg::ipc::kInputScopeNone;
     return S_OK;
   }
   contextDisabled_ = false;
@@ -296,22 +298,44 @@ HRESULT TextService::handleTestKey(ITfContext* pic, WPARAM wParam, LPARAM lParam
   bool readExactCaret = false;
   const bool needCaretForVoicePress = (isVoiceHoldKey && !isKeyUp && !isKeyRepeat);
   if ((!isKeyUp && !isTapMod && !hasShortcutMod) || needCaretForVoicePress) {
-    // Only ASCII punctuation needs surrounding text (decimal dot, ellipsis, closing-pair skip).
+    const bool composing = (composition_ != nullptr || popupVisible_);
+    const bool isAsciiPunct =
+        (ev.charCode >= 0x21 && ev.charCode <= 0x7E &&
+         !((ev.charCode >= 'a' && ev.charCode <= 'z') ||
+           (ev.charCode >= 'A' && ev.charCode <= 'Z') ||
+           (ev.charCode >= '0' && ev.charCode <= '9'))) ||
+        (ev.charCode == 0 && isFallbackPunctVk(wParam, shift));
+    const bool isBoundaryKey =
+        (wParam == VK_BACK || wParam == VK_SPACE || wParam == VK_RETURN);
+    const bool isPasswordField =
+        (lastInputScopeFlags_ & zg::ipc::kInputScopePassword) != 0;
+    // Query ITfInputScope on composition start (!composing) so browser/Electron/UWP/dialog
+    // password fields (IS_PASSWORD without ITfDocumentMgr swap or ES_PASSWORD) are caught
+    // BEFORE reading surrounding text.
+    const bool readScopeNow = !composing;
+    // Read surrounding text on ASCII punctuation, on the first key of a new composition
+    // (!composing), and on backspace/commit boundaries — zero extra overhead mid-word.
     const bool needSurrounding =
-        !needCaretForVoicePress &&
-        ((ev.charCode >= 0x21 && ev.charCode <= 0x7E &&
-          !((ev.charCode >= 'a' && ev.charCode <= 'z') ||
-            (ev.charCode >= 'A' && ev.charCode <= 'Z') ||
-            (ev.charCode >= '0' && ev.charCode <= '9'))) ||
-         (ev.charCode == 0 && isFallbackPunctVk(wParam, shift)));
+        !needCaretForVoicePress && !isPasswordField &&
+        (isAsciiPunct || !composing || isBoundaryKey);
     ReadContextSession::Result ctxInfo;
-    auto* readSession =
-        new (std::nothrow) ReadContextSession(this, pic, &ctxInfo, needSurrounding);
+    auto* readSession = new (std::nothrow)
+        ReadContextSession(this, pic, &ctxInfo, needSurrounding, readScopeNow);
     if (readSession) {
       HRESULT hrSession = S_OK;
       pic->RequestEditSession(clientId_, readSession, TF_ES_SYNC | TF_ES_READ,
                               &hrSession);
       readSession->Release();
+    }
+    if (readScopeNow && ctxInfo.inputScopeFlags != lastInputScopeFlags_) {
+      lastInputScopeFlags_ = ctxInfo.inputScopeFlags;
+      if (ipc_.isConnected()) {
+        ipc_.sendFocus(true, ctxInfo.caret, clientPopup_, appId_, lastInputScopeFlags_);
+      }
+    }
+    if ((lastInputScopeFlags_ & zg::ipc::kInputScopePassword) != 0) {
+      ctxInfo.surroundingBeforeUTF8.clear();
+      ctxInfo.surroundingAfterUTF8.clear();
     }
     ev.caret = ctxInfo.caret;
     ev.surroundingBeforeUTF8 = std::move(ctxInfo.surroundingBeforeUTF8);
@@ -324,7 +348,7 @@ HRESULT TextService::handleTestKey(ITfContext* pic, WPARAM wParam, LPARAM lParam
   const bool wasClientPopup = clientPopup_;
   updateHostBand(pic);
   if (clientPopup_ != wasClientPopup && ipc_.isConnected()) {
-    ipc_.sendFocus(true, ev.caret, clientPopup_);
+    ipc_.sendFocus(true, ev.caret, clientPopup_, appId_, lastInputScopeFlags_);
   }
 
   zg::ipc::KeyEventResponse resp{};

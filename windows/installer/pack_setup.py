@@ -233,7 +233,15 @@ def main(argv: list[str] | None = None) -> int:
             shared_dir = Path(td.name) / "shared"
             build_assets = repo_root / "linux" / "tools" / "build_assets.py"
             subprocess.run(
-                [sys.executable, str(build_assets), "--target-os", "windows", "--out", str(shared_dir)],
+                [
+                    sys.executable,
+                    str(build_assets),
+                    "--target-os",
+                    "windows",
+                    "--native-correction",
+                    "--out",
+                    str(shared_dir),
+                ],
                 check=True,
             )
         _collect_dir_entries(shared_dir, "shared", entries)

@@ -78,6 +78,17 @@ void testHelloAndControlCodecs() {
   // Truncated hello
   ZG_CHECK(!decodeHelloRequest(hBytes.data(), 19, hOut));
 
+  // Optional trailing appId on HelloRequest (backward compatible with legacy 20-byte frame)
+  HelloRequest hExt{12345, 64, 0, 0, 0, "code.exe"};
+  const auto hExtBytes = encodeHelloRequest(hExt);
+  ZG_CHECK(hExtBytes.size() > 20);
+  HelloRequest hExtOut{};
+  ZG_CHECK(decodeHelloRequest(hExtBytes.data(), hExtBytes.size(), hExtOut));
+  ZG_CHECK(hExtOut.pid == 12345 && hExtOut.appId == "code.exe");
+  HelloRequest hLegacyFromExt{};
+  ZG_CHECK(decodeHelloRequest(hBytes.data(), hBytes.size(), hLegacyFromExt));
+  ZG_CHECK(hLegacyFromExt.appId.empty());
+
   HelloResponse hr{9876543210ULL};
   const auto hrBytes = encodeHelloResponse(hr);
   HelloResponse hrOut{};
@@ -86,9 +97,27 @@ void testHelloAndControlCodecs() {
 
   FocusRequest fReq{1, {10, 20, 30, 40}};
   const auto fBytes = encodeFocusRequest(fReq);
+  ZG_CHECK(fBytes.size() == 17);
   FocusRequest fOut{};
   ZG_CHECK(decodeFocusRequest(fBytes.data(), fBytes.size(), fOut));
   ZG_CHECK(fOut.focused == 1 && fOut.caret.left == 10 && fOut.caret.bottom == 40);
+  ZG_CHECK(fOut.appId.empty() && fOut.inputScopeFlags == kInputScopeNone);
+
+  // Optional trailing appId + inputScopeFlags on FocusRequest
+  FocusRequest fExt{1, {1, 2, 3, 4}, "chrome.exe", kInputScopeUrl | kInputScopeSearch};
+  const auto fExtBytes = encodeFocusRequest(fExt);
+  ZG_CHECK(fExtBytes.size() > 17);
+  FocusRequest fExtOut{};
+  ZG_CHECK(decodeFocusRequest(fExtBytes.data(), fExtBytes.size(), fExtOut));
+  ZG_CHECK(fExtOut.focused == 1 && fExtOut.appId == "chrome.exe");
+  ZG_CHECK(fExtOut.inputScopeFlags == (kInputScopeUrl | kInputScopeSearch));
+
+  // Scope-only FocusRequest (empty appId, non-zero inputScopeFlags)
+  FocusRequest fScopeOnly{1, {}, "", kInputScopePassword};
+  const auto fScopeBytes = encodeFocusRequest(fScopeOnly);
+  FocusRequest fScopeOut{};
+  ZG_CHECK(decodeFocusRequest(fScopeBytes.data(), fScopeBytes.size(), fScopeOut));
+  ZG_CHECK(fScopeOut.appId.empty() && fScopeOut.inputScopeFlags == kInputScopePassword);
 
   ToggleOptionRequest tReq{"traditional", 1};
   const auto tBytes = encodeToggleOptionRequest(tReq);

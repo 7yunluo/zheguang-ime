@@ -5,6 +5,8 @@
 #include "text_service.h"
 #include "tsf_guids.h"
 
+#include <inputscope.h>
+
 #include <algorithm>
 #include <new>
 #include <vector>
@@ -43,6 +45,109 @@ LONG utf8ByteOffsetToUtf16Index(const std::string& utf8, uint32_t byteOffset) {
 }
 
 namespace {
+
+constexpr LONG kSurroundingBeforeMaxChars = 64;
+constexpr LONG kSurroundingAfterMaxChars = 16;
+
+// Local GUID definitions matching Windows SDK <inputscope.h> to avoid depending on
+// external msctf/uuid link symbols across SDK toolchains.
+constexpr GUID kGuidPropInputScope = {
+    0x1713dd5a, 0x68e7, 0x4a5b, {0x9a, 0xf6, 0x59, 0x2a, 0x59, 0x5c, 0x77, 0x8d}};
+constexpr IID kIidTfInputScope = {
+    0xfde1eaee, 0x6924, 0x4cdf, {0x91, 0xe7, 0xda, 0x38, 0xcf, 0xf5, 0x55, 0x9d}};
+
+uint32_t mapWinInputScope(InputScope scope) {
+  switch (scope) {
+    case IS_PASSWORD:
+      return zg::ipc::kInputScopePassword;
+    case IS_URL:
+      return zg::ipc::kInputScopeUrl;
+    case IS_EMAIL_USERNAME:
+    case IS_EMAIL_SMTPEMAILADDRESS:
+    case IS_EMAILNAME_OR_ADDRESS:
+      return zg::ipc::kInputScopeEmail;
+    case IS_NUMBER:
+    case IS_NUMBER_FULLWIDTH:
+    case IS_DIGITS:
+    case IS_TELEPHONE_FULLTELEPHONENUMBER:
+    case IS_TELEPHONE_COUNTRYCODE:
+    case IS_TELEPHONE_AREACODE:
+    case IS_TELEPHONE_LOCALNUMBER:
+      return zg::ipc::kInputScopeNumber;
+    case IS_SEARCH:
+    case IS_SEARCH_INCREMENTAL:
+      return zg::ipc::kInputScopeSearch;
+    default:
+      // IS_NUMERIC_PASSWORD (58), IS_NUMERIC_PIN (63), IS_ALPHANUMERIC_PIN (64)
+      if (static_cast<int>(scope) == 58 || static_cast<int>(scope) == 63 ||
+          static_cast<int>(scope) == 64) {
+        return zg::ipc::kInputScopePassword;
+      }
+      return zg::ipc::kInputScopeNone;
+  }
+}
+
+uint32_t extractInputScopeFromProp(ITfReadOnlyProperty* prop, TfEditCookie ec,
+                                   ITfRange* range) {
+  if (!prop || !range) return zg::ipc::kInputScopeNone;
+  uint32_t flags = zg::ipc::kInputScopeNone;
+  VARIANT var{};
+  VariantInit(&var);
+  if (SUCCEEDED(prop->GetValue(ec, range, &var))) {
+    if (var.vt == VT_UNKNOWN && var.punkVal != nullptr) {
+      ITfInputScope* scope = nullptr;
+      if (SUCCEEDED(var.punkVal->QueryInterface(
+              kIidTfInputScope, reinterpret_cast<void**>(&scope))) &&
+          scope != nullptr) {
+        InputScope* scopes = nullptr;
+        UINT count = 0;
+        if (SUCCEEDED(scope->GetInputScopes(&scopes, &count)) && scopes != nullptr) {
+          for (UINT i = 0; i < count; ++i) {
+            flags |= mapWinInputScope(scopes[i]);
+          }
+          CoTaskMemFree(scopes);
+        }
+        scope->Release();
+      }
+    }
+    VariantClear(&var);
+  }
+  return flags;
+}
+
+uint32_t queryContextInputScope(ITfContext* context, TfEditCookie ec, ITfRange* range) {
+  if (!context || !range) return zg::ipc::kInputScopeNone;
+  uint32_t flags = zg::ipc::kInputScopeNone;
+
+  ITfReadOnlyProperty* appProp = nullptr;
+  if (SUCCEEDED(context->GetAppProperty(kGuidPropInputScope, &appProp)) && appProp) {
+    flags |= extractInputScopeFromProp(appProp, ec, range);
+    appProp->Release();
+  }
+  if (flags == zg::ipc::kInputScopeNone) {
+    ITfProperty* prop = nullptr;
+    if (SUCCEEDED(context->GetProperty(kGuidPropInputScope, &prop)) && prop) {
+      flags |= extractInputScopeFromProp(prop, ec, range);
+      prop->Release();
+    }
+  }
+
+  ITfContextView* view = nullptr;
+  if (SUCCEEDED(context->GetActiveView(&view)) && view) {
+    HWND hwnd = nullptr;
+    if (SUCCEEDED(view->GetWnd(&hwnd)) && hwnd) {
+      const LONG style = GetWindowLongW(hwnd, GWL_STYLE);
+      if ((style & ES_PASSWORD) != 0) {
+        flags |= zg::ipc::kInputScopePassword;
+      }
+      if ((style & ES_NUMBER) != 0) {
+        flags |= zg::ipc::kInputScopeNumber;
+      }
+    }
+    view->Release();
+  }
+  return flags;
+}
 
 std::wstring readRangeText(TfEditCookie ec, ITfRange* range, ULONG maxChars) {
   if (!range || maxChars == 0) return {};
@@ -167,11 +272,13 @@ void sendSyntheticCaretMove(int32_t cursorBackSteps) {
 }
 
 ReadContextSession::ReadContextSession(TextService* service, ITfContext* context,
-                                       Result* outResult, bool needSurrounding)
+                                       Result* outResult, bool needSurrounding,
+                                       bool readInputScope)
     : service_(service),
       context_(context),
       outResult_(outResult),
-      needSurrounding_(needSurrounding) {
+      needSurrounding_(needSurrounding),
+      readInputScope_(readInputScope) {
   dllAddRef();
   if (service_) service_->AddRef();
   if (context_) context_->AddRef();
@@ -219,37 +326,45 @@ IFACEMETHODIMP ReadContextSession::DoEditSession(TfEditCookie ec) {
     outResult_->hasSelection = (isEmpty == FALSE);
   }
 
+  if (readInputScope_) {
+    outResult_->inputScopeFlags = queryContextInputScope(context_, ec, sel.range);
+  }
+
   ITfRange* compRange = nullptr;
   if (service_ && service_->composition()) {
     service_->composition()->GetRange(&compRange);
   }
 
-  if (needSurrounding_) {
-    // Surrounding before caret (or before active composition start)
+  const bool passwordScope =
+      (outResult_->inputScopeFlags & zg::ipc::kInputScopePassword) != 0;
+  if (needSurrounding_ && !passwordScope) {
+    // Surrounding before caret (or before active composition start): up to 64 UTF-16 code units.
     ITfRange* beforeAnchor = nullptr;
     if (SUCCEEDED((compRange ? compRange : sel.range)->Clone(&beforeAnchor)) &&
         beforeAnchor) {
       if (SUCCEEDED(beforeAnchor->Collapse(ec, TF_ANCHOR_START))) {
         LONG shifted = 0;
-        if (SUCCEEDED(beforeAnchor->ShiftStart(ec, -16, &shifted, nullptr)) &&
+        if (SUCCEEDED(beforeAnchor->ShiftStart(ec, -kSurroundingBeforeMaxChars, &shifted,
+                                               nullptr)) &&
             shifted < 0) {
-          outResult_->surroundingBeforeUTF8 =
-              wideToUtf8(readRangeText(ec, beforeAnchor, 16));
+          outResult_->surroundingBeforeUTF8 = wideToUtf8(readRangeText(
+              ec, beforeAnchor, static_cast<ULONG>(kSurroundingBeforeMaxChars)));
         }
       }
       beforeAnchor->Release();
     }
 
-    // Surrounding after caret (or after active composition end)
+    // Surrounding after caret (or after active composition end): up to 16 UTF-16 code units.
     ITfRange* afterAnchor = nullptr;
     if (SUCCEEDED((compRange ? compRange : sel.range)->Clone(&afterAnchor)) &&
         afterAnchor) {
       if (SUCCEEDED(afterAnchor->Collapse(ec, TF_ANCHOR_END))) {
         LONG shifted = 0;
-        if (SUCCEEDED(afterAnchor->ShiftEnd(ec, 16, &shifted, nullptr)) &&
+        if (SUCCEEDED(afterAnchor->ShiftEnd(ec, kSurroundingAfterMaxChars, &shifted,
+                                            nullptr)) &&
             shifted > 0) {
-          outResult_->surroundingAfterUTF8 =
-              wideToUtf8(readRangeText(ec, afterAnchor, 16));
+          outResult_->surroundingAfterUTF8 = wideToUtf8(readRangeText(
+              ec, afterAnchor, static_cast<ULONG>(kSurroundingAfterMaxChars)));
         }
       }
       afterAnchor->Release();
@@ -292,12 +407,15 @@ IFACEMETHODIMP ReadContextSession::DoEditSession(TfEditCookie ec) {
                                        line.size())
                     : line.size();
             if (outResult_->surroundingBeforeUTF8.empty() && rel0 > 0) {
-              const size_t from = (rel0 > 16) ? (rel0 - 16) : 0;
+              const size_t maxBefore = static_cast<size_t>(kSurroundingBeforeMaxChars);
+              const size_t from = (rel0 > maxBefore) ? (rel0 - maxBefore) : 0;
               outResult_->surroundingBeforeUTF8 =
                   wideToUtf8(line.substr(from, rel0 - from));
             }
             if (outResult_->surroundingAfterUTF8.empty() && rel1 < line.size()) {
-              const size_t cnt = std::min<size_t>(16, line.size() - rel1);
+              const size_t cnt =
+                  std::min<size_t>(static_cast<size_t>(kSurroundingAfterMaxChars),
+                                   line.size() - rel1);
               outResult_->surroundingAfterUTF8 = wideToUtf8(line.substr(rel1, cnt));
             }
           }

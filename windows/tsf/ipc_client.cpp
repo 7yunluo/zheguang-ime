@@ -23,10 +23,14 @@ bool IpcClient::queryAppContainer() {
   return ok && isAc != 0;
 }
 
-void IpcClient::configure(bool uiLess, HWND notifyHwnd, UINT notifyMsg) {
+void IpcClient::configure(bool uiLess, HWND notifyHwnd, UINT notifyMsg,
+                          const std::string& appId) {
   uiLess_ = uiLess;
   notifyHwnd_ = notifyHwnd;
   notifyMsg_ = notifyMsg;
+  if (!appId.empty()) {
+    appId_ = appId;
+  }
 }
 
 void IpcClient::disconnect() {
@@ -47,6 +51,7 @@ bool IpcClient::sendHello(DWORD timeoutMs) {
                (clientPopup_ ? zg::ipc::kHelloFlagClientPopup : 0u);
   req.clientNotifyHwnd = static_cast<uint64_t>(reinterpret_cast<uintptr_t>(notifyHwnd_));
   req.clientNotifyMsg = notifyMsg_;
+  req.appId = appId_;
 
   const auto frame = zg::ipc::encodeFrame(zg::ipc::OP_HELLO, zg::ipc::kFlagNone, 0,
                                           zg::ipc::encodeHelloRequest(req));
@@ -183,7 +188,8 @@ bool IpcClient::prewarmOnActivate() {
   return true;
 }
 
-bool IpcClient::sendFocus(bool focused, const zg::ipc::WireRect& caret, bool clientPopup) {
+bool IpcClient::sendFocus(bool focused, const zg::ipc::WireRect& caret, bool clientPopup,
+                          const std::string& appId, uint32_t inputScopeFlags) {
   clientPopup_ = focused && clientPopup;
   if (!isConnected()) {
     if (!focused) {
@@ -201,6 +207,8 @@ bool IpcClient::sendFocus(bool focused, const zg::ipc::WireRect& caret, bool cli
                            (clientPopup ? zg::ipc::kFocusFlagClientPopup : 0u))
                         : 0u;
   req.caret = caret;
+  req.appId = appId.empty() ? appId_ : appId;
+  req.inputScopeFlags = focused ? inputScopeFlags : zg::ipc::kInputScopeNone;
   std::vector<uint8_t> outBody;
   zg::ipc::MsgHeader outHdr{};
   const auto frame = zg::ipc::encodeFrame(

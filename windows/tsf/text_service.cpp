@@ -40,6 +40,48 @@ bool fileExists(const std::wstring& path) {
   return attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) == 0;
 }
 
+std::string resolveCurrentProcessAppId() {
+  std::wstring buf(MAX_PATH, L'\0');
+  DWORD size = static_cast<DWORD>(buf.size());
+  bool ok = false;
+  for (;;) {
+    size = static_cast<DWORD>(buf.size());
+    if (QueryFullProcessImageNameW(GetCurrentProcess(), 0, buf.data(), &size) && size > 0) {
+      buf.resize(size);
+      ok = true;
+      break;
+    }
+    if (GetLastError() == ERROR_INSUFFICIENT_BUFFER && buf.size() < 32768) {
+      buf.resize(buf.size() * 2);
+      continue;
+    }
+    break;
+  }
+  if (!ok) {
+    buf.assign(MAX_PATH, L'\0');
+    for (;;) {
+      const DWORD n = GetModuleFileNameW(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
+      if (n == 0) return {};
+      if (n < buf.size() - 1) {
+        buf.resize(n);
+        ok = true;
+        break;
+      }
+      if (buf.size() >= 32768) return {};
+      buf.resize(buf.size() * 2);
+    }
+  }
+  if (!ok || buf.empty()) return {};
+  const size_t slash = buf.find_last_of(L"\\/");
+  std::wstring name = (slash == std::wstring::npos) ? buf : buf.substr(slash + 1);
+  for (wchar_t& ch : name) {
+    if (ch >= L'A' && ch <= L'Z') {
+      ch = static_cast<wchar_t>(ch - L'A' + L'a');
+    }
+  }
+  return wideToUtf8(name);
+}
+
 bool isSelfServerProcess() {
   std::wstring buf(MAX_PATH, L'\0');
   for (;;) {
@@ -607,7 +649,7 @@ bool TextService::refreshCaretPosition(ITfContext* context, bool requireExact) {
       ctxInfo.caret.bottom != lastSentCaret_.bottom;
   if (changed) {
     lastSentCaret_ = ctxInfo.caret;
-    ipc_.sendFocus(true, ctxInfo.caret, clientPopup_);
+    ipc_.sendFocus(true, ctxInfo.caret, clientPopup_, appId_, lastInputScopeFlags_);
     if (clientPopup_ && popupVisible_) {
       syncClientPopup();
     }
@@ -680,8 +722,12 @@ IFACEMETHODIMP TextService::ActivateEx(ITfThreadMgr* ptim, TfClientId tid,
   hasKeyActivitySinceReset_ = false;
   cachedKey_ = {};
 
+  if (appId_.empty()) {
+    appId_ = resolveCurrentProcessAppId();
+  }
+  lastInputScopeFlags_ = zg::ipc::kInputScopeNone;
   createNotifyWindow();
-  ipc_.configure(uiLess_, notifyHwnd_, WM_ZG_PENDING_COMMIT);
+  ipc_.configure(uiLess_, notifyHwnd_, WM_ZG_PENDING_COMMIT, appId_);
 
   registerDisplayAttributeAtom();
   adviseSinks();
@@ -895,7 +941,7 @@ void TextService::handleFocusDocument(ITfDocumentMgr* pdim) {
       if (ipc_.isConnected()) {
         ipc_.sendEndSession();
       }
-      ipc_.configure(uiLess_, notifyHwnd_, WM_ZG_PENDING_COMMIT);
+      ipc_.configure(uiLess_, notifyHwnd_, WM_ZG_PENDING_COMMIT, appId_);
     }
   }
   ITfContext* topCtx = nullptr;
@@ -910,6 +956,7 @@ void TextService::handleFocusDocument(ITfDocumentMgr* pdim) {
     popupVisible_ = false;
     lastKeyCaretExact_ = false;
     lastSentCaret_ = {};
+    lastInputScopeFlags_ = zg::ipc::kInputScopeNone;
     popupProxy_.hide();
     if (focusSentActive_) {
       focusSentActive_ = false;
@@ -930,22 +977,35 @@ void TextService::handleFocusDocument(ITfDocumentMgr* pdim) {
     if (voiceTrackCaret_) {
       adviseVoiceEditSink(topCtx);
     }
-    auto* readSession =
-        new (std::nothrow) ReadContextSession(this, topCtx, &ctxInfo, /*needSurrounding=*/false);
+    auto* readSession = new (std::nothrow) ReadContextSession(
+        this, topCtx, &ctxInfo, /*needSurrounding=*/false, /*readInputScope=*/true);
     if (readSession) {
       HRESULT hrSession = S_OK;
       topCtx->RequestEditSession(clientId_, readSession, TF_ES_SYNC | TF_ES_READ,
                                  &hrSession);
       readSession->Release();
     }
-  } else if (layoutSinkCtx_ != topCtx) {
-    // Do not call GetSelection/GetTextExt while a dialog is building its page.
-    // The first key reads the caret and subscribes to layout in handleTestKey.
-    unadviseLayoutSink();
+  } else {
+    if (HWND focusHwnd = GetFocus()) {
+      const LONG style = GetWindowLongW(focusHwnd, GWL_STYLE);
+      if ((style & ES_PASSWORD) != 0) {
+        ctxInfo.inputScopeFlags |= zg::ipc::kInputScopePassword;
+      }
+      if ((style & ES_NUMBER) != 0) {
+        ctxInfo.inputScopeFlags |= zg::ipc::kInputScopeNumber;
+      }
+    }
+    if (layoutSinkCtx_ != topCtx) {
+      // Do not call GetSelection/GetTextExt while a dialog is building its page.
+      // The first key reads the caret and subscribes to layout in handleTestKey.
+      unadviseLayoutSink();
+    }
   }
   lastKeyCaretExact_ = ctxInfo.exactCaret;
   lastSentCaret_ = ctxInfo.caret;
-  focusSentActive_ = ipc_.sendFocus(true, ctxInfo.caret, clientPopup_);
+  lastInputScopeFlags_ = ctxInfo.inputScopeFlags;
+  focusSentActive_ =
+      ipc_.sendFocus(true, ctxInfo.caret, clientPopup_, appId_, lastInputScopeFlags_);
   if (focusSentActive_) {
     syncVoiceConfigFromHello();
   }

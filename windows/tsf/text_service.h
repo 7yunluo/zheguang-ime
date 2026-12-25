@@ -203,6 +203,8 @@ class TextService final : public ITfTextInputProcessorEx,
   bool popupVisible_ = false;
   bool lastKeyCaretExact_ = false;
   zg::ipc::WireRect lastSentCaret_{};
+  std::string appId_;
+  uint32_t lastInputScopeFlags_ = zg::ipc::kInputScopeNone;
   PopupProxyWindow popupProxy_;
   IpcClient ipc_;
   CachedKeyResult cachedKey_{};

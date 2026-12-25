@@ -220,22 +220,34 @@ bool decodeBodyHeader(const uint8_t* body, size_t bodyLen, MsgHeader& outHdr,
 
 std::vector<uint8_t> encodeHelloRequest(const HelloRequest& req) {
   std::vector<uint8_t> out;
-  out.reserve(20);
+  out.reserve(20 + (req.appId.empty() ? 0 : (4 + req.appId.size())));
   writeU32(out, req.pid);
   writeU16(out, req.arch);
   writeU16(out, req.uiLess);
   writeU64(out, req.clientNotifyHwnd);
   writeU32(out, req.clientNotifyMsg);
+  if (!req.appId.empty()) {
+    writeStr(out, req.appId);
+  }
   return out;
 }
 
 bool decodeHelloRequest(const uint8_t* data, size_t len, HelloRequest& out) {
   Reader r(data, len);
-  return r.readU32(out.pid) &&
-         r.readU16(out.arch) &&
-         r.readU16(out.uiLess) &&
-         r.readU64(out.clientNotifyHwnd) &&
-         r.readU32(out.clientNotifyMsg);
+  if (!r.readU32(out.pid) ||
+      !r.readU16(out.arch) ||
+      !r.readU16(out.uiLess) ||
+      !r.readU64(out.clientNotifyHwnd) ||
+      !r.readU32(out.clientNotifyMsg)) {
+    return false;
+  }
+  if (r.remaining() >= 4) {
+    if (!r.readStr(out.appId)) return false;
+    out.appId = sanitizeUtf8(out.appId);
+  } else {
+    out.appId.clear();
+  }
+  return true;
 }
 
 std::vector<uint8_t> encodeHelloResponse(const HelloResponse& resp) {
@@ -326,22 +338,41 @@ bool decodeKeyEventResponse(const uint8_t* data, size_t len, KeyEventResponse& o
 
 std::vector<uint8_t> encodeFocusRequest(const FocusRequest& req) {
   std::vector<uint8_t> out;
-  out.reserve(17);
+  const bool hasExt = !req.appId.empty() || req.inputScopeFlags != kInputScopeNone;
+  out.reserve(17 + (hasExt ? (8 + req.appId.size()) : 0));
   writeU8(out, req.focused);
   writeI32(out, req.caret.left);
   writeI32(out, req.caret.top);
   writeI32(out, req.caret.right);
   writeI32(out, req.caret.bottom);
+  if (hasExt) {
+    writeStr(out, req.appId);
+    writeU32(out, req.inputScopeFlags);
+  }
   return out;
 }
 
 bool decodeFocusRequest(const uint8_t* data, size_t len, FocusRequest& out) {
   Reader r(data, len);
-  return r.readU8(out.focused) &&
-         r.readI32(out.caret.left) &&
-         r.readI32(out.caret.top) &&
-         r.readI32(out.caret.right) &&
-         r.readI32(out.caret.bottom);
+  if (!r.readU8(out.focused) ||
+      !r.readI32(out.caret.left) ||
+      !r.readI32(out.caret.top) ||
+      !r.readI32(out.caret.right) ||
+      !r.readI32(out.caret.bottom)) {
+    return false;
+  }
+  if (r.remaining() >= 4) {
+    if (!r.readStr(out.appId)) return false;
+    out.appId = sanitizeUtf8(out.appId);
+  } else {
+    out.appId.clear();
+  }
+  if (r.remaining() >= 4) {
+    if (!r.readU32(out.inputScopeFlags)) return false;
+  } else {
+    out.inputScopeFlags = kInputScopeNone;
+  }
+  return true;
 }
 
 std::vector<uint8_t> encodeFocusResponse(const FocusResponse& resp) {

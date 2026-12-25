@@ -320,6 +320,7 @@ export component AppWindow inherits Window {
     in-out property <[FuzzyPillItem]> fuzzy-final-row;
     in-out property <bool> rare-chars: false;
     in-out property <bool> mixed-input: true;
+    in-out property <bool> pangu-auto-space: false;
     in-out property <bool> capital-english-compose: true;
     in-out property <bool> chinese-punct: true;
     in-out property <bool> auto-pair: false;
@@ -1447,6 +1448,7 @@ export component AppWindow inherits Window {
                             fuzzy-final-row: root.fuzzy-final-row;
                             rare-chars: root.rare-chars;
                             mixed-input: root.mixed-input;
+                            pangu-auto-space: root.pangu-auto-space;
                             capital-english-compose: root.capital-english-compose;
                             chinese-punct: root.chinese-punct;
                             auto-pair: root.auto-pair;

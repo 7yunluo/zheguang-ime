@@ -43,6 +43,18 @@ inline constexpr uint16_t kHelloFlagClientPopup = 0x0002u;
 inline constexpr uint8_t kFocusFlagFocused = 0x01u;
 inline constexpr uint8_t kFocusFlagClientPopup = 0x02u;
 
+// Bit flags describing the focused editor's semantic input scope (Windows ITfInputScope /
+// ES_PASSWORD / ES_NUMBER, macOS IsSecureEventInputEnabled, Linux capabilityFlags).
+enum InputScopeFlags : uint32_t {
+  kInputScopeNone = 0u,
+  kInputScopePassword = 1u << 0,
+  kInputScopeUrl = 1u << 1,
+  kInputScopeEmail = 1u << 2,
+  kInputScopeNumber = 1u << 3,
+  kInputScopeSearch = 1u << 4,
+  kInputScopeCode = 1u << 5,
+};
+
 // WPARAM values for clientNotifyMsg PostMessageW notifications.
 inline constexpr uint32_t kNotifyPendingCommit = 0u;
 inline constexpr uint32_t kNotifyPopupFrame = 1u;
@@ -111,6 +123,8 @@ struct HelloRequest {
   uint16_t uiLess = 0;
   uint64_t clientNotifyHwnd = 0;
   uint32_t clientNotifyMsg = 0;
+  // Optional trailing wire field (omitted on wire when empty for full backward compatibility).
+  std::string appId;
 };
 
 struct HelloResponse {
@@ -147,6 +161,9 @@ struct KeyEventResponse {
 struct FocusRequest {
   uint8_t focused = 0;
   WireRect caret{};
+  // Optional trailing wire fields (omitted on wire when both are default for backward compatibility).
+  std::string appId;
+  uint32_t inputScopeFlags = kInputScopeNone;
 };
 
 struct FocusResponse {

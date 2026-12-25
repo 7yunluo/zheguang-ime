@@ -2466,6 +2466,7 @@ fn sync_input_to_ui(ui: &AppWindow, state: &AppState) {
 
     ui.set_rare_chars(c.rare_chars);
     ui.set_mixed_input(c.mixed_input);
+    ui.set_pangu_auto_space(c.pangu_auto_space);
     ui.set_capital_english_compose(c.capital_english_compose);
     ui.set_chinese_punct(c.chinese_punct);
     ui.set_auto_pair(c.auto_pair);
@@ -7075,6 +7076,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 match key.as_str() {
                     "rare_chars" => c.rare_chars = !c.rare_chars,
                     "mixed_input" => c.mixed_input = !c.mixed_input,
+                    "pangu_auto_space" => c.pangu_auto_space = !c.pangu_auto_space,
                     "capital_english_compose" => {
                         c.capital_english_compose = !c.capital_english_compose
                     }

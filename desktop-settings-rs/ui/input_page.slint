@@ -63,6 +63,7 @@ export component InputPage inherits VerticalLayout {
     // 5. Behavior toggles
     in property <bool> rare-chars: false;
     in property <bool> mixed-input: true;
+    in property <bool> pangu-auto-space: false;
     in property <bool> capital-english-compose: true;
     in property <bool> chinese-punct: true;
     in property <bool> auto-pair: false;
@@ -646,6 +647,13 @@ export component InputPage inherits VerticalLayout {
                 subtitle: "中文模式下可同时匹配常用英文词";
                 checked: root.mixed-input;
                 toggled => { root.toggle-behavior("mixed_input"); }
+            }
+            Divider {}
+            M3SwitchRow {
+                title: "中英数字自动空格";
+                subtitle: "中文模式下在中英文或数字之间自动插入半角空格";
+                checked: root.pangu-auto-space;
+                toggled => { root.toggle-behavior("pangu_auto_space"); }
             }
             Divider {}
             M3SwitchRow {

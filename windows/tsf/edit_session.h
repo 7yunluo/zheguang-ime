@@ -29,6 +29,7 @@ class ReadContextSession final : public ITfEditSession {
     zg::ipc::WireRect caret{};
     std::string surroundingBeforeUTF8;
     std::string surroundingAfterUTF8;
+    uint32_t inputScopeFlags = zg::ipc::kInputScopeNone;
     bool hasSelection = false;
     bool exactCaret = false;
     bool needsLayout = false;
@@ -36,7 +37,7 @@ class ReadContextSession final : public ITfEditSession {
   };
 
   ReadContextSession(TextService* service, ITfContext* context, Result* outResult,
-                     bool needSurrounding = true);
+                     bool needSurrounding = true, bool readInputScope = false);
   ~ReadContextSession();
 
   // IUnknown
@@ -53,6 +54,7 @@ class ReadContextSession final : public ITfEditSession {
   ITfContext* context_ = nullptr;
   Result* outResult_ = nullptr;
   bool needSurrounding_ = true;
+  bool readInputScope_ = false;
 };
 
 class ApplyResponseSession final : public ITfEditSession {

@@ -131,8 +131,24 @@ class ServerEngine final : public IPopupActions, public IVoiceBallActions {
   void syncProbeSession(bool traditional);
   void destroyProbeSession();
   zg::Candidates probeCandidates(const std::string& code, bool traditional);
-  zg::AssembleOptions assembleOptions(const std::string& input) const;
+  zg::AssembleOptions assembleOptions(const std::string& input,
+                                      const SessionState* s = nullptr) const;
   bool readsAsPinyin(const std::string& input) const;
+
+  // Per-app CN/EN preference & editor InputScope / surrounding text helpers.
+  static uint32_t toCoreScopeFlags(uint32_t ipcScopeFlags);
+  static bool scopeForcesAscii(uint32_t ipcScopeFlags);
+  bool preferredAsciiForApp(const std::string& appId) const;
+  void rememberAppAsciiPref(const std::string& appId, bool asciiMode);
+  void applyAppAndScopePolicy(SessionState& s, const std::string& incomingAppId,
+                              uint32_t incomingScopeFlags, bool wasFocused,
+                              bool notifyClientOnChange);
+  void updateEditorContextAfterCommit(SessionState& s, const std::string& text);
+  void popEditorContextChar(SessionState& s);
+  std::string buildPrecedingContext(const SessionState* s) const;
+  std::string applyPanguAutoSpace(const SessionState& s,
+                                  const std::string& beforeUTF8,
+                                  const std::string& incoming) const;
 
   bool useInlinePreedit(const SessionState& s) const {
     return settings_.embedPreedit || s.uiLess;

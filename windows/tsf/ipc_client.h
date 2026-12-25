@@ -28,7 +28,8 @@ class IpcClient {
   IpcClient(const IpcClient&) = delete;
   IpcClient& operator=(const IpcClient&) = delete;
 
-  void configure(bool uiLess, HWND notifyHwnd, UINT notifyMsg);
+  void configure(bool uiLess, HWND notifyHwnd, UINT notifyMsg,
+                 const std::string& appId = {});
   void setClientPopup(bool enabled) { clientPopup_ = enabled; }
   bool isAppContainer() const { return isAppContainer_; }
   bool isConnected() const { return pipe_ != INVALID_HANDLE_VALUE && sessionId_ != 0; }
@@ -48,7 +49,9 @@ class IpcClient {
   void disconnect();
 
   bool sendKeyEvent(const zg::ipc::WireKeyEvent& ev, zg::ipc::KeyEventResponse& out);
-  bool sendFocus(bool focused, const zg::ipc::WireRect& caret, bool clientPopup = false);
+  bool sendFocus(bool focused, const zg::ipc::WireRect& caret, bool clientPopup = false,
+                 const std::string& appId = {},
+                 uint32_t inputScopeFlags = zg::ipc::kInputScopeNone);
   bool sendReset(std::string* outCommitOrClear = nullptr);
   void sendEndSession();
   bool sendToggleOption(const std::string& optionName, bool value,
@@ -72,6 +75,7 @@ class IpcClient {
   bool clientPopup_ = false;
   HWND notifyHwnd_ = nullptr;
   UINT notifyMsg_ = 0;
+  std::string appId_;
   bool isAppContainer_ = false;
   ULONGLONG lastAppContainerFailMs_ = 0;
   ULONGLONG lastPrewarmFailMs_ = 0;

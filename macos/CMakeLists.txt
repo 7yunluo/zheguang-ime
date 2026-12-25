@@ -58,6 +58,7 @@ include("${ZG_LINUX_DIR}/tools/onnxruntime.cmake")
 file(GLOB ZG_CORE_SOURCES CONFIGURE_DEPENDS
   "${ZG_LINUX_DIR}/src/core/*.cpp"
 )
+list(FILTER ZG_CORE_SOURCES EXCLUDE REGEX "(^|/)\\._")
 add_library(zg_core STATIC ${ZG_CORE_SOURCES})
 target_include_directories(zg_core PUBLIC "${ZG_LINUX_DIR}/src")
 if(ZG_ONNXRUNTIME_INCLUDE_DIR)
@@ -173,13 +174,17 @@ if(ZG_BUILD_TESTS)
   file(GLOB ZG_TEST_SOURCES CONFIGURE_DEPENDS
     "${ZG_LINUX_DIR}/tests/test_*.cpp"
   )
+  list(FILTER ZG_TEST_SOURCES EXCLUDE REGEX "(^|/)\\._")
   list(FILTER ZG_TEST_SOURCES EXCLUDE REGEX "test_config\\.cpp$")
   set(ZG_DATA_TESTS test_tables)
   foreach(test_source ${ZG_TEST_SOURCES})
     get_filename_component(test_name ${test_source} NAME_WE)
     add_executable(${test_name} ${test_source})
     target_link_libraries(${test_name} PRIVATE zg_core)
-    target_include_directories(${test_name} PRIVATE "${ZG_LINUX_DIR}/src/core")
+    target_include_directories(${test_name} PRIVATE
+      "${ZG_LINUX_DIR}/src"
+      "${ZG_LINUX_DIR}/src/core"
+    )
     target_compile_options(${test_name} PRIVATE -Wno-unused-function -Wno-unused-variable -Wno-unused-but-set-variable)
     target_compile_definitions(${test_name} PRIVATE
       ZG_TEST_DIR="${ZG_LINUX_DIR}/tests"
