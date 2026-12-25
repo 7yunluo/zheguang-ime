@@ -1,0 +1,124 @@
+# SPDX-FileCopyrightText: 2026 7yunluo
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Voice post-processing benchmark (90 OOV/LM/ITN/disfluency/self-repair cases + 30 negative keep controls).
+id	raw_asr	expected	personal_terms	category	split
+V001	这里是折光输入法语音测试	这里是晢珖输入法语音测试	晢珖	homophone_oov	final
+V002	我在用哲光输入法打字	我在用晢珖输入法打字	晢珖	homophone_oov	final
+V003	就是折光输入法的语音	就是晢珖输入法的语音	晢珖	homophone_oov	tune
+V004	明天找章伟开会	明天找张伟开会	张伟	homophone_oov	tune
+V005	请把文件发给陈晓，谢谢！	请把文件发给陈骁，谢谢！	陈骁	homophone_oov	final
+V006	联系宁名确认需求	联系林敏确认需求	林敏	homophone_oov	final
+V007	这个项目的面布效果很好	这个项目的面捕效果很好	面捕	homophone_oov	tune
+V008	今天约了王方一起吃午饭	今天约了王芳一起吃午饭	王芳	homophone_oov	final
+V009	帮我发消息给周结伦一下	帮我发消息给周杰伦一下	周杰伦	homophone_oov	final
+V010	打开遮光设置页面看看	打开晢珖设置页面看看	晢珖	homophone_oov	final
+V011	刚才和李铭讨论了方案	刚才和李敏讨论了方案	李敏	homophone_oov	final
+V012	麻烦转告一下陈工这个消息	麻烦转告一下陈功这个消息	陈功	homophone_oov	final
+V013	这个模型跑在寒武记芯片上	这个模型跑在寒武纪芯片上	寒武纪	homophone_oov	tune
+V014	把日志传给刘阳排查一下	把日志传给刘洋排查一下	刘洋	homophone_oov	tune
+V015	我们正在开发折光桌面版	我们正在开发晢珖桌面版	晢珖	homophone_oov	final
+V016	折光的同步功能很稳定	晢珖的同步功能很稳定	晢珖	homophone_oov	tune
+V017	问一下赵磊明天来不来	问一下赵雷明天来不来	赵雷	homophone_oov	tune
+V018	这次评审由孙伟主持	这次评审由孙威主持	孙威	homophone_oov	tune
+V019	测试一下哲光语音热词	测试一下晢珖语音热词	晢珖	homophone_oov	tune
+V020	把需求发给徐静确认吧	把需求发给徐靖确认吧	徐靖	homophone_oov	final
+V021	当我掌按或右键	当我长按或右键		lm_homophone_func	final
+V022	你涨暗了消息之后	你长按了消息之后		lm_homophone_func	final
+V023	同音字的是别上	同音字的识别上		lm_homophone_func	final
+V024	语音所有的效果	语音输入的效果		lm_homophone_func	final
+V025	先保存一下在提交代码	先保存一下再提交代码		lm_homophone_func	final
+V026	手机没电了回家在聊	手机没电了回家再聊		lm_homophone_func	tune
+V027	他跑的比谁都快	他跑得比谁都快		lm_homophone_func	tune
+V028	这个问题处理的很到位	这个问题处理得很到位		lm_homophone_func	final
+V029	大家认真的核对数据	大家认真地核对数据		lm_homophone_func	tune
+V030	她安静的坐在窗边看书	她安静地坐在窗边看书		lm_homophone_func	final
+V031	明天上午试点开会	明天上午十点开会		lm_homophone_func	final
+V032	我今晚酒店回来吃饭	我今晚九点回来吃饭		lm_homophone_func	final
+V033	明天天气预报说由于	明天天气预报说有雨		lm_homophone_func	final
+V034	我想买点方便面喝水	我想买点方便面和水		lm_homophone_func	final
+V035	我们要尊重实施依据	我们要尊重事实依据		lm_homophone_func	final
+V036	这项新政策下月正式事实	这项新政策下月正式实施		lm_homophone_func	tune
+V037	难题终于迎刃而结了	难题终于迎刃而解了		lm_homophone_func	final
+V038	做事情要脚踏实底	做事情要脚踏实地		lm_homophone_func	tune
+V039	墙上贴着一张寻物启示	墙上贴着一张寻物启事		lm_homophone_func	final
+V040	大家一起渡过了愉快周末	大家一起度过了愉快周末		lm_homophone_func	final
+V041	今年增长了百分之十二点五	今年增长了12.5%		itn_numbers	final
+V042	大约百分之二十左右	大约20%左右		itn_numbers	final
+V043	二零二六年第三季度	2026年第三季度		itn_numbers	final
+V044	一九九八年出生	1998年出生		itn_numbers	tune
+V045	三月十五日开会	3月15日开会		itn_numbers	final
+V046	十二月三十一号放假	12月31号放假		itn_numbers	tune
+V047	明天上午十点半开会	明天上午10点半开会		itn_numbers	final
+V048	下午三点十五分集合	下午3点15分集合		itn_numbers	tune
+V049	下午三点十五开会	下午3点15开会		itn_numbers	tune
+V050	下周二十点半开会	下周二10点半开会		itn_numbers	final
+V051	星期三九点零五分到	星期三9点05分到		itn_numbers	tune
+V052	重量零点五公斤	重量0.5公斤		itn_numbers	tune
+V053	售价九点九元	售价9.9元		itn_numbers	tune
+V054	营收三点五亿	营收3.5亿		itn_numbers	final
+V055	编号一二三四五	编号12345		itn_numbers	tune
+V056	预算两万五千元	预算25000元		itn_numbers	tune
+V057	一共三百二十个名额	一共320个名额		itn_numbers	final
+V058	一共有十二个	一共有12个		itn_numbers	final
+V059	今天最高温度十五度	今天最高温度15度		itn_numbers	final
+V060	这部电影评分八点五分	这部电影评分8.5分		itn_numbers	tune
+V061	升级到版本三点二了	升级到版本3.2了		itn_numbers	tune
+V062	已经完成了三分之二	已经完成了2/3		itn_numbers	final
+V063	手机号一三八幺二三四五六七八	手机号13812345678		itn_numbers	final
+V064	大概需要十到二十个工作日	大概需要10到20个工作日		itn_numbers	tune
+V065	耗时五十毫秒以内	耗时50毫秒以内		itn_numbers	tune
+V066	嗯，我觉得这个方案可以	我觉得这个方案可以		disfluency_filler	tune
+V067	呃，明天下午开会吧	明天下午开会吧		disfluency_filler	tune
+V068	啊，帮我看一下这个代码	帮我看一下这个代码		disfluency_filler	tune
+V069	那个，你把文档发我一下	你把文档发我一下		disfluency_filler	tune
+V070	就是说，这个功能已经上线了	这个功能已经上线了		disfluency_filler	final
+V071	然后呢，我们再跑一遍测试	我们再跑一遍测试		disfluency_filler	tune
+V072	嗯嗯，好的没问题	好的没问题		disfluency_filler	final
+V073	我我我觉得这样更好	我觉得这样更好		disfluency_filler	tune
+V074	这个这个方案挺不错的	这个方案挺不错的		disfluency_filler	final
+V075	明天明天上午十点见	明天上午十点见		disfluency_filler	tune
+V076	就是那个，你先确认一下配置	你先确认一下配置		disfluency_filler	final
+V077	呃那个，我晚点给你回电话	我晚点给你回电话		disfluency_filler	tune
+V078	我们我们先把接口对齐	我们先把接口对齐		disfluency_filler	final
+V079	其实呢，我觉得不用太担心	我觉得不用太担心		disfluency_filler	final
+V080	嗯，路上注意安全啊	路上注意安全啊		disfluency_filler	tune
+V081	明天，不对，后天三点半开会	后天三点半开会		self_repair	final
+V082	帮我订三张，不是，四张票	帮我订四张票		self_repair	tune
+V083	发给张伟，说错了，发给李敏	发给李敏		self_repair	tune
+V084	改到上午十点，改成十一点吧	改到上午十一点吧		self_repair	tune
+V085	价格是五十，我是说六十块	价格是六十块		self_repair	final
+V086	周三去，不对，周四去医院复查	周四去医院复查		self_repair	final
+V087	买两斤苹果，不是，三斤苹果	买三斤苹果		self_repair	final
+V088	在三楼，说错了，在五楼会议室	在五楼会议室		self_repair	tune
+V089	选红色的，改成蓝色的那件	选蓝色的那件		self_repair	final
+V090	下午两点，不对，两点半出发	下午两点半出发		self_repair	final
+V091	今天天气真好	今天天气真好	张伟	negative_keep	tune
+V092	祝你成功	祝你成功	陈功	negative_keep	final
+V093	一举两得	一举两得		negative_keep	tune
+V094	三心二意	三心二意		negative_keep	tune
+V095	百分之百确定	百分之百确定		negative_keep	tune
+V096	星期三点菜	星期三点菜		negative_keep	final
+V097	两个人去吃饭	两个人去吃饭		negative_keep	final
+V098	那个方案很不错	那个方案很不错		negative_keep	tune
+V099	就是它没错	就是它没错		negative_keep	tune
+V100	看看再说吧	看看再说吧		negative_keep	final
+V101	慢慢来别着急	慢慢来别着急		negative_keep	final
+V102	现在的情况是菜单	现在的情况是菜单	晢珖	negative_keep	tune
+V103	消息避让逻辑	消息避让逻辑	晢珖	negative_keep	final
+V104	菜单会直接把整个图片盖住	菜单会直接把整个图片盖住	晢珖	negative_keep	final
+V105	十有八九会下雨	十有八九会下雨		negative_keep	tune
+V106	三五个朋友聚会	三五个朋友聚会		negative_keep	tune
+V107	这个问题不好解决	这个问题不好解决		negative_keep	final
+V108	他说得很有道理	他说得很有道理		negative_keep	final
+V109	我们一起去公园散步	我们一起去公园散步		negative_keep	final
+V110	帮我买一杯冰美式	帮我买一杯冰美式		negative_keep	tune
+V111	下周五之前交报告	下周五之前交报告		negative_keep	tune
+V112	今天的工作全部完成了	今天的工作全部完成了		negative_keep	tune
+V113	电脑突然蓝屏了	电脑突然蓝屏了		negative_keep	tune
+V114	记得带伞可能会下雨	记得带伞可能会下雨		negative_keep	final
+V115	刚刚收到你的消息	刚刚收到你的消息		negative_keep	tune
+V116	这个功能非常实用	这个功能非常实用		negative_keep	final
+V117	周末打算在家休息	周末打算在家休息		negative_keep	tune
+V118	请确认一下收货地址	请确认一下收货地址		negative_keep	final
+V119	已经把链接发到群里了	已经把链接发到群里了		negative_keep	final
+V120	我们一直坚持开源共建	我们一直坚持开源共建		negative_keep	final

@@ -1,0 +1,254 @@
+# SPDX-FileCopyrightText: 2026 7yunluo
+# SPDX-License-Identifier: GPL-3.0-or-later
+# End-to-end typo recovery benchmark (200 real typos across full/DP schemes + 50 clean controls).
+id	schema	typed	expected_text	expected_pinyin	category	split
+E001	zheguang_pinyin	nihap	你好	ni hao	neighbor	tune
+E002	zheguang_pinyin	zhonfguo	中国	zhong guo	neighbor	tune
+E003	zheguang_pinyin	xianzsi	现在	xian zai	neighbor	final
+E004	zheguang_pinyin	jintiam	今天	jin tian	neighbor	final
+E005	zheguang_pinyin	zenmebab	怎么办	zen me ban	neighbor	tune
+E006	zheguang_pinyin	mingtisn	明天	ming tian	neighbor	final
+E007	zheguang_pinyin	gongsj	公司	gong si	neighbor	tune
+E008	zheguang_pinyin	wenjiam	文件	wen jian	neighbor	tune
+E009	zheguang_pinyin	dianhsa	电话	dian hua	neighbor	tune
+E010	zheguang_pinyin	kaishj	开始	kai shi	neighbor	tune
+E011	zheguang_pinyin	shijiam	时间	shi jian	neighbor	tune
+E012	zheguang_pinyin	pengyiu	朋友	peng you	neighbor	tune
+E013	zheguang_pinyin	xihusn	喜欢	xi huan	neighbor	final
+E014	zheguang_pinyin	womeb	我们	wo men	neighbor	final
+E015	zheguang_pinyin	shenmr	什么	shen me	neighbor	final
+E016	zheguang_pinyin	wentj	问题	wen ti	neighbor	final
+E017	zheguang_pinyin	xiexir	谢谢	xie xie	neighbor	tune
+E018	zheguang_pinyin	shpudao	收到	shou dao	neighbor	final
+E019	zheguang_pinyin	kuaikr	快乐	kuai le	neighbor	tune
+E020	zheguang_pinyin	gongzui	工作	gong zuo	neighbor	final
+E021	zheguang_pinyin	xueshebg	学生	xue sheng	neighbor	tune
+E022	zheguang_pinyin	laobam	老板	lao ban	neighbor	final
+E023	zheguang_pinyin	dongxj	东西	dong xi	neighbor	final
+E024	zheguang_pinyin	zhidap	知道	zhi dao	neighbor	final
+E025	zheguang_pinyin	shoyji	手机	shou ji	neighbor	final
+E026	zheguang_pinyin	diannap	电脑	dian nao	neighbor	tune
+E027	zheguang_pinyin	yinhsng	银行	yin hang	neighbor	final
+E028	zheguang_pinyin	yiyuam	医院	yi yuan	neighbor	tune
+E029	zheguang_pinyin	ditir	地铁	di tie	neighbor	tune
+E030	zheguang_pinyin	waimsi	外卖	wai mai	neighbor	tune
+E031	zheguang_pinyin	chifsn	吃饭	chi fan	neighbor	final
+E032	zheguang_pinyin	shuijiap	睡觉	shui jiao	neighbor	final
+E033	zheguang_pinyin	xiuxj	休息	xiu xi	neighbor	final
+E034	zheguang_pinyin	fangsn	方案	fang an	neighbor	final
+E035	zheguang_pinyin	baogap	报告	bao gao	neighbor	final
+E036	zheguang_pinyin	shenem	什么	shen me	transposition	tune
+E037	zheguang_pinyin	jintain	今天	jin tian	transposition	tune
+E038	zheguang_pinyin	womne	我们	wo men	transposition	final
+E039	zheguang_pinyin	xihuna	喜欢	xi huan	transposition	tune
+E040	zheguang_pinyin	gognzuo	工作	gong zuo	transposition	final
+E041	zheguang_pinyin	pengoyu	朋友	peng you	transposition	final
+E042	zheguang_pinyin	dianhau	电话	dian hua	transposition	final
+E043	zheguang_pinyin	shijain	时间	shi jian	transposition	final
+E044	zheguang_pinyin	kyei	可以	ke yi	transposition	tune
+E045	zheguang_pinyin	haoed	好的	hao de	transposition	final
+E046	zheguang_pinyin	xiexei	谢谢	xie xie	transposition	final
+E047	zheguang_pinyin	wneti	问题	wen ti	transposition	tune
+E048	zheguang_pinyin	nihoa	你好	ni hao	transposition	tune
+E049	zheguang_pinyin	zhegnzai	正在	zheng zai	transposition	tune
+E050	zheguang_pinyin	mingtain	明天	ming tian	transposition	tune
+E051	zheguang_pinyin	xainzai	现在	xian zai	transposition	final
+E052	zheguang_pinyin	zhognguo	中国	zhong guo	transposition	final
+E053	zheguang_pinyin	gognsi	公司	gong si	transposition	tune
+E054	zheguang_pinyin	wenjain	文件	wen jian	transposition	tune
+E055	zheguang_pinyin	kaisih	开始	kai shi	transposition	final
+E056	zheguang_pinyin	kuiale	快乐	kuai le	transposition	final
+E057	zheguang_pinyin	shouado	收到	shou dao	transposition	tune
+E058	zheguang_pinyin	zhidoa	知道	zhi dao	transposition	final
+E059	zheguang_pinyin	dognxi	东西	dong xi	transposition	tune
+E060	zheguang_pinyin	laobna	老板	lao ban	transposition	final
+E061	zheguang_pinyin	xueshneg	学生	xue sheng	transposition	tune
+E062	zheguang_pinyin	diannoa	电脑	dian nao	transposition	final
+E063	zheguang_pinyin	shouij	手机	shou ji	transposition	tune
+E064	zheguang_pinyin	yinhnag	银行	yin hang	transposition	tune
+E065	zheguang_pinyin	yiyuna	医院	yi yuan	transposition	tune
+E066	zheguang_pinyin	ditei	地铁	di tie	transposition	tune
+E067	zheguang_pinyin	wiamai	外卖	wai mai	transposition	final
+E068	zheguang_pinyin	chifna	吃饭	chi fan	transposition	final
+E069	zheguang_pinyin	shuijioa	睡觉	shui jiao	transposition	tune
+E070	zheguang_pinyin	baogoa	报告	bao gao	transposition	final
+E071	zheguang_pinyin	woomen	我们	wo men	extra	tune
+E072	zheguang_pinyin	shoudaoo	收到	shou dao	extra	tune
+E073	zheguang_pinyin	zhonnguo	中国	zhong guo	extra	final
+E074	zheguang_pinyin	jintiann	今天	jin tian	extra	tune
+E075	zheguang_pinyin	mingtiian	明天	ming tian	extra	final
+E076	zheguang_pinyin	xiexiee	谢谢	xie xie	extra	final
+E077	zheguang_pinyin	kuailee	快乐	kuai le	extra	tune
+E078	zheguang_pinyin	shenmee	什么	shen me	extra	final
+E079	zheguang_pinyin	gongzuoo	工作	gong zuo	extra	tune
+E080	zheguang_pinyin	shijiann	时间	shi jian	extra	tune
+E081	zheguang_pinyin	pengyouu	朋友	peng you	extra	tune
+E082	zheguang_pinyin	xihuann	喜欢	xi huan	extra	final
+E083	zheguang_pinyin	dianhuaa	电话	dian hua	extra	tune
+E084	zheguang_pinyin	wentii	问题	wen ti	extra	tune
+E085	zheguang_pinyin	xianzaii	现在	xian zai	extra	final
+E086	zheguang_pinyin	gongsii	公司	gong si	extra	tune
+E087	zheguang_pinyin	wenjiann	文件	wen jian	extra	final
+E088	zheguang_pinyin	zhidaoo	知道	zhi dao	extra	tune
+E089	zheguang_pinyin	shoujii	手机	shou ji	extra	tune
+E090	zheguang_pinyin	haoode	好的	hao de	extra	final
+E091	zheguang_pinyin	keeyi	可以	ke yi	extra	final
+E092	zheguang_pinyin	zhopngguo	中国	zhong guo	extra	final
+E093	zheguang_pinyin	nihaio	你好	ni hao	extra	final
+E094	zheguang_pinyin	shouudao	收到	shou dao	extra	tune
+E095	zheguang_pinyin	meiiwenti	没问题	mei wen ti	extra	final
+E096	zheguang_pinyin	womn	我们	wo men	omission	final
+E097	zheguang_pinyin	woxihun	我喜欢	wo xi huan	omission	tune
+E098	zheguang_pinyin	meiwnti	没问题	mei wen ti	omission	tune
+E099	zheguang_pinyin	zenmban	怎么办	zen me ban	omission	final
+E100	zheguang_pinyin	buhaoysi	不好意思	bu hao yi si	omission	tune
+E101	zheguang_pinyin	wanshng	晚上	wan shang	omission	final
+E102	zheguang_pinyin	shenm	什么	shen me	omission	final
+E103	zheguang_pinyin	meiguanx	没关系	mei guan xi	omission	tune
+E104	zheguang_pinyin	kaish	开始	kai shi	omission	final
+E105	zheguang_pinyin	niho	你好	ni hao	omission	final
+E106	zheguang_pinyin	zhogguo	中国	zhong guo	omission	tune
+E107	zheguang_pinyin	gongzo	工作	gong zuo	omission	tune
+E108	zheguang_pinyin	xianai	现在	xian zai	omission	tune
+E109	zheguang_pinyin	diahua	电话	dian hua	omission	final
+E110	zheguang_pinyin	xuesheg	学生	xue sheng	omission	tune
+E111	zheguang_pinyin	chengong	成功	cheng gong	omission	final
+E112	zheguang_pinyin	zhonguo	中国	zhong guo	omission	final
+E113	zheguang_pinyin	dianyin	电影	dian ying	omission	final
+E114	zheguang_pinyin	shiian	时间	shi jian	omission	final
+E115	zheguang_pinyin	pengou	朋友	peng you	omission	tune
+E116	zheguang_pinyin	wnti	问题	wen ti	omission	tune
+E117	zheguang_pinyin	dongi	东西	dong xi	omission	tune
+E118	zheguang_pinyin	xihan	喜欢	xi huan	omission	final
+E119	zheguang_pinyin	zhdao	知道	zhi dao	omission	tune
+E120	zheguang_pinyin	kuaie	快乐	kuai le	omission	tune
+E121	zheguang_pinyin	gogsi	公司	gong si	omission	tune
+E122	zheguang_pinyin	loban	老板	lao ban	omission	final
+E123	zheguang_pinyin	zhengai	正在	zheng zai	omission	tune
+E124	zheguang_pinyin	shudao	收到	shou dao	omission	tune
+E125	zheguang_pinyin	suoi	所以	suo yi	omission	final
+E126	zheguang_pinyin	fagan	方案	fang an	omission	final
+E127	zheguang_pinyin	jiae	价格	jia ge	omission	tune
+E128	zheguang_pinyin	minzi	名字	ming zi	omission	final
+E129	zheguang_pinyin	souji	手机	shou ji	omission	tune
+E130	zheguang_pinyin	bnfa	办法	ban fa	omission	final
+E131	zheguang_pinyin	woshihuan	我喜欢	wo xi huan	valid_looking	tune
+E132	zheguang_pinyin	mingtaian	明天	ming tian	valid_looking	tune
+E133	zheguang_pinyin	wocihuan	我喜欢	wo xi huan	valid_looking	tune
+E134	zheguang_pinyin	bangwokanxai	帮我看下	bang wo kan xia	valid_looking	final
+E135	zheguang_pinyin	pengyuo	朋友	peng you	valid_looking	tune
+E136	zheguang_pinyin	womene	我们	wo men	valid_looking	final
+E137	zheguang_pinyin	jintiana	今天	jin tian	valid_looking	final
+E138	zheguang_pinyin	xianzaie	现在	xian zai	valid_looking	tune
+E139	zheguang_pinyin	gongzuoe	工作	gong zuo	valid_looking	final
+E140	zheguang_pinyin	shijiano	时间	shi jian	valid_looking	tune
+E141	zheguang_pinyin	dianhuao	电话	dian hua	valid_looking	final
+E142	zheguang_pinyin	kuaileo	快乐	kuai le	valid_looking	tune
+E143	zheguang_pinyin	zhidaoe	知道	zhi dao	valid_looking	tune
+E144	zheguang_pinyin	xueshenge	学生	xue sheng	valid_looking	tune
+E145	zheguang_pinyin	diannaoe	电脑	dian nao	valid_looking	final
+E146	zheguang_pinyin	meiwentie	没问题	mei wen ti	valid_looking	tune
+E147	zheguang_pinyin	buhaoyisie	不好意思	bu hao yi si	valid_looking	final
+E148	zheguang_pinyin	duibuqie	对不起	dui bu qi	valid_looking	tune
+E149	zheguang_pinyin	meiguanxie	没关系	mei guan xi	valid_looking	tune
+E150	zheguang_pinyin	zenmebane	怎么办	zen me ban	valid_looking	final
+E151	zheguang_pinyin	jintiantianiqzenmeyang	今天天气怎么样	jin tian tian qi zen me yang	long_typo	final
+E152	zheguang_pinyin	mingtiankaihi	明天开会	ming tian kai hui	long_typo	tune
+E153	zheguang_pinyin	woyijingdaojai	我已经到家	wo yi jing dao jia	long_typo	tune
+E154	zheguang_pinyin	xiexienidebangzu	谢谢你的帮助	xie xie ni de bang zhu	long_typo	final
+E155	zheguang_pinyin	mingtianshangwujain	明天上午见	ming tian shang wu jian	long_typo	tune
+E156	zheguang_pinyin	zhongwuyiqichifna	中午一起吃饭	zhong wu yi qi chi fan	long_typo	tune
+E157	zheguang_pinyin	woyihuierfageni	我一会儿发给你	wo yi hui er fa gei ni	long_typo	tune
+E158	zheguang_pinyin	shoujimeidianlr	手机没电了	shou ji mei dian le	long_typo	final
+E159	zheguang_pinyin	zhegewentizenmban	这个问题怎么办	zhe ge wen ti zen me ban	long_typo	tune
+E160	zheguang_pinyin	nimenxianzaizainr	你们现在在哪儿	ni men xian zai zai na er	long_typo	tune
+E161	zheguang_pinyin	lushangzhuyianquna	路上注意安全	lu shang zhu yi an quan	long_typo	tune
+E162	zheguang_pinyin	dengwoshifenzhog	等我十分钟	deng wo shi fen zhong	long_typo	tune
+E163	zheguang_pinyin	shengrikusileya	生日快乐呀	sheng ri kuai le ya	long_typo	tune
+E164	zheguang_pinyin	shentibushufy	身体不舒服	shen ti bu shu fu	long_typo	final
+E165	zheguang_pinyin	gongzuoxinkulr	工作辛苦了	gong zuo xin ku le	long_typo	final
+E166	zheguang_pinyin	jinitan	今天	jin tian	two_edit	tune
+E167	zheguang_pinyin	shneem	什么	shen me	two_edit	final
+E168	zheguang_pinyin	xainzsi	现在	xian zai	two_edit	tune
+E169	zheguang_pinyin	zhnoggo	中国	zhong guo	two_edit	tune
+E170	zheguang_pinyin	pnegyuo	朋友	peng you	two_edit	tune
+E171	zheguang_pinyin	mignitan	明天	ming tian	two_edit	tune
+E172	zheguang_pinyin	womnen	我们	wo men	two_edit	final
+E173	zheguang_pinyin	gognzuoo	工作	gong zuo	two_edit	final
+E174	zheguang_pinyin	shijainn	时间	shi jian	two_edit	final
+E175	zheguang_pinyin	dianghau	电话	dian hua	two_edit	final
+E176	zheguang_flypy	nihv	你好	ni hao	dp_xiaohe	tune
+E177	zheguang_flypy	womg	我们	wo men	dp_xiaohe	tune
+E178	zheguang_flypy	jbtn	今天	jin tian	dp_xiaohe	tune
+E179	zheguang_flypy	ufmr	什么	shen me	dp_xiaohe	tune
+E180	zheguang_flypy	vsgp	中国	zhong guo	dp_xiaohe	final
+E181	zheguang_flypy	xmzf	现在	xian zai	dp_xiaohe	final
+E182	zheguang_flypy	nnihc	你好	ni hao	dp_xiaohe	final
+E183	zheguang_flypy	wwomf	我们	wo men	dp_xiaohe	tune
+E184	zheguang_flypy	nhic	你好	ni hao	dp_xiaohe	final
+E185	zheguang_flypy	wmof	我们	wo men	dp_xiaohe	tune
+E186	zheguang_ziranma	nihj	你好	ni hao	dp_ziranma	tune
+E187	zheguang_ziranma	womg	我们	wo men	dp_ziranma	final
+E188	zheguang_ziranma	jntn	今天	jin tian	dp_ziranma	final
+E189	zheguang_ziranma	ufmr	什么	shen me	dp_ziranma	tune
+E190	zheguang_ziranma	vsgp	中国	zhong guo	dp_ziranma	final
+E191	zheguang_ziranma	xmzk	现在	xian zai	dp_ziranma	tune
+E192	zheguang_ziranma	nnihk	你好	ni hao	dp_ziranma	tune
+E193	zheguang_ziranma	wmof	我们	wo men	dp_ziranma	final
+E194	zheguang_microsoft	m;tn	明天	ming tian	dp_microsoft	tune
+E195	zheguang_microsoft	nihj	你好	ni hao	dp_microsoft	final
+E196	zheguang_microsoft	womg	我们	wo men	dp_microsoft	final
+E197	zheguang_microsoft	ufmr	什么	shen me	dp_microsoft	final
+E198	zheguang_microsoft	vsgp	中国	zhong guo	dp_microsoft	tune
+E199	zheguang_microsoft	xmzk	现在	xian zai	dp_microsoft	final
+E200	zheguang_microsoft	mm;tm	明天	ming tian	dp_microsoft	final
+E201	zheguang_pinyin	nihao	你好	ni hao	clean_control	final
+E202	zheguang_pinyin	women	我们	wo men	clean_control	final
+E203	zheguang_pinyin	jintian	今天	jin tian	clean_control	final
+E204	zheguang_pinyin	mingtian	明天	ming tian	clean_control	final
+E205	zheguang_pinyin	shenme	什么	shen me	clean_control	final
+E206	zheguang_pinyin	zhongguo	中国	zhong guo	clean_control	tune
+E207	zheguang_pinyin	xianzai	现在	xian zai	clean_control	tune
+E208	zheguang_pinyin	gongzuo	工作	gong zuo	clean_control	final
+E209	zheguang_pinyin	shijian	时间	shi jian	clean_control	final
+E210	zheguang_pinyin	pengyou	朋友	peng you	clean_control	final
+E211	zheguang_pinyin	xihuan	喜欢	xi huan	clean_control	final
+E212	zheguang_pinyin	dianhua	电话	dian hua	clean_control	final
+E213	zheguang_pinyin	wenti	问题	wen ti	clean_control	tune
+E214	zheguang_pinyin	xiexie	谢谢	xie xie	clean_control	tune
+E215	zheguang_pinyin	kuaile	快乐	kuai le	clean_control	tune
+E216	zheguang_pinyin	gongsi	公司	gong si	clean_control	tune
+E217	zheguang_pinyin	wenjian	文件	wen jian	clean_control	tune
+E218	zheguang_pinyin	zhidao	知道	zhi dao	clean_control	tune
+E219	zheguang_pinyin	shouji	手机	shou ji	clean_control	final
+E220	zheguang_pinyin	diannao	电脑	dian nao	clean_control	final
+E221	zheguang_pinyin	yinhang	银行	yin hang	clean_control	tune
+E222	zheguang_pinyin	yiyuan	医院	yi yuan	clean_control	final
+E223	zheguang_pinyin	ditie	地铁	di tie	clean_control	final
+E224	zheguang_pinyin	waimai	外卖	wai mai	clean_control	final
+E225	zheguang_pinyin	chifan	吃饭	chi fan	clean_control	tune
+E226	zheguang_pinyin	shuijiao	睡觉	shui jiao	clean_control	final
+E227	zheguang_pinyin	xiuxi	休息	xiu xi	clean_control	final
+E228	zheguang_pinyin	fangan	方案	fang an	clean_control	tune
+E229	zheguang_pinyin	baogao	报告	bao gao	clean_control	tune
+E230	zheguang_pinyin	meiwenti	没问题	mei wen ti	clean_control	tune
+E231	zheguang_pinyin	buhaoyisi	不好意思	bu hao yi si	clean_control	final
+E232	zheguang_pinyin	meiguanxi	没关系	mei guan xi	clean_control	final
+E233	zheguang_pinyin	zenmeban	怎么办	zen me ban	clean_control	tune
+E234	zheguang_pinyin	tianqiyubao	天气预报	tian qi yu bao	clean_control	tune
+E235	zheguang_pinyin	yilushunfeng	一路顺风	yi lu shun feng	clean_control	tune
+E236	zheguang_flypy	nihc	你好	ni hao	clean_control	tune
+E237	zheguang_flypy	womf	我们	wo men	clean_control	final
+E238	zheguang_flypy	jbtm	今天	jin tian	clean_control	final
+E239	zheguang_flypy	vsgo	中国	zhong guo	clean_control	tune
+E240	zheguang_flypy	xmzd	现在	xian zai	clean_control	final
+E241	zheguang_ziranma	nihk	你好	ni hao	clean_control	tune
+E242	zheguang_ziranma	womf	我们	wo men	clean_control	final
+E243	zheguang_ziranma	mytm	明天	ming tian	clean_control	final
+E244	zheguang_ziranma	gszo	工作	gong zuo	clean_control	tune
+E245	zheguang_ziranma	wfti	问题	wen ti	clean_control	final
+E246	zheguang_microsoft	m;tm	明天	ming tian	clean_control	tune
+E247	zheguang_microsoft	nihk	你好	ni hao	clean_control	final
+E248	zheguang_microsoft	womf	我们	wo men	clean_control	final
+E249	zheguang_microsoft	vsgo	中国	zhong guo	clean_control	tune
+E250	zheguang_microsoft	pgyb	朋友	peng you	clean_control	tune

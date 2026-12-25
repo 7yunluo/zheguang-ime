@@ -1,0 +1,154 @@
+# SPDX-FileCopyrightText: 2026 7yunluo
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Long-sentence decoding benchmark (150 daily/tech/colloquial/formal 7-18 char sentences, tune/final via sha256).
+id	text	pinyin	domain	split
+L001	明天上午十点开会	ming tian shang wu shi dian kai hui	daily_chat	final
+L002	我今晚九点回来	wo jin wan jiu dian hui lai	daily_chat	final
+L003	我一会儿把报告发给你	wo yi hui er ba bao gao fa gei ni	daily_chat	tune
+L004	下周一早上九点半	xia zhou yi zao shang jiu dian ban	daily_chat	final
+L005	中午一起去吃饭吧	zhong wu yi qi qu chi fan ba	daily_chat	final
+L006	你们现在已经到了吗	ni men xian zai yi jing dao le ma	daily_chat	final
+L007	我想买点方便面和水	wo xiang mai dian fang bian mian he shui	daily_chat	tune
+L008	今天晚上去吃烧烤怎么样	jin tian wan shang qu chi shao kao zen me yang	daily_chat	final
+L009	如果有问题随时联系我	ru guo you wen ti sui shi lian xi wo	daily_chat	final
+L010	手机没电了回家再聊	shou ji mei dian le hui jia zai liao	daily_chat	final
+L011	不好意思我刚才忙忘了	bu hao yi si wo gang cai mang wang le	daily_chat	final
+L012	明天天气预报说有雨	ming tian tian qi yu bao shuo you yu	daily_chat	final
+L013	出门的时候记得带一把伞	chu men de shi hou ji de dai yi ba san	daily_chat	final
+L014	你今天下班以后有空吗	ni jin tian xia ban yi hou you kong ma	daily_chat	final
+L015	周末咱们去公园散散步吧	zhou mo zan men qu gong yuan san san bu ba	daily_chat	tune
+L016	我先把东西放回家再过去	wo xian ba dong xi fang hui jia zai guo qu	daily_chat	tune
+L017	路上有点堵车可能晚十分钟	lu shang you dian du che ke neng wan shi fen zhong	daily_chat	tune
+L018	你把定位发我一下我好找	ni ba ding wei fa wo yi xia wo hao zhao	daily_chat	final
+L019	刚洗完澡准备早点睡觉了	gang xi wan zao zhun bei zao dian shui jiao le	daily_chat	final
+L020	明天早上七点半记得叫我起床	ming tian zao shang qi dian ban ji de jiao wo qi chuang	daily_chat	final
+L021	昨晚没睡好今天特别困	zuo wan mei shui hao jin tian te bie kun	daily_chat	final
+L022	晚饭想吃火锅还是吃面条	wan fan xiang chi huo guo hai shi chi mian tiao	daily_chat	tune
+L023	这附近有没有好吃的早餐店	zhe fu jin you mei you hao chi de zao can dian	daily_chat	tune
+L024	帮我顺便买一杯冰美式谢谢	bang wo shun bian mai yi bei bing mei shi xie xie	daily_chat	tune
+L025	我到楼下了你现在下来吗	wo dao lou xia le ni xian zai xia lai ma	daily_chat	tune
+L026	快递已经送到门口的驿站了	kuai di yi jing song dao men kou de yi zhan le	daily_chat	tune
+L027	今天降温了不少多穿件外套	jin tian jiang wen le bu shao duo chuan jian wai tao	daily_chat	tune
+L028	刚才手机静音了没听到响	gang cai shou ji jing yin le mei ting dao xiang	daily_chat	final
+L029	我们好久没有聚在一起吃饭了	wo men hao jiu mei you ju zai yi qi chi fan le	daily_chat	final
+L030	过几天放假你打算去哪里玩	guo ji tian fang jia ni da suan qu na li wan	daily_chat	tune
+L031	我先把作业写完再陪你玩	wo xian ba zuo ye xie wan zai pei ni wan	daily_chat	tune
+L032	钥匙好像忘在客厅的桌子上了	yao shi hao xiang wang zai ke ting de zhuo zi shang le	daily_chat	final
+L033	冰箱里还有昨天剩下的水果	bing xiang li hai you zuo tian sheng xia de shui guo	daily_chat	final
+L034	晚上风有点大记得把窗户关好	wan shang feng you dian da ji de ba chuang hu guan hao	daily_chat	final
+L035	快迟到了咱们赶紧打车走吧	kuai chi dao le zan men gan jin da che zou ba	daily_chat	tune
+L036	这个问题怎么解决	zhe ge wen ti zen me jie jue	work_tech	final
+L037	帮我看下这个代码	bang wo kan xia zhe ge dai ma	work_tech	tune
+L038	这个版本修复了很多问题	zhe ge ban ben xiu fu le hen duo wen ti	work_tech	final
+L039	刚才找不到你发的文件	gang cai zhao bu dao ni fa de wen jian	work_tech	final
+L040	我们下一步打算怎么做	wo men xia yi bu da suan zen me zuo	work_tech	tune
+L041	先保存一下再提交代码	xian bao cun yi xia zai ti jiao dai ma	work_tech	tune
+L042	这个链接打不开怎么回事	zhe ge lian jie da bu kai zen me hui shi	work_tech	tune
+L043	下午两点半在三楼会议室评审	xia wu liang dian ban zai san lou hui yi shi ping shen	work_tech	tune
+L044	请把最新的接口文档发群里	qing ba zui xin de jie kou wen dang fa qun li	work_tech	final
+L045	测试环境刚才重启了一下	ce shi huan jing gang cai chong qi le yi xia	work_tech	final
+L046	线上日志里报了一个超时错误	xian shang ri zhi li bao le yi ge chao shi cuo wu	work_tech	tune
+L047	我把修改后的方案同步给你了	wo ba xiu gai hou de fang an tong bu gei ni le	work_tech	tune
+L048	这个需求预计本周五之前上线	zhe ge xu qiu yu ji ben zhou wu zhi qian shang xian	work_tech	tune
+L049	数据库连接池偶尔会出现卡顿	shu ju ku lian jie chi ou er hui chu xian ka dun	work_tech	tune
+L050	先在本地跑一遍单元测试再合并	xian zai ben di pao yi bian dan yuan ce shi zai he bing	work_tech	tune
+L051	这段逻辑的边界条件还要再检查	zhe duan luo ji de bian jie tiao jian hai yao zai jian cha	work_tech	final
+L052	性能压测的结果比预期好了不少	xing neng ya ce de jie guo bi yu qi hao le bu shao	work_tech	tune
+L053	客户端升级后内存占用降了一半	ke hu duan sheng ji hou nei cun zhan yong jiang le yi ban	work_tech	final
+L054	请确认一下这个权限配置是否正确	qing que ren yi xia zhe ge quan xian pei zhi shi fou zheng que	work_tech	tune
+L055	我整理了一份排查步骤发你邮箱	wo zheng li le yi fen pai cha bu zhou fa ni you xiang	work_tech	final
+L056	明天早会的时候同步一下项目进度	ming tian zao hui de shi hou tong bu yi xia xiang mu jin du	work_tech	tune
+L057	老版本的兼容问题已经全部解决	lao ban ben de jian rong wen ti yi jing quan bu jie jue	work_tech	final
+L058	这个功能默认关闭需要手动开启	zhe ge gong neng mo ren guan bi xu yao shou dong kai qi	work_tech	final
+L059	后台任务队列堆积了好多消息	hou tai ren wu dui lie dui ji le hao duo xiao xi	work_tech	tune
+L060	缓存失效策略改成按时间过期吧	huan cun shi xiao ce lve gai cheng an shi jian guo qi ba	work_tech	final
+L061	帮我复现一下这个界面闪退的问题	bang wo fu xian yi xia zhe ge jie mian shan tui de wen ti	work_tech	final
+L062	构建流水线因为网络波动失败了	gou jian liu shui xian yin wei wang luo bo dong shi bai le	work_tech	final
+L063	打包脚本里漏掉了资源文件的拷贝	da bao jiao ben li lou diao le zi yuan wen jian de kao bei	work_tech	tune
+L064	请把复盘纪要补充完整后再发出	qing ba fu pan ji yao bu chong wan zheng hou zai fa chu	work_tech	tune
+L065	新同学明天入职记得提前开权限	xin tong xue ming tian ru zhi ji de ti qian kai quan xian	work_tech	tune
+L066	这两个模块的依赖关系有点混乱	zhe liang ge mo kuai de yi lai guan xi you dian hun luan	work_tech	final
+L067	用户反馈语音输入的识别率高了很多	yong hu fan kui yu yin shu ru de shi bie lv gao le hen duo	work_tech	tune
+L068	灰度放量期间要密切关注崩溃率	hui du fang liang qi jian yao mi qie guan zhu beng kui lv	work_tech	final
+L069	代码评审意见我都逐条修改好了	dai ma ping shen yi jian wo dou zhu tiao xiu gai hao le	work_tech	tune
+L070	这个算法的时间复杂度还能再优化	zhe ge suan fa de shi jian fu za du hai neng zai you hua	work_tech	final
+L071	请问附近有没有地铁站	qing wen fu jin you mei you di tie zhan	life_errands	tune
+L072	去机场坐地铁大概要一个小时	qu ji chang zuo di tie da gai yao yi ge xiao shi	life_errands	tune
+L073	航班延误了半小时预计十点起飞	hang ban yan wu le ban xiao shi yu ji shi dian qi fei	life_errands	tune
+L074	高铁票已经买好了是明天上午的	gao tie piao yi jing mai hao le shi ming tian shang wu de	life_errands	final
+L075	酒店订单可以提前一天免费取消	jiu dian ding dan ke yi ti qian yi tian mian fei qu xiao	life_errands	final
+L076	麻烦把发票抬头改成我们公司名字	ma fan ba fa piao tai tou gai cheng wo men gong si ming zi	life_errands	final
+L077	这件衣服的尺码偏大想换小一号	zhe jian yi fu de chi ma pian da xiang huan xiao yi hao	life_errands	final
+L078	退货的快递上门取件已经预约了	tui huo de kuai di shang men qu jian yi jing yu yue le	life_errands	final
+L079	菜市场门口那家水果店特别新鲜	cai shi chang men kou na jia shui guo dian te bie xin xian	life_errands	final
+L080	挂号挂哪个科室比较合适呢	gua hao gua na ge ke shi bi jiao he shi ne	life_errands	final
+L081	医生说按时吃药多休息几天就好	yi sheng shuo an shi chi yao duo xiu xi ji tian jiu hao	life_errands	final
+L082	体检报告下周三就能在手机上查到	ti jian bao gao xia zhou san jiu neng zai shou ji shang cha dao	life_errands	tune
+L083	今天去医院复查结果一切正常	jin tian qu yi yuan fu cha jie guo yi qie zheng chang	life_errands	final
+L084	租房合同到期前一个月要提前通知	zu fang he tong dao qi qian yi ge yue yao ti qian tong zhi	life_errands	tune
+L085	水电费和物业费我都一起交完了	shui dian fei he wu ye fei wo dou yi qi jiao wan le	life_errands	final
+L086	小区门口的停车位今天全停满了	xiao qu men kou de ting che wei jin tian quan ting man le	life_errands	final
+L087	身份证到期了这周要去派出所换领	shen fen zheng dao qi le zhe zhou yao qu pai chu suo huan ling	life_errands	tune
+L088	帮我查一下最近的银行网点在哪	bang wo cha yi xia zui jin de yin hang wang dian zai na	life_errands	tune
+L089	这家餐厅周末排队的人特别多	zhe jia can ting zhou mo pai dui de ren te bie duo	life_errands	tune
+L090	外卖骑手已经在来的路上了	wai mai qi shou yi jing zai lai de lu shang le	life_errands	final
+L091	麻烦少放一点辣椒不要放香菜	ma fan shao fang yi dian la jiao bu yao fang xiang cai	life_errands	tune
+L092	超市今晚八点以后生鲜全场打折	chao shi jin wan ba dian yi hou sheng xian quan chang da zhe	life_errands	tune
+L093	手机充电线坏了得重新买一根	shou ji chong dian xian huai le dei chong xin mai yi gen	life_errands	tune
+L094	空调滤网很久没洗了周末清理一下	kong tiao lv wang hen jiu mei xi le zhou mo qing li yi xia	life_errands	final
+L095	去健身房锻炼完感觉整个人轻松多了	qu jian shen fang duan lian wan gan jue zheng ge ren qing song duo le	life_errands	final
+L096	图书馆周末早上九点准时开门	tu shu guan zhou mo zao shang jiu dian zhun shi kai men	life_errands	final
+L097	电影还有二十分钟开场我们快进去了	dian ying hai you er shi fen zhong kai chang wo men kuai jin qu le	life_errands	tune
+L098	这张优惠券满两百减三十挺划算的	zhe zhang you hui quan man liang bai jian san shi ting hua suan de	life_errands	final
+L099	去火车站走二号线换乘最方便	qu huo che zhan zou er hao xian huan cheng zui fang bian	life_errands	final
+L100	顺便在药店买一盒创可贴和感冒药	shun bian zai yao dian mai yi he chuang ke tie he gan mao yao	life_errands	tune
+L101	我觉得这个方案整体上还是挺靠谱的	wo jue de zhe ge fang an zheng ti shang hai shi ting kao pu de	long_compound	final
+L102	如果明天不下雨的话我们就去爬山吧	ru guo ming tian bu xia yu de hua wo men jiu qu pa shan ba	long_compound	final
+L103	你先忙手头的事情等忙完了再给我回电话	ni xian mang shou tou de shi qing deng mang wan le zai gei wo hui dian hua	long_compound	final
+L104	刚才开会讨论的几个重点我整理发给你	gang cai kai hui tao lun de ji ge zhong dian wo zheng li fa gei ni	long_compound	final
+L105	虽然过程有点曲折但最后的结果非常满意	sui ran guo cheng you dian qu zhe dan zui hou de jie guo fei chang man yi	long_compound	tune
+L106	这段时间工作太忙了都没顾上好好休息	zhe duan shi jian gong zuo tai mang le dou mei gu shang hao hao xiu xi	long_compound	final
+L107	不好意思让你久等了路上红绿灯实在太多	bu hao yi si rang ni jiu deng le lu shang hong lv deng shi zai tai duo	long_compound	final
+L108	不管怎么说非常感谢你这段时间的帮忙	bu guan zen me shuo fei chang gan xie ni zhe duan shi jian de bang mang	long_compound	tune
+L109	这件事最好当面沟通清楚免得产生误会	zhe jian shi zui hao dang mian gou tong qing chu mian de chan sheng wu hui	long_compound	tune
+L110	我刚才看了一下天气下周气温会慢慢回升	wo gang cai kan le yi xia tian qi xia zhou qi wen hui man man hui sheng	long_compound	final
+L111	其实你不用那么着急一步一步慢慢来就行	qi shi ni bu yong na me zhao ji yi bu yi bu man man lai jiu xing	long_compound	final
+L112	今天下午的分享会干货满满收获特别大	jin tian xia wu de fen xiang hui gan huo man man shou huo te bie da	long_compound	tune
+L113	我把家里多余的书都整理出来捐给学校了	wo ba jia li duo yu de shu dou zheng li chu lai juan gei xue xiao le	long_compound	tune
+L114	每次出门旅游前我都会提前列好行李清单	mei ci chu men lv you qian wo dou hui ti qian lie hao xing li qing dan	long_compound	final
+L115	你推荐的那部纪录片我昨晚一口气看完了	ni tui jian de na bu ji lu pian wo zuo wan yi kou qi kan wan le	long_compound	tune
+L116	虽然年纪大了学习新东西的热情一点没减	sui ran nian ji da le xue xi xin dong xi de re qing yi dian mei jian	long_compound	tune
+L117	只要每天坚持练习半小时就能看到进步	zhi yao mei tian jian chi lian xi ban xiao shi jiu neng kan dao jin bu	long_compound	tune
+L118	大家齐心协力终于赶在截止日期前完成了	da jia qi xin xie li zhong yu gan zai jie zhi ri qi qian wan cheng le	long_compound	tune
+L119	听你这么一说我心里瞬间踏实了许多	ting ni zhe me yi shuo wo xin li shun jian ta shi le xu duo	long_compound	tune
+L120	这个地方我以前来过一次不过变化真大啊	zhe ge di fang wo yi qian lai guo yi ci bu guo bian hua zhen da a	long_compound	tune
+L121	帮我拿一下桌子旁边那个蓝色的文件夹吧	bang wo na yi xia zhuo zi pang bian na ge lan se de wen jian jia ba	long_compound	tune
+L122	一会儿地铁站口见吧我穿一件黑色羽绒服	yi hui er di tie zhan kou jian ba wo chuan yi jian hei se yu rong fu	long_compound	final
+L123	买点什么菜回家做晚饭比较好呢你说说看	mai dian shen me cai hui jia zuo wan fan bi jiao hao ne ni shuo shuo kan	long_compound	final
+L124	收到谢谢辛苦你大老远专门跑这一趟了	shou dao xie xie xin ku ni da lao yuan zhuan men pao zhe yi tang le	long_compound	final
+L125	听你安排吧反正我这周六全天都有时间	ting ni an pai ba fan zheng wo zhe zhou liu quan tian dou you shi jian	long_compound	final
+L126	别着急啊先深呼吸一下慢慢把事情讲清楚	bie zhao ji a xian shen hu xi yi xia man man ba shi qing jiang qing chu	long_compound	final
+L127	我觉得咱们应该把核心功能先打磨到极致	wo jue de zan men ying gai ba he xin gong neng xian da mo dao ji zhi	long_compound	final
+L128	昨天晚上突发灵感连夜写完了一篇长文章	zuo tian wan shang tu fa ling gan lian ye xie wan le yi pian chang wen zhang	long_compound	tune
+L129	如果遇到不懂的地方可以直接在群里提问	ru guo yu dao bu dong de di fang ke yi zhi jie zai qun li ti wen	long_compound	tune
+L130	希望新的一年大家都能顺顺利利健健康康	xi wang xin de yi nian da jia dou neng shun shun li li jian jian kang kang	long_compound	final
+L131	我们要尊重事实而不是凭空猜测	wo men yao zun zhong shi shi er bu shi ping kong cai ce	homophone_formal	tune
+L132	这项新政策将于下个月起正式实施	zhe xiang xin zheng ce jiang yu xia ge yue qi zheng shi shi shi	homophone_formal	tune
+L133	每个公民都依法享有平等的权利	mei ge gong min dou yi fa xiang you ping deng de quan li	homophone_formal	tune
+L134	我们要把权力关进制度的笼子里	wo men yao ba quan li guan jin zhi du de long zi li	homophone_formal	final
+L135	出行前务必准备好生活必需品	chu xing qian wu bi zhun bei hao sheng huo bi xu pin	homophone_formal	tune
+L136	这个问题必须引起我们的高度重视	zhe ge wen ti bi xu yin qi wo men de gao du zhong shi	homophone_formal	final
+L137	用户向客服反映了账号异常的问题	yong hu xiang ke fu fan ying le zhang hao yi chang de wen ti	homophone_formal	final
+L138	她的临场反应速度比普通人快很多	ta de lin chang fan ying su du bi pu tong ren kuai hen duo	homophone_formal	final
+L139	报名时间截至本周五下午五点整	bao ming shi jian jie zhi ben zhou wu xia wu wu dian zheng	homophone_formal	final
+L140	他把这件事情处理得井井有条	ta ba zhe jian shi qing chu li de jing jing you tiao	homophone_formal	final
+L141	经过一番努力难题终于迎刃而解了	jing guo yi fan nu li nan ti zhong yu ying ren er jie le	homophone_formal	final
+L142	做学问要脚踏实地切忌好高骛远	zuo xue wen yao jiao ta shi di qie ji hao gao wu yuan	homophone_formal	tune
+L143	这篇文章的观点非常新颖令人深思	zhe pian wen zhang de guan dian fei chang xin ying ling ren shen si	homophone_formal	tune
+L144	墙上贴着一张醒目的寻物启事	qiang shang tie zhe yi zhang xing mu de xun wu qi shi	homophone_formal	final
+L145	这次经历给我带来了很深的启示	zhe ci jing li gei wo dai lai le hen shen de qi shi	homophone_formal	tune
+L146	大家一起度过了一个愉快的周末	da jia yi qi du guo le yi ge yu kuai de zhou mo	homophone_formal	final
+L147	企业需要采取措施渡过眼前的难关	qi ye xu yao cai qu cuo shi du guo yan qian de nan guan	homophone_formal	tune
+L148	人的嫉妒心理往往源于缺乏自信	ren de ji du xin li wang wang yuan yu que fa zi xin	homophone_formal	tune
+L149	你心里有什么想法可以直接说出来	ni xin li you shen me xiang fa ke yi zhi jie shuo chu lai	homophone_formal	tune
+L150	他一直认真地完成每一项任务	ta yi zhi ren zhen de wan cheng mei yi xiang ren wu	homophone_formal	final

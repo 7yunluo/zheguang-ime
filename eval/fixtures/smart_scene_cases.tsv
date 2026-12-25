@@ -1,0 +1,64 @@
+# SPDX-FileCopyrightText: 2026 7yunluo
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Smart scene & micro-intelligence benchmark (60 cases: date/time, math, unit/RMB, clipboard OTP/intent, field mode, email).
+id	kind	input	context_or_meta	expected_match	category	split
+S001	date_time	rq	2026-12-25T09:30:00	2026-12-25|2026年12月25日	date_time	final
+S002	date_time	riqi	2026-12-25T09:30:00	2026-12-25|2026年12月25日	date_time	final
+S003	date_time	sj	2026-12-25T09:30:00	09:30	date_time	tune
+S004	date_time	shijian	2026-12-25T09:30:00	09:30	date_time	final
+S005	date_time	jintian	2026-12-25T09:30:00	12月25日|2026-12-25	date_time	final
+S006	date_time	mingtian	2026-12-25T09:30:00	12月26日|2026-12-26	date_time	tune
+S007	date_time	houtian	2026-12-25T09:30:00	12月27日|2026-12-27	date_time	tune
+S008	date_time	zuotian	2026-12-25T09:30:00	12月24日|2026-12-24	date_time	tune
+S009	date_time	xq	2026-12-25T09:30:00	星期五|周五	date_time	final
+S010	date_time	xingqi	2026-12-25T09:30:00	星期五|周五	date_time	tune
+S011	math	12+34=	qwerty	46	math_everywhere	final
+S012	math	128*3=	qwerty	384	math_everywhere	tune
+S013	math	(1+3)*2=	qwerty	8	math_everywhere	final
+S014	math	200*10%=	qwerty	20	math_everywhere	tune
+S015	math	10/4=	qwerty	2.5	math_everywhere	final
+S016	math	2^10=	qwerty	1024	math_everywhere	tune
+S017	math	19%7=	qwerty	5	math_everywhere	final
+S018	math	合计12+34	qwerty	=46	math_everywhere	tune
+S019	math	v1.2	qwerty	NONE	math_negative	tune
+S020	math	12:30+1	qwerty	NONE	math_negative	tune
+S021	unit_rmb	100km		62.14	unit_convert	tune
+S022	unit_rmb	37.5c		99.5	unit_convert	tune
+S023	unit_rmb	180cm		1.8m	unit_convert	final
+S024	unit_rmb	5kg		11.02	unit_convert	final
+S025	unit_rmb	1024mb		1GB	unit_convert	tune
+S026	unit_rmb	500rmb		伍佰元	rmb_upper	tune
+S027	unit_rmb	1234rmb		壹仟贰佰叁拾肆元	rmb_upper	tune
+S028	unit_rmb	0xff		255	radix_convert	final
+S029	unit_rmb	60mph		96.56	unit_convert	tune
+S030	unit_rmb	256		NONE	unit_negative	final
+S031	clipboard	【阿里云】验证码482916，5分钟内有效，请勿泄露。		OTP:482916	clip_otp	tune
+S032	clipboard	Your verification code is 930412. Valid for 10 min.		OTP:930412	clip_otp	tune
+S033	clipboard	【招商银行】您正在登录，动态密码：728194，切勿告知他人。		OTP:728194	clip_otp	final
+S034	clipboard	快来看这个项目 https://github.com/7yunluo/zheguang-ime 很实用		URL:https://github.com/7yunluo/zheguang-ime	clip_url	final
+S035	clipboard	联系张伟 13812345678 明天上午见面		PHONE:13812345678	clip_phone	tune
+S036	clipboard	请把文件发到 dev@example.com 谢谢		EMAIL:dev@example.com	clip_email	final
+S037	clipboard	顺丰速运单号 SF1234567890123 已签收		TRACKING:SF1234567890123	clip_tracking	final
+S038	clipboard	腾讯会议：839-201-456 点击链接入会		MEETING:839-201-456	clip_meeting	tune
+S039	clipboard	今天中午大家想吃点什么好呢		NONE	clip_negative	tune
+S040	clipboard	订单编号202612250001928374已创建		NONE	clip_negative	final
+S041	field_mode	TYPE_TEXT_VARIATION_PASSWORD		ENGLISH	scene_field	tune
+S042	field_mode	TYPE_TEXT_VARIATION_URI		URL_BROWSER	scene_field	tune
+S043	field_mode	TYPE_TEXT_VARIATION_EMAIL_ADDRESS		EMAIL	scene_field	tune
+S044	field_mode	TYPE_CLASS_NUMBER		NUMERIC_FORM	scene_field	tune
+S045	field_mode	TYPE_CLASS_PHONE		NUMERIC_FORM	scene_field	final
+S046	field_mode	IME_ACTION_SEARCH		SEARCH	scene_field	tune
+S047	field_mode	com.tencent.mm		CHAT	scene_app	final
+S048	field_mode	code.exe		CODE_TERMINAL	scene_app	final
+S049	field_mode	WindowsTerminal.exe		CODE_TERMINAL	scene_app	final
+S050	field_mode	notepad.exe		DOCS_NOTES	scene_app	tune
+S051	email_suffix	user@q		@qq.com	email_suffix	tune
+S052	email_suffix	user@1		@163.com	email_suffix	tune
+S053	email_suffix	user@g		@gmail.com	email_suffix	final
+S054	email_suffix	user@o		@outlook.com	email_suffix	tune
+S055	email_suffix	user@f		@foxmail.com	email_suffix	final
+S056	email_suffix	user@i		@icloud.com	email_suffix	final
+S057	email_suffix	user@s		@sina.com	email_suffix	tune
+S058	email_suffix	user@12		@126.com	email_suffix	final
+S059	email_suffix	user@		@qq.com	email_suffix	final
+S060	email_suffix	username		NONE	email_negative	tune

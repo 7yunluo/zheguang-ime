@@ -1,0 +1,164 @@
+# SPDX-FileCopyrightText: 2026 7yunluo
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Mid-sentence fill-in-the-middle right-context disambiguation benchmark (160 exact-homophone cases).
+id	left_context	target	target_pinyin	right_context	distractor	category	split
+F001	我	实施	shi shi	了这个方案	事实	homophone_2c	final
+F002	我	事实	shi shi	上并不清楚	实施	homophone_2c	tune
+F003	请	试试	shi shi	这个新功能	事实	homophone_2c	final
+F004	这是	公式	gong shi	推导的结果	攻势	homophone_2c	tune
+F005	对方	攻势	gong shi	越来越猛烈	公式	homophone_2c	tune
+F006	修建	工事	gong shi	防御的前沿	公式	homophone_2c	tune
+F007	我	权利	quan li	主张很合理	权力	homophone_2c	final
+F008	他的	权力	quan li	范围太大了	权利	homophone_2c	final
+F009	我们	全力	quan li	以赴去完成	权利	homophone_2c	tune
+F010	他	反映	fan ying	了这个问题	反应	homophone_2c	final
+F011	这个	反应	fan ying	速度非常快	反映	homophone_2c	final
+F012	这是	必需	bi xu	品不能忘带	必须	homophone_2c	final
+F013	我们	必须	bi xu	立刻出发了	必需	homophone_2c	tune
+F014	他的	心理	xin li	素质非常好	心里	homophone_2c	tune
+F015	我的	心里	xin li	话都告诉你	心理	homophone_2c	tune
+F016	我	启事	qi shi	贴在公告栏	其实	homophone_2c	tune
+F017	这	启示	qi shi	录写得真好	其实	homophone_2c	tune
+F018	我	其实	qi shi	早就知道了	启示	homophone_2c	final
+F019	他们	度过	du guo	了美好时光	渡过	homophone_2c	tune
+F020	我们	渡过	du guo	了那条大河	度过	homophone_2c	final
+F021	他们	截止	jie zhi	日期在明天	戒指	homophone_2c	final
+F022	这枚	戒指	jie zhi	戴着真好看	截止	homophone_2c	final
+F023	传输	介质	jie zhi	损耗比较低	截止	homophone_2c	tune
+F024	这个	机制	ji zhi	设计很巧妙	极致	homophone_2c	final
+F025	做到	极致	ji zhi	才能赢口碑	机制	homophone_2c	tune
+F026	他很	机智	ji zhi	地化解尴尬	机制	homophone_2c	tune
+F027	这个	实例	shi li	代码很清楚	实力	homophone_2c	final
+F028	他的	视力	shi li	保护得很好	实力	homophone_2c	tune
+F029	球队	实力	shi li	确实更胜筹	实例	homophone_2c	final
+F030	这个	形式	xing shi	主义要不得	形势	homophone_2c	final
+F031	目前	形势	xing shi	一片大好啊	形式	homophone_2c	final
+F032	属于	刑事	xing shi	案件要报案	形式	homophone_2c	final
+F033	我们	意识	yi shi	到问题严重	仪式	homophone_2c	tune
+F034	颁奖	仪式	yi shi	马上就开始	意识	homophone_2c	tune
+F035	不要	一时	yi shi	冲动做决定	意识	homophone_2c	final
+F036	这个	城市	cheng shi	夜景特别美	诚实	homophone_2c	final
+F037	做人	诚实	cheng shi	守信最重要	城市	homophone_2c	tune
+F038	他的	视野	shi ye	开阔了不少	事业	homophone_2c	final
+F039	为了	事业	shi ye	他非常拼命	视野	homophone_2c	final
+F040	防止	失业	shi ye	风险的预案	事业	homophone_2c	tune
+F041	这个	实用	shi yong	价值非常高	使用	homophone_2c	final
+F042	免费	试用	shi yong	期限为七天	使用	homophone_2c	final
+F043	可以	食用	shi yong	油来炒青菜	使用	homophone_2c	tune
+F044	请先	使用	shi yong	说明书安装	实用	homophone_2c	tune
+F045	产品	定位	ding wei	非常清晰啊	定为	homophone_2c	tune
+F046	方案	定为	ding wei	最终执行版	定位	homophone_2c	final
+F047	这个	智能	zhi neng	音箱很好用	只能	homophone_2c	final
+F048	我们	只能	zhi neng	再等一会儿	智能	homophone_2c	final
+F049	部门	职能	zhi neng	分工很明确	只能	homophone_2c	tune
+F050	我有	意见	yi jian	箱可以投递	一件	homophone_2c	tune
+F051	买了	一件	yi jian	厚实的棉衣	意见	homophone_2c	final
+F052	这里	知识	zhi shi	产权受保护	只是	homophone_2c	tune
+F053	我	只是	zhi shi	随便问问看	知识	homophone_2c	final
+F054	按照	指示	zhi shi	牌往前走吧	只是	homophone_2c	final
+F055	加点	芝士	zhi shi	烤出来更香	只是	homophone_2c	final
+F056	他	过得	guo de	非常开心啊	过的	homophone_2c	final
+F057	我吃	过的	guo de	最好吃的面	过得	homophone_2c	tune
+F058	他	不回	bu hui	消息怎么办	不会	homophone_2c	tune
+F059	我	不会	bu hui	忘记这件事	不回	homophone_2c	tune
+F060	这个	时机	shi ji	成熟了再干	实际	homophone_2c	tune
+F061	按	实际	shi ji	情况来调整	时机	homophone_2c	tune
+F062	二十	世纪	shi ji	的经典电影	实际	homophone_2c	final
+F063	我们	继续	ji xu	推进这个项目	积蓄	homophone_2c	tune
+F064	多年	积蓄	ji xu	全部用来买房	继续	homophone_2c	final
+F065	打破	纪录	ji lu	片播放新高	记录	homophone_2c	tune
+F066	这个	时间	shi jian	安排很紧凑	事件	homophone_2c	final
+F067	突发	事件	shi jian	处理得很快	时间	homophone_2c	final
+F068	通过	实践	shi jian	检验真理性	时间	homophone_2c	tune
+F069	他	精力	jing li	充沛不知累	经历	homophone_2c	tune
+F070	这段	经历	jing li	让我成长了	精力	homophone_2c	tune
+F071	销售	经理	jing li	刚才打电话	经历	homophone_2c	tune
+F072	视频	时长	shi chang	大概两小时	市场	homophone_2c	final
+F073	这个	时常	shi chang	会出现故障	市场	homophone_2c	final
+F074	开拓	市场	shi chang	份额很重要	时常	homophone_2c	tune
+F075	我的	主意	zhu yi	其实很不错	注意	homophone_2c	final
+F076	走路	注意	zhu yi	看脚下台阶	主意	homophone_2c	final
+F077	形式	主义	zhu yi	必须坚决改	注意	homophone_2c	final
+F078	这个	标识	biao shi	符不能重复	表示	homophone_2c	final
+F079	他	表示	biao shi	非常赞同你	标识	homophone_2c	tune
+F080	这个	数值	shu zhi	计算很精准	熟知	homophone_2c	final
+F081	折断	树枝	shu zhi	是不文明的	数值	homophone_2c	final
+F082	大家	熟知	shu zhi	的经典曲目	数值	homophone_2c	tune
+F083	这款	电子	dian zi	产品性价比	点子	homophone_2c	tune
+F084	你的	点子	dian zi	确实很有趣	电子	homophone_2c	final
+F085	铺上	垫子	dian zi	坐着舒服些	电子	homophone_2c	final
+F086	这个	书籍	shu ji	封面设计美	书记	homophone_2c	tune
+F087	村里	书记	shu ji	带大家致富	书籍	homophone_2c	tune
+F088	公司	人事	ren shi	部门发通知	认识	homophone_2c	final
+F089	我很	认识	ren shi	他很多年了	人事	homophone_2c	tune
+F090	各界	人士	ren shi	齐聚一堂聊	认识	homophone_2c	final
+F091	个人	利益	li yi	服从集体呀	礼仪	homophone_2c	final
+F092	商务	礼仪	li yi	课非常实用	利益	homophone_2c	tune
+F093	你	可以	ke yi	明天再发我	刻意	homophone_2c	tune
+F094	不用	刻意	ke yi	迎合别人呀	可以	homophone_2c	tune
+F095	行踪	可疑	ke yi	引起了注意	可以	homophone_2c	tune
+F096	这个	实现	shi xian	方式很优雅	视线	homophone_2c	tune
+F097	挡住	视线	shi xian	看不清前方	实现	homophone_2c	final
+F098	需要	事先	shi xian	打个招呼吧	实现	homophone_2c	final
+F099	超过	时限	shi xian	会自动取消	实现	homophone_2c	tune
+F100	发送	通知	tong zhi	邮件给大家	同志	homophone_2c	tune
+F101	各位	同志	tong zhi	辛苦了今天	通知	homophone_2c	tune
+F102	这个	简易	jian yi	教程很容易	建议	homophone_2c	tune
+F103	我的	建议	jian yi	是先做验证	简易	homophone_2c	final
+F104	海关	检疫	jian yi	流程很严格	建议	homophone_2c	tune
+F105	今天	流行	liu xing	的穿搭风格	流星	homophone_2c	tune
+F106	夜空	流星	liu xing	划过特别亮	流行	homophone_2c	final
+F107	这个	合适	he shi	的人选难找	核实	homophone_2c	tune
+F108	请先	核实	he shi	一下账单吧	合适	homophone_2c	tune
+F109	重要	位置	wei zhi	要留给主宾	未知	homophone_2c	final
+F110	前方	未知	wei zhi	数还有很多	位置	homophone_2c	tune
+F111	我的	手机	shou ji	快没有电了	收集	homophone_2c	final
+F112	负责	收集	shou ji	用户的反馈	手机	homophone_2c	final
+F113	最近	收到	shou dao	你的明信片	受到	homophone_2c	tune
+F114	容易	受到	shou dao	外界的影响	收到	homophone_2c	final
+F115	我们	制定	zhi ding	了年度计划	指定	homophone_2c	final
+F116	前往	指定	zhi ding	地点去领奖	制定	homophone_2c	tune
+F117	电脑	配置	pei zhi	足够跑模型	配制	homophone_2c	tune
+F118	按照	配制	pei zhi	比例加清水	配置	homophone_2c	tune
+F119	这个	原形	yuan xing	毕露没办法	原型	homophone_2c	final
+F120	产品	原型	yuan xing	图已经画好	原形	homophone_2c	tune
+F121	他	再	zai	也不敢迟到	在	homophone_1c	final
+F122	他	在	zai	家里看电视	再	homophone_1c	tune
+F123	我们	已	yi	经准备好了	以	homophone_1c	final
+F124	我们	以	yi	后经常联系	已	homophone_1c	final
+F125	他跑	得	de	比谁都快啊	的	homophone_1c	tune
+F126	这是	的	de	确值得高兴	得	homophone_1c	tune
+F127	仔细	地	de	核对每一项	的	homophone_1c	tune
+F128	请你	试	shi	一下这按钮	是	homophone_1c	tune
+F129	这里	是	shi	我们的基地	试	homophone_1c	final
+F130	这个	事	shi	情不太好办	是	homophone_1c	final
+F131	去超	市	shi	买点蔬菜吧	是	homophone_1c	final
+F132	我	做	zuo	完作业再玩	作	homophone_1c	final
+F133	这篇	作	zuo	文写得真好	做	homophone_1c	tune
+F134	请	坐	zuo	下来慢慢聊	做	homophone_1c	tune
+F135	这一	座	zuo	山风景真美	做	homophone_1c	final
+F136	我	把	ba	文件发你了	吧	homophone_1c	tune
+F137	我们	吧	ba	台收拾干净	把	homophone_1c	tune
+F138	你	哪	na	天有空见面	那	homophone_1c	final
+F139	我	那	na	会儿正忙着	哪	homophone_1c	final
+F140	帮我	拿	na	一下充电器	那	homophone_1c	final
+F141	我	向	xiang	大家问声好	像	homophone_1c	tune
+F142	长得	像	xiang	他爸爸一样	向	homophone_1c	final
+F143	这一	项	xiang	任务很重要	像	homophone_1c	final
+F144	我们	需	xu	要更多时间	须	homophone_1c	final
+F145	进门	须	xu	知请先阅读	需	homophone_1c	tune
+F146	天气	热	re	得让人出汗	惹	homophone_1c	tune
+F147	别去	惹	re	麻烦就行了	热	homophone_1c	tune
+F148	他	带	dai	了一盒点心	代	homophone_1c	tune
+F149	帮我	代	dai	签一下快递	带	homophone_1c	tune
+F150	马上	即	ji	将开始直播	既	homophone_1c	tune
+F151	这里	既	ji	安静又舒服	即	homophone_1c	tune
+F152	这个	园	yuan	区环境很好	圆	homophone_1c	final
+F153	画个	圆	yuan	圈标注一下	园	homophone_1c	tune
+F154	这是	原	yuan	始备份文件	元	homophone_1c	final
+F155	一共	元	yuan	宵节快乐啊	原	homophone_1c	final
+F156	去	练	lian	习一下发音	炼	homophone_1c	final
+F157	坚持	炼	lian	钢技术革新	练	homophone_1c	tune
+F158	明天	进	jin	一步沟通吧	近	homophone_1c	final
+F159	离得	近	jin	走路五分钟	进	homophone_1c	tune
+F160	已经	尽	jin	了最大努力	进	homophone_1c	final

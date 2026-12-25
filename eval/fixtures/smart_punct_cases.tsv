@@ -1,0 +1,64 @@
+# SPDX-FileCopyrightText: 2026 7yunluo
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Context-aware smart punctuation benchmark (60 cases: decimals, times, URLs, versions, prose, pairs).
+id	text_before	key	chinese_mode	auto_pair	expected_text	expected_cursor_inside	category	split
+P001	3	.	1	1	.	0	decimal_num	tune
+P002	0	.	1	1	.	0	decimal_num	final
+P003	3.14	.	1	1	.	0	decimal_num	tune
+P004	100	.	1	1	.	0	decimal_num	tune
+P005	价格是9	.	1	1	.	0	decimal_num	final
+P006	1	,	1	1	,	0	decimal_num	tune
+P007	10	,	1	1	,	0	decimal_num	final
+P008	v1	.	1	1	.	0	version_num	final
+P009	v1.2	.	1	1	.	0	version_num	tune
+P010	Python3	.	1	1	.	0	version_num	final
+P011	192	.	1	1	.	0	ip_num	tune
+P012	192.168	.	1	1	.	0	ip_num	final
+P013	12	:	1	1	:	0	time_colon	final
+P014	9	:	1	1	:	0	time_colon	tune
+P015	上午10	:	1	1	:	0	time_colon	final
+P016	16	:	1	1	:	0	time_colon	final
+P017	2026	-	1	1	-	0	date_sep	final
+P018	2026	/	1	1	/	0	date_sep	final
+P019	12	/	1	1	/	0	date_sep	tune
+P020	10	%	1	1	%	0	numeric_sym	final
+P021	http	:	1	1	:	0	url_path	tune
+P022	https	:	1	1	:	0	url_path	tune
+P023	https:	/	1	1	/	0	url_path	tune
+P024	www	.	1	1	.	0	url_path	tune
+P025	github	.	1	1	.	0	url_path	tune
+P026	example.com	/	1	1	/	0	url_path	tune
+P027	user@gmail	.	1	1	.	0	url_path	tune
+P028	C	:	1	1	:	0	url_path	tune
+P029	src	/	1	1	/	0	url_path	tune
+P030	main	.	1	1	.	0	url_path	final
+P031	hello	,	1	1	,	0	latin_follow	tune
+P032	localhost	:	1	1	:	0	url_path	tune
+P033	你好	.	1	1	。	0	cn_prose	final
+P034	你好	,	1	1	，	0	cn_prose	final
+P035	真的吗	?	1	1	？	0	cn_prose	final
+P036	太棒了	!	1	1	！	0	cn_prose	tune
+P037	注意	:	1	1	：	0	cn_prose	final
+P038	第一条	;	1	1	；	0	cn_prose	final
+P039	苹果	\	1	1	、	0	cn_prose	tune
+P040	你好	^	1	1	……	0	cn_prose	tune
+P041	你好	_	1	1	——	0	cn_prose	tune
+P042	价格	$	1	1	￥	0	cn_prose	final
+P043	www 	.	1	1	。	0	cn_after_space	tune
+P044	123 	.	1	1	。	0	cn_after_space	tune
+P045	买了3个	.	1	1	。	0	cn_prose	tune
+P046	这是iPhone 	,	1	1	，	0	cn_after_space	final
+P047		.	1	1	。	0	cn_prose	final
+P048		,	1	1	，	0	cn_prose	final
+P049	你好	(	1	1	（）	1	cn_pair	tune
+P050	你好	[	1	1	【】	1	cn_pair	final
+P051	你好	<	1	1	《》	1	cn_pair	tune
+P052	你好	"	1	1	“”	1	cn_pair	tune
+P053	你好	'	1	1	‘’	1	cn_pair	tune
+P054	abc	(	1	1	（）	1	cn_pair	tune
+P055	你好	(	1	0	（	0	cn_nopair	tune
+P056	你好	"	1	0	“	0	cn_quote_open	tune
+P057	hello	.	0	1	.	0	en_mode	tune
+P058	hello	,	0	1	,	0	en_mode	final
+P059	hello	(	0	0	(	0	en_mode	tune
+P060	hello	:	0	1	:	0	en_mode	final
