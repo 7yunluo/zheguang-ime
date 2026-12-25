@@ -42,8 +42,8 @@ internal object SettingsSearch {
         ),
         SettingsEntry(
             SettingsPage.INPUT, "输入", "输入",
-            "智能纠错、模糊音、联想与剪贴板",
-            listOf("智能输入", "纠错", "模糊音", "联想", "剪贴板", "emoji", "生僻字"),
+            "智能纠错、模糊音、简拼、联想与剪贴板",
+            listOf("智能输入", "纠错", "模糊音", "简拼", "联想", "剪贴板", "emoji", "生僻字"),
         ),
         SettingsEntry(
             SettingsPage.DICTIONARY, "输入", "词库",
@@ -312,6 +312,11 @@ internal object SettingsSearch {
             SettingsPage.INPUT, "智能输入", "Emoji 候选",
             "在候选词中显示适合的 emoji",
             listOf("emoji", "表情", "颜文字"),
+        ),
+        SettingsEntry(
+            SettingsPage.INPUT, "智能输入", "简拼输入",
+            "允许只输入声母匹配词组，全拼默认开启、双拼默认关闭",
+            listOf("简拼", "声母", "首字母", "缩写", "全拼简拼", "双拼简拼"),
         ),
         SettingsEntry(
             SettingsPage.INPUT, "智能输入", "中英混输",

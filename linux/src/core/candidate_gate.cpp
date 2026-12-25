@@ -96,6 +96,122 @@ int64_t elapsedUs(std::chrono::steady_clock::time_point start) {
       .count();
 }
 
+bool isDigraphPrefix(const std::string &syl) {
+  return syl.size() >= 2 && syl[1] == 'h' &&
+         (syl[0] == 'z' || syl[0] == 'c' || syl[0] == 's');
+}
+
+std::vector<std::string> fullSyllableForms(const std::string &syl) {
+  const std::string clean = asciiLetters(syl);
+  if (clean.empty()) return {};
+  std::vector<std::string> forms;
+  auto pushUnique = [&](const std::string &s) {
+    if (!s.empty() && std::find(forms.begin(), forms.end(), s) == forms.end()) {
+      forms.push_back(s);
+    }
+  };
+  pushUnique(clean);
+  pushUnique(canonicalFullPinyin(clean));
+  if (clean == "lve") {
+    pushUnique("lue");
+  } else if (clean == "lue") {
+    pushUnique("lve");
+  } else if (clean == "nve") {
+    pushUnique("nue");
+  } else if (clean == "nue") {
+    pushUnique("nve");
+  }
+  if (clean.size() >= 2 &&
+      (clean[0] == 'j' || clean[0] == 'q' || clean[0] == 'x' || clean[0] == 'y')) {
+    if (clean[1] == 'u') {
+      pushUnique(std::string(1, clean[0]) + "v" + clean.substr(2));
+    } else if (clean[1] == 'v') {
+      pushUnique(std::string(1, clean[0]) + "u" + clean.substr(2));
+    }
+  }
+  return forms;
+}
+
+bool matchesFullPinyinAbbrev(const std::string &cleanRaw,
+                             const std::vector<std::string> &syllables) {
+  const size_t m = syllables.size();
+  const size_t n = cleanRaw.size();
+  if (m == 0 || n < m) return false;
+  std::vector<std::vector<std::string>> forms(m);
+  for (size_t i = 0; i < m; ++i) {
+    forms[i] = fullSyllableForms(syllables[i]);
+    if (forms[i].empty()) return false;
+  }
+  std::vector<bool> next(n + 1, false);
+  next[n] = true;
+  for (size_t sIdx = m; sIdx-- > 0;) {
+    std::vector<bool> row(n + 1, false);
+    const auto &sForms = forms[sIdx];
+    for (size_t pos = 0; pos < n; ++pos) {
+      const size_t avail = n - pos;
+      bool ok = false;
+      for (const auto &f : sForms) {
+        if (f.size() <= avail &&
+            cleanRaw.compare(pos, f.size(), f) == 0 &&
+            next[pos + f.size()]) {
+          ok = true;
+          break;
+        }
+        if (f.size() > 2 && avail >= 2 && isDigraphPrefix(f) &&
+            cleanRaw.compare(pos, 2, f, 0, 2) == 0 &&
+            next[pos + 2]) {
+          ok = true;
+          break;
+        }
+        if (f.size() > 1 && cleanRaw[pos] == f[0] && next[pos + 1]) {
+          ok = true;
+          break;
+        }
+      }
+      row[pos] = ok;
+    }
+    next = std::move(row);
+  }
+  return next[0];
+}
+
+bool matchesDoublePinyinAbbrev(const std::string &cleanRaw,
+                               const std::vector<std::string> &syllables,
+                               const std::string &schemaId) {
+  const size_t m = syllables.size();
+  const size_t n = cleanRaw.size();
+  if (m == 0 || n < m || n > m * 2) return false;
+  std::vector<std::string> codes(m);
+  for (size_t i = 0; i < m; ++i) {
+    const std::string pair = encodeDoublePinyin(syllables[i], schemaId);
+    if (pair.size() != 2) return false;
+    codes[i] = pair;
+  }
+  if (n == m * 2) {
+    for (size_t i = 0; i < m; ++i) {
+      if (cleanRaw.compare(i * 2, 2, codes[i]) != 0) return false;
+    }
+    return true;
+  }
+  std::vector<bool> next(n + 1, false);
+  next[n] = true;
+  for (size_t sIdx = m; sIdx-- > 0;) {
+    std::vector<bool> row(n + 1, false);
+    const std::string &code = codes[sIdx];
+    for (size_t pos = 0; pos < n; ++pos) {
+      bool ok = false;
+      if (pos + 2 <= n && cleanRaw.compare(pos, 2, code) == 0 && next[pos + 2]) {
+        ok = true;
+      } else if (cleanRaw[pos] == code[0] && next[pos + 1]) {
+        ok = true;
+      }
+      row[pos] = ok;
+    }
+    next = std::move(row);
+  }
+  return next[0];
+}
+
 }  // namespace
 
 std::string mergeOverlappingContext(const std::string &left,
@@ -237,7 +353,8 @@ bool candidateCoversWholeInput(const std::string &candidateText,
                                const std::string &schemaId,
                                bool corrected,
                                int correctedConsumed,
-                               const std::string &correctedSourceCode) {
+                               const std::string &correctedSourceCode,
+                               bool allowAbbreviation) {
   if (candidateText.empty()) return false;
   const std::string cleanRaw =
       cleanRawCodeForGate(rawInput, doublePinyin, schemaId);
@@ -263,7 +380,11 @@ bool candidateCoversWholeInput(const std::string &candidateText,
   }
   if (encoded.empty()) return false;
   if (!corrected) {
-    return encoded == cleanRaw;
+    if (encoded == cleanRaw) return true;
+    if (!allowAbbreviation) return false;
+    return doublePinyin
+               ? matchesDoublePinyinAbbrev(cleanRaw, syllables, schemaId)
+               : matchesFullPinyinAbbrev(cleanRaw, syllables);
   }
   if (correctedConsumed > 0) {
     return static_cast<size_t>(correctedConsumed) == cleanRaw.size();

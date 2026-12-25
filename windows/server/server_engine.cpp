@@ -576,7 +576,10 @@ zg::SchemaPatchResult ServerEngine::applySchemaPatchesOnDisk() const {
                              : std::set<std::string>{};
   const auto activeGrammar = zg::resolveActiveGrammarPatch(settings_, uDir);
   zg::RimeEngine::instance().setExternalGrammarActive(activeGrammar.has_value());
-  return zg::writeSchemaPatches(zg::sharedDir(), uDir, effectiveIds, activeGrammar);
+  zg::SchemaAbbrevOptions abbrev;
+  abbrev.fullPinyinAbbrev = settings_.fullPinyinAbbrev;
+  abbrev.doublePinyinAbbrev = settings_.doublePinyinAbbrev;
+  return zg::writeSchemaPatches(zg::sharedDir(), uDir, effectiveIds, activeGrammar, abbrev);
 }
 
 bool ServerEngine::initialize(bool deferStartupWork) {
@@ -722,10 +725,15 @@ void ServerEngine::shutdown() {
 void ServerEngine::maybeReloadSettings(bool forceContentCheck) {
   lastSettingsPollMs_ = zg::monotonicMs();
   const std::string prevConfiguredDevice = settings_.deviceName;
+  const bool prevFullPinyinAbbrev = settings_.fullPinyinAbbrev;
+  const bool prevDoublePinyinAbbrev = settings_.doublePinyinAbbrev;
   const ConfigDiff diff = configWatcher_.reloadIfChanged(settings_, forceContentCheck);
   if (!diff.changed) {
     return;
   }
+  const bool abbrevChanged =
+      (settings_.fullPinyinAbbrev != prevFullPinyinAbbrev) ||
+      (settings_.doublePinyinAbbrev != prevDoublePinyinAbbrev);
   if (prevConfiguredDevice != settings_.deviceName) {
     zg::Settings prevSnap = settings_;
     prevSnap.deviceName = prevConfiguredDevice;
@@ -738,7 +746,8 @@ void ServerEngine::maybeReloadSettings(bool forceContentCheck) {
   }
   updateDoublePinyinFlag();
 
-  if (diff.fuzzyChanged || diff.grammarChanged) {
+  if (diff.fuzzyChanged || diff.grammarChanged || abbrevChanged) {
+    probeCache_.clear();
     const zg::SchemaPatchResult patchRes = applySchemaPatchesOnDisk();
     const bool fullCheck =
         patchRes.anyDeleted || patchRes.anyChanged || diff.grammarChanged;
@@ -1154,6 +1163,7 @@ zg::AssembleOptions ServerEngine::assembleOptions(const std::string& input,
                                                   const SessionState* s) const {
   zg::AssembleOptions options;
   options.doublePinyin = doublePinyinSchema_;
+  options.enableAbbreviation = settings_.abbrevEnabledFor(doublePinyinSchema_);
   options.correction = settings_.correction;
   options.neighbor = settings_.neighbor;
   options.transposition = settings_.transposition;

@@ -229,30 +229,65 @@ std::vector<std::string> parseAlgebra(const std::string &schemaText) {
 
 std::string schemaPatch(const std::vector<std::string> &base,
                         const std::vector<std::string> &rules,
-                        const std::optional<GrammarPatch> &grammar) {
-  if (rules.empty() && !grammar.has_value()) {
+                        const std::optional<GrammarPatch> &grammar,
+                        AbbrevPatchMode abbrevMode) {
+  constexpr const char *kDoubleAbbrevRule = "abbrev/^([a-z]).+$/$1/";
+  std::vector<std::string> adjusted = base;
+  bool abbrevChanged = false;
+  if (abbrevMode == AbbrevPatchMode::StripAbbrev) {
+    adjusted.clear();
+    adjusted.reserve(base.size());
+    for (const auto &rule : base) {
+      if (startsWith(rule, "abbrev/")) {
+        abbrevChanged = true;
+      } else {
+        adjusted.push_back(rule);
+      }
+    }
+  } else if (abbrevMode == AbbrevPatchMode::AppendDoubleAbbrev) {
+    bool hasRule = false;
+    size_t insertPos = adjusted.size();
+    for (size_t i = 0; i < adjusted.size(); ++i) {
+      if (adjusted[i] == kDoubleAbbrevRule) {
+        hasRule = true;
+        break;
+      }
+      if (startsWith(adjusted[i], "xlit/")) {
+        insertPos = i + 1;
+      }
+    }
+    if (!hasRule && !adjusted.empty()) {
+      adjusted.insert(adjusted.begin() + static_cast<std::ptrdiff_t>(insertPos),
+                      kDoubleAbbrevRule);
+      abbrevChanged = true;
+    }
+  }
+
+  const bool needAlgebra = !rules.empty() || abbrevChanged;
+  if (!needAlgebra && !grammar.has_value()) {
     return {};
   }
   std::string text;
-  if (grammar.has_value()) {
-    text = "# 方案补丁：由设置生成（模糊音 / 语言模型），改动后需要重新部署\n";
+  if (grammar.has_value() || abbrevChanged) {
+    text = "# 方案补丁：由设置生成（模糊音 / 简拼 / 语言模型），改动后需要重新部署\n";
   } else {
     text = "# 模糊音补丁：由设置生成，改动后需要重新部署\n";
   }
   text += "patch:\n";
-  if (!rules.empty()) {
-    size_t insertAt = base.size();
-    for (size_t i = 0; i < base.size(); ++i) {
-      if (base[i].rfind("erase/", 0) != 0) {
-        insertAt = i;
-        break;
+  if (needAlgebra) {
+    if (!rules.empty()) {
+      size_t insertAt = adjusted.size();
+      for (size_t i = 0; i < adjusted.size(); ++i) {
+        if (adjusted[i].rfind("erase/", 0) != 0) {
+          insertAt = i;
+          break;
+        }
       }
+      adjusted.insert(adjusted.begin() + static_cast<std::ptrdiff_t>(insertAt),
+                      rules.begin(), rules.end());
     }
-    std::vector<std::string> merged = base;
-    merged.insert(merged.begin() + static_cast<std::ptrdiff_t>(insertAt),
-                  rules.begin(), rules.end());
     text += "  speller/algebra:\n";
-    for (const auto &rule : merged) {
+    for (const auto &rule : adjusted) {
       text += "    - " + rule + "\n";
     }
   }
@@ -276,13 +311,14 @@ std::string schemaPatch(const std::vector<std::string> &base,
 
 std::string fuzzyPatch(const std::vector<std::string> &base,
                        const std::vector<std::string> &rules) {
-  return schemaPatch(base, rules, std::nullopt);
+  return schemaPatch(base, rules, std::nullopt, AbbrevPatchMode::KeepBase);
 }
 
 SchemaPatchResult writeSchemaPatches(const std::string &sharedDir,
                                      const std::string &userDir,
                                      const std::set<std::string> &ids,
-                                     const std::optional<GrammarPatch> &grammar) {
+                                     const std::optional<GrammarPatch> &grammar,
+                                     SchemaAbbrevOptions abbrev) {
   SchemaPatchResult result;
   const std::set<std::string> normalized = normalizeFuzzyIds(ids);
   const std::vector<std::string> rules = fuzzyAlgebraRules(normalized);
@@ -290,7 +326,16 @@ SchemaPatchResult writeSchemaPatches(const std::string &sharedDir,
   for (const auto &schema : kSchemas) {
     const std::string patchPath = userDir + "/" + schema + ".custom.yaml";
     const bool existed = std::filesystem::exists(utf8Path(patchPath), ec);
-    if (rules.empty() && !grammar.has_value()) {
+    const bool isFullPinyin = (schema == "zheguang_pinyin");
+    const AbbrevPatchMode abbrevMode =
+        isFullPinyin
+            ? (abbrev.fullPinyinAbbrev ? AbbrevPatchMode::KeepBase
+                                       : AbbrevPatchMode::StripAbbrev)
+            : (abbrev.doublePinyinAbbrev ? AbbrevPatchMode::AppendDoubleAbbrev
+                                         : AbbrevPatchMode::KeepBase);
+    const bool needAlgebra =
+        !rules.empty() || abbrevMode != AbbrevPatchMode::KeepBase;
+    if (!needAlgebra && !grammar.has_value()) {
       if (existed && removeFile(patchPath)) {
         result.anyDeleted = true;
         result.anyChanged = true;
@@ -298,7 +343,7 @@ SchemaPatchResult writeSchemaPatches(const std::string &sharedDir,
       continue;
     }
     std::vector<std::string> base;
-    if (!rules.empty()) {
+    if (needAlgebra) {
       const std::string schemaText =
           readTextFile(sharedDir + "/" + schema + ".schema.yaml");
       if (schemaText.empty()) {
@@ -313,7 +358,7 @@ SchemaPatchResult writeSchemaPatches(const std::string &sharedDir,
       }
     }
     const std::string patch =
-        schemaPatch(base, rules, grammar);
+        schemaPatch(base, rules, grammar, abbrevMode);
     if (patch.empty()) {
       if (existed && removeFile(patchPath)) {
         result.anyDeleted = true;
@@ -335,7 +380,7 @@ SchemaPatchResult writeSchemaPatches(const std::string &sharedDir,
 
 int writeFuzzyPatches(const std::string &sharedDir, const std::string &userDir,
                       const std::set<std::string> &ids) {
-  return writeSchemaPatches(sharedDir, userDir, ids, std::nullopt).written;
+  return writeSchemaPatches(sharedDir, userDir, ids, std::nullopt, {}).written;
 }
 
 }  // namespace zg

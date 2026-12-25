@@ -166,8 +166,19 @@ def ensure_nbest_sentences(text: str) -> str:
     )
 
 
+def strip_double_pinyin_abbrev(text: str) -> str:
+    """双拼默认关闭简拼，由用户开关动态写 .custom.yaml 补丁开启。"""
+    text = re.sub(r"(?m)^    # 双拼简拼：.*\n", "", text)
+    text = re.sub(r"(?m)^    - abbrev/\^\(\[a-z\]\)\.\+\$/\$1/\n", "", text)
+    return text
+
+
 def rewrite_schema(
-    text: str, name: str, mixed_dict: str, native_correction: bool = False
+    text: str,
+    name: str,
+    mixed_dict: str,
+    native_correction: bool = False,
+    double_pinyin: bool = False,
 ) -> str:
     text = strip_predictor(text)
     text = keep_mixed(text, mixed_dict)
@@ -175,7 +186,9 @@ def rewrite_schema(
     text = add_emoji_switch(text)
     text = normalize_tables(text, mixed_dict)
     text = add_quick_phrase_translator(text)
-    # 与桌面整句预测的 48 字窗口对齐，长句同样保留逐字读音，并保留 max_sentences / abbrev 规则。
+    if double_pinyin:
+        text = strip_double_pinyin_abbrev(text)
+    # 与桌面整句预测的 48 字窗口对齐，长句同样保留逐字读音，并保留 max_sentences。
     text = re.sub(r"(?m)^  spelling_hints: \d+$", "  spelling_hints: 48", text)
     text = ensure_nbest_sentences(text)
     text = re.sub(r"^(\s*)name: .*$", rf"\1name: {name}", text, count=1, flags=re.M)
@@ -220,6 +233,7 @@ def main() -> int:
             name,
             mixed_dict,
             native_correction=args.native_correction,
+            double_pinyin=(schema_id in DOUBLE_PINYIN),
         )
         (out / f"{schema_id}.schema.yaml").write_bytes(
             text.replace("\r\n", "\n").encode("utf-8")

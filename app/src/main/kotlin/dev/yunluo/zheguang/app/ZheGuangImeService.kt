@@ -512,6 +512,10 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
     @Volatile
     private var rimeFuzzyRules: Set<String>? = null
 
+    /** 建引擎时写进方案补丁的全拼/双拼简拼开关；变了要把引擎重造一次。 */
+    @Volatile
+    private var rimeAbbrevConfig: Pair<Boolean, Boolean>? = null
+
     /** 建引擎时生效的语法模型签名；切换模型或删除/重新下载模型后重建并卸载旧 mmap。 */
     @Volatile
     private var rimeGrammarSignature: String? = null
@@ -557,7 +561,11 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             syncGrammarModel()
             return@OnSharedPreferenceChangeListener
         }
-        if (key == ZgSettingsKeys.FUZZY_PINYIN_ENABLED || key == ZgSettingsKeys.FUZZY_PINYIN_RULES) {
+        if (key == ZgSettingsKeys.FUZZY_PINYIN_ENABLED ||
+            key == ZgSettingsKeys.FUZZY_PINYIN_RULES ||
+            key == ZgSettingsKeys.FULL_PINYIN_ABBREV ||
+            key == ZgSettingsKeys.DOUBLE_PINYIN_ABBREV
+        ) {
             fuzzyReadingIds = RimeBoot.fuzzyIds(this)
             syncFuzzySchema()
         }
@@ -2380,11 +2388,19 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             val wantsJapanese = japaneseEnabled()
             val wantsCantonese = cantoneseEnabled()
             val wantsFuzzy = RimeBoot.fuzzyIds(this@ZheGuangImeService)
+            val wantsAbbrev = RimeBoot.abbrevConfig(this@ZheGuangImeService)
             val wantsGrammar = RimeBoot.grammarSignature(this@ZheGuangImeService)
             val created = withContext(Dispatchers.IO) {
                 rimeSchemaMutex.withLock {
                     if (replacing != null) RimeBoot.discard(replacing, resetRuntime)
-                    RimeBoot.create(this@ZheGuangImeService, wantsJapanese, wantsCantonese, wantsFuzzy)
+                    RimeBoot.create(
+                        this@ZheGuangImeService,
+                        wantsJapanese,
+                        wantsCantonese,
+                        wantsFuzzy,
+                        wantsAbbrev.first,
+                        wantsAbbrev.second,
+                    )
                 }
             }
             // 服务销毁会取消协程，进程缓存里的会话可由下一个服务直接接手。
@@ -2396,6 +2412,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             rimeJapaneseLoaded = wantsJapanese
             rimeCantoneseLoaded = wantsCantonese
             rimeFuzzyRules = wantsFuzzy
+            rimeAbbrevConfig = wantsAbbrev
             rimeGrammarSignature = wantsGrammar
             appliedUserDictVersion = null
             deletedUserWords.clear()
@@ -9890,6 +9907,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
                         CandidateOrder.LearnedCandidate(it.word, it.count, it.recentAt, it.score)
                     },
                     doublePinyinScheme = dpScheme,
+                    allowDoublePinyinAbbrev = activeDoublePinyinAbbrevEnabled(),
                 )
                 // 按上文补齐并重排覆盖完整编码的同音候选
                 // 再把刚退格掉的上次首位候选临时往后挪 1 位
@@ -10931,7 +10949,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             correctionSourceOf = { word -> sourceMap[word].orEmpty() },
             dictionary = engine?.sentenceLexicon,
             fuzzyIds = activeFuzzy,
-            allowAbbreviation = true,
+            allowAbbreviation = activePinyinAbbrevEnabled(),
         )
     }
 
@@ -10975,6 +10993,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             else -> GuessInputKind.DOUBLE_PINYIN
         }
         val activeFuzzy = if (ZgSettings.fuzzyPinyinEnabled(this)) fuzzyReadingIds else emptySet()
+        val activeAbbrev = activePinyinAbbrevEnabled()
         val scheme = pinyinEngineScheme()
         val preceding = rerankerContext(includePicked = true)
         val rightCtx = rightContextForReranker()
@@ -10996,7 +11015,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
                 correctionSourceOf = { word -> sourceMap[word].orEmpty() },
                 dictionary = engine?.sentenceLexicon,
                 fuzzyIds = activeFuzzy,
-                allowAbbreviation = true,
+                allowAbbreviation = activeAbbrev,
             )
         }
         val nowMs = System.currentTimeMillis()
@@ -11040,7 +11059,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             allowCrossReading = true,
             allowZeroContextRerank = true,
             allowLatticeOverTrusted = true,
-            allowAbbreviation = true,
+            allowAbbreviation = activeAbbrev,
             extraBoosts = extraBoosts,
             score = { ctx, batch -> SentenceGuessEngine.rank(ctx, batch, rightCtx) },
         )
@@ -11735,6 +11754,17 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
     private fun activeDoublePinyinScheme(): DoublePinyinScheme? =
         if (chinese && !fullPinyinInput() && !shapeInput && !cantonese && !japanese) pinyinEngineScheme() else null
 
+    /** 当前是否处于双拼方案且已开启双拼简拼开关。 */
+    private fun activeDoublePinyinAbbrevEnabled(): Boolean =
+        activeDoublePinyinScheme() != null && ZgSettings.doublePinyinAbbrevEnabled(this)
+
+    /** 当前输入方案是否启用了简拼匹配：全拼读全拼简拼开关，双拼读双拼简拼开关。 */
+    private fun activePinyinAbbrevEnabled(): Boolean = when {
+        !chinese || shapeInput || japanese || cantonese -> false
+        fullPinyinInput() -> ZgSettings.fullPinyinAbbrevEnabled(this)
+        else -> ZgSettings.doublePinyinAbbrevEnabled(this)
+    }
+
     /**
      * 中英混输的摆放参数：构建完整概率化中英竞争上下文。
      *
@@ -12315,6 +12345,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
                 CandidateOrder.LearnedCandidate(it.word, it.count, it.recentAt, it.score)
             },
             doublePinyinScheme = activeDoublePinyinScheme(),
+            allowDoublePinyinAbbrev = activeDoublePinyinAbbrevEnabled(),
         )
         fullPanelLoadedInput = code
         val refined = refineSentenceCandidates(assembled, input, priority)
@@ -12408,6 +12439,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         syncRimeCorrectionConfig(code, engine)
         var base = engine.candidates(code, barCandidateLimit)
         val dpScheme = activeDoublePinyinScheme()
+        val dpAbbrev = activeDoublePinyinAbbrevEnabled()
         // 这一档裁完长度剩得太少时接着往后读，免得候选栏退回未裁剪的原表
         while (base.size >= barCandidateLimit && barCandidateLimit < CANDIDATE_LIMIT &&
             BarCandidates.shapedCount(
@@ -12417,6 +12449,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
                 nineDigitMode(),
                 chinese,
                 doublePinyinScheme = dpScheme,
+                allowDoublePinyinAbbrev = dpAbbrev,
             ) < BarCandidates.FILL_TARGET
         ) {
             barCandidateLimit = minOf(barCandidateLimit * 2, CANDIDATE_LIMIT)
@@ -14960,19 +14993,24 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
     }
 
     /**
-     * 模糊音设置变动后，后台重写方案补丁并重新部署。
+     * 模糊音或简拼设置变动后，后台重写方案补丁并重新部署。
      *
      * 部署会占住 rime 的全局锁，主线程只做判断；先把引用摘掉再关旧引擎、部署，输入路径不会去碰正在部署的实例。
      */
     private fun syncFuzzySchema() {
         if (rimeEngine == null) return
-        if (RimeBoot.fuzzyIds(this) == rimeFuzzyRules) return
+        if (RimeBoot.fuzzyIds(this) == rimeFuzzyRules &&
+            RimeBoot.abbrevConfig(this) == rimeAbbrevConfig
+        ) {
+            return
+        }
         if (fuzzyReloadJob?.isActive == true) return
         fuzzyReloadJob = scope.launch {
             // 开关是连着点的，等手停下来再部署，只装最后一份
             delay(FUZZY_RELOAD_DELAY_MS)
             val wantedFuzzy = RimeBoot.fuzzyIds(this@ZheGuangImeService)
-            if (wantedFuzzy == rimeFuzzyRules) return@launch
+            val wantedAbbrev = RimeBoot.abbrevConfig(this@ZheGuangImeService)
+            if (wantedFuzzy == rimeFuzzyRules && wantedAbbrev == rimeAbbrevConfig) return@launch
             reloadRimeEngine()
         }
     }

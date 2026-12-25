@@ -65,6 +65,7 @@ object BarCandidates {
         guess: String? = null,
         learnedCandidates: List<CandidateOrder.LearnedCandidate> = emptyList(),
         doublePinyinScheme: DoublePinyinScheme? = null,
+        allowDoublePinyinAbbrev: Boolean = false,
     ): List<String> {
         if (!chinese) return raw
         // 表情挂在它那个词后面，裁剪与生僻字后置只针对词，排完再挂回去
@@ -84,7 +85,7 @@ object BarCandidates {
         }
         val effectiveScheme = doublePinyinScheme
             ?: mixed?.takeIf { it.inputKind == GuessInputKind.DOUBLE_PINYIN }?.doublePinyinScheme
-        val shaped = shape(texts, input, fullPinyin, nineDigits, syllables, effectiveScheme)
+        val shaped = shape(texts, input, fullPinyin, nineDigits, syllables, effectiveScheme, allowDoublePinyinAbbrev)
         val filtered = withoutBlocked(shaped, blocked)
         // 生僻字后置默认不做（对齐电脑端 pipeline.cpp）：rime 的权重排序已经把生僻字排在后面，
         // 再按常用字表重切会把含生僻字的用户词拼出的整句推到末尾
@@ -194,8 +195,13 @@ object BarCandidates {
         chinese: Boolean,
         syllables: Int = 0,
         doublePinyinScheme: DoublePinyinScheme? = null,
+        allowDoublePinyinAbbrev: Boolean = false,
     ): Int {
-        val expected = if (!chinese || nineDigits) 0 else expectedLength(input, fullPinyin, syllables, doublePinyinScheme)
+        val expected = if (!chinese || nineDigits) {
+            0
+        } else {
+            expectedLength(input, fullPinyin, syllables, doublePinyinScheme, allowDoublePinyinAbbrev)
+        }
         var count = 0
         for (word in raw) {
             if (CandidateOrder.isEmoji(word) || MixedCandidates.isLatin(word)) continue
@@ -209,13 +215,14 @@ object BarCandidates {
         fullPinyin: Boolean,
         syllables: Int,
         doublePinyinScheme: DoublePinyinScheme? = null,
+        allowDoublePinyinAbbrev: Boolean = false,
     ): IntRange =
         if (syllables > 0) {
             syllables..syllables
         } else if (fullPinyin) {
             CandidateLength.fullPinyinRange(input)
         } else {
-            CandidateLength.doublePinyinRange(input, doublePinyinScheme)
+            CandidateLength.doublePinyinRange(input, doublePinyinScheme, allowDoublePinyinAbbrev)
         }
 
     private fun expectedLength(
@@ -223,7 +230,8 @@ object BarCandidates {
         fullPinyin: Boolean,
         syllables: Int,
         doublePinyinScheme: DoublePinyinScheme? = null,
-    ): Int = expectedRange(input, fullPinyin, syllables, doublePinyinScheme).last
+        allowDoublePinyinAbbrev: Boolean = false,
+    ): Int = expectedRange(input, fullPinyin, syllables, doublePinyinScheme, allowDoublePinyinAbbrev).last
 
     /**
      * 按气泡里的音节数给候选分长短：不超长的在前，超长的整体挪到后面。
@@ -239,9 +247,10 @@ object BarCandidates {
         nineDigits: Boolean,
         syllables: Int,
         doublePinyinScheme: DoublePinyinScheme? = null,
+        allowDoublePinyinAbbrev: Boolean = false,
     ): List<String> {
         if (nineDigits) return words
-        val range = expectedRange(input, fullPinyin, syllables, doublePinyinScheme)
+        val range = expectedRange(input, fullPinyin, syllables, doublePinyinScheme, allowDoublePinyinAbbrev)
         val expectedMax = range.last
         if (expectedMax <= 0) return words
         val inside = ArrayList<String>(words.size)

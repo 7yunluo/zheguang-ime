@@ -481,4 +481,56 @@ class BarCandidatesTest {
         assertTrue("晢珖输入" in result)
         assertEquals("晢珖输入", result.last())
     }
+
+    @Test
+    fun `双拼简拼开关控制长度裁剪与有效条数`() {
+        val raw = listOf("稍等一下", "稍等一下子", "稍等", "稍", "烧")
+
+        // 默认关闭双拼简拼：4 字简拼候选「稍等一下」按 2 字上限视为超长候选挪到后面
+        val offRes = BarCandidates.assemble(
+            raw = raw,
+            input = "udyx",
+            fullPinyin = false,
+            nineDigits = false,
+            chinese = true,
+            doublePinyinScheme = DoublePinyinScheme.XIAOHE,
+        )
+        assertEquals(listOf("稍等", "稍", "烧", "稍等一下", "稍等一下子"), offRes)
+        assertEquals(
+            3,
+            BarCandidates.shapedCount(
+                raw = raw,
+                input = "udyx",
+                fullPinyin = false,
+                nineDigits = false,
+                chinese = true,
+                doublePinyinScheme = DoublePinyinScheme.XIAOHE,
+            ),
+        )
+
+        // 开启双拼简拼：4 字简拼「稍等一下」保留在首位，5 字超长补全仍后置
+        val onRes = BarCandidates.assemble(
+            raw = raw,
+            input = "udyx",
+            fullPinyin = false,
+            nineDigits = false,
+            chinese = true,
+            doublePinyinScheme = DoublePinyinScheme.XIAOHE,
+            allowDoublePinyinAbbrev = true,
+        )
+        assertEquals("稍等一下", onRes.first())
+        assertEquals("稍等一下子", onRes.last())
+        assertEquals(
+            4,
+            BarCandidates.shapedCount(
+                raw = raw,
+                input = "udyx",
+                fullPinyin = false,
+                nineDigits = false,
+                chinese = true,
+                doublePinyinScheme = DoublePinyinScheme.XIAOHE,
+                allowDoublePinyinAbbrev = true,
+            ),
+        )
+    }
 }

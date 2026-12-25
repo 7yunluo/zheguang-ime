@@ -19,6 +19,7 @@ import dev.yunluo.zheguang.core.EditRowLayout
 import dev.yunluo.zheguang.core.EditRowPreset
 import dev.yunluo.zheguang.core.EffectStickerPresets
 import dev.yunluo.zheguang.core.FuzzyPinyinRules
+import dev.yunluo.zheguang.core.FuzzySchema
 import dev.yunluo.zheguang.core.GrammarModelId
 import dev.yunluo.zheguang.core.KeyAppearance
 import dev.yunluo.zheguang.core.KeyAppearanceCodec
@@ -246,6 +247,12 @@ object ZgSettingsKeys {
 
     /** 模糊音规则：单独开启的那几条，逗号分隔存规则 id。 */
     const val FUZZY_PINYIN_RULES = "fuzzy_pinyin_rules"
+
+    /** 全拼简拼开关：允许只输入声母匹配词组，默认开启。 */
+    const val FULL_PINYIN_ABBREV = FuzzySchema.KEY_FULL_PINYIN_ABBREV
+
+    /** 双拼简拼开关：允许双拼模式下只输入首键匹配词组，默认关闭。 */
+    const val DOUBLE_PINYIN_ABBREV = FuzzySchema.KEY_DOUBLE_PINYIN_ABBREV
 
     /** 中文语法模型选择（builtin / wanxiang_lts）。 */
     const val GRAMMAR_MODEL = "grammar_model"
@@ -858,6 +865,8 @@ object ZgSettings {
     const val DEFAULT_CORRECTION_EXTRA_ENABLED = true
     const val DEFAULT_CORRECTION_OMISSION_ENABLED = true
     const val DEFAULT_FUZZY_PINYIN_ENABLED = false
+    const val DEFAULT_FULL_PINYIN_ABBREV = FuzzySchema.DEFAULT_FULL_PINYIN_ABBREV
+    const val DEFAULT_DOUBLE_PINYIN_ABBREV = FuzzySchema.DEFAULT_DOUBLE_PINYIN_ABBREV
     val DEFAULT_GRAMMAR_MODEL: String = GrammarModelId.DEFAULT.code
     const val DEFAULT_SENTENCE_GUESS_ENABLED = false
     const val DEFAULT_EMOJI_SPELL_ENABLED = true
@@ -1366,6 +1375,33 @@ object ZgSettings {
             ZgSettingsKeys.FUZZY_PINYIN_RULES,
             FuzzyPinyinRules.normalize(values).joinToString(","),
         )
+
+    /** 全拼简拼开关，默认开启。 */
+    fun fullPinyinAbbrevEnabled(context: Context): Boolean =
+        getBoolean(context, ZgSettingsKeys.FULL_PINYIN_ABBREV, DEFAULT_FULL_PINYIN_ABBREV)
+
+    fun setFullPinyinAbbrevEnabled(context: Context, value: Boolean) =
+        putBoolean(context, ZgSettingsKeys.FULL_PINYIN_ABBREV, value)
+
+    /** 双拼简拼开关，默认关闭。 */
+    fun doublePinyinAbbrevEnabled(context: Context): Boolean =
+        getBoolean(context, ZgSettingsKeys.DOUBLE_PINYIN_ABBREV, DEFAULT_DOUBLE_PINYIN_ABBREV)
+
+    fun setDoublePinyinAbbrevEnabled(context: Context, value: Boolean) =
+        putBoolean(context, ZgSettingsKeys.DOUBLE_PINYIN_ABBREV, value)
+
+    /** 按当前是否为双拼方案读取对应的简拼开关状态。 */
+    fun pinyinAbbrevEnabledFor(context: Context, doublePinyin: Boolean): Boolean =
+        if (doublePinyin) doublePinyinAbbrevEnabled(context) else fullPinyinAbbrevEnabled(context)
+
+    /** 按当前是否为双拼方案写入对应的简拼开关状态。 */
+    fun setPinyinAbbrevEnabledFor(context: Context, doublePinyin: Boolean, value: Boolean) {
+        if (doublePinyin) {
+            setDoublePinyinAbbrevEnabled(context, value)
+        } else {
+            setFullPinyinAbbrevEnabled(context, value)
+        }
+    }
 
     /** 当前选中的中文语法模型 id（builtin / wanxiang_lts）。 */
     fun grammarModel(context: Context): String =

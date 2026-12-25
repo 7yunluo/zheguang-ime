@@ -247,6 +247,8 @@ struct AppState {
     settings: AppSettingsState,
     last_applied_fuzzy: BTreeSet<String>,
     last_applied_fuzzy_enabled: bool,
+    last_applied_full_pinyin_abbrev: bool,
+    last_applied_double_pinyin_abbrev: bool,
     sync_conf: SyncConfState,
     cloud_logged_in: bool,
     cloud_auth_error: String,
@@ -329,6 +331,8 @@ impl AppState {
         let settings = load_app_settings_from_file(&settings_file_path());
         let last_applied_fuzzy = settings.core.fuzzy_rules.clone();
         let last_applied_fuzzy_enabled = settings.core.fuzzy_enabled;
+        let last_applied_full_pinyin_abbrev = settings.core.full_pinyin_abbrev;
+        let last_applied_double_pinyin_abbrev = settings.core.double_pinyin_abbrev;
         let sync_conf = load_sync_conf_from_file(&sync_config_file_path());
         let cloud_logged_in = is_cloud_logged_in(&sync_conf);
         let phrases = load_phrases_from_file(&phrases_file_path());
@@ -355,6 +359,8 @@ impl AppState {
             settings,
             last_applied_fuzzy,
             last_applied_fuzzy_enabled,
+            last_applied_full_pinyin_abbrev,
+            last_applied_double_pinyin_abbrev,
             sync_conf,
             cloud_logged_in,
             cloud_auth_error: String::new(),
@@ -2467,6 +2473,7 @@ fn sync_input_to_ui(ui: &AppWindow, state: &AppState) {
     ui.set_rare_chars(c.rare_chars);
     ui.set_mixed_input(c.mixed_input);
     ui.set_pangu_auto_space(c.pangu_auto_space);
+    ui.set_pinyin_abbrev(c.active_pinyin_abbrev());
     ui.set_capital_english_compose(c.capital_english_compose);
     ui.set_chinese_punct(c.chinese_punct);
     ui.set_auto_pair(c.auto_pair);
@@ -4885,15 +4892,19 @@ fn persist_input_settings(
         }
     }
 
-    let fuzzy_changed = st.settings.core.fuzzy_rules != st.last_applied_fuzzy
-        || st.settings.core.fuzzy_enabled != st.last_applied_fuzzy_enabled;
+    let schema_patch_changed = st.settings.core.fuzzy_rules != st.last_applied_fuzzy
+        || st.settings.core.fuzzy_enabled != st.last_applied_fuzzy_enabled
+        || st.settings.core.full_pinyin_abbrev != st.last_applied_full_pinyin_abbrev
+        || st.settings.core.double_pinyin_abbrev != st.last_applied_double_pinyin_abbrev;
     st.last_applied_fuzzy = st.settings.core.fuzzy_rules.clone();
     st.last_applied_fuzzy_enabled = st.settings.core.fuzzy_enabled;
+    st.last_applied_full_pinyin_abbrev = st.settings.core.full_pinyin_abbrev;
+    st.last_applied_double_pinyin_abbrev = st.settings.core.double_pinyin_abbrev;
 
     show_toast(ui, &mut st, &effective_toast);
 
     if check_fuzzy_deploy
-        && fuzzy_changed
+        && schema_patch_changed
         && !is_server_process_running()
         && resolve_sibling_executable(CLI_EXE_NAME).is_some()
     {
@@ -4910,6 +4921,8 @@ fn persist_input_settings(
                         "config".to_string(),
                         format!("fuzzy_enabled={}", s.settings.core.fuzzy_enabled),
                         format!("fuzzy_rules={csv}"),
+                        format!("full_pinyin_abbrev={}", s.settings.core.full_pinyin_abbrev),
+                        format!("double_pinyin_abbrev={}", s.settings.core.double_pinyin_abbrev),
                     ]
                 };
                 spawn_async_cli_or_sync(
@@ -7077,6 +7090,9 @@ fn main() -> Result<(), slint::PlatformError> {
                     "rare_chars" => c.rare_chars = !c.rare_chars,
                     "mixed_input" => c.mixed_input = !c.mixed_input,
                     "pangu_auto_space" => c.pangu_auto_space = !c.pangu_auto_space,
+                    "pinyin_abbrev" => {
+                        c.toggle_active_pinyin_abbrev();
+                    }
                     "capital_english_compose" => {
                         c.capital_english_compose = !c.capital_english_compose
                     }
@@ -7094,7 +7110,17 @@ fn main() -> Result<(), slint::PlatformError> {
                     apply_theme_and_skin(&win, &st);
                 }
             }
-            persist_input_settings(&win, &st_rc, false, "已保存设置");
+            let needs_patch_deploy = key.as_str() == "pinyin_abbrev";
+            persist_input_settings(
+                &win,
+                &st_rc,
+                needs_patch_deploy,
+                if needs_patch_deploy {
+                    "已更新简拼输入"
+                } else {
+                    "已保存设置"
+                },
+            );
         });
     }
     {

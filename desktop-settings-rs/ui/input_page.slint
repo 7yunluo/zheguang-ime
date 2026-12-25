@@ -64,6 +64,7 @@ export component InputPage inherits VerticalLayout {
     in property <bool> rare-chars: false;
     in property <bool> mixed-input: true;
     in property <bool> pangu-auto-space: false;
+    in property <bool> pinyin-abbrev: true;
     in property <bool> capital-english-compose: true;
     in property <bool> chinese-punct: true;
     in property <bool> auto-pair: false;
@@ -654,6 +655,13 @@ export component InputPage inherits VerticalLayout {
                 subtitle: "中文模式下在中英文或数字之间自动插入半角空格";
                 checked: root.pangu-auto-space;
                 toggled => { root.toggle-behavior("pangu_auto_space"); }
+            }
+            Divider {}
+            M3SwitchRow {
+                title: "简拼输入";
+                subtitle: "允许只输入声母匹配词组，全拼默认开启、双拼默认关闭";
+                checked: root.pinyin-abbrev;
+                toggled => { root.toggle-behavior("pinyin_abbrev"); }
             }
             Divider {}
             M3SwitchRow {

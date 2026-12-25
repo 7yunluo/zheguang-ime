@@ -60,6 +60,8 @@ internal data class SettingsUiState(
     val correctionOmissionEnabled: Boolean,
     val fuzzyPinyinEnabled: Boolean,
     val fuzzyPinyinRules: Set<String>,
+    val fullPinyinAbbrevEnabled: Boolean,
+    val doublePinyinAbbrevEnabled: Boolean,
     val grammarModel: String,
     val sentenceGuessEnabled: Boolean,
     val emojiSpellEnabled: Boolean,
@@ -186,6 +188,15 @@ internal data class SettingsUiState(
     val toolbarIconBorderWidthDp: Float,
     val toolbarIcons: Map<String, String>,
 ) {
+    /** 当前中文输入方式是否为双拼（26 键下选了小鹤 / 自然码 / 微软）。 */
+    val isDoublePinyinActive: Boolean
+        get() = inputLayout == ZgSettingsKeys.LAYOUT_QWERTY &&
+            doublePinyin in ZgSettings.DOUBLE_PINYIN_SCHEMES
+
+    /** 当前中文输入方式对应的简拼开关状态。 */
+    val activePinyinAbbrevEnabled: Boolean
+        get() = if (isDoublePinyinActive) doublePinyinAbbrevEnabled else fullPinyinAbbrevEnabled
+
     /** 仅包含影响键盘外观渲染的字段，用来隔离无关设置变更对预览与缩略图的重建。 */
     fun appearanceRenderKey(): Any = listOf(
         themeMode,
@@ -327,6 +338,8 @@ internal class SettingsModel(context: Context) {
         correctionOmissionEnabled = ZgSettings.correctionOmissionEnabled(appContext),
         fuzzyPinyinEnabled = ZgSettings.fuzzyPinyinEnabled(appContext),
         fuzzyPinyinRules = ZgSettings.fuzzyPinyinRules(appContext),
+        fullPinyinAbbrevEnabled = ZgSettings.fullPinyinAbbrevEnabled(appContext),
+        doublePinyinAbbrevEnabled = ZgSettings.doublePinyinAbbrevEnabled(appContext),
         grammarModel = ZgSettings.grammarModel(appContext),
         sentenceGuessEnabled = ZgSettings.sentenceGuessEnabled(appContext),
         emojiSpellEnabled = ZgSettings.emojiSpellEnabled(appContext),
@@ -972,6 +985,25 @@ internal class SettingsModel(context: Context) {
         val rules = if (enabled) state.fuzzyPinyinRules + id else state.fuzzyPinyinRules - id
         ZgSettings.setFuzzyPinyinRules(appContext, rules)
         state = state.copy(fuzzyPinyinRules = ZgSettings.fuzzyPinyinRules(appContext))
+    }
+
+    fun setFullPinyinAbbrevEnabled(value: Boolean) {
+        state = state.copy(fullPinyinAbbrevEnabled = value)
+        ZgSettings.setFullPinyinAbbrevEnabled(appContext, value)
+    }
+
+    fun setDoublePinyinAbbrevEnabled(value: Boolean) {
+        state = state.copy(doublePinyinAbbrevEnabled = value)
+        ZgSettings.setDoublePinyinAbbrevEnabled(appContext, value)
+    }
+
+    /** 按当前方案（全拼 / 双拼）切换对应的简拼开关。 */
+    fun setActivePinyinAbbrevEnabled(value: Boolean) {
+        if (state.isDoublePinyinActive) {
+            setDoublePinyinAbbrevEnabled(value)
+        } else {
+            setFullPinyinAbbrevEnabled(value)
+        }
     }
 
     fun setGrammarModel(value: String) {

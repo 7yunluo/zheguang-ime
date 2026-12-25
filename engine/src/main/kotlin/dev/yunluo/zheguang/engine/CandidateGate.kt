@@ -194,9 +194,7 @@ object CandidateGate {
                 doublePinyinScheme = doublePinyinScheme,
                 corrected = ev.corrected,
                 fuzzyIds = fuzzyIds,
-                allowAbbreviation = allowAbbreviation ||
-                    inputKind == GuessInputKind.FULL_PINYIN ||
-                    inputKind == GuessInputKind.DOUBLE_PINYIN,
+                allowAbbreviation = allowAbbreviation,
             )
         }
         // 未传入 rawInput 时的九键同数字 / 简拼首字母回退判定

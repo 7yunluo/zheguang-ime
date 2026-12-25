@@ -111,8 +111,6 @@ speller:
     - xform/(.)v$/$1Y/
     # 上面的键位用大写占位，最后统一转小写
     - xlit/ABCDEFGHIJKLMNOPQRSTUVWXYZ/abcdefghijklmnopqrstuvwxyz/
-    # 双拼简拼：按双拼首键（含 zh→v / ch→i / sh→u 与零声母 o）取单键简拼
-    - abbrev/^([a-z]).+$/$1/
 
 # 语法模型：白霜自带的多字搭配表（zh-moqi.gram，GPL-3.0），给跨词候选路径与句尾打分
 grammar:

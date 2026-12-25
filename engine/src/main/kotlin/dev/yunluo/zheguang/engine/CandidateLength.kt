@@ -65,14 +65,20 @@ object CandidateLength {
 
     /**
      * 双拼候选字数上限：
-     * - 当输入可完整解析为当前双拼方案的合法音节对（允许末尾单声母）时，保持标准 `(keys + 1) / 2`；
-     * - 当输入无法按标准双拼音节对解析（如双拼简拼 `udyx`→`稍等一下`、`utjk`→`身体健康`）时，
-     *   允许候选字数上限放宽到按键数 `keys`，防止 3–5 字双拼简拼词被错当超长词流放。
+     * - 当 [allowDoublePinyinAbbrev] 为假（默认）或输入可完整解析为当前双拼方案的合法音节对
+     *   （允许末尾单声母）时，保持标准 `(keys + 1) / 2`；
+     * - 当 [allowDoublePinyinAbbrev] 为真且输入无法按标准双拼音节对解析（如双拼简拼 `udyx`→`稍等一下`、
+     *   `utjk`→`身体健康`）时，允许候选字数上限放宽到按键数 `keys`，防止 3–5 字双拼简拼词被错当超长词流放。
      */
-    fun doublePinyinMax(input: String, scheme: DoublePinyinScheme? = null): Int {
+    fun doublePinyinMax(
+        input: String,
+        scheme: DoublePinyinScheme? = null,
+        allowDoublePinyinAbbrev: Boolean = false,
+    ): Int {
         val text = input.trim().lowercase()
         if (text.isEmpty()) return 0
         val base = doublePinyin(text)
+        if (!allowDoublePinyinAbbrev) return base
         val clean = buildString(text.length) {
             for (ch in text) {
                 if (ch in 'a'..'z' || ch == ';') append(ch)
@@ -88,10 +94,14 @@ object CandidateLength {
     }
 
     /** 双拼合法音节数区间（标准双拼音节数 .. 简拼放宽上限）。 */
-    fun doublePinyinRange(input: String, scheme: DoublePinyinScheme? = null): IntRange {
+    fun doublePinyinRange(
+        input: String,
+        scheme: DoublePinyinScheme? = null,
+        allowDoublePinyinAbbrev: Boolean = false,
+    ): IntRange {
         val minCount = doublePinyin(input)
         if (minCount <= 0) return 0..0
-        val maxCount = doublePinyinMax(input, scheme).coerceAtLeast(minCount)
+        val maxCount = doublePinyinMax(input, scheme, allowDoublePinyinAbbrev).coerceAtLeast(minCount)
         return minCount..maxCount
     }
 

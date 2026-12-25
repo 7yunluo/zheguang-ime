@@ -50,6 +50,23 @@ class CandidateLengthTest {
     }
 
     @Test
+    fun doublePinyinMaxAndRangeHonorAbbrevToggle() {
+        // 默认关闭双拼简拼：非完整双拼串也严格按 (keys + 1) / 2 上限裁剪
+        assertEquals(2, CandidateLength.doublePinyinMax("udyx", DoublePinyinScheme.XIAOHE))
+        assertEquals(2..2, CandidateLength.doublePinyinRange("udyx", DoublePinyinScheme.XIAOHE))
+        assertEquals(2, CandidateLength.doublePinyinMax("utjk", DoublePinyinScheme.XIAOHE))
+        assertEquals(2, CandidateLength.doublePinyinMax("udyx", DoublePinyinScheme.ZIRANMA))
+        assertEquals(2, CandidateLength.doublePinyinMax("udyx", DoublePinyinScheme.MICROSOFT))
+
+        // 开启双拼简拼：非完整双拼串放宽到按键数，完整双拼串仍保持标准上限
+        assertEquals(4, CandidateLength.doublePinyinMax("udyx", DoublePinyinScheme.XIAOHE, allowDoublePinyinAbbrev = true))
+        assertEquals(2..4, CandidateLength.doublePinyinRange("udyx", DoublePinyinScheme.XIAOHE, allowDoublePinyinAbbrev = true))
+        assertEquals(4, CandidateLength.doublePinyinMax("utjk", DoublePinyinScheme.XIAOHE, allowDoublePinyinAbbrev = true))
+        assertEquals(2, CandidateLength.doublePinyinMax("nihc", DoublePinyinScheme.XIAOHE, allowDoublePinyinAbbrev = true))
+        assertEquals(2, CandidateLength.doublePinyinMax("m;tm", DoublePinyinScheme.MICROSOFT, allowDoublePinyinAbbrev = true))
+    }
+
+    @Test
     fun filterCapsCandidatesAtInputLength() {
         val candidates = listOf("你", "你好", "你们", "你好吗", "hello", "，", "A股")
         assertEquals(

@@ -147,6 +147,19 @@ class CoreDecodingUpgradesTest {
             },
         )
         assertEquals("中国人", abbrevRes.words.first())
+
+        // 关闭简拼时，简拼跨读音候选不再进入重排竞争池
+        val abbrevOffRes = CandidateReranker.rankWithEvidence(
+            evidences = abbrevEvs,
+            context = "我是",
+            reading = "zi'ge'ren",
+            mode = RerankMode.COORDINATED_V2,
+            rawInput = "zgr",
+            allowAbbreviation = false,
+            score = { _, _ -> floatArrayOf(-5.0f, -1.2f) },
+        )
+        assertEquals("资格认", abbrevOffRes.words.first())
+        assertFalse(abbrevOffRes.trace.modelCalled)
     }
 
     @Test
@@ -272,13 +285,27 @@ class CoreDecodingUpgradesTest {
 
     @Test
     fun `upgrade2 doublePinyinMax preserves 3-5 char DP abbrev hits without affecting full DP`() {
-        // 非完整双拼简拼 udyx (稍等一下) / utjk (身体健康) 允许到 4 字，不再被 (4+1)/2=2 裁掉
-        assertEquals(4, CandidateLength.doublePinyinMax("udyx", DoublePinyinScheme.XIAOHE))
-        assertEquals(4, CandidateLength.doublePinyinMax("utjk", DoublePinyinScheme.XIAOHE))
-        // 标准完整双拼 nihc (你好) 仍严格保持 2 字上限
-        assertEquals(2, CandidateLength.doublePinyinMax("nihc", DoublePinyinScheme.XIAOHE))
+        // 默认关闭双拼简拼时，保持标准 (keys + 1) / 2 = 2
+        assertEquals(2, CandidateLength.doublePinyinMax("udyx", DoublePinyinScheme.XIAOHE))
+        assertEquals(2, CandidateLength.doublePinyinMax("utjk", DoublePinyinScheme.XIAOHE))
+        // 开启双拼简拼后，非完整双拼简拼 udyx (稍等一下) / utjk (身体健康) 允许到 4 字，不再被 (4+1)/2=2 裁掉
+        assertEquals(4, CandidateLength.doublePinyinMax("udyx", DoublePinyinScheme.XIAOHE, allowDoublePinyinAbbrev = true))
+        assertEquals(4, CandidateLength.doublePinyinMax("utjk", DoublePinyinScheme.XIAOHE, allowDoublePinyinAbbrev = true))
+        // 标准完整双拼 nihc (你好) 即使开启双拼简拼仍严格保持 2 字上限
+        assertEquals(2, CandidateLength.doublePinyinMax("nihc", DoublePinyinScheme.XIAOHE, allowDoublePinyinAbbrev = true))
 
         val dpAbbrevRaw = listOf("稍等一下", "稍等一下子", "稍等", "稍")
+        val dpOffRes = BarCandidates.assemble(
+            raw = dpAbbrevRaw,
+            input = "udyx",
+            fullPinyin = false,
+            nineDigits = false,
+            chinese = true,
+            doublePinyinScheme = DoublePinyinScheme.XIAOHE,
+            allowDoublePinyinAbbrev = false,
+        )
+        assertEquals(listOf("稍等", "稍", "稍等一下", "稍等一下子"), dpOffRes)
+
         val dpRes = BarCandidates.assemble(
             raw = dpAbbrevRaw,
             input = "udyx",
@@ -286,6 +313,7 @@ class CoreDecodingUpgradesTest {
             nineDigits = false,
             chinese = true,
             doublePinyinScheme = DoublePinyinScheme.XIAOHE,
+            allowDoublePinyinAbbrev = true,
         )
         assertEquals("稍等一下", dpRes.first())
         assertEquals("稍等一下子", dpRes.last())

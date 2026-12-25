@@ -69,7 +69,7 @@ std::string cleanRawCodeForGate(const std::string &rawInput,
                                 bool doublePinyin,
                                 const std::string &schemaId);
 
-/** 判断候选是否完整覆盖当前输入编码（不采用字数近似）。 */
+/** 判断候选是否完整覆盖当前输入编码（不采用字数近似；支持按开关启闭简拼匹配）。 */
 bool candidateCoversWholeInput(const std::string &candidateText,
                                const std::string &spelling,
                                const std::string &rawInput,
@@ -77,7 +77,8 @@ bool candidateCoversWholeInput(const std::string &candidateText,
                                const std::string &schemaId,
                                bool corrected = false,
                                int correctedConsumed = -1,
-                               const std::string &correctedSourceCode = {});
+                               const std::string &correctedSourceCode = {},
+                               bool allowAbbreviation = false);
 
 /** 可信词典命中判定：完整覆盖、未纠错、非补词且命中词典。 */
 bool isTrustedDictionaryHit(const std::string &text,

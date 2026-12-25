@@ -195,6 +195,8 @@ pub struct CoreInputSettings {
     pub rare_chars: bool,
     pub mixed_input: bool,
     pub pangu_auto_space: bool,
+    pub full_pinyin_abbrev: bool,
+    pub double_pinyin_abbrev: bool,
     pub capital_english_compose: bool,
     pub chinese_punct: bool,
     pub auto_pair: bool,
@@ -276,6 +278,8 @@ impl Default for CoreInputSettings {
             rare_chars: false,
             mixed_input: true,
             pangu_auto_space: false,
+            full_pinyin_abbrev: true,
+            double_pinyin_abbrev: false,
             capital_english_compose: true,
             chinese_punct: true,
             auto_pair: cfg!(any(windows, target_os = "macos")),
@@ -341,6 +345,33 @@ impl Default for CoreInputSettings {
             voice_polish_model: String::new(),
             voice_polish_preset: "cleanup".into(),
             voice_polish_custom_prompt: String::new(),
+        }
+    }
+}
+
+impl CoreInputSettings {
+    pub fn is_double_pinyin_schema(schema: &str) -> bool {
+        matches!(
+            schema,
+            "zheguang_flypy" | "zheguang_ziranma" | "zheguang_microsoft"
+        )
+    }
+
+    pub fn active_pinyin_abbrev(&self) -> bool {
+        if Self::is_double_pinyin_schema(&self.schema) {
+            self.double_pinyin_abbrev
+        } else {
+            self.full_pinyin_abbrev
+        }
+    }
+
+    pub fn toggle_active_pinyin_abbrev(&mut self) -> bool {
+        if Self::is_double_pinyin_schema(&self.schema) {
+            self.double_pinyin_abbrev = !self.double_pinyin_abbrev;
+            self.double_pinyin_abbrev
+        } else {
+            self.full_pinyin_abbrev = !self.full_pinyin_abbrev;
+            self.full_pinyin_abbrev
         }
     }
 }
@@ -528,6 +559,8 @@ fn is_core_settings_key(key: &str) -> bool {
             | "rare_chars"
             | "mixed_input"
             | "pangu_auto_space"
+            | "full_pinyin_abbrev"
+            | "double_pinyin_abbrev"
             | "context_reorder"
             | "capital_english_compose"
             | "chinese_punct"
@@ -719,6 +752,14 @@ pub fn parse_app_settings_content(content: &str) -> AppSettingsState {
             "pangu_auto_space" => {
                 state.core.pangu_auto_space =
                     parse_bool_loose(value, state.core.pangu_auto_space)
+            }
+            "full_pinyin_abbrev" => {
+                state.core.full_pinyin_abbrev =
+                    parse_bool_loose(value, state.core.full_pinyin_abbrev)
+            }
+            "double_pinyin_abbrev" => {
+                state.core.double_pinyin_abbrev =
+                    parse_bool_loose(value, state.core.double_pinyin_abbrev)
             }
             "capital_english_compose" => {
                 state.core.capital_english_compose =
@@ -986,6 +1027,14 @@ pub fn serialize_app_settings(input: &AppSettingsState) -> String {
     out.push_str(&format!(
         "pangu_auto_space={}\n",
         bool_str(state.core.pangu_auto_space)
+    ));
+    out.push_str(&format!(
+        "full_pinyin_abbrev={}\n",
+        bool_str(state.core.full_pinyin_abbrev)
+    ));
+    out.push_str(&format!(
+        "double_pinyin_abbrev={}\n",
+        bool_str(state.core.double_pinyin_abbrev)
     ));
     out.push_str(&format!(
         "capital_english_compose={}\n",
@@ -2230,5 +2279,52 @@ custom_plugin_flag=hello_world\n";
         let parsed_off = parse_app_settings_content("pangu_auto_space=false\n");
         assert!(!parsed_off.core.pangu_auto_space);
         assert!(parsed_off.extras.is_empty());
+    }
+
+    #[test]
+    fn pinyin_abbrev_defaults_roundtrip_and_scheme_aware_toggle() {
+        let mut st = AppSettingsState::default();
+        assert_eq!(st.core.schema, "zheguang_pinyin");
+        assert!(st.core.full_pinyin_abbrev);
+        assert!(!st.core.double_pinyin_abbrev);
+        assert!(st.core.active_pinyin_abbrev());
+
+        let ser_default = serialize_app_settings(&st);
+        assert!(ser_default.contains("full_pinyin_abbrev=true\n"));
+        assert!(ser_default.contains("double_pinyin_abbrev=false\n"));
+        let reparsed_default = parse_app_settings_content(&ser_default);
+        assert!(reparsed_default.core.full_pinyin_abbrev);
+        assert!(!reparsed_default.core.double_pinyin_abbrev);
+        assert!(reparsed_default.extras.is_empty());
+
+        // Switching to any double-pinyin scheme reflects double_pinyin_abbrev (default false)
+        for dp_schema in ["zheguang_flypy", "zheguang_ziranma", "zheguang_microsoft"] {
+            st.core.schema = dp_schema.into();
+            assert!(CoreInputSettings::is_double_pinyin_schema(&st.core.schema));
+            assert!(!st.core.active_pinyin_abbrev());
+        }
+
+        // Toggling in double-pinyin only flips double_pinyin_abbrev, leaving full_pinyin_abbrev true
+        st.core.schema = "zheguang_flypy".into();
+        assert!(st.core.toggle_active_pinyin_abbrev());
+        assert!(st.core.double_pinyin_abbrev);
+        assert!(st.core.full_pinyin_abbrev);
+        assert!(st.core.active_pinyin_abbrev());
+
+        // Toggling in full-pinyin only flips full_pinyin_abbrev, leaving double_pinyin_abbrev true
+        st.core.schema = "zheguang_pinyin".into();
+        assert!(!st.core.toggle_active_pinyin_abbrev());
+        assert!(!st.core.full_pinyin_abbrev);
+        assert!(st.core.double_pinyin_abbrev);
+        assert!(!st.core.active_pinyin_abbrev());
+
+        // Roundtrip flipped values
+        let ser_flipped = serialize_app_settings(&st);
+        assert!(ser_flipped.contains("full_pinyin_abbrev=false\n"));
+        assert!(ser_flipped.contains("double_pinyin_abbrev=true\n"));
+        let reparsed = parse_app_settings_content(&ser_flipped);
+        assert!(!reparsed.core.full_pinyin_abbrev);
+        assert!(reparsed.core.double_pinyin_abbrev);
+        assert!(reparsed.extras.is_empty());
     }
 }

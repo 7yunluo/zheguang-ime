@@ -44,7 +44,8 @@ struct CliTypeOverrides {
   std::string rightContext;
   std::string appId;
   bool enableSmartHelpers = true;
-  int mixedOverride = -1;  // -1: follow settings, 0: off, 1: on
+  int mixedOverride = -1;   // -1: follow settings, 0: off, 1: on
+  int abbrevOverride = -1;  // -1: follow settings, 0: off, 1: on
 };
 
 bool g_raw = false;
@@ -136,6 +137,9 @@ zg::AssembleOptions optionsOf(const zg::Settings &settings,
                               const CliTypeOverrides &overrides = {}) {
   zg::AssembleOptions options;
   options.doublePinyin = doublePinyin;
+  options.enableAbbreviation = (overrides.abbrevOverride >= 0)
+                                   ? (overrides.abbrevOverride != 0)
+                                   : settings.abbrevEnabledFor(doublePinyin);
   options.correction = settings.correction;
   options.neighbor = settings.neighbor;
   options.transposition = settings.transposition;
@@ -330,8 +334,10 @@ int main(int argc, char **argv) {
   if (command == "deploy") {
     const std::set<std::string> effectiveFuzzy =
         settings.fuzzyEnabled ? settings.fuzzyRules : std::set<std::string>();
+    const zg::SchemaAbbrevOptions abbrev{settings.fullPinyinAbbrev,
+                                         settings.doublePinyinAbbrev};
     const auto patchRes = zg::writeSchemaPatches(
-        zg::sharedDir(), zg::userDir(), effectiveFuzzy, activeGrammar);
+        zg::sharedDir(), zg::userDir(), effectiveFuzzy, activeGrammar, abbrev);
     const bool full = (argc > 2 && std::strcmp(argv[2], "--full") == 0) ||
                       patchRes.anyChanged || patchRes.anyDeleted;
     const bool ok = engine.deploy(full);
@@ -397,6 +403,12 @@ int main(int argc, char **argv) {
         settings.mixedInput = on;
       } else if (key == "pangu_auto_space") {
         settings.panguAutoSpace = on;
+      } else if (key == "full_pinyin_abbrev") {
+        settings.fullPinyinAbbrev = on;
+        patchChanged = true;
+      } else if (key == "double_pinyin_abbrev") {
+        settings.doublePinyinAbbrev = on;
+        patchChanged = true;
       } else if (key == "capital_english_compose") {
         settings.capitalEnglishCompose = on;
       } else if (key == "chinese_punct") {
@@ -483,10 +495,12 @@ int main(int argc, char **argv) {
     if (patchChanged) {
       const auto nextGrammar =
           zg::resolveActiveGrammarPatch(settings, zg::userDir());
+      const zg::SchemaAbbrevOptions abbrev{settings.fullPinyinAbbrev,
+                                           settings.doublePinyinAbbrev};
       const auto res = zg::writeSchemaPatches(
           zg::sharedDir(), zg::userDir(),
           settings.fuzzyEnabled ? settings.fuzzyRules : std::set<std::string>(),
-          nextGrammar);
+          nextGrammar, abbrev);
       std::printf("方案补丁：写了 %d 个方案，跑一次 zheguang-cli deploy 生效\n",
                   res.written);
     }
@@ -509,6 +523,7 @@ int main(int argc, char **argv) {
         "correction_transposition=%d\ncorrection_extra=%d\n"
         "correction_omission=%d\ncorrection_strength=%s\n"
         "rare_chars=%d\nmixed_input=%d\npangu_auto_space=%d\n"
+        "full_pinyin_abbrev=%d\ndouble_pinyin_abbrev=%d\n"
         "capital_english_compose=%d\n"
         "chinese_punct=%d\nauto_pair=%d\nshow_pinyin=%d\nembed_preedit=%d\n"
         "switch_behavior=%s\ntraditional=%d\n"
@@ -526,6 +541,8 @@ int main(int argc, char **argv) {
         settings.correctionStrength.c_str(),
         settings.rareChars ? 1 : 0, settings.mixedInput ? 1 : 0,
         settings.panguAutoSpace ? 1 : 0,
+        settings.fullPinyinAbbrev ? 1 : 0,
+        settings.doublePinyinAbbrev ? 1 : 0,
         settings.capitalEnglishCompose ? 1 : 0,
         settings.chinesePunct ? 1 : 0, settings.autoPair ? 1 : 0,
         settings.showPinyin ? 1 : 0, settings.embedPreedit ? 1 : 0,
@@ -608,6 +625,12 @@ int main(int argc, char **argv) {
       } else if (std::strcmp(argv[start], "--no-mixed") == 0) {
         overrides.mixedOverride = 0;
         ++start;
+      } else if (std::strcmp(argv[start], "--abbrev") == 0) {
+        overrides.abbrevOverride = 1;
+        ++start;
+      } else if (std::strcmp(argv[start], "--no-abbrev") == 0) {
+        overrides.abbrevOverride = 0;
+        ++start;
       } else {
         break;
       }
@@ -616,7 +639,8 @@ int main(int argc, char **argv) {
       std::fprintf(
           stderr,
           "用法: zheguang-cli type [--raw] [--context <上文>] [--right-context <下文>] "
-          "[--app <应用>] [--mixed|--no-mixed] [--no-smart-helpers] <方案> <按键...>\n");
+          "[--app <应用>] [--mixed|--no-mixed] [--abbrev|--no-abbrev] "
+          "[--no-smart-helpers] <方案> <按键...>\n");
       return 2;
     }
     if (!overrides.editorContext.empty() || !overrides.rightContext.empty()) {

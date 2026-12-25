@@ -1013,6 +1013,8 @@ class ZheGuangEngine : public InputMethodEngineV2 {
     const std::string prevDevice = zg::effectiveDeviceName(settings_);
     const std::set<std::string> fuzzyBefore =
         settings_.fuzzyEnabled ? settings_.fuzzyRules : std::set<std::string>();
+    const bool fullAbbrevBefore = settings_.fullPinyinAbbrev;
+    const bool doubleAbbrevBefore = settings_.doublePinyinAbbrev;
     const std::string grammarBefore = settings_.grammarModel;
     const int64_t grammarRevBefore = settings_.grammarModelRevision;
     const bool guessBefore = settings_.sentenceGuess;
@@ -1050,14 +1052,17 @@ class ZheGuangEngine : public InputMethodEngineV2 {
       const zg::TypingStatsRepository repo(zg::typingStatsDir());
       repo.renameDevice(prevDevice, nextDevice, zg::persistentDeviceId());
     }
-    // 设置应用改了模糊音或语言模型：统一重写补丁并触发部署；切换语言模型时重置运行时释放旧 .gram 映射
+    // 设置应用改了模糊音、简拼或语言模型：统一重写补丁并触发部署；切换语言模型时重置运行时释放旧 .gram 映射
     const std::set<std::string> fuzzyAfter =
         settings_.fuzzyEnabled ? settings_.fuzzyRules : std::set<std::string>();
     const bool fuzzyChanged = (fuzzyBefore != fuzzyAfter);
+    const bool abbrevChanged =
+        (settings_.fullPinyinAbbrev != fullAbbrevBefore) ||
+        (settings_.doublePinyinAbbrev != doubleAbbrevBefore);
     const bool grammarChanged =
         (settings_.grammarModel != grammarBefore) ||
         (settings_.grammarModelRevision != grammarRevBefore);
-    if (fuzzyChanged || grammarChanged) {
+    if (fuzzyChanged || abbrevChanged || grammarChanged) {
       const zg::SchemaPatchResult patchRes = applySchemaPatchesOnDisk();
       const bool fullCheck =
           patchRes.anyDeleted || patchRes.anyChanged || grammarChanged;
@@ -1234,14 +1239,17 @@ class ZheGuangEngine : public InputMethodEngineV2 {
     }
   }
 
-  /** 按当前开关统一重写模糊音与语言模型补丁，并同步外置大模型状态。 */
+  /** 按当前开关统一重写模糊音、简拼与语言模型补丁，并同步外置大模型状态。 */
   zg::SchemaPatchResult applySchemaPatchesOnDisk() {
     const std::set<std::string> effective =
         settings_.fuzzyEnabled ? settings_.fuzzyRules : std::set<std::string>();
     const auto grammar = zg::resolveActiveGrammarPatch(settings_, zg::userDir());
     engine().setExternalGrammarActive(grammar.has_value());
+    zg::SchemaAbbrevOptions abbrev;
+    abbrev.fullPinyinAbbrev = settings_.fullPinyinAbbrev;
+    abbrev.doublePinyinAbbrev = settings_.doublePinyinAbbrev;
     return zg::writeSchemaPatches(zg::sharedDir(), zg::userDir(), effective,
-                                  grammar);
+                                  grammar, abbrev);
   }
 
   /** 后台重新部署一次，下一次按键时重选方案把新表读进来。 */
@@ -2151,6 +2159,7 @@ bool debugKeys() {
 zg::AssembleOptions ZheGuangEngine::assembleOptions(const std::string &input) const {
   zg::AssembleOptions options;
   options.doublePinyin = doublePinyinSchema_;
+  options.enableAbbreviation = settings_.abbrevEnabledFor(doublePinyinSchema_);
   options.correction = settings_.correction;
   options.neighbor = settings_.neighbor;
   options.transposition = settings_.transposition;

@@ -131,7 +131,8 @@ void rankHomophones(Candidates &words, const std::string &code,
         !isQuick && code.size() >= 2 &&
         candidateCoversWholeInput(item.text, normalizedSpelling, code,
                                   options.doublePinyin, schema,
-                                  item.corrected, item.correctedConsumed);
+                                  item.corrected, item.correctedConsumed, {},
+                                  options.enableAbbreviation);
     const std::string simp =
         variants.loaded() ? variants.toSimplified(item.text) : item.text;
     const uint64_t weight =
@@ -262,10 +263,13 @@ void rankHomophones(Candidates &words, const std::string &code,
                   return OnnxSentenceGuessRunner::isTextInRerankerVocab(ch);
                 });
 
-  const bool allowCross = (options.rerankMode == RerankMode::CoordinatedV2);
-  // 4+ 字母纯单字母简拼（如 smys / wsmn）无上下文时优先保住 Rime 词频首选，仅在完整拼音/双拼长句启用无上文 N-best 重排
+  // 纯单字母简拼（如全拼 smys / wsmn、双拼 udyx / utjk）无上下文时优先保住 Rime 词频首选，
+  // 仅在有上下文时启用跨读音简拼消歧；完整拼音/双拼长句仍照常启用无上文 N-best 重排
   const bool isPurePinyinAbbrev =
-      !options.doublePinyin && length >= 2 && code.size() <= length;
+      options.enableAbbreviation && length >= 2 && code.size() <= length;
+  const bool allowCross =
+      (options.rerankMode == RerankMode::CoordinatedV2) &&
+      (!isPurePinyinAbbrev || !rerankerContext.empty());
   const bool allowZeroCtx =
       options.allowZeroContextNBest && !isPurePinyinAbbrev;
   const RerankTrace trace = rerankCandidatesWithGate(
@@ -1099,8 +1103,8 @@ Candidates assemble(const Candidates &raw, const std::string &input,
       words.empty() ? std::string() : words.front().text;
   const int expected = expectedSyllables(input, options.doublePinyin);
   int shapeExpected = expected;
-  if (options.doublePinyin && !input.empty() && !words.empty() &&
-      !readsDoublePinyin(input, effectiveSchema)) {
+  if (options.doublePinyin && options.enableAbbreviation && !input.empty() &&
+      !words.empty() && !readsDoublePinyin(input, effectiveSchema)) {
     // 双拼启用首字母简拼（如 udyx -> 稍等一下、utjk -> 身体健康）时，
     // 键数即最大音节数，放宽裁剪上限以免把简拼命中挤到末尾
     const std::string cleanDp =
@@ -1322,7 +1326,8 @@ Candidates assemble(const Candidates &raw, const std::string &input,
             ? HanVariant::instance().toSimplified(rawTopWord)
             : rawTopWord;
     const bool dpAbbrevWord =
-        options.doublePinyin && !options.mixedPinyinValid &&
+        options.doublePinyin && options.enableAbbreviation &&
+        !options.mixedPinyinValid &&
         !rawTopSimp.empty() && WordSet::instance().contains(rawTopSimp) &&
         hanCount(rawTopSimp) == static_cast<int>(inputs.code.size());
     inputs.baseIsWord =

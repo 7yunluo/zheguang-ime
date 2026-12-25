@@ -302,6 +302,10 @@ Settings Settings::load() {
       settings.mixedInput = toBool(value, settings.mixedInput);
     } else if (key == "pangu_auto_space") {
       settings.panguAutoSpace = toBool(value, settings.panguAutoSpace);
+    } else if (key == "full_pinyin_abbrev") {
+      settings.fullPinyinAbbrev = toBool(value, settings.fullPinyinAbbrev);
+    } else if (key == "double_pinyin_abbrev") {
+      settings.doublePinyinAbbrev = toBool(value, settings.doublePinyinAbbrev);
     } else if (key == "capital_english_compose") {
       settings.capitalEnglishCompose =
           toBool(value, settings.capitalEnglishCompose);
@@ -509,6 +513,8 @@ bool Settings::save() const {
   data += "rare_chars=" + boolText(rareChars) + "\n";
   data += "mixed_input=" + boolText(mixedInput) + "\n";
   data += "pangu_auto_space=" + boolText(panguAutoSpace) + "\n";
+  data += "full_pinyin_abbrev=" + boolText(fullPinyinAbbrev) + "\n";
+  data += "double_pinyin_abbrev=" + boolText(doublePinyinAbbrev) + "\n";
   data += "capital_english_compose=" + boolText(capitalEnglishCompose) + "\n";
   data += "chinese_punct=" + boolText(chinesePunct) + "\n";
   data += "auto_pair=" + boolText(autoPair) + "\n";

@@ -4,11 +4,14 @@
 // 模糊音：规则展开、方案 algebra 解析、补丁插入位置。
 #include <algorithm>
 #include <cstdio>
+#include <filesystem>
 #include <set>
 #include <string>
 #include <vector>
 
 #include "fuzzy.h"
+#include "paths.h"
+#include "text.h"
 
 namespace {
 
@@ -29,6 +32,32 @@ speller:
     - erase/^xx$/
     - erase/^n$/
     - abbrev/^([a-z]).+$/$1/
+translator:
+  dictionary: zheguang_pinyin_26
+)";
+
+const char *kFullSchemaTwoAbbrev = R"(schema:
+  schema_id: zheguang_pinyin
+speller:
+  alphabet: zyxwvutsrqponmlkjihgfedcba
+  algebra:
+    - erase/^xx$/
+    - erase/^n$/
+    - derive/^([jqxy])u/$1v/
+    - abbrev/^([a-z]).+$/$1/
+    - abbrev/^([zcs]h).+$/$1/
+translator:
+  dictionary: zheguang_pinyin_26
+)";
+
+const char *kDoubleSchema = R"(schema:
+  schema_id: zheguang_flypy
+speller:
+  alphabet: zyxwvutsrqponmlkjihgfedcba
+  algebra:
+    - erase/^xx$/
+    - xform/^zh/V/
+    - xlit/ABCDEFGHIJKLMNOPQRSTUVWXYZ/abcdefghijklmnopqrstuvwxyz/
 translator:
   dictionary: zheguang_pinyin_26
 )";
@@ -86,6 +115,91 @@ int main() {
   check("zhuang 同时换声韵母",
         std::find(zhuangAlts.begin(), zhuangAlts.end(), "zuan") !=
             zhuangAlts.end());
+
+  // 简拼补丁：全拼关闭时剥离全部 abbrev/，双拼开启时在 xlit 后追加 abbrev/^([a-z]).+$/$1/
+  {
+    const auto fullBase = zg::parseAlgebra(kFullSchemaTwoAbbrev);
+    const std::string stripPatch = zg::schemaPatch(
+        fullBase, {}, std::nullopt, zg::AbbrevPatchMode::StripAbbrev);
+    check("全拼关闭简拼产出补丁", !stripPatch.empty());
+    check("全拼关闭简拼保留 derive",
+          stripPatch.find("- derive/^([jqxy])u/$1v/") != std::string::npos);
+    check("全拼关闭简拼移除全部 abbrev/",
+          stripPatch.find("abbrev/") == std::string::npos);
+
+    const std::string stripWithFuzzy = zg::schemaPatch(
+        fullBase, {"fuzz/^zh/z/"}, std::nullopt, zg::AbbrevPatchMode::StripAbbrev);
+    check("全拼关简拼+开模糊音同时生效",
+          stripWithFuzzy.find("- fuzz/^zh/z/") != std::string::npos &&
+              stripWithFuzzy.find("abbrev/") == std::string::npos);
+
+    const auto dpBase = zg::parseAlgebra(kDoubleSchema);
+    check("双拼默认不产补丁",
+          zg::schemaPatch(dpBase, {}, std::nullopt, zg::AbbrevPatchMode::KeepBase)
+              .empty());
+    const std::string dpAbbrevPatch = zg::schemaPatch(
+        dpBase, {}, std::nullopt, zg::AbbrevPatchMode::AppendDoubleAbbrev);
+    const size_t xlitPos =
+        dpAbbrevPatch.find("- xlit/ABCDEFGHIJKLMNOPQRSTUVWXYZ/abcdefghijklmnopqrstuvwxyz/");
+    const size_t dpAbbrevPos =
+        dpAbbrevPatch.find("- abbrev/^([a-z]).+$/$1/");
+    check("双拼开简拼在 xlit 后追加 abbrev",
+          xlitPos != std::string::npos && dpAbbrevPos != std::string::npos &&
+              dpAbbrevPos > xlitPos);
+
+    // 磁盘多方案写/删联动验证
+    const auto tmpRoot =
+        std::filesystem::temp_directory_path() / "zg_test_fuzzy_abbrev_patch";
+    std::error_code ec;
+    std::filesystem::remove_all(tmpRoot, ec);
+    const auto shared = tmpRoot / "shared";
+    const auto user = tmpRoot / "user";
+    std::filesystem::create_directories(shared, ec);
+    std::filesystem::create_directories(user, ec);
+    zg::writeFile(zg::pathToUtf8(shared / "zheguang_pinyin.schema.yaml"),
+                  kFullSchemaTwoAbbrev);
+    zg::writeFile(zg::pathToUtf8(shared / "zheguang_flypy.schema.yaml"),
+                  kDoubleSchema);
+
+    const auto rDefault = zg::writeSchemaPatches(
+        zg::pathToUtf8(shared), zg::pathToUtf8(user), {}, std::nullopt,
+        zg::SchemaAbbrevOptions{true, false});
+    check("默认(全拼开/双拼关)不写任何 custom.yaml",
+          rDefault.written == 0 && !rDefault.anyChanged &&
+              !std::filesystem::exists(user / "zheguang_pinyin.custom.yaml", ec) &&
+              !std::filesystem::exists(user / "zheguang_flypy.custom.yaml", ec));
+
+    const auto rFullOff = zg::writeSchemaPatches(
+        zg::pathToUtf8(shared), zg::pathToUtf8(user), {}, std::nullopt,
+        zg::SchemaAbbrevOptions{false, false});
+    check("仅关全拼简拼只写 zheguang_pinyin.custom.yaml",
+          rFullOff.written == 1 && rFullOff.anyChanged &&
+              std::filesystem::exists(user / "zheguang_pinyin.custom.yaml", ec) &&
+              !std::filesystem::exists(user / "zheguang_flypy.custom.yaml", ec));
+    check("磁盘 zheguang_pinyin.custom.yaml 不含 abbrev/",
+          zg::readFile(zg::pathToUtf8(user / "zheguang_pinyin.custom.yaml"))
+                  .find("abbrev/") == std::string::npos);
+
+    const auto rDpOn = zg::writeSchemaPatches(
+        zg::pathToUtf8(shared), zg::pathToUtf8(user), {}, std::nullopt,
+        zg::SchemaAbbrevOptions{true, true});
+    check("全拼恢复开+双拼开简拼：删 pinyin 补丁并写 flypy 补丁",
+          rDpOn.written == 1 && rDpOn.anyChanged && rDpOn.anyDeleted &&
+              !std::filesystem::exists(user / "zheguang_pinyin.custom.yaml", ec) &&
+              std::filesystem::exists(user / "zheguang_flypy.custom.yaml", ec));
+    check("磁盘 zheguang_flypy.custom.yaml 含 abbrev/^([a-z]).+$/$1/",
+          zg::readFile(zg::pathToUtf8(user / "zheguang_flypy.custom.yaml"))
+                  .find("- abbrev/^([a-z]).+$/$1/") != std::string::npos);
+
+    const auto rRestore = zg::writeSchemaPatches(
+        zg::pathToUtf8(shared), zg::pathToUtf8(user), {}, std::nullopt,
+        zg::SchemaAbbrevOptions{true, false});
+    check("恢复默认时删掉 flypy 补丁",
+          rRestore.written == 0 && rRestore.anyDeleted && rRestore.anyChanged &&
+              !std::filesystem::exists(user / "zheguang_flypy.custom.yaml", ec));
+
+    std::filesystem::remove_all(tmpRoot, ec);
+  }
 
   if (failures == 0) {
     std::puts("OK: 模糊音用例全部通过");

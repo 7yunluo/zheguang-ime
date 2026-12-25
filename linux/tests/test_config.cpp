@@ -72,6 +72,21 @@ int main() {
     const zg::Settings defaults = zg::Settings::load();
     check("embed_preedit 默认为 false（显示在输入法框里）", !defaults.embedPreedit);
     check("pangu_auto_space 默认为 false（默认关闭）", !defaults.panguAutoSpace);
+    check("full_pinyin_abbrev 默认为 true（全拼默认开启）",
+          defaults.fullPinyinAbbrev && defaults.abbrevEnabledFor(false));
+    check("double_pinyin_abbrev 默认为 false（双拼默认关闭）",
+          !defaults.doublePinyinAbbrev && !defaults.abbrevEnabledFor(true));
+    {
+      zg::Settings s = defaults;
+      s.fullPinyinAbbrev = false;
+      s.doublePinyinAbbrev = true;
+      check("保存简拼开关翻转值成功", s.save());
+      const zg::Settings reloaded = zg::Settings::load();
+      check("读取 full_pinyin_abbrev=false 生效", !reloaded.fullPinyinAbbrev);
+      check("读取 double_pinyin_abbrev=true 生效", reloaded.doublePinyinAbbrev);
+      check("abbrevEnabledFor 反映翻转值",
+            !reloaded.abbrevEnabledFor(false) && reloaded.abbrevEnabledFor(true));
+    }
     {
       zg::Settings s = defaults;
       s.panguAutoSpace = true;

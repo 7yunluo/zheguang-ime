@@ -20,6 +20,7 @@ namespace zg {
 
 struct AssembleOptions {
   bool doublePinyin = false;  // 当前方案是双拼
+  bool enableAbbreviation = true;  // 允许简拼输入（按当前全拼/双拼方案解析）
   std::string schema = "zheguang_pinyin";  // 当前方案 id
   std::string uncommittedInput;  // 尚未选字的那段编码（空串表示整串 input）
   std::set<std::string> fuzzyRules;  // 当前生效的模糊音规则

@@ -35,6 +35,8 @@ internal object RimeBoot {
     private var cachedJapanese = false
     private var cachedCantonese = false
     private var cachedFuzzy: Set<String> = emptySet()
+    private var cachedFullPinyinAbbrev = ZgSettings.DEFAULT_FULL_PINYIN_ABBREV
+    private var cachedDoublePinyinAbbrev = ZgSettings.DEFAULT_DOUBLE_PINYIN_ABBREV
     private var cachedGrammar: GrammarKey? = null
 
     /** 只有预热先到时才跑样例。交给服务后，预热页不能再改主会话的方案、组字和学习开关。 */
@@ -61,6 +63,8 @@ internal object RimeBoot {
         japanese: Boolean,
         cantonese: Boolean = false,
         fuzzyIds: Set<String> = fuzzyIds(context),
+        fullPinyinAbbrev: Boolean = ZgSettings.fullPinyinAbbrevEnabled(context),
+        doublePinyinAbbrev: Boolean = ZgSettings.doublePinyinAbbrevEnabled(context),
     ): RimeEngine? = synchronized(cacheLock) {
         val (grammarKey, externalGrammar) = resolveGrammar(context)
         cachedEngine
@@ -69,6 +73,8 @@ internal object RimeBoot {
                     cachedJapanese == japanese &&
                     cachedCantonese == cantonese &&
                     cachedFuzzy == fuzzyIds &&
+                    cachedFullPinyinAbbrev == fullPinyinAbbrev &&
+                    cachedDoublePinyinAbbrev == doublePinyinAbbrev &&
                     cachedGrammar == grammarKey
             }
             ?.let { return it }
@@ -81,11 +87,13 @@ internal object RimeBoot {
             RimeEngine.resetRuntime()
         }
         val engine = RimeEngine.createOrNull(
-            context,
-            japanese,
-            cantonese,
-            fuzzyIds,
-            externalGrammar,
+            context = context,
+            japanese = japanese,
+            cantonese = cantonese,
+            fuzzyIds = fuzzyIds,
+            grammar = externalGrammar,
+            fullPinyinAbbrev = fullPinyinAbbrev,
+            doublePinyinAbbrev = doublePinyinAbbrev,
         ) { progress ->
             RimeWarmup.onEngineProgress(progress)
         }
@@ -94,6 +102,8 @@ internal object RimeBoot {
             cachedJapanese = japanese
             cachedCantonese = cantonese
             cachedFuzzy = fuzzyIds
+            cachedFullPinyinAbbrev = fullPinyinAbbrev
+            cachedDoublePinyinAbbrev = doublePinyinAbbrev
             cachedGrammar = grammarKey
         }
         engine
@@ -113,6 +123,8 @@ internal object RimeBoot {
                 cachedJapanese = false
                 cachedCantonese = false
                 cachedFuzzy = emptySet()
+                cachedFullPinyinAbbrev = ZgSettings.DEFAULT_FULL_PINYIN_ABBREV
+                cachedDoublePinyinAbbrev = ZgSettings.DEFAULT_DOUBLE_PINYIN_ABBREV
                 cachedGrammar = null
             }
             engine?.close()
@@ -143,6 +155,10 @@ internal object RimeBoot {
     /** 要写进方案补丁的模糊音开关：总开关关着时为空。 */
     fun fuzzyIds(context: Context): Set<String> =
         if (ZgSettings.fuzzyPinyinEnabled(context)) ZgSettings.fuzzyPinyinRules(context) else emptySet()
+
+    /** 要写进方案补丁的全拼/双拼简拼开关快照。 */
+    fun abbrevConfig(context: Context): Pair<Boolean, Boolean> =
+        ZgSettings.fullPinyinAbbrevEnabled(context) to ZgSettings.doublePinyinAbbrevEnabled(context)
 
     /** 用于判断语法模型设置或文件状态是否变化的轻量签名。 */
     fun grammarSignature(context: Context): String =

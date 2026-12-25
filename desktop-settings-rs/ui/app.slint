@@ -321,6 +321,7 @@ export component AppWindow inherits Window {
     in-out property <bool> rare-chars: false;
     in-out property <bool> mixed-input: true;
     in-out property <bool> pangu-auto-space: false;
+    in-out property <bool> pinyin-abbrev: true;
     in-out property <bool> capital-english-compose: true;
     in-out property <bool> chinese-punct: true;
     in-out property <bool> auto-pair: false;
@@ -1449,6 +1450,7 @@ export component AppWindow inherits Window {
                             rare-chars: root.rare-chars;
                             mixed-input: root.mixed-input;
                             pangu-auto-space: root.pangu-auto-space;
+                            pinyin-abbrev: root.pinyin-abbrev;
                             capital-english-compose: root.capital-english-compose;
                             chinese-punct: root.chinese-punct;
                             auto-pair: root.auto-pair;

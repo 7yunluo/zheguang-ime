@@ -1583,6 +1583,135 @@ int runTests() {
     sendEnd(eng, 29, sCode);
   }
 
+  // 20. Abbreviation toggle: full_pinyin_abbrev defaults true, double_pinyin_abbrev defaults false;
+  //     toggling double_pinyin_abbrev=true enables flypy udyx -> 稍等一下 cleanly via hot-reload redeploy
+  {
+    // (a) Verify default settings persistence (full_pinyin_abbrev=true, double_pinyin_abbrev=false)
+    ZG_CHECK(zg::writeFile(zg::settingsFilePath(),
+                         "schema=zheguang_flypy\n"
+                         "fuzzy_enabled=false\n"
+                         "correction=false\n"
+                         "mixed_input=false\n"));
+    const zg::Settings defSettings = zg::Settings::load();
+    ZG_CHECK(defSettings.fullPinyinAbbrev == true);
+    ZG_CHECK(defSettings.doublePinyinAbbrev == false);
+    ZG_CHECK(defSettings.abbrevEnabledFor(false) == true);
+    ZG_CHECK(defSettings.abbrevEnabledFor(true) == false);
+
+    Sleep(1050);
+    eng.onIdleTick();
+    waitDeployIdle(eng);
+
+    const std::filesystem::path flypyCustomYaml =
+        zg::utf8Path(zg::userDir() + "/zheguang_flypy.custom.yaml");
+    const std::filesystem::path pinyinCustomYaml =
+        zg::utf8Path(zg::userDir() + "/zheguang_pinyin.custom.yaml");
+    ZG_CHECK(!std::filesystem::exists(flypyCustomYaml));
+    ZG_CHECK(!std::filesystem::exists(pinyinCustomYaml));
+
+    const uint64_t sAbbrev = sendHello(eng, 30, 0, 0, "notepad.exe");
+    sendFocus(eng, 30, sAbbrev, 1, "notepad.exe", kInputScopeNone);
+    // 断句清空上一测试段残留的 precedingContext，验证无上文双拼简拼首选
+    sendKey(eng, 30, sAbbrev, '.', VK_OEM_PERIOD);
+
+    const auto hasCandidate = [&](const std::string& target) -> bool {
+      for (const auto& c : popup->lastState.candidates) {
+        if (c.text == target) return true;
+      }
+      return false;
+    };
+
+    // (b) Default Double Pinyin has abbrev OFF: flypy "udyx" must NOT produce "稍等一下"
+    for (char c : std::string("udyx")) sendKey(eng, 30, sAbbrev, c, c);
+    ZG_CHECK(!hasCandidate("\xE7\xA8\x8D\xE7\xAD\x89\xE4\xB8\x80\xE4\xB8\x8B"));  // 稍等一下
+    sendKey(eng, 30, sAbbrev, 0, VK_ESCAPE);
+
+    // (c) Turn on double_pinyin_abbrev=true -> writes flypy .custom.yaml & redeploys -> "udyx" yields "稍等一下"
+    ZG_CHECK(zg::writeFile(zg::settingsFilePath(),
+                         "schema=zheguang_flypy\n"
+                         "fuzzy_enabled=false\n"
+                         "correction=false\n"
+                         "mixed_input=false\n"
+                         "double_pinyin_abbrev=true\n"));
+    Sleep(1050);
+    eng.onIdleTick();
+    waitDeployIdle(eng);
+    ZG_CHECK(std::filesystem::exists(flypyCustomYaml));
+    ZG_CHECK(zg::readFile(zg::pathToUtf8(flypyCustomYaml))
+                 .find("- abbrev/^([a-z]).+$/$1/") != std::string::npos);
+
+    for (char c : std::string("udyx")) sendKey(eng, 30, sAbbrev, c, c);
+    ZG_CHECK(popup->visible && !popup->lastState.candidates.empty());
+    ZG_CHECK(popup->lastState.candidates.front().text ==
+             "\xE7\xA8\x8D\xE7\xAD\x89\xE4\xB8\x80\xE4\xB8\x8B");  // 稍等一下
+    sendKey(eng, 30, sAbbrev, 0, VK_ESCAPE);
+
+    // (d) Turn double_pinyin_abbrev back off -> deletes flypy .custom.yaml -> "udyx" no longer yields "稍等一下"
+    ZG_CHECK(zg::writeFile(zg::settingsFilePath(),
+                         "schema=zheguang_flypy\n"
+                         "fuzzy_enabled=false\n"
+                         "correction=false\n"
+                         "mixed_input=false\n"
+                         "double_pinyin_abbrev=false\n"));
+    Sleep(1050);
+    eng.onIdleTick();
+    waitDeployIdle(eng);
+    ZG_CHECK(!std::filesystem::exists(flypyCustomYaml));
+    for (char c : std::string("udyx")) sendKey(eng, 30, sAbbrev, c, c);
+    ZG_CHECK(!hasCandidate("\xE7\xA8\x8D\xE7\xAD\x89\xE4\xB8\x80\xE4\xB8\x8B"));  // 稍等一下
+    sendKey(eng, 30, sAbbrev, 0, VK_ESCAPE);
+
+    // (e) Full Pinyin default abbrev ON ("nh" -> "你好"), turning full_pinyin_abbrev=false disables it cleanly
+    ZG_CHECK(zg::writeFile(zg::settingsFilePath(),
+                         "schema=zheguang_pinyin\n"
+                         "fuzzy_enabled=false\n"
+                         "correction=false\n"
+                         "mixed_input=false\n"
+                         "full_pinyin_abbrev=true\n"
+                         "double_pinyin_abbrev=false\n"));
+    Sleep(1050);
+    eng.onIdleTick();
+    waitDeployIdle(eng);
+    for (char c : std::string("nh")) sendKey(eng, 30, sAbbrev, c, c);
+    ZG_CHECK(popup->visible && hasCandidate("\xE4\xBD\xA0\xE5\xA5\xBD"));  // 你好
+    sendKey(eng, 30, sAbbrev, 0, VK_ESCAPE);
+
+    ZG_CHECK(zg::writeFile(zg::settingsFilePath(),
+                         "schema=zheguang_pinyin\n"
+                         "fuzzy_enabled=false\n"
+                         "correction=false\n"
+                         "mixed_input=false\n"
+                         "full_pinyin_abbrev=false\n"
+                         "double_pinyin_abbrev=false\n"));
+    Sleep(1050);
+    eng.onIdleTick();
+    waitDeployIdle(eng);
+    ZG_CHECK(std::filesystem::exists(pinyinCustomYaml));
+    ZG_CHECK(zg::readFile(zg::pathToUtf8(pinyinCustomYaml)).find("abbrev/") ==
+             std::string::npos);
+    for (char c : std::string("nh")) sendKey(eng, 30, sAbbrev, c, c);
+    ZG_CHECK(!hasCandidate("\xE4\xBD\xA0\xE5\xA5\xBD"));  // 你好
+    sendKey(eng, 30, sAbbrev, 0, VK_ESCAPE);
+    // Full spelling "nihao" still works normally when abbrev is OFF
+    for (char c : std::string("nihao")) sendKey(eng, 30, sAbbrev, c, c);
+    ZG_CHECK(popup->visible && !popup->lastState.candidates.empty() &&
+             popup->lastState.candidates.front().text == "\xE4\xBD\xA0\xE5\xA5\xBD");
+    sendKey(eng, 30, sAbbrev, 0, VK_ESCAPE);
+
+    // Restore default settings
+    ZG_CHECK(zg::writeFile(zg::settingsFilePath(),
+                         "schema=zheguang_pinyin\n"
+                         "fuzzy_enabled=false\n"
+                         "full_pinyin_abbrev=true\n"
+                         "double_pinyin_abbrev=false\n"));
+    Sleep(1050);
+    eng.onIdleTick();
+    waitDeployIdle(eng);
+    ZG_CHECK(!std::filesystem::exists(pinyinCustomYaml));
+
+    sendEnd(eng, 30, sAbbrev);
+  }
+
   eng.shutdown();
   std::printf("test_server_session: all assertions passed\n");
   return 0;

@@ -534,6 +534,71 @@ void testUpgradedDesktopCoreIntelligence() {
     check("SmartHelpers 算式求值 128*3 -> =384",
           !mathOut.empty() && mathOut[0].text == "=384");
   }
+
+  // 5) 简拼开关：控制 CandidateGate 简拼覆盖判定与双拼 shapeByLength 长度放宽
+  {
+    check("双拼关闭简拼时 udyx 不覆盖 稍等一下",
+          !zg::candidateCoversWholeInput("稍等一下", "shao deng yi xia", "udyx",
+                                         true, "zheguang_flypy", false, -1, "",
+                                         false));
+    check("双拼开启简拼时 udyx 覆盖 稍等一下",
+          zg::candidateCoversWholeInput("稍等一下", "shao deng yi xia", "udyx",
+                                        true, "zheguang_flypy", false, -1, "",
+                                        true));
+    check("全拼关闭简拼时 nh 不覆盖 你好",
+          !zg::candidateCoversWholeInput("你好", "ni hao", "nh", false,
+                                         "zheguang_pinyin", false, -1, "",
+                                         false));
+    check("全拼开启简拼时 nh 覆盖 你好",
+          zg::candidateCoversWholeInput("你好", "ni hao", "nh", false,
+                                        "zheguang_pinyin", false, -1, "",
+                                        true));
+    check("全拼开启简拼时 smsh 覆盖 什么时候",
+          zg::candidateCoversWholeInput("什么时候", "shen me shi hou", "smsh",
+                                        false, "zheguang_pinyin", false, -1, "",
+                                        true));
+
+    // 双拼下 raw 含 4 字简拼词 + 3 条 2 字词：
+    // enableAbbreviation=false 时不放宽 shapeExpected，2 字词排前且 稍等一下 coversWholeInput=false；
+    // enableAbbreviation=true 时放宽到 4 字，稍等一下 保持首位且 coversWholeInput=true。
+    const zg::Candidates dpRaw = {
+        {"稍等一下", "shao deng yi xia", 0},
+        {"是的", "shi de", 1},
+        {"数的", "shu de", 2},
+        {"树的", "shu de", 3},
+    };
+    {
+      zg::AssembleOptions optsOff;
+      optsOff.doublePinyin = true;
+      optsOff.enableAbbreviation = false;
+      optsOff.schema = "zheguang_flypy";
+      optsOff.correction = false;
+      optsOff.enableSmartHelpers = false;
+      zg::CandidateEvidenceList evOff;
+      optsOff.evidencesOut = &evOff;
+      const auto outOff = zg::assemble(dpRaw, "udyx", optsOff, {});
+      check("双拼关简拼时 shapeByLength 将 4 字词后置",
+            outOff.size() == 4 && outOff.front().text == "是的" &&
+                outOff.back().text == "稍等一下");
+      check("双拼关简拼时 稍等一下 coversWholeInput=false",
+            evOff.size() == 4 && !evOff.back().coversWholeInput);
+    }
+    {
+      zg::AssembleOptions optsOn;
+      optsOn.doublePinyin = true;
+      optsOn.enableAbbreviation = true;
+      optsOn.schema = "zheguang_flypy";
+      optsOn.correction = false;
+      optsOn.enableSmartHelpers = false;
+      zg::CandidateEvidenceList evOn;
+      optsOn.evidencesOut = &evOn;
+      const auto outOn = zg::assemble(dpRaw, "udyx", optsOn, {});
+      check("双拼开简拼时 shapeByLength 放宽上限保住 稍等一下 首位",
+            outOn.size() == 4 && outOn.front().text == "稍等一下");
+      check("双拼开简拼时 稍等一下 coversWholeInput=true",
+            evOn.size() == 4 && evOn.front().coversWholeInput);
+    }
+  }
 }
 
 void testCoordinatedV2Rules() {

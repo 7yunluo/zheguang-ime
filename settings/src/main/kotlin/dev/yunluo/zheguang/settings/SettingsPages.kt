@@ -295,6 +295,14 @@ private fun LazyListScope.inputGroups(
         )
         GroupDivider()
         GlassSwitchPreference(
+            title = "简拼输入",
+            summary = "允许只输入声母匹配词组，全拼默认开启、双拼默认关闭",
+            startAction = { SettingIcon(MiuixIcons.Tune) },
+            checked = state.activePinyinAbbrevEnabled,
+            onCheckedChange = model::setActivePinyinAbbrevEnabled,
+        )
+        GroupDivider()
+        GlassSwitchPreference(
             title = "中英混输",
             summary = "拼音里直接出英文单词",
             startAction = { SettingIcon(MiuixIcons.Tune) },

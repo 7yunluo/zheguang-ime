@@ -47,12 +47,26 @@ std::vector<std::string> parseAlgebra(const std::string &schemaText);
 std::string fuzzyPatch(const std::vector<std::string> &base,
                        const std::vector<std::string> &rules);
 
+/** 方案补丁对 speller/algebra 中简拼规则的调整方式。 */
+enum class AbbrevPatchMode {
+  KeepBase,            // 保持方案基础规则不变（全拼默认开、双拼默认关）
+  StripAbbrev,         // 去掉全部 abbrev/ 规则（全拼关闭简拼）
+  AppendDoubleAbbrev,  // 在 xlit 后追加 abbrev/^([a-z]).+$/$1/（双拼开启简拼）
+};
+
+/** 简拼开关配置（全拼与双拼各自独立持久化）。 */
+struct SchemaAbbrevOptions {
+  bool fullPinyinAbbrev = true;
+  bool doublePinyinAbbrev = false;
+};
+
 /**
- * 生成模糊音、外置语言模型补丁。两者均未启用时返回空串，调用方据此删除旧补丁。
+ * 生成模糊音、简拼与外置语言模型补丁。三者均与基础方案一致时返回空串，调用方据此删除旧补丁。
  */
 std::string schemaPatch(const std::vector<std::string> &base,
                         const std::vector<std::string> &rules,
-                        const std::optional<GrammarPatch> &grammar);
+                        const std::optional<GrammarPatch> &grammar,
+                        AbbrevPatchMode abbrevMode = AbbrevPatchMode::KeepBase);
 
 struct SchemaPatchResult {
   int written = 0;
@@ -61,13 +75,14 @@ struct SchemaPatchResult {
 };
 
 /**
- * 给四个拼音方案统一写模糊音与语言模型补丁（或删掉空补丁）。
+ * 给四个拼音方案统一写模糊音、简拼与语言模型补丁（或删掉空补丁）。
  * 仅在内容与磁盘现有补丁不同时重写，避免无变化时刷新 mtime 触发多余部署。
  */
 SchemaPatchResult writeSchemaPatches(const std::string &sharedDir,
                                      const std::string &userDir,
                                      const std::set<std::string> &ids,
-                                     const std::optional<GrammarPatch> &grammar);
+                                     const std::optional<GrammarPatch> &grammar,
+                                     SchemaAbbrevOptions abbrev = {});
 
 /**
  * 给四个拼音方案写补丁（或删掉）；返回写了几个文件。

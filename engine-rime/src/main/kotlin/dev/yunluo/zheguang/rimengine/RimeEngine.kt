@@ -6,6 +6,7 @@ package dev.yunluo.zheguang.rimengine
 import android.content.Context
 import android.os.SystemClock
 import android.util.Log
+import dev.yunluo.zheguang.core.FuzzySchema
 import dev.yunluo.zheguang.core.GrammarHeader
 import dev.yunluo.zheguang.core.GrammarModels
 import dev.yunluo.zheguang.core.GrammarPatch
@@ -1428,6 +1429,8 @@ class RimeEngine private constructor(
             cantonese: Boolean = false,
             fuzzyIds: Set<String> = emptySet(),
             grammar: ExternalGrammar? = null,
+            fullPinyinAbbrev: Boolean = FuzzySchema.DEFAULT_FULL_PINYIN_ABBREV,
+            doublePinyinAbbrev: Boolean = FuzzySchema.DEFAULT_DOUBLE_PINYIN_ABBREV,
             onProgress: ((EngineProgress) -> Unit)? = null,
         ): RimeEngine? {
             if (!RimeNative.ensureLoaded()) {
@@ -1443,6 +1446,8 @@ class RimeEngine private constructor(
                     cantonese,
                     fuzzyIds,
                     grammar,
+                    fullPinyinAbbrev,
+                    doublePinyinAbbrev,
                     onProgress,
                 )?.let { return it }
                 Log.w(TAG, "rime 首次初始化失败（$lastFailure），清空配置后重试")
@@ -1454,6 +1459,8 @@ class RimeEngine private constructor(
                     cantonese,
                     fuzzyIds,
                     grammar,
+                    fullPinyinAbbrev,
+                    doublePinyinAbbrev,
                     onProgress,
                 )
             }
@@ -1483,6 +1490,8 @@ class RimeEngine private constructor(
             cantonese: Boolean,
             fuzzyIds: Set<String>,
             grammar: ExternalGrammar?,
+            fullPinyinAbbrev: Boolean,
+            doublePinyinAbbrev: Boolean,
             onProgress: ((EngineProgress) -> Unit)? = null,
         ): RimeEngine? = try {
             val install = RimeAssets.install(context, japanese, cantonese) { done, total ->
@@ -1490,12 +1499,14 @@ class RimeEngine private constructor(
             }
             // 外置语法模型校验并通过软链挂到 user 目录（零拷贝、不随 RimeAssets.reset 被删）
             val activePatch = syncExternalGrammarLink(install.userDataDir, grammar)
-            // 模糊音与可选语法模型统一写进方案补丁；补丁变了要重新部署才能生效
+            // 模糊音、简拼与可选语法模型统一写进方案补丁；补丁变了要重新部署才能生效
             val patchChanged = FuzzySchemaPatch.sync(
                 install.userDataDir,
                 install.sharedDataDir,
                 fuzzyIds,
                 activePatch,
+                fullPinyinAbbrev = fullPinyinAbbrev,
+                doublePinyinAbbrev = doublePinyinAbbrev,
             )
             // 中英混输的表要赶在建会话之前写好
             RimeMixedTable.sync(install.userDataDir, install.sharedDataDir, context.assets)
@@ -1627,7 +1638,7 @@ class RimeEngine private constructor(
 internal object RimeAssets {
 
     /** 随包配置的版本；内容变了就抬一号，下次启动整批重拷。 */
-    internal const val VERSION = 100
+    internal const val VERSION = 101
     private const val TAG = "ZheGuangRime"
 
     /** 完整性检查要看的文件，缺一个就认为这份副本不可用。 */
