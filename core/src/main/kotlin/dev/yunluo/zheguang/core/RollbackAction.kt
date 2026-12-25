@@ -21,6 +21,8 @@ sealed interface RollbackAction {
         val committedWord: String,
         val leadingSpaceAdded: Boolean,
         val trailingSpaceAdded: Boolean = false,
+        val internalSpacesAdded: Int = 0,
+        val trailingSpaceAfterCursor: Boolean = false,
         override val createdAtMs: Long,
     ) : RollbackAction
 
@@ -40,10 +42,11 @@ sealed interface RollbackAction {
         override val createdAtMs: Long,
     ) : RollbackAction
 
-    /** 滑行输入自动上屏了一个词：单次退格可整词撤回（含前导空格）。 */
+    /** 滑行输入自动上屏了一个词：单次退格可整词撤回（含前导或尾随空格）。 */
     data class GlideCommit(
         val committedText: String,
         val leadingSpace: Boolean = false,
+        val trailingSpace: Boolean = false,
         override val createdAtMs: Long,
     ) : RollbackAction
 }
@@ -112,6 +115,26 @@ class RollbackStack(
             )
 
             is RollbackAction.AutoSpace -> when {
+                action.trailingSpaceAfterCursor -> {
+                    val deleteBefore = if (action.leadingSpaceAdded || action.internalSpacesAdded > 0) {
+                        action.committedWord.length + action.internalSpacesAdded +
+                            (if (action.leadingSpaceAdded) 1 else 0)
+                    } else {
+                        0
+                    }
+                    RollbackInstruction(
+                        deleteBefore = deleteBefore,
+                        deleteAfter = if (action.trailingSpaceAdded) 1 else 0,
+                        insertBeforeCursor = if (deleteBefore > 0) action.committedWord else "",
+                    )
+                }
+                action.internalSpacesAdded > 0 -> RollbackInstruction(
+                    deleteBefore = action.committedWord.length +
+                        action.internalSpacesAdded +
+                        (if (action.leadingSpaceAdded) 1 else 0) +
+                        (if (action.trailingSpaceAdded) 1 else 0),
+                    insertBeforeCursor = action.committedWord,
+                )
                 action.trailingSpaceAdded && !action.leadingSpaceAdded -> RollbackInstruction(
                     deleteBefore = 1,
                 )
@@ -147,7 +170,9 @@ class RollbackStack(
             }
 
             is RollbackAction.GlideCommit -> RollbackInstruction(
-                deleteBefore = action.committedText.length + if (action.leadingSpace) 1 else 0,
+                deleteBefore = action.committedText.length +
+                    (if (action.leadingSpace) 1 else 0) +
+                    (if (action.trailingSpace) 1 else 0),
             )
         }
     }

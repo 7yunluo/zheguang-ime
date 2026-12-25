@@ -1235,6 +1235,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
 
     /** 英文滑行刚上屏时是否在前面自动补了一个空格。 */
     private var englishGlideLeadingSpace = false
+    private var englishGlideTrailingSpace = false
 
     /** 英文滑行刚上屏后的备选词列表，展示在候选栏里供一键替换。 */
     private var englishGlideCandidates: List<String> = emptyList()
@@ -1631,7 +1632,8 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         lastKeyAt = SystemClock.elapsedRealtime()
         // 上屏的字要进联想上文（自学习词对与静态联想表都靠它），但它没有拼音编码，不进学习词库
         predictionsSuppressed = false
-        insertText(word, learn = true)
+        val committed = insertText(word, learn = true)
+        handwritingFixText = committed.trimStart()
     }
 
     /** 叠字切出前一个字时：直接上屏旧字并让其笔画淡出，画板上保留新字的笔画继续写。 */
@@ -1679,10 +1681,11 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         val connection = targetInputConnection() ?: return
         val previous = handwritingFixText
         if (previous.isEmpty()) return
-        if (word != previous) {
+        val trailingSpace = previous.endsWith(' ') && !word.endsWith(' ')
+        if (word != previous.trimEnd()) {
             learnHandwritingWord(word)
             connection.deleteSurroundingText(previous.length, 0)
-            connection.commitText(word, 1)
+            connection.commitText(if (trailingSpace) "$word " else word, 1)
             // 联想上文按改完之后的字重来，不沿用原来那次
             clearPredictionContext()
             recordChineseText(word)
@@ -4922,6 +4925,17 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         }
 
         val voiceLeftContext = rerankerContext(includePicked = false)
+        val voiceStartIc = targetInputConnection()
+        val voiceBeforeCursor = if (panguAutoSpaceAllowed() && voiceStartIc != null) {
+            runCatching { voiceStartIc.getTextBeforeCursor(16, 0) }.getOrNull()?.toString().orEmpty()
+        } else {
+            ""
+        }
+        val voiceAfterCursor = if (panguAutoSpaceAllowed() && voiceStartIc != null) {
+            runCatching { voiceStartIc.getTextAfterCursor(4, 0) }.getOrNull()?.toString().orEmpty()
+        } else {
+            ""
+        }
 
         val onlineConfig = if (mode == SpeechEngineMode.ONLINE_API) {
             val baseOnline = ZgSettings.voiceOnlineAsrConfig(this)
@@ -5040,22 +5054,45 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
 
                 override fun onPartial(text: String) {
                     val ic = targetInputConnection()
+                    val displayText = if (text.isNotEmpty() && panguAutoSpaceAllowed()) {
+                        AutoSpacing.plan(
+                            beforeCursor = voiceBeforeCursor,
+                            inserting = text,
+                            afterCursor = "",
+                            enabled = true,
+                            sceneDisabled = activeFieldDecision.disableAutoSpace,
+                        ).text
+                    } else {
+                        text
+                    }
                     if (ic != null) {
-                        streamingVoiceText.update(ic, text)
+                        streamingVoiceText.update(ic, displayText)
                     }
                     if (voiceSessionSource == VoiceSessionSource.SPACE_HOLD && ::voiceBanner.isInitialized) {
-                        voiceBanner.updateState("正在聆听 · 上滑取消", preview = text)
+                        voiceBanner.updateState("正在聆听 · 上滑取消", preview = displayText)
                     }
                 }
 
                 override fun onFinal(text: String) {
                     val ic = targetInputConnection()
-                    if (ic != null && text.isNotEmpty()) {
-                        streamingVoiceText.update(ic, text)
+                    val finalPlan = if (text.isNotEmpty() && panguAutoSpaceAllowed()) {
+                        AutoSpacing.plan(
+                            beforeCursor = voiceBeforeCursor,
+                            inserting = text,
+                            afterCursor = voiceAfterCursor,
+                            enabled = true,
+                            sceneDisabled = activeFieldDecision.disableAutoSpace,
+                        )
+                    } else {
+                        dev.yunluo.zheguang.core.AutoSpaceResult(text)
+                    }
+                    val committedText = finalPlan.text
+                    if (ic != null && committedText.isNotEmpty()) {
+                        streamingVoiceText.update(ic, committedText)
                     }
                     endVoiceUi()
-                    if (text.isNotEmpty()) {
-                        onVoiceFinalCommitted(text)
+                    if (committedText.isNotEmpty()) {
+                        onVoiceFinalCommitted(committedText, rawText = text, autoSpacePlan = finalPlan)
                     } else {
                         recordVoiceCancel()
                     }
@@ -5148,11 +5185,27 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
      * 1) 喂入 `SessionTopicCache`、`recentChinese`、`ChineseAssociation`、`AppWords`、`EnglishLearned`；
      * 2) 立即刷新下一词联想预测并启动 `PostVoiceEditLearner` 观察窗口。
      */
-    private fun onVoiceFinalCommitted(text: String) {
+    private fun onVoiceFinalCommitted(
+        text: String,
+        rawText: String = text,
+        autoSpacePlan: dev.yunluo.zheguang.core.AutoSpaceResult = dev.yunluo.zheguang.core.AutoSpaceResult(text),
+    ) {
         val nowUptime = SystemClock.uptimeMillis()
         lastImeCommitUptimeMs = nowUptime
         lastVoiceCommittedText = text
         lastVoiceCommittedAtMs = nowUptime
+        clearRollbackState()
+        if (autoSpacePlan.anySpaceAdded) {
+            rollbackStack.push(
+                RollbackAction.AutoSpace(
+                    committedWord = rawText,
+                    leadingSpaceAdded = autoSpacePlan.leadingSpaceAdded,
+                    trailingSpaceAdded = autoSpacePlan.trailingSpaceAdded,
+                    internalSpacesAdded = autoSpacePlan.internalSpacesAdded,
+                    createdAtMs = nowUptime,
+                ),
+            )
+        }
         recordVoiceCommit(text, nowUptime)
 
         val options = currentInputEditorInfo?.imeOptions ?: 0
@@ -5734,15 +5787,18 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
                 } else if (composing.isNotEmpty()) {
                     if (waitForFirstCandidate()) return
                     commitWord(candidates.firstOrNull() ?: rawCompositionText())
-                    // 英文单词模式空格上屏候选后顺带补一个空格
+                    // 英文单词模式空格上屏候选后顺带补一个空格（若盘古自动空格已补尾空格则不重复补）
                     if (english && englishWordMode && composing.isEmpty()) {
-                        // 补的空格只用来断句，不记进词对
-                        recordChineseText(" ")
-                        targetInputConnection()?.commitText(" ", 1)
-                        lastAutoEnglishSpace = true
-                        lastEnglishSpaceAtMs = SystemClock.uptimeMillis()
-                        lastImeCommitUptimeMs = lastEnglishSpaceAtMs
-                        backspaceDemote.appendTrailing(" ")
+                        val alreadyTrailingSpace = (rollbackStack.peek() as? RollbackAction.AutoSpace)?.trailingSpaceAdded == true
+                        if (!alreadyTrailingSpace) {
+                            // 补的空格只用来断句，不记进词对
+                            recordChineseText(" ")
+                            targetInputConnection()?.commitText(" ", 1)
+                            lastAutoEnglishSpace = true
+                            lastEnglishSpaceAtMs = SystemClock.uptimeMillis()
+                            lastImeCommitUptimeMs = lastEnglishSpaceAtMs
+                            backspaceDemote.appendTrailing(" ")
+                        }
                     }
                 } else {
                     // 空格直接上屏只用来断句，不记进词对；但之前逐键直出的纯英文词在这里结算学习
@@ -5999,15 +6055,39 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         if (resetShift) shiftState = ShiftState.OFF
 
         val connection = targetInputConnection() ?: return
-        val before = runCatching { connection.getTextBeforeCursor(1, 0) }.getOrNull()?.toString().orEmpty()
-        val needsLeading = before.isNotEmpty() &&
-            (before[0] in 'a'..'z' || before[0] in 'A'..'Z' || before[0] in '0'..'9' || before[0] in "),.!?;:]}")
+        val before16 = runCatching { connection.getTextBeforeCursor(16, 0) }.getOrNull()?.toString().orEmpty()
+        val after4 = if (panguAutoSpaceAllowed()) {
+            runCatching { connection.getTextAfterCursor(4, 0) }.getOrNull()?.toString().orEmpty()
+        } else {
+            ""
+        }
         val bestWord = formatted.first()
-        val committedText = if (needsLeading) " $bestWord" else bestWord
+        val englishNeedsLeading = before16.isNotEmpty() &&
+            (before16.last() in 'a'..'z' || before16.last() in 'A'..'Z' ||
+                before16.last() in '0'..'9' || before16.last() in "),.!?;:]}")
+        val panguPlan = if (panguAutoSpaceAllowed()) {
+            AutoSpacing.plan(
+                beforeCursor = before16,
+                inserting = bestWord,
+                afterCursor = after4,
+                enabled = true,
+                sceneDisabled = activeFieldDecision.disableAutoSpace,
+            )
+        } else {
+            dev.yunluo.zheguang.core.AutoSpaceResult(bestWord)
+        }
+        val needsLeading = englishNeedsLeading || panguPlan.leadingSpaceAdded
+        val needsTrailing = panguPlan.trailingSpaceAdded
+        val committedText = buildString(bestWord.length + 2) {
+            if (needsLeading) append(' ')
+            append(bestWord)
+            if (needsTrailing) append(' ')
+        }
         if (!connection.commitText(committedText, 1)) return
 
         englishGlideFixWord = bestWord
         englishGlideLeadingSpace = needsLeading
+        englishGlideTrailingSpace = needsTrailing
         englishGlideCandidates = formatted
         val glideCommittedAt = SystemClock.uptimeMillis()
         lastImeCommitUptimeMs = glideCommittedAt
@@ -6015,6 +6095,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             RollbackAction.GlideCommit(
                 committedText = bestWord,
                 leadingSpace = needsLeading,
+                trailingSpace = needsTrailing,
                 createdAtMs = glideCommittedAt,
             ),
         )
@@ -6033,9 +6114,14 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         val previous = englishGlideFixWord
         if (previous.isEmpty()) return
         val leading = englishGlideLeadingSpace
+        val trailing = englishGlideTrailingSpace
         if (word != previous) {
-            val deleteLen = previous.length + (if (leading) 1 else 0)
-            val replacement = if (leading) " $word" else word
+            val deleteLen = previous.length + (if (leading) 1 else 0) + (if (trailing) 1 else 0)
+            val replacement = buildString(word.length + 2) {
+                if (leading) append(' ')
+                append(word)
+                if (trailing) append(' ')
+            }
             connection.beginBatchEdit()
             try {
                 connection.deleteSurroundingText(deleteLen, 0)
@@ -6053,9 +6139,10 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         val connection = targetInputConnection()
         val previous = englishGlideFixWord
         val leading = englishGlideLeadingSpace
+        val trailing = englishGlideTrailingSpace
         clearEnglishGlideFix(refresh = false)
         if (connection != null && previous.isNotEmpty()) {
-            val deleteLen = previous.length + (if (leading) 1 else 0)
+            val deleteLen = previous.length + (if (leading) 1 else 0) + (if (trailing) 1 else 0)
             connection.deleteSurroundingText(deleteLen, 0)
             lastEnglishWord = null
         }
@@ -6066,6 +6153,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         if (englishGlideFixWord.isEmpty() && englishGlideCandidates.isEmpty()) return
         englishGlideFixWord = ""
         englishGlideLeadingSpace = false
+        englishGlideTrailingSpace = false
         englishGlideCandidates = emptyList()
         if (refresh && ::candidateBar.isInitialized) updateCandidates()
     }
@@ -6530,7 +6618,21 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             }
             dismissPredictions()
         }
-        val handled = runHardwareAction(action)
+        val handled = if (action == HardwareAction.PassThrough &&
+            key == HardwareKey.CHAR &&
+            (char in 'a'..'z' || char in 'A'..'Z' || char in '0'..'9') &&
+            panguAutoSpaceAllowed()
+        ) {
+            val conn = targetInputConnection()
+            if (conn != null && planPanguAutoSpace(conn, char.toString()).anySpaceAdded) {
+                commitDirectText(char.toString(), hadComposition = false)
+                true
+            } else {
+                false
+            }
+        } else {
+            runHardwareAction(action)
+        }
         if (!handled) {
             if (key == HardwareKey.BACKSPACE) {
                 val connection = targetInputConnection()
@@ -7014,9 +7116,28 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         // 攒下的原文按它当初的位置插进编码，跟着一起落屏
         val text = composition.pickedText + rawWithLiterals(rawCompositionText())
         val connection = targetInputConnection()
-        if (connection == null || text.isEmpty() || !connection.commitText(text, 1)) {
+        if (connection == null || text.isEmpty()) {
             ZgTrace.on("commit") { "原始编码 '$text' 上屏失败" }
             return
+        }
+        val autoSpacePlan = planPanguAutoSpace(connection, text)
+        val commitUptime = SystemClock.uptimeMillis()
+        lastImeCommitUptimeMs = commitUptime
+        if (!connection.commitText(autoSpacePlan.text, 1)) {
+            ZgTrace.on("commit") { "原始编码 '${autoSpacePlan.text}' 上屏失败" }
+            return
+        }
+        clearRollbackState()
+        if (autoSpacePlan.anySpaceAdded) {
+            rollbackStack.push(
+                RollbackAction.AutoSpace(
+                    committedWord = text,
+                    leadingSpaceAdded = autoSpacePlan.leadingSpaceAdded,
+                    trailingSpaceAdded = autoSpacePlan.trailingSpaceAdded,
+                    internalSpacesAdded = autoSpacePlan.internalSpacesAdded,
+                    createdAtMs = commitUptime,
+                ),
+            )
         }
         backspaceDemote.onNonTopCommit()
         recallDemoteWord = null
@@ -7617,12 +7738,12 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         ZgTrace.on("backspace") { "撤销删除：放回 ${text.length} 个字符" }
     }
 
-    /** 插入一段文字：结束当前组字与联想，再把候选栏收回工具条；[learn] 为假时只上屏不学习，[statsSource] 控制是否计入输入统计。 */
+    /** 插入一段文字：结束当前组字与联想，再把候选栏收回工具条；[learn] 为假时只上屏不学习，[statsSource] 控制是否计入输入统计，返回实际落屏文本。 */
     private fun insertText(
         text: String,
         learn: Boolean = true,
         statsSource: CommitSource = CommitSource.TYPING,
-    ) {
+    ): String {
         dismissPredictions()
         // 又插了别的文字，之前删掉或自动插入的那段不再撤销回来
         deleteUndo = null
@@ -7633,7 +7754,26 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         // 插入的文字没经过 rime 提交
         rimeEngine?.invalidatePredictions()
         directEnglishTracker.reset()
-        targetInputConnection()?.commitText(text, 1)
+        val connection = targetInputConnection()
+        val autoSpacePlan = if (connection != null && statsSource == CommitSource.TYPING) {
+            planPanguAutoSpace(connection, text)
+        } else {
+            dev.yunluo.zheguang.core.AutoSpaceResult(text)
+        }
+        val commitUptime = SystemClock.uptimeMillis()
+        lastImeCommitUptimeMs = commitUptime
+        connection?.commitText(autoSpacePlan.text, 1)
+        if (autoSpacePlan.anySpaceAdded) {
+            rollbackStack.push(
+                RollbackAction.AutoSpace(
+                    committedWord = text,
+                    leadingSpaceAdded = autoSpacePlan.leadingSpaceAdded,
+                    trailingSpaceAdded = autoSpacePlan.trailingSpaceAdded,
+                    internalSpacesAdded = autoSpacePlan.internalSpacesAdded,
+                    createdAtMs = commitUptime,
+                ),
+            )
+        }
         backspaceDemote.onNonTopCommit()
         recallDemoteWord = null
         recordCommit(text, source = statsSource)
@@ -7655,6 +7795,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         // 数字页左列的符号条插完就重算一次算式结果
         scheduleFormulaPreview()
         scheduleEmailSuffixes()
+        return autoSpacePlan.text
     }
 
     /** 插入符页选中的符号：原样上屏，不做中英文标点转换，按上下文补右半边配对符号。 */
@@ -7831,7 +7972,42 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
 
     /** 不经组字的直接上屏：统计与中英联想上下文一起记，rime 没经手时作废它的预测段。 */
     private fun commitDirectText(text: String, hadComposition: Boolean = false) {
-        commitPunctuationText(text, hadComposition)
+        val connection = targetInputConnection()
+        clearRollbackState()
+        val autoSpacePlan = if (connection != null && text.isNotEmpty() && pairClosingOf(text) == null) {
+            planPanguAutoSpace(connection, text)
+        } else {
+            dev.yunluo.zheguang.core.AutoSpaceResult(text)
+        }
+        if (connection != null && autoSpacePlan.anySpaceAdded) {
+            val commitUptime = SystemClock.uptimeMillis()
+            lastImeCommitUptimeMs = commitUptime
+            val keepCaretBeforeTrailing = autoSpacePlan.trailingSpaceAdded && text.length == 1
+            if (keepCaretBeforeTrailing) {
+                val caret = if (hadComposition) null else caretOffset(connection)
+                connection.beginBatchEdit()
+                try {
+                    connection.commitText(autoSpacePlan.text, 1)
+                    setCaretOrKey(connection, caret?.plus(autoSpacePlan.text.length - 1), -1)
+                } finally {
+                    connection.endBatchEdit()
+                }
+            } else {
+                connection.commitText(autoSpacePlan.text, 1)
+            }
+            rollbackStack.push(
+                RollbackAction.AutoSpace(
+                    committedWord = text,
+                    leadingSpaceAdded = autoSpacePlan.leadingSpaceAdded,
+                    trailingSpaceAdded = autoSpacePlan.trailingSpaceAdded,
+                    internalSpacesAdded = autoSpacePlan.internalSpacesAdded,
+                    trailingSpaceAfterCursor = keepCaretBeforeTrailing,
+                    createdAtMs = commitUptime,
+                ),
+            )
+        } else {
+            commitPunctuationText(text, hadComposition)
+        }
         if (hadComposition) {
             backspaceDemote.appendTrailing(text)
         } else {
@@ -8528,22 +8704,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         // 粤拼的词库是粤语用字，只按输入码记下选过的词
         if (cantonese && !literalsSplitWord()) learnCantoneseWord(word, currentInput)
         // 中英/数字混排盘古之白自动空格（默认关闭，仅在用户开启设置且处于安全非代码/非密码场景时启用，并压入撤销栈支持单键退格撤回）
-        val panguAutoSpace = ZgSettings.panguAutoSpaceEnabled(this)
-        val autoSpaceAllowed = panguAutoSpace && !privateInput && !activeFieldDecision.disableAutoSpace &&
-            !activeSceneProfile.preferAscii && chineseLike && !japanese && !shapeInput
-        val autoSpacePlan = if (autoSpaceAllowed) {
-            val before16 = runCatching { connection.getTextBeforeCursor(16, 0) }.getOrNull()?.toString().orEmpty()
-            val after4 = runCatching { connection.getTextAfterCursor(4, 0) }.getOrNull()?.toString().orEmpty()
-            AutoSpacing.plan(
-                beforeCursor = before16,
-                inserting = fullText,
-                afterCursor = after4,
-                enabled = panguAutoSpace,
-                sceneDisabled = activeFieldDecision.disableAutoSpace,
-            )
-        } else {
-            dev.yunluo.zheguang.core.AutoSpaceResult(fullText)
-        }
+        val autoSpacePlan = planPanguAutoSpace(connection, fullText)
         // 应用没接下这次上屏就保留组字，别把它清掉
         val commitUptime = SystemClock.uptimeMillis()
         lastImeCommitUptimeMs = commitUptime
@@ -8557,6 +8718,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
                     committedWord = fullText,
                     leadingSpaceAdded = autoSpacePlan.leadingSpaceAdded,
                     trailingSpaceAdded = autoSpacePlan.trailingSpaceAdded,
+                    internalSpacesAdded = autoSpacePlan.internalSpacesAdded,
                     createdAtMs = commitUptime,
                 ),
             )
@@ -8801,12 +8963,12 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         symbolCandidate = null
         clearSentenceGuess()
         rimeEngine?.reset()
-        insertText(fullText, learn = false)
+        val committedGuess = insertText(fullText, learn = false)
         val guessCommittedAt = SystemClock.uptimeMillis()
         lastImeCommitUptimeMs = guessCommittedAt
         rollbackStack.push(
             RollbackAction.SentenceGuessCommit(
-                committedText = fullText,
+                committedText = committedGuess,
                 originalComposing = currentInput,
                 createdAtMs = guessCommittedAt,
             ),
@@ -10189,10 +10351,29 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             rimeEngine?.invalidatePredictions()
         }
         val text = fromEngine ?: word
-        val committed = if (english) spacedEnglish(text, connection) else text
+        val autoSpacePlan = if (!english) {
+            planPanguAutoSpace(connection, text)
+        } else {
+            dev.yunluo.zheguang.core.AutoSpaceResult(text)
+        }
+        val committed = if (english) spacedEnglish(text, connection) else autoSpacePlan.text
+        val commitUptime = SystemClock.uptimeMillis()
+        lastImeCommitUptimeMs = commitUptime
         if (!connection.commitText(committed, 1)) {
             ZgTrace.on("commit") { "联想上屏 '$committed' 返回 false" }
             return
+        }
+        clearRollbackState()
+        if (!english && autoSpacePlan.anySpaceAdded) {
+            rollbackStack.push(
+                RollbackAction.AutoSpace(
+                    committedWord = text,
+                    leadingSpaceAdded = autoSpacePlan.leadingSpaceAdded,
+                    trailingSpaceAdded = autoSpacePlan.trailingSpaceAdded,
+                    internalSpacesAdded = autoSpacePlan.internalSpacesAdded,
+                    createdAtMs = commitUptime,
+                ),
+            )
         }
         recordCommit(text, asWord = true)
         recordEnglishWord(text)
@@ -13402,9 +13583,24 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         if (chinese && !cantonese && !shapeInput && resolvedSyllable.isEmpty()) {
             resolvedSyllable = firstSyllableLetters(input)
         }
-        if (!connection.commitText(text, 1)) {
-            ZgTrace.on("commit") { "单字上屏 '$text' 返回 false" }
+        val autoSpacePlan = planPanguAutoSpace(connection, text)
+        val commitUptime = SystemClock.uptimeMillis()
+        lastImeCommitUptimeMs = commitUptime
+        if (!connection.commitText(autoSpacePlan.text, 1)) {
+            ZgTrace.on("commit") { "单字上屏 '${autoSpacePlan.text}' 返回 false" }
             return
+        }
+        clearRollbackState()
+        if (autoSpacePlan.anySpaceAdded) {
+            rollbackStack.push(
+                RollbackAction.AutoSpace(
+                    committedWord = text,
+                    leadingSpaceAdded = autoSpacePlan.leadingSpaceAdded,
+                    trailingSpaceAdded = autoSpacePlan.trailingSpaceAdded,
+                    internalSpacesAdded = autoSpacePlan.internalSpacesAdded,
+                    createdAtMs = commitUptime,
+                ),
+            )
         }
         backspaceDemote.onNonTopCommit()
         recallDemoteWord = null
@@ -15572,6 +15768,41 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         statsDateStampAt = now
         statsDateStampDay = day
         return statsDateStamp
+    }
+
+    /** 当前是否启用盘古之白中英/数字自动空格（默认关闭，仅安全非隐私/非代码/非日语/非字形场景启用）。 */
+    private fun panguAutoSpaceAllowed(): Boolean =
+        ZgSettings.panguAutoSpaceEnabled(this) &&
+            !privateInput &&
+            !activeFieldDecision.disableAutoSpace &&
+            !activeSceneProfile.preferAscii &&
+            !japanese &&
+            !shapeInput &&
+            !(clipboardSearchOpen && clipboardSearchFocused)
+
+    /** 按光标前后文规划盘古之白自动空格（含前边界、内部混排边界与后边界）。 */
+    private fun planPanguAutoSpace(
+        connection: InputConnection,
+        inserting: String,
+        includeAfter: Boolean = true,
+    ): dev.yunluo.zheguang.core.AutoSpaceResult {
+        if (!panguAutoSpaceAllowed() || inserting.isEmpty()) {
+            return dev.yunluo.zheguang.core.AutoSpaceResult(inserting)
+        }
+        val before16 = runCatching { connection.getTextBeforeCursor(16, 0) }
+            .getOrNull()?.toString().orEmpty()
+        val after4 = if (includeAfter) {
+            runCatching { connection.getTextAfterCursor(4, 0) }.getOrNull()?.toString().orEmpty()
+        } else {
+            ""
+        }
+        return AutoSpacing.plan(
+            beforeCursor = before16,
+            inserting = inserting,
+            afterCursor = after4,
+            enabled = true,
+            sceneDisabled = activeFieldDecision.disableAutoSpace,
+        )
     }
 
     /** 记一次按键，只统计打字用的键。 */

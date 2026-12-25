@@ -32,16 +32,49 @@ bool isStructuredAsciiPunctContext(uint32_t sym, const std::string &beforeUTF8);
 bool isEmptyAutoPair(const std::string &beforeUTF8,
                      const std::string &afterUTF8);
 
+/** 盘古之白中英/数字自动空格规划结果（与 Android `AutoSpaceResult` 对齐）。 */
+struct AutoSpacePlan {
+  std::string text;
+  bool leadingSpaceAdded = false;
+  bool internalSpaceAdded = false;
+  bool trailingSpaceAdded = false;
+
+  bool anySpaceAdded() const {
+    return leadingSpaceAdded || internalSpaceAdded || trailingSpaceAdded;
+  }
+};
+
+/** 判断指定场景是否应禁用盘古之白自动空格（代码/终端/网址/邮箱/密码/纯数字表单）。 */
+bool isAutoSpaceSceneDisabled(InputScene scene);
+
+/** 判断 [leftUTF8] 末尾与 [rightUTF8] 开头之间是否需要自动补单个半角空格。 */
+bool needsAutoSpaceBoundary(const std::string &leftUTF8,
+                            const std::string &rightUTF8);
+
 /**
- * 盘古之白中英/数字自动加空格助手：
- * - 在中文与英文/数字交界处补单个半角空格；
- * - 自动跳过百分号/温度/角度等单位（50%、37℃、90°）与标点；
+ * 盘古之白中英/数字全功能自动空格规划（与 Android `AutoSpacing.plan` 对齐）：
+ * - 在左侧 [beforeCursorUTF8] 与 [insertingUTF8] 交界处自动补空格；
+ * - 在 [insertingUTF8] 内部的中英/数字交界处自动补空格（如 `写Python` → `写 Python`）；
+ * - 在右侧 [insertingUTF8] 与 [afterCursorUTF8] 交界处自动补空格（句中插入如 `你好|世界` + `GitHub` → `你好 GitHub 世界`）；
+ * - 自动跳过 `%`/`℃`/`℉`/`°`/`‰`/`￥`/`$` 等附着单位/符号、`第1个`/`周3`/`初2`/`高3`/`星期5`、
+ *   中文日期时间（`2026年12月25日`/`3点15分`）以及网址/邮箱/版本号/路径（`https://`/`v1.2`/`a@b.com`），绝不产生双空格。
+ */
+AutoSpacePlan planAutoSpacing(const std::string &beforeCursorUTF8,
+                              const std::string &insertingUTF8,
+                              const std::string &afterCursorUTF8 = {},
+                              bool enabled = true,
+                              bool sceneDisabled = false);
+
+/**
+ * 盘古之白中英/数字自动加空格助手（便捷封装）：
+ * - 在中文与英文/数字交界处补单个半角空格（含文本内部及可选右侧上下文）；
  * - 在代码/终端/网址/邮箱/密码/数字场景下自动关闭。
  */
 std::string autoSpaceBetween(const std::string &beforeUTF8,
                              const std::string &incomingUTF8,
                              InputScene scene = InputScene::General,
-                             bool enabled = true);
+                             bool enabled = true,
+                             const std::string &afterUTF8 = {});
 
 /**
  * 标点前文英数检测与退格恢复跟踪器（Linux fcitx5、Windows TSF、macOS 共用）。

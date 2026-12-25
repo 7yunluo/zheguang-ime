@@ -293,6 +293,8 @@ class ZheGuangState : public InputContextProperty {
   zg::DirectEnglishTracker directEnglish;
   // 组字+标点同键落词时捕获刚上屏的片段，避免异步 surroundingText 滞后
   std::string lastCommittedChunk;
+  // 跟踪光标前近期已上屏文本（在不支持 surroundingText 或异步滞后的宿主中兜底盘古之白）
+  std::string editorContextBefore;
   // 按会话追踪部署代次与配置代次，确保多窗口都能及时同步方案
   uint64_t appliedDeployGen = 0;
   uint64_t appliedConfigGen = 0;
@@ -348,6 +350,62 @@ bool isModifierKey(uint32_t sym) {
     default:
       return false;
   }
+}
+
+bool isNavigationOrEditResetSym(uint32_t sym) {
+  switch (sym) {
+    case FcitxKey_Left:
+    case FcitxKey_KP_Left:
+    case FcitxKey_Right:
+    case FcitxKey_KP_Right:
+    case FcitxKey_Up:
+    case FcitxKey_KP_Up:
+    case FcitxKey_Down:
+    case FcitxKey_KP_Down:
+    case FcitxKey_Home:
+    case FcitxKey_KP_Home:
+    case FcitxKey_End:
+    case FcitxKey_KP_End:
+    case FcitxKey_Page_Up:
+    case FcitxKey_KP_Page_Up:
+    case FcitxKey_Page_Down:
+    case FcitxKey_KP_Page_Down:
+    case FcitxKey_Delete:
+    case FcitxKey_KP_Delete:
+      return true;
+    default:
+      return false;
+  }
+}
+
+std::string trimUtf8TailCharsLinux(const std::string &text, size_t maxChars) {
+  if (text.empty() || maxChars == 0) return {};
+  const auto cps = zg::utf8Split(text);
+  if (cps.size() <= maxChars) return text;
+  std::string out;
+  for (size_t i = cps.size() - maxChars; i < cps.size(); ++i) {
+    out += cps[i];
+  }
+  return out;
+}
+
+void appendLinuxEditorContext(ZheGuangState *state, const std::string &text) {
+  if (state == nullptr || text.empty()) return;
+  state->editorContextBefore =
+      trimUtf8TailCharsLinux(state->editorContextBefore + text, 64);
+}
+
+void popLinuxEditorContextChar(ZheGuangState *state) {
+  if (state == nullptr || state->editorContextBefore.empty()) return;
+  auto cps = zg::utf8Split(state->editorContextBefore);
+  if (cps.empty()) {
+    state->editorContextBefore.clear();
+    return;
+  }
+  cps.pop_back();
+  std::string out;
+  for (const auto &c : cps) out += c;
+  state->editorContextBefore = std::move(out);
 }
 
 /** 组字里的原文是否全部落在末尾；若夹在词中间把 splitWord 设为 true。 */
@@ -877,6 +935,7 @@ class ZheGuangEngine : public InputMethodEngineV2 {
     state->smartPunct.reset();
     state->directEnglish.reset();
     state->lastCommittedChunk.clear();
+    state->editorContextBefore.clear();
     cancelStateGuess(state);
     clearPicked(state);
     state->pickedQuickPhrases.clear();
@@ -2022,8 +2081,14 @@ class ZheGuangEngine : public InputMethodEngineV2 {
   /** 把 rime 里已经确定的上屏文字交给应用。 */
   void flushCommit(InputContext *ic, ZheGuangState *state,
                    bool countInStats = true);
+  zg::AutoSpacePlan planPanguAutoSpace(InputContext *ic,
+                                       const ZheGuangState *state,
+                                       const std::string &incoming,
+                                       bool includeAfter = true) const;
   std::string applyPanguAutoSpace(InputContext *ic,
-                                  const std::string &incoming) const;
+                                  const ZheGuangState *state,
+                                  const std::string &incoming,
+                                  bool includeAfter = true) const;
 
   void handleKeyEvent(KeyEvent &event);
   bool selectSlot(InputContext *ic, ZheGuangState *state, int slot);
@@ -2253,6 +2318,11 @@ void ZheGuangEngine::insertText(InputContext *ic, const std::string &text) {
   if (auto *state = ic->propertyFor(stateFactory_.get()); state != nullptr) {
     state->lastCommittedChunk += text;
     state->smartPunct.onTextCommitted(text);
+    if (!isPrivateContext(ic)) {
+      appendLinuxEditorContext(state, text);
+    } else {
+      state->editorContextBefore.clear();
+    }
   }
 }
 
@@ -2827,30 +2897,37 @@ void ZheGuangEngine::stopClipboardWatcher() {
   }
 }
 
-std::string ZheGuangEngine::applyPanguAutoSpace(
-    InputContext *ic, const std::string &incoming) const {
-  if (!settings_.panguAutoSpace || ic == nullptr || incoming.empty() ||
-      isPrivateContext(ic)) {
-    return incoming;
+zg::AutoSpacePlan ZheGuangEngine::planPanguAutoSpace(
+    InputContext *ic, const ZheGuangState *state, const std::string &incoming,
+    bool includeAfter) const {
+  zg::AutoSpacePlan noop;
+  noop.text = incoming;
+  if (!settings_.panguAutoSpace || ic == nullptr || incoming.empty()) {
+    return noop;
   }
-  const auto &surrounding = ic->surroundingText();
-  if (!surrounding.isValid()) {
-    return incoming;
+  const uint32_t flags = scopeFlagsOf(ic);
+  if (zg::AppSceneClassifier::isPrivateScope(flags) ||
+      zg::AppSceneClassifier::isForcedAsciiScope(flags)) {
+    return noop;
   }
-  const auto chars = zg::utf8Split(surrounding.text());
-  const size_t cursor = std::min<size_t>(surrounding.cursor(), chars.size());
-  if (cursor == 0) {
-    return incoming;
-  }
-  const size_t start = cursor > 16 ? (cursor - 16) : 0;
   std::string before;
-  for (size_t i = start; i < cursor; ++i) {
-    before += chars[i];
+  std::string after;
+  extractSurroundingWindow(ic, &before, &after);
+  if (before.empty() && state != nullptr && !state->editorContextBefore.empty()) {
+    before = state->editorContextBefore;
   }
   const zg::InputScene scene =
-      zg::AppSceneClassifier::classify(ic->program(), scopeFlagsOf(ic));
-  return zg::autoSpaceBetween(before, incoming, scene,
-                              settings_.panguAutoSpace);
+      zg::AppSceneClassifier::classify(ic->program(), flags);
+  return zg::planAutoSpacing(before, incoming,
+                             includeAfter ? after : std::string(),
+                             settings_.panguAutoSpace,
+                             zg::isAutoSpaceSceneDisabled(scene));
+}
+
+std::string ZheGuangEngine::applyPanguAutoSpace(
+    InputContext *ic, const ZheGuangState *state, const std::string &incoming,
+    bool includeAfter) const {
+  return planPanguAutoSpace(ic, state, incoming, includeAfter).text;
 }
 
 void ZheGuangEngine::flushCommit(InputContext *ic, ZheGuangState *state,
@@ -2862,10 +2939,15 @@ void ZheGuangEngine::flushCommit(InputContext *ic, ZheGuangState *state,
     // 攒下的大写字母按它当初的位置夹进词面
     const std::string out = zg::splitByLiterals(committed, code, state->literals,
                                                 doublePinyinSchema_);
-    const std::string spaced = applyPanguAutoSpace(ic, out);
+    const std::string spaced = applyPanguAutoSpace(ic, state, out, true);
     ic->commitString(spaced);
     state->lastCommittedChunk += spaced;
-    state->smartPunct.onTextCommitted(out);
+    state->smartPunct.onTextCommitted(spaced);
+    if (!isPrivateContext(ic)) {
+      appendLinuxEditorContext(state, spaced);
+    } else {
+      state->editorContextBefore.clear();
+    }
     if (!countInStats) {
       recordCommit(ic, committed, /*asWord=*/false, /*countInStats=*/false);
     } else if (!state->pickedQuickPhrases.empty()) {
@@ -3275,10 +3357,8 @@ void ZheGuangEngine::commitFirstCandidate(InputContext *ic,
         !state->assembled.empty()
             ? state->assembled[static_cast<size_t>(slot)].text
             : state->englishWord;
-    const std::string spaced = applyPanguAutoSpace(ic, text);
-    ic->commitString(spaced);
-    state->lastCommittedChunk += spaced;
-    state->smartPunct.onTextCommitted(text);
+    const std::string spaced = applyPanguAutoSpace(ic, state, text, true);
+    insertText(ic, spaced);
     recordCommit(ic, text, true);
     if (!commitPrivate && zg::EnglishLearned::isPureEnglish(text)) {
       zg::EnglishLearned::instance().learn(text);
@@ -3331,10 +3411,8 @@ void ZheGuangEngine::commitFirstCandidate(InputContext *ic,
     consumedAll = true;
     // 注入的候选不在 rime 候选里：已选的字和攒下的原文都要跟着出去
     const std::string full = injectedText(state->session, first.text, state->literals);
-    const std::string spaced = applyPanguAutoSpace(ic, full);
-    ic->commitString(spaced);
-    state->lastCommittedChunk += spaced;
-    state->smartPunct.onTextCommitted(full);
+    const std::string spaced = applyPanguAutoSpace(ic, state, full, true);
+    insertText(ic, spaced);
     recordCommit(ic, first.text, /*asWord=*/!isQuickPhrase,
                  /*countInStats=*/!isQuickPhrase);
     const std::string litText = zg::literalsText(state->literals);
@@ -3447,10 +3525,8 @@ bool ZheGuangEngine::selectSlot(InputContext *ic, ZheGuangState *state,
   if (!active->englishWord.empty()) {
     const std::string text =
         active->assembled[static_cast<size_t>(slot)].text;
-    const std::string spaced = applyPanguAutoSpace(ic, text);
-    ic->commitString(spaced);
-    active->lastCommittedChunk += spaced;
-    active->smartPunct.onTextCommitted(text);
+    const std::string spaced = applyPanguAutoSpace(ic, active, text, true);
+    insertText(ic, spaced);
     recordCommit(ic, text, true);
     if (!slotPrivate && zg::EnglishLearned::isPureEnglish(text)) {
       zg::EnglishLearned::instance().learn(text);
@@ -3499,10 +3575,8 @@ bool ZheGuangEngine::selectSlot(InputContext *ic, ZheGuangState *state,
     // 注入的候选不在 rime 候选里：已选的字和攒下的原文都要跟着出去
     const std::string full =
         injectedText(active->session, candidate.text, active->literals);
-    const std::string spaced = applyPanguAutoSpace(ic, full);
-    ic->commitString(spaced);
-    active->lastCommittedChunk += spaced;
-    active->smartPunct.onTextCommitted(full);
+    const std::string spaced = applyPanguAutoSpace(ic, active, full, true);
+    insertText(ic, spaced);
     recordCommit(ic, candidate.text, /*asWord=*/!isQuickPhrase,
                  /*countInStats=*/!isQuickPhrase);
     const std::string litText = zg::literalsText(active->literals);
@@ -3650,7 +3724,8 @@ void ZheGuangEngine::commitPlainAndReset(InputContext *ic, ZheGuangState *state,
     flushCommit(ic, state);
     engine().clearComposition(state->session);
   }
-  insertText(ic, text);
+  const std::string spaced = applyPanguAutoSpace(ic, state, text, true);
+  insertText(ic, spaced);
   recordCommit(ic, text, false);
   state->demote.onNonTopCommit();
   state->directEnglish.reset();
@@ -3888,6 +3963,11 @@ void ZheGuangEngine::handlePunctuation(InputContext *ic, ZheGuangState *state,
     if (state != nullptr) {
       state->lastCommittedChunk += output.text;
       state->smartPunct.onPunctuationCommitted(output.text);
+      if (!isPrivateContext(ic)) {
+        appendLinuxEditorContext(state, output.text);
+      } else {
+        state->editorContextBefore.clear();
+      }
     }
   }
   recordCommit(ic, output.text, false);
@@ -4159,10 +4239,12 @@ void ZheGuangEngine::handleKeyEvent(KeyEvent &event) {
         // Ctrl+Backspace 整词删除：直接把刚上屏的首位词记为已退掉，并抑制下一次自动英文标点
         state->demote.onBackspaceWholeWord();
         state->smartPunct.onBackspace();
+        state->editorContextBefore.clear();
       } else if (!isModifierKey(sym)) {
         state->demote.reset();
         state->smartPunct.reset();
         state->directEnglish.reset();
+        state->editorContextBefore.clear();
       }
       return;
     }
@@ -4291,16 +4373,16 @@ void ZheGuangEngine::handleKeyEvent(KeyEvent &event) {
 
   const bool keyPrivate = isPrivateContext(ic);
   switch (decision.action) {
-    case zg::KeyAction::Ignore:
+    case zg::KeyAction::Ignore: {
       recordKeySym(ic, sym);
       if (!probe.composing) {
         if (sym == FcitxKey_BackSpace) {
           state->demote.onBackspaceChars(1);
           state->smartPunct.onBackspace();
           state->directEnglish.onBackspace();
+          popLinuxEditorContextChar(state);
         } else if (!isModifierKey(sym)) {
           state->demote.reset();
-          state->smartPunct.onPassThroughKey(sym);
           if (keyPrivate) {
             state->directEnglish.reset();
           } else {
@@ -4308,6 +4390,9 @@ void ZheGuangEngine::handleKeyEvent(KeyEvent &event) {
             if (!flushed.empty()) {
               zg::EnglishLearned::instance().learn(flushed);
             }
+          }
+          if (isNavigationOrEditResetSym(sym)) {
+            state->editorContextBefore.clear();
           }
         }
       }
@@ -4328,7 +4413,38 @@ void ZheGuangEngine::handleKeyEvent(KeyEvent &event) {
           return;
         }
       }
+      if (!probe.composing && !settings_.fullShape && settings_.panguAutoSpace &&
+          !keyPrivate) {
+        char directCh = '\0';
+        if ((sym >= '0' && sym <= '9') || (sym >= 'a' && sym <= 'z') ||
+            (sym >= 'A' && sym <= 'Z')) {
+          directCh = static_cast<char>(sym);
+        } else if (sym >= FcitxKey_KP_0 && sym <= FcitxKey_KP_9) {
+          directCh = static_cast<char>('0' + (sym - FcitxKey_KP_0));
+        }
+        if (directCh != '\0') {
+          const auto pangu =
+              planPanguAutoSpace(ic, state, std::string(1, directCh), false);
+          if (pangu.leadingSpaceAdded) {
+            insertText(ic, pangu.text);
+            event.filterAndAccept();
+            return;
+          }
+        }
+      }
+      if (!probe.composing && sym != FcitxKey_BackSpace && !isModifierKey(sym)) {
+        state->smartPunct.onPassThroughKey(sym);
+        if (!isNavigationOrEditResetSym(sym) && !keyPrivate) {
+          if (sym >= 0x20 && sym <= 0x7E) {
+            appendLinuxEditorContext(state, std::string(1, static_cast<char>(sym)));
+          } else if (sym >= FcitxKey_KP_0 && sym <= FcitxKey_KP_9) {
+            appendLinuxEditorContext(
+                state, std::string(1, static_cast<char>('0' + (sym - FcitxKey_KP_0))));
+          }
+        }
+      }
       return;
+    }
     case zg::KeyAction::Swallow:
       event.filterAndAccept();
       return;
@@ -4344,9 +4460,9 @@ void ZheGuangEngine::handleKeyEvent(KeyEvent &event) {
           state->demote.onBackspaceChars(1);
           state->smartPunct.onBackspace();
           state->directEnglish.onBackspace();
+          popLinuxEditorContextChar(state);
         } else if (!isModifierKey(sym)) {
           state->demote.reset();
-          state->smartPunct.onPassThroughKey(out.sym);
           if (keyPrivate) {
             state->directEnglish.reset();
           } else {
@@ -4364,6 +4480,25 @@ void ZheGuangEngine::handleKeyEvent(KeyEvent &event) {
         recordCommit(ic, fw, false);
         event.filterAndAccept();
         return;
+      }
+      if (!probe.composing && !settings_.fullShape && settings_.panguAutoSpace &&
+          !keyPrivate &&
+          ((out.sym >= '0' && out.sym <= '9') ||
+           (out.sym >= 'a' && out.sym <= 'z') ||
+           (out.sym >= 'A' && out.sym <= 'Z'))) {
+        const auto pangu = planPanguAutoSpace(
+            ic, state, std::string(1, static_cast<char>(out.sym)), false);
+        if (pangu.leadingSpaceAdded) {
+          insertText(ic, pangu.text);
+          event.filterAndAccept();
+          return;
+        }
+      }
+      if (!probe.composing && sym != FcitxKey_BackSpace && !isModifierKey(sym)) {
+        state->smartPunct.onPassThroughKey(out.sym);
+        if (!keyPrivate && out.sym >= 0x20 && out.sym <= 0x7E) {
+          appendLinuxEditorContext(state, std::string(1, static_cast<char>(out.sym)));
+        }
       }
       KeyStates outStates = raw.states();
       if (out.shift) {
@@ -4446,6 +4581,7 @@ void ZheGuangEngine::handleKeyEvent(KeyEvent &event) {
         // 中文非组字态下 decideKey 把退格派进 Compose，引擎不处理时在这里记退格降权与标点恢复
         state->demote.onBackspaceChars(1);
         state->smartPunct.onBackspace();
+        popLinuxEditorContextChar(state);
       }
       return;
     }

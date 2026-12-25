@@ -173,13 +173,195 @@ bool hasHanBeforeAsciiRun(const std::string &utf8, size_t asciiRunLen) {
   return false;
 }
 
-bool isUnitPrefix(const std::string &incoming) {
-  if (incoming.empty()) return false;
-  const auto chars = utf8Split(incoming);
-  if (chars.empty()) return false;
-  const std::string &first = chars.front();
-  return first == "%" || first == "％" || first == "℃" || first == "℉" ||
-         first == "°" || first == "‰";
+bool isWhitespaceChar(const std::string &ch) {
+  if (ch.empty()) return true;
+  if (ch.size() == 1) {
+    const unsigned char c = static_cast<unsigned char>(ch[0]);
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' ||
+           c == '\f';
+  }
+  const uint32_t cp = utf8Codepoint(ch);
+  return cp == 0x3000u || cp == 0x00A0u;
+}
+
+bool isAttachedUnitChar(const std::string &ch) {
+  return ch == "%" || ch == "％" || ch == "℃" || ch == "℉" || ch == "°" ||
+         ch == "‰" || ch == "‱" || ch == "′" || ch == "″";
+}
+
+bool isPrefixSymbolChar(const std::string &ch) {
+  return ch == "￥" || ch == "¥" || ch == "$" || ch == "＄" || ch == "€" ||
+         ch == "£" || ch == "№";
+}
+
+bool isOrdinalPrefixSingle(const std::string &ch) {
+  return ch == "第" || ch == "初" || ch == "周" || ch == "大" || ch == "高" ||
+         ch == "小";
+}
+
+bool isOrdinalSuffixChar(const std::string &ch) {
+  static const char *const kSuffixes[] = {
+      "个", "天", "次", "名", "章", "节", "页", "步", "位", "条", "种", "集",
+      "季", "期", "排", "行", "列", "题", "版", "代", "层", "楼", "号", "届",
+      "年", "月", "日", "周", "回", "遍", "轮", "场", "局", "关", "级", "等",
+      "组", "队", "班", "部", "篇", "卷", "人", "套", "件", "批", "项", "款",
+      "点", "分", "秒",
+  };
+  for (const char *s : kSuffixes) {
+    if (ch == s) return true;
+  }
+  return false;
+}
+
+bool isCompactDigitHanUnit(const std::string &ch) {
+  static const char *const kUnits[] = {
+      "年", "月", "日", "号", "时", "分", "秒", "点", "元",
+      "块", "角", "毛", "度", "斤", "两", "克", "米", "岁",
+  };
+  for (const char *u : kUnits) {
+    if (ch == u) return true;
+  }
+  return false;
+}
+
+bool isDateTimeConnectorChar(const std::string &ch) {
+  return ch == "年" || ch == "月" || ch == "点" || ch == "时" || ch == "分";
+}
+
+bool isDateTimeConnector(const std::vector<std::string> &leftChars) {
+  if (leftChars.size() < 2) return false;
+  const std::string &last = leftChars.back();
+  const std::string &prev = leftChars[leftChars.size() - 2];
+  return isDateTimeConnectorChar(last) && prev.size() == 1 &&
+         isAsciiDigitByte(static_cast<unsigned char>(prev[0]));
+}
+
+bool isOrdinalPrefixChars(const std::vector<std::string> &chars, size_t len) {
+  if (len == 0) return false;
+  if (len >= 2 && chars[len - 2] == "星" && chars[len - 1] == "期") {
+    return true;
+  }
+  const std::string &last = chars[len - 1];
+  if (!isOrdinalPrefixSingle(last)) return false;
+  // 「大/高/小」只在单独成年级称谓或前无汉字时抑制，避免误伤「大小3个」
+  if (last == "大" || last == "高" || last == "小") {
+    return len == 1 || !isHan(utf8Codepoint(chars[len - 2]));
+  }
+  return true;
+}
+
+bool endsWithOrdinalNumber(const std::vector<std::string> &leftChars) {
+  size_t i = leftChars.size();
+  while (i > 0 && leftChars[i - 1].size() == 1 &&
+         isAsciiDigitByte(static_cast<unsigned char>(leftChars[i - 1][0]))) {
+    --i;
+  }
+  if (i == leftChars.size() || i == 0) return false;
+  return isOrdinalPrefixChars(leftChars, i);
+}
+
+bool precededByAsciiLetter(const std::vector<std::string> &leftChars) {
+  size_t i = leftChars.size();
+  while (i > 0 && leftChars[i - 1].size() == 1 &&
+         isAsciiDigitByte(static_cast<unsigned char>(leftChars[i - 1][0]))) {
+    --i;
+  }
+  return i > 0 && leftChars[i - 1].size() == 1 &&
+         isAsciiAlphaByte(static_cast<unsigned char>(leftChars[i - 1][0]));
+}
+
+std::string leadingAsciiRun(const std::string &utf8) {
+  size_t pos = 0;
+  while (pos < utf8.size()) {
+    const unsigned char b = static_cast<unsigned char>(utf8[pos]);
+    if (b >= 0x21u && b <= 0x7Eu) {
+      ++pos;
+    } else {
+      break;
+    }
+  }
+  return utf8.substr(0, pos);
+}
+
+bool isStructuredAsciiToken(const std::string &rawToken) {
+  if (rawToken.size() < 3) return false;
+  // 去掉首尾普通标点外壳（如引号/括号）再判断主体是否为网址/邮箱/版本号/路径
+  size_t begin = 0;
+  size_t end = rawToken.size();
+  while (begin < end &&
+         (rawToken[begin] == '(' || rawToken[begin] == '[' ||
+          rawToken[begin] == '<' || rawToken[begin] == '"' ||
+          rawToken[begin] == '\'')) {
+    ++begin;
+  }
+  while (end > begin &&
+         (rawToken[end - 1] == ')' || rawToken[end - 1] == ']' ||
+          rawToken[end - 1] == '>' || rawToken[end - 1] == '"' ||
+          rawToken[end - 1] == '\'' || rawToken[end - 1] == ',' ||
+          rawToken[end - 1] == '.' || rawToken[end - 1] == ';' ||
+          rawToken[end - 1] == ':' || rawToken[end - 1] == '!' ||
+          rawToken[end - 1] == '?')) {
+    --end;
+  }
+  if (end - begin < 3) return false;
+  const std::string token = rawToken.substr(begin, end - begin);
+  const std::string low = lowerAsciiToken(token);
+
+  // 1. URL (https://..., http://..., ftp://..., ws://..., www.xxx...)
+  if (low.find("://") != std::string::npos ||
+      (low.rfind("www.", 0) == 0 && low.size() > 4)) {
+    return true;
+  }
+
+  // 2. Email (a@b.com / user@host)
+  const size_t at = token.find('@');
+  if (at != std::string::npos && at > 0 && at + 2 < token.size() &&
+      token.find('.', at + 1) != std::string::npos) {
+    return true;
+  }
+
+  // 3. Version (v1.2 / V2.0.1 / 1.0.0)
+  if ((token[0] == 'v' || token[0] == 'V') && token.size() >= 4 &&
+      isAsciiDigitByte(static_cast<unsigned char>(token[1]))) {
+    const size_t dot = token.find('.');
+    if (dot != std::string::npos && dot > 1 && dot + 1 < token.size() &&
+        isAsciiDigitByte(static_cast<unsigned char>(token[dot + 1]))) {
+      return true;
+    }
+  }
+  {
+    int dotCount = 0;
+    bool allVerChars = true;
+    bool prevDot = true;
+    for (unsigned char b : token) {
+      if (isAsciiDigitByte(b)) {
+        prevDot = false;
+      } else if (b == '.') {
+        if (prevDot) {
+          allVerChars = false;
+          break;
+        }
+        ++dotCount;
+        prevDot = true;
+      } else {
+        allVerChars = false;
+        break;
+      }
+    }
+    if (allVerChars && !prevDot && dotCount >= 2) {
+      return true;
+    }
+  }
+
+  // 4. Filesystem path (/usr/bin, C:\Users, ./foo, src/main.cpp)
+  const size_t slash = token.find('/');
+  const size_t backslash = token.find('\\');
+  if ((slash != std::string::npos && token.size() >= 3 &&
+       (slash == 0 || (slash > 0 && slash + 1 < token.size()))) ||
+      (backslash != std::string::npos && token.size() >= 3)) {
+    return true;
+  }
+  return false;
 }
 
 }  // namespace
@@ -269,40 +451,139 @@ bool isEmptyAutoPair(const std::string &beforeUTF8,
   return !closing.empty() && closing == afterChars.front();
 }
 
+bool isAutoSpaceSceneDisabled(InputScene scene) {
+  return scene == InputScene::CodeTerminal || scene == InputScene::UrlBrowser ||
+         scene == InputScene::Email || scene == InputScene::Password ||
+         scene == InputScene::NumericForm;
+}
+
+bool needsAutoSpaceBoundary(const std::string &leftUTF8,
+                            const std::string &rightUTF8) {
+  if (leftUTF8.empty() || rightUTF8.empty()) {
+    return false;
+  }
+  const auto leftChars = utf8Split(leftUTF8);
+  const auto rightChars = utf8Split(rightUTF8);
+  if (leftChars.empty() || rightChars.empty()) {
+    return false;
+  }
+  const std::string &l = leftChars.back();
+  const std::string &r = rightChars.front();
+  if (isWhitespaceChar(l) || isWhitespaceChar(r)) {
+    return false;
+  }
+  if (isPrefixSymbolChar(l) || isAttachedUnitChar(r)) {
+    return false;
+  }
+
+  const bool lHan = isHan(utf8Codepoint(l));
+  const bool rHan = isHan(utf8Codepoint(r));
+  const bool lAlnum =
+      l.size() == 1 && isAsciiAlphaNumByte(static_cast<unsigned char>(l[0]));
+  const bool rAlnum =
+      r.size() == 1 && isAsciiAlphaNumByte(static_cast<unsigned char>(r[0]));
+
+  // 汉字 + 字母/数字
+  if (lHan && rAlnum) {
+    const unsigned char rc = static_cast<unsigned char>(r[0]);
+    if (isAsciiDigitByte(rc)) {
+      if (isOrdinalPrefixChars(leftChars, leftChars.size())) {
+        return false;
+      }
+      if (isDateTimeConnector(leftChars)) {
+        return false;
+      }
+    }
+    if (isStructuredAsciiToken(leadingAsciiRun(rightUTF8))) {
+      return false;
+    }
+    return true;
+  }
+
+  // 字母/数字 + 汉字
+  if (lAlnum && rHan) {
+    const unsigned char lc = static_cast<unsigned char>(l[0]);
+    if (isAsciiDigitByte(lc)) {
+      if (isOrdinalSuffixChar(r) && endsWithOrdinalNumber(leftChars)) {
+        return false;
+      }
+      if (isCompactDigitHanUnit(r) && !precededByAsciiLetter(leftChars)) {
+        return false;
+      }
+    }
+    if (isStructuredAsciiToken(trailingAsciiRun(leftUTF8))) {
+      return false;
+    }
+    return true;
+  }
+
+  return false;
+}
+
+AutoSpacePlan planAutoSpacing(const std::string &beforeCursorUTF8,
+                              const std::string &insertingUTF8,
+                              const std::string &afterCursorUTF8,
+                              bool enabled,
+                              bool sceneDisabled) {
+  AutoSpacePlan plan;
+  plan.text = insertingUTF8;
+  if (!enabled || sceneDisabled || insertingUTF8.empty()) {
+    return plan;
+  }
+
+  // 1. 先处理 insertingUTF8 内部的中英/数字交界空格（如 写Python -> 写 Python）
+  const auto chars = utf8Split(insertingUTF8);
+  std::vector<size_t> offsets;
+  offsets.reserve(chars.size());
+  size_t off = 0;
+  for (const auto &ch : chars) {
+    offsets.push_back(off);
+    off += ch.size();
+  }
+  std::string formatted;
+  formatted.reserve(insertingUTF8.size() + 8);
+  for (size_t i = 0; i < chars.size(); ++i) {
+    if (!formatted.empty()) {
+      const std::string rightTail = insertingUTF8.substr(offsets[i]);
+      if (needsAutoSpaceBoundary(formatted, rightTail)) {
+        formatted.push_back(' ');
+        plan.internalSpaceAdded = true;
+      }
+    }
+    formatted += chars[i];
+  }
+
+  // 2. 左侧交界：beforeCursorUTF8 | formatted
+  const bool lead = needsAutoSpaceBoundary(beforeCursorUTF8, formatted);
+  const std::string combinedLeft =
+      lead ? (beforeCursorUTF8 + " " + formatted)
+           : (beforeCursorUTF8 + formatted);
+
+  // 3. 右侧交界：combinedLeft | afterCursorUTF8
+  const bool trail = needsAutoSpaceBoundary(combinedLeft, afterCursorUTF8);
+
+  plan.leadingSpaceAdded = lead;
+  plan.trailingSpaceAdded = trail;
+  plan.text.clear();
+  plan.text.reserve(formatted.size() + (lead ? 1u : 0u) + (trail ? 1u : 0u));
+  if (lead) {
+    plan.text.push_back(' ');
+  }
+  plan.text += formatted;
+  if (trail) {
+    plan.text.push_back(' ');
+  }
+  return plan;
+}
+
 std::string autoSpaceBetween(const std::string &beforeUTF8,
                              const std::string &incomingUTF8,
                              InputScene scene,
-                             bool enabled) {
-  if (!enabled || beforeUTF8.empty() || incomingUTF8.empty()) {
-    return incomingUTF8;
-  }
-  if (scene == InputScene::CodeTerminal || scene == InputScene::UrlBrowser ||
-      scene == InputScene::Email || scene == InputScene::Password ||
-      scene == InputScene::NumericForm) {
-    return incomingUTF8;
-  }
-  if (isUnitPrefix(incomingUTF8)) {
-    return incomingUTF8;
-  }
-  const auto beforeChars = utf8Split(beforeUTF8);
-  const auto inChars = utf8Split(incomingUTF8);
-  if (beforeChars.empty() || inChars.empty()) {
-    return incomingUTF8;
-  }
-  const std::string &prev = beforeChars.back();
-  const std::string &next = inChars.front();
-  const bool prevHan = isHan(utf8Codepoint(prev));
-  const bool nextHan = isHan(utf8Codepoint(next));
-  const bool prevAsciiAlnum =
-      prev.size() == 1 &&
-      isAsciiAlphaNumByte(static_cast<unsigned char>(prev[0]));
-  const bool nextAsciiAlnum =
-      next.size() == 1 &&
-      isAsciiAlphaNumByte(static_cast<unsigned char>(next[0]));
-  if ((prevHan && nextAsciiAlnum) || (prevAsciiAlnum && nextHan)) {
-    return " " + incomingUTF8;
-  }
-  return incomingUTF8;
+                             bool enabled,
+                             const std::string &afterUTF8) {
+  return planAutoSpacing(beforeUTF8, incomingUTF8, afterUTF8, enabled,
+                         isAutoSpaceSceneDisabled(scene))
+      .text;
 }
 
 bool SmartPunctTracker::shouldKeepHalf(

@@ -71,4 +71,51 @@ class RollbackActionTest {
         stack.clear()
         assertTrue(stack.isEmpty)
     }
+
+    @Test
+    fun `rolls back internal and cursor-before-trailing Pangu auto spaces cleanly`() {
+        val stack = RollbackStack()
+
+        // 1. 内部混排自动空格：写Python -> 写 Python，单次退格撤回为 写Python
+        stack.push(
+            RollbackAction.AutoSpace(
+                committedWord = "写Python",
+                leadingSpaceAdded = false,
+                trailingSpaceAdded = false,
+                internalSpacesAdded = 1,
+                createdAtMs = 1_000L,
+            ),
+        )
+        val internal = assertNotNull(stack.popForBackspace(1_200L))
+        assertEquals(8, internal.second.deleteBefore)
+        assertEquals(0, internal.second.deleteAfter)
+        assertEquals("写Python", internal.second.insertBeforeCursor)
+
+        // 2. 句中单字符直出：你好|世界 + 1 -> 你好 1| 世界，单次退格同时撤回光标前后的两个自动空格
+        stack.push(
+            RollbackAction.AutoSpace(
+                committedWord = "1",
+                leadingSpaceAdded = true,
+                trailingSpaceAdded = true,
+                trailingSpaceAfterCursor = true,
+                createdAtMs = 2_000L,
+            ),
+        )
+        val midChar = assertNotNull(stack.popForBackspace(2_200L))
+        assertEquals(2, midChar.second.deleteBefore)
+        assertEquals(1, midChar.second.deleteAfter)
+        assertEquals("1", midChar.second.insertBeforeCursor)
+
+        // 3. 滑行输入含前导与尾随空格
+        stack.push(
+            RollbackAction.GlideCommit(
+                committedText = "hello",
+                leadingSpace = true,
+                trailingSpace = true,
+                createdAtMs = 3_000L,
+            ),
+        )
+        val glide = assertNotNull(stack.popForBackspace(3_200L))
+        assertEquals(7, glide.second.deleteBefore)
+    }
 }

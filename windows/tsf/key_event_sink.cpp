@@ -306,7 +306,8 @@ HRESULT TextService::handleTestKey(ITfContext* pic, WPARAM wParam, LPARAM lParam
            (ev.charCode >= '0' && ev.charCode <= '9'))) ||
         (ev.charCode == 0 && isFallbackPunctVk(wParam, shift));
     const bool isBoundaryKey =
-        (wParam == VK_BACK || wParam == VK_SPACE || wParam == VK_RETURN);
+        (wParam == VK_BACK || wParam == VK_SPACE || wParam == VK_RETURN ||
+         (composing && wParam >= '1' && wParam <= '9'));
     const bool isPasswordField =
         (lastInputScopeFlags_ & zg::ipc::kInputScopePassword) != 0;
     // Query ITfInputScope on composition start (!composing) so browser/Electron/UWP/dialog

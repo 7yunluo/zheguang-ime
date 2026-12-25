@@ -579,6 +579,30 @@ void testServerVoiceStateMachine() {
       }
     }
 
+    // Voice final commit with pangu_auto_space=true formats internal CN/EN spacing cleanly
+    {
+      zg::Settings sPangu = zg::Settings::load();
+      sPangu.panguAutoSpace = true;
+      ZG_CHECK(sPangu.save());
+      engine.onConfigFileChanged();
+
+      engine.onVoiceBallShortClick();
+      zg::server::SpeechEvent finalPangu;
+      finalPangu.kind = zg::server::SpeechEventKind::Final;
+      finalPangu.sessionId = speechRaw->lastStartCfg.sessionId;
+      finalPangu.text = "打开GitHub";
+      engine.onSpeechEvent(finalPangu);
+      callEngine(engine, 1, zg::ipc::OP_POLL_PENDING_COMMIT, sid, {}, hdr, respPayload);
+      zg::ipc::PollPendingCommitResponse panguPoll{};
+      ZG_CHECK(zg::ipc::decodePollPendingCommitResponse(
+          respPayload.data(), respPayload.size(), panguPoll));
+      ZG_CHECK(panguPoll.commitTextUTF8 == "打开 GitHub");
+
+      sPangu.panguAutoSpace = false;
+      ZG_CHECK(sPangu.save());
+      engine.onConfigFileChanged();
+    }
+
     // Password-scoped session: voice final commit MUST NOT increment TypingStats
     zg::ipc::FocusRequest pwdFocus;
     pwdFocus.focused = zg::ipc::kFocusFlagFocused;
@@ -604,10 +628,10 @@ void testServerVoiceStateMachine() {
     const zg::TypingStats todayStats =
         repo.read(zg::TypingStatsSession::defaultToday());
     // Counted voice commits:
-    //   "测试语音，" (5) + "效果很好。" (5) + "手动结束" (4) + 27-char long utterance (27) = 41 chars
+    //   "测试语音，" (5) + "效果很好。" (5) + "手动结束" (4) + 27-char long utterance (27) + "打开GitHub" (8) = 49 chars
     //   Password field "机密密码口令" (6) MUST be excluded; Partial drafts MUST NOT double-count!
-    ZG_CHECK(todayStats.committed == 41);
-    ZG_CHECK(todayStats.commits == 4);
+    ZG_CHECK(todayStats.committed == 49);
+    ZG_CHECK(todayStats.commits == 5);
     ZG_CHECK(todayStats.typingMs >= 250);
   }
   fs::remove_all(tmpHome, ec);

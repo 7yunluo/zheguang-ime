@@ -243,17 +243,89 @@ int main() {
     check("非空括号不误判", !zg::isEmptyAutoPair("（内容", "）"));
     check("不匹配括号不误判", !zg::isEmptyAutoPair("（", "】"));
 
-    // 盘古之白中英/数字自动空格
+    // 盘古之白中英/数字自动空格（左、右、内部、句中及智能例外）
     check("中文接英文自动加空格",
           zg::autoSpaceBetween("使用", "Python", zg::InputScene::DocsNotes) == " Python");
     check("英文接中文自动加空格",
           zg::autoSpaceBetween("Python", "脚本", zg::InputScene::DocsNotes) == " 脚本");
     check("单位符号不加空格",
           zg::autoSpaceBetween("增长50", "%", zg::InputScene::DocsNotes) == "%");
+    check("温度单位不加空格",
+          zg::autoSpaceBetween("室温26", "℃", zg::InputScene::DocsNotes) == "℃");
+    check("角度单位不加空格",
+          zg::autoSpaceBetween("旋转90", "°", zg::InputScene::DocsNotes) == "°");
+    check("货币前缀不加空格",
+          zg::autoSpaceBetween("￥", "100", zg::InputScene::DocsNotes) == "100");
     check("CodeTerminal 不自动加空格",
           zg::autoSpaceBetween("使用", "Python", zg::InputScene::CodeTerminal) == "Python");
     check("开关关闭时不自动加空格",
           zg::autoSpaceBetween("使用", "Python", zg::InputScene::DocsNotes, false) == "Python");
+
+    // 内部中英/数字交界自动空格
+    {
+      const auto p1 = zg::planAutoSpacing("", "写Python", "", true, false);
+      check("单次混排 写Python -> 写 Python",
+            p1.text == "写 Python" && !p1.leadingSpaceAdded &&
+                p1.internalSpaceAdded && !p1.trailingSpaceAdded);
+      const auto p2 = zg::planAutoSpacing("", "买3个苹果", "", true, false);
+      check("单次混排 买3个苹果 -> 买 3 个苹果",
+            p2.text == "买 3 个苹果" && p2.internalSpaceAdded);
+      const auto p3 = zg::planAutoSpacing("", "打开GitHub", "", true, false);
+      check("单次混排 打开GitHub -> 打开 GitHub",
+            p3.text == "打开 GitHub" && p3.internalSpaceAdded);
+    }
+
+    // 句中插入（左右双向空格）
+    {
+      const auto mid = zg::planAutoSpacing("你好", "GitHub", "世界", true, false);
+      check("句中插入 你好|世界 + GitHub -> ' GitHub '",
+            mid.text == " GitHub " && mid.leadingSpaceAdded &&
+                mid.trailingSpaceAdded && !mid.internalSpaceAdded);
+      const auto noDouble =
+          zg::planAutoSpacing("你好 ", "GitHub", " 世界", true, false);
+      check("两侧已有空格绝不产生双空格",
+            noDouble.text == "GitHub" && !noDouble.anySpaceAdded());
+    }
+
+    // 智能例外：序数、日期时间、网址/邮箱/版本号/路径
+    {
+      check("第1个 不插空格",
+            zg::planAutoSpacing("", "第1个", "", true, false).text == "第1个");
+      check("第 + 1 不插空格",
+            zg::planAutoSpacing("第", "1", "", true, false).text == "1");
+      check("第1 + 个 不插空格",
+            zg::planAutoSpacing("第1", "个", "", true, false).text == "个");
+      check("周3 不插空格",
+            zg::planAutoSpacing("", "周3", "", true, false).text == "周3");
+      check("初2 不插空格",
+            zg::planAutoSpacing("", "初2", "", true, false).text == "初2");
+      check("高3 不插空格",
+            zg::planAutoSpacing("", "高3", "", true, false).text == "高3");
+      check("2026年12月25日 不插空格",
+            zg::planAutoSpacing("", "2026年12月25日", "", true, false).text ==
+                "2026年12月25日");
+      check("3点15分 不插空格",
+            zg::planAutoSpacing("", "3点15分", "", true, false).text == "3点15分");
+      check("网址 https:// 不插空格",
+            zg::planAutoSpacing("访问", "https://example.com", "", true, false).text ==
+                "https://example.com");
+      check("邮箱 a@b.com 不插空格",
+            zg::planAutoSpacing("联系", "a@b.com", "", true, false).text == "a@b.com");
+      check("版本号 v1.2 不插空格",
+            zg::planAutoSpacing("升级", "v1.2", "", true, false).text == "v1.2");
+      check("路径 /usr/bin 不插空格",
+            zg::planAutoSpacing("目录", "/usr/bin", "", true, false).text == "/usr/bin");
+    }
+
+    // 连续对话模拟：你好 -> pangu -> 的 => 你好 pangu 的
+    {
+      std::string doc = "你好";
+      const auto s1 = zg::planAutoSpacing(doc, "pangu", "", true, false);
+      doc += s1.text;
+      const auto s2 = zg::planAutoSpacing(doc, "的", "", true, false);
+      doc += s2.text;
+      check("你好 -> pangu -> 的 => 你好 pangu 的", doc == "你好 pangu 的");
+    }
   }
 
   if (failures == 0) {

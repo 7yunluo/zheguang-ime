@@ -9,14 +9,17 @@ package dev.yunluo.zheguang.core
  * @param text 加上自动空格后的最终上屏文本
  * @param leadingSpaceAdded 是否在开头自动补了空格
  * @param trailingSpaceAdded 是否在末尾自动补了空格（光标后紧邻异脚本字符时）
+ * @param internalSpacesAdded 是否在本次上屏文本内部补了空格及补空格数量（如 `写Python` → `写 Python`）
  */
 data class AutoSpaceResult(
     val text: String,
     val leadingSpaceAdded: Boolean = false,
     val trailingSpaceAdded: Boolean = false,
+    val internalSpacesAdded: Int = 0,
 ) {
     /** 此次上屏是否补了任何自动空格。 */
-    val anySpaceAdded: Boolean get() = leadingSpaceAdded || trailingSpaceAdded
+    val anySpaceAdded: Boolean
+        get() = leadingSpaceAdded || trailingSpaceAdded || internalSpacesAdded > 0
 }
 
 /**
@@ -48,6 +51,9 @@ object AutoSpacing {
 
     /**
      * 计算把 [inserting] 上屏到 `[beforeCursor] | [afterCursor]` 之间时的自动空格结果。
+     *
+     * 依次处理前边界（[beforeCursor] 与 [inserting] 开头）、[inserting] 内部中英/数字交界
+     * （如 `写Python` → `写 Python`）以及后边界（[inserting] 结尾与 [afterCursor] 开头）。
      */
     fun plan(
         beforeCursor: String,
@@ -59,18 +65,37 @@ object AutoSpacing {
         if (!enabled || sceneDisabled || inserting.isEmpty()) {
             return AutoSpaceResult(text = inserting)
         }
-        val lead = needsBoundarySpace(beforeCursor, inserting)
-        val combinedLeft = if (lead) "$beforeCursor $inserting" else beforeCursor + inserting
-        val trail = needsBoundarySpace(combinedLeft, afterCursor)
-        val out = buildString(inserting.length + 2) {
-            if (lead) append(' ')
-            append(inserting)
-            if (trail) append(' ')
+        val context = StringBuilder(beforeCursor.length + inserting.length + 8).append(beforeCursor)
+        val out = StringBuilder(inserting.length + 8)
+        var leadingSpaceAdded = false
+        var internalSpacesAdded = 0
+
+        for (index in inserting.indices) {
+            val ch = inserting[index]
+            if (context.isNotEmpty() && needsBoundarySpace(context.toString(), ch.toString())) {
+                if (index == 0) {
+                    leadingSpaceAdded = true
+                } else {
+                    internalSpacesAdded++
+                }
+                context.append(' ')
+                out.append(' ')
+            }
+            context.append(ch)
+            out.append(ch)
         }
+
+        val trailingSpaceAdded = afterCursor.isNotEmpty() &&
+            needsBoundarySpace(context.toString(), afterCursor)
+        if (trailingSpaceAdded) {
+            out.append(' ')
+        }
+
         return AutoSpaceResult(
-            text = out,
-            leadingSpaceAdded = lead,
-            trailingSpaceAdded = trail,
+            text = out.toString(),
+            leadingSpaceAdded = leadingSpaceAdded,
+            trailingSpaceAdded = trailingSpaceAdded,
+            internalSpacesAdded = internalSpacesAdded,
         )
     }
 
@@ -79,15 +104,7 @@ object AutoSpacing {
      */
     fun formatText(text: String, enabled: Boolean = true): String {
         if (!enabled || text.length < 2) return text
-        val out = StringBuilder(text.length + 8)
-        for (index in text.indices) {
-            val ch = text[index]
-            if (out.isNotEmpty() && needsBoundarySpace(out.toString(), ch.toString())) {
-                out.append(' ')
-            }
-            out.append(ch)
-        }
-        return out.toString()
+        return plan(beforeCursor = "", inserting = text, afterCursor = "", enabled = true).text
     }
 
     /**
@@ -107,6 +124,8 @@ object AutoSpacing {
 
         // 汉字 + 字母/数字
         if (lHan && rAlnum) {
+            // URL 或文件路径内部不拆开（如 https://example.com/文档2026、C:\文档\报告1）
+            if (isInsideUrlOrPathToken(left)) return false
             // 序数/星期惯用语不加空格：第1、初1、周3、星期5
             if (r in '0'..'9' && isOrdinalPrefix(left)) return false
             // 中文日期/时间内部连写不加空格：2026年12月25日、3点15分、1时30分
@@ -163,6 +182,23 @@ object AutoSpacing {
         var i = left.length
         while (i > 0 && left[i - 1] in '0'..'9') i--
         return i > 0 && (left[i - 1] in 'a'..'z' || left[i - 1] in 'A'..'Z')
+    }
+
+    private fun isInsideUrlOrPathToken(left: String): Boolean {
+        var start = left.length
+        while (start > 0 && !left[start - 1].isWhitespace()) start--
+        if (start >= left.length) return false
+        val token = left.substring(start)
+        if ("://" in token) return true
+        val lower = token.lowercase()
+        if (lower.startsWith("www.") || lower.startsWith("mailto:")) return true
+        if (token.startsWith("/") || token.startsWith("~/") ||
+            token.startsWith("./") || token.startsWith("../") ||
+            token.startsWith(".\\") || token.startsWith("..\\")
+        ) {
+            return true
+        }
+        return token.length >= 3 && token[0].isLetter() && token[1] == ':' && (token[2] == '\\' || token[2] == '/')
     }
 
     private fun isHan(ch: Char): Boolean =

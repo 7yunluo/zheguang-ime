@@ -144,11 +144,19 @@ class ServerEngine final : public IPopupActions, public IVoiceBallActions {
                               uint32_t incomingScopeFlags, bool wasFocused,
                               bool notifyClientOnChange);
   void updateEditorContextAfterCommit(SessionState& s, const std::string& text);
+  void setEditorContextAfterFinalCommit(SessionState& s,
+                                        const std::string& beforeCommit,
+                                        const std::string& finalCommitted);
   void popEditorContextChar(SessionState& s);
   std::string buildPrecedingContext(const SessionState* s) const;
+  zg::AutoSpacePlan planPanguAutoSpace(const SessionState& s,
+                                       const std::string& beforeUTF8,
+                                       const std::string& incoming,
+                                       const std::string& afterUTF8 = {}) const;
   std::string applyPanguAutoSpace(const SessionState& s,
                                   const std::string& beforeUTF8,
-                                  const std::string& incoming) const;
+                                  const std::string& incoming,
+                                  const std::string& afterUTF8 = {}) const;
 
   bool useInlinePreedit(const SessionState& s) const {
     return settings_.embedPreedit || s.uiLess;

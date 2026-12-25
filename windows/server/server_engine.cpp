@@ -1118,13 +1118,26 @@ void ServerEngine::applyAppAndScopePolicy(SessionState& s,
 void ServerEngine::updateEditorContextAfterCommit(SessionState& s,
                                                   const std::string& text) {
   if (text.empty()) return;
-  if ((s.inputScopeFlags & zg::ipc::kInputScopePassword) != 0u) {
+  if (zg::AppSceneClassifier::isPrivateScope(toCoreScopeFlags(s.inputScopeFlags))) {
     s.editorContextBefore.clear();
     s.editorContextAfter.clear();
     return;
   }
   s.editorContextBefore =
       trimUtf8TailChars(s.editorContextBefore + text, kEditorContextBeforeMaxChars);
+}
+
+void ServerEngine::setEditorContextAfterFinalCommit(
+    SessionState& s, const std::string& beforeCommit,
+    const std::string& finalCommitted) {
+  if (finalCommitted.empty()) return;
+  if (zg::AppSceneClassifier::isPrivateScope(toCoreScopeFlags(s.inputScopeFlags))) {
+    s.editorContextBefore.clear();
+    s.editorContextAfter.clear();
+    return;
+  }
+  s.editorContextBefore =
+      trimUtf8TailChars(beforeCommit + finalCommitted, kEditorContextBeforeMaxChars);
 }
 
 void ServerEngine::popEditorContextChar(SessionState& s) {
@@ -1152,21 +1165,33 @@ std::string ServerEngine::buildPrecedingContext(const SessionState* s) const {
                                        /*noPersonalized=*/false);
 }
 
-std::string ServerEngine::applyPanguAutoSpace(const SessionState& s,
-                                              const std::string& beforeUTF8,
-                                              const std::string& incoming) const {
+zg::AutoSpacePlan ServerEngine::planPanguAutoSpace(
+    const SessionState& s,
+    const std::string& beforeUTF8,
+    const std::string& incoming,
+    const std::string& afterUTF8) const {
+  zg::AutoSpacePlan noop;
+  noop.text = incoming;
   if (!settings_.panguAutoSpace || incoming.empty()) {
-    return incoming;
+    return noop;
   }
   const uint32_t coreScope = toCoreScopeFlags(s.inputScopeFlags);
   if (zg::AppSceneClassifier::isPrivateScope(coreScope) ||
       zg::AppSceneClassifier::isForcedAsciiScope(coreScope)) {
-    return incoming;
+    return noop;
   }
   const zg::InputScene scene =
       zg::AppSceneClassifier::classify(s.appId, coreScope);
-  return zg::autoSpaceBetween(beforeUTF8, incoming, scene,
-                              settings_.panguAutoSpace);
+  return zg::planAutoSpacing(beforeUTF8, incoming, afterUTF8,
+                             settings_.panguAutoSpace,
+                             zg::isAutoSpaceSceneDisabled(scene));
+}
+
+std::string ServerEngine::applyPanguAutoSpace(const SessionState& s,
+                                              const std::string& beforeUTF8,
+                                              const std::string& incoming,
+                                              const std::string& afterUTF8) const {
+  return planPanguAutoSpace(s, beforeUTF8, incoming, afterUTF8).text;
 }
 
 bool ServerEngine::readsAsPinyin(const std::string& input) const {
@@ -1638,6 +1663,7 @@ bool ServerEngine::deleteCandidateSlot(SessionState& s, int localIndex) {
 std::string ServerEngine::commitFirstCandidate(SessionState& s) {
   const int pageSize = std::max(1, settings_.pageSize);
   const std::string editorBeforeCommit = s.editorContextBefore;
+  const std::string editorAfterCommit = s.editorContextAfter;
   const bool privateField =
       zg::AppSceneClassifier::isPrivateScope(toCoreScopeFlags(s.inputScopeFlags));
   if (!s.englishWord.empty()) {
@@ -1652,9 +1678,12 @@ std::string ServerEngine::commitFirstCandidate(SessionState& s) {
     if (!privateField && zg::EnglishLearned::isPureEnglish(out)) {
       zg::EnglishLearned::instance().learn(out);
     }
+    const std::string finalOut =
+        applyPanguAutoSpace(s, editorBeforeCommit, out, editorAfterCommit);
+    setEditorContextAfterFinalCommit(s, editorBeforeCommit, finalOut);
     s.demote.onNonTopCommit();
     s.directEnglish.reset();
-    s.smartPunct.onTextCommitted(out);
+    s.smartPunct.onTextCommitted(finalOut);
     s.englishWord.clear();
     s.assembled.clear();
     s.page = 0;
@@ -1665,7 +1694,7 @@ std::string ServerEngine::commitFirstCandidate(SessionState& s) {
     clearPicked(s);
     s.pickedQuickPhrases.clear();
     popup_->hide();
-    return applyPanguAutoSpace(s, editorBeforeCommit, out);
+    return finalOut;
   }
   auto& rime = zg::RimeEngine::instance();
   if (s.assembled.empty()) {
@@ -1781,7 +1810,10 @@ std::string ServerEngine::commitFirstCandidate(SessionState& s) {
   } else {
     s.demote.onNonTopCommit();
   }
-  s.smartPunct.onTextCommitted(out);
+  const std::string finalOut =
+      applyPanguAutoSpace(s, editorBeforeCommit, out, editorAfterCommit);
+  setEditorContextAfterFinalCommit(s, editorBeforeCommit, finalOut);
+  s.smartPunct.onTextCommitted(finalOut);
   s.assembled.clear();
   s.page = 0;
   s.highlighted = 0;
@@ -1791,7 +1823,7 @@ std::string ServerEngine::commitFirstCandidate(SessionState& s) {
   clearPicked(s);
   s.pickedQuickPhrases.clear();
   popup_->hide();
-  return applyPanguAutoSpace(s, editorBeforeCommit, out);
+  return finalOut;
 }
 
 bool ServerEngine::selectSlot(SessionState& s, int slot, std::string& outCommitted) {
@@ -1800,14 +1832,18 @@ bool ServerEngine::selectSlot(SessionState& s, int slot, std::string& outCommitt
     return false;
   }
   const std::string editorBeforeCommit = s.editorContextBefore;
+  const std::string editorAfterCommit = s.editorContextAfter;
   const bool privateField =
       zg::AppSceneClassifier::isPrivateScope(toCoreScopeFlags(s.inputScopeFlags));
   if (!s.englishWord.empty()) {
-    outCommitted = s.assembled[static_cast<size_t>(slot)].text;
-    recordCommitForSession(&s, outCommitted, true);
-    if (!privateField && zg::EnglishLearned::isPureEnglish(outCommitted)) {
-      zg::EnglishLearned::instance().learn(outCommitted);
+    const std::string rawWord = s.assembled[static_cast<size_t>(slot)].text;
+    recordCommitForSession(&s, rawWord, true);
+    if (!privateField && zg::EnglishLearned::isPureEnglish(rawWord)) {
+      zg::EnglishLearned::instance().learn(rawWord);
     }
+    outCommitted =
+        applyPanguAutoSpace(s, editorBeforeCommit, rawWord, editorAfterCommit);
+    setEditorContextAfterFinalCommit(s, editorBeforeCommit, outCommitted);
     s.demote.onNonTopCommit();
     s.directEnglish.reset();
     s.smartPunct.onTextCommitted(outCommitted);
@@ -1821,7 +1857,6 @@ bool ServerEngine::selectSlot(SessionState& s, int slot, std::string& outCommitt
     clearPicked(s);
     s.pickedQuickPhrases.clear();
     popup_->hide();
-    outCommitted = applyPanguAutoSpace(s, editorBeforeCommit, outCommitted);
     return true;
   }
   auto& rime = zg::RimeEngine::instance();
@@ -1953,12 +1988,18 @@ bool ServerEngine::selectSlot(SessionState& s, int slot, std::string& outCommitt
     std::string preedit;
     updateSessionAndPopup(s, showPopup, preedit);
   }
-  s.smartPunct.onTextCommitted(outCommitted);
-  outCommitted = applyPanguAutoSpace(s, editorBeforeCommit, outCommitted);
+  if (!outCommitted.empty()) {
+    outCommitted = applyPanguAutoSpace(s, editorBeforeCommit, outCommitted,
+                                       editorAfterCommit);
+    setEditorContextAfterFinalCommit(s, editorBeforeCommit, outCommitted);
+    s.smartPunct.onTextCommitted(outCommitted);
+  }
   return true;
 }
 
 std::string ServerEngine::commitRaw(SessionState& s) {
+  const std::string editorBeforeCommit = s.editorContextBefore;
+  const std::string editorAfterCommit = s.editorContextAfter;
   const bool privateField =
       zg::AppSceneClassifier::isPrivateScope(toCoreScopeFlags(s.inputScopeFlags));
   if (!s.englishWord.empty()) {
@@ -1967,9 +2008,12 @@ std::string ServerEngine::commitRaw(SessionState& s) {
       zg::EnglishLearned::instance().learn(out);
     }
     recordCommitForSession(&s, out, true);
+    const std::string finalOut =
+        applyPanguAutoSpace(s, editorBeforeCommit, out, editorAfterCommit);
+    setEditorContextAfterFinalCommit(s, editorBeforeCommit, finalOut);
     s.demote.onNonTopCommit();
     s.directEnglish.reset();
-    s.smartPunct.onTextCommitted(out);
+    s.smartPunct.onTextCommitted(finalOut);
     s.englishWord.clear();
     s.literals.clear();
     s.assembled.clear();
@@ -1980,7 +2024,7 @@ std::string ServerEngine::commitRaw(SessionState& s) {
     clearPicked(s);
     s.pickedQuickPhrases.clear();
     popup_->hide();
-    return out;
+    return finalOut;
   }
   auto& rime = zg::RimeEngine::instance();
   const auto snapshot = rime.snapshot(s.rimeSession, 1);
@@ -2006,8 +2050,11 @@ std::string ServerEngine::commitRaw(SessionState& s) {
   }
   out += rawOut;
   recordCommitForSession(&s, rawOut, false);
+  const std::string finalOut =
+      applyPanguAutoSpace(s, editorBeforeCommit, out, editorAfterCommit);
+  setEditorContextAfterFinalCommit(s, editorBeforeCommit, finalOut);
   s.demote.onNonTopCommit();
-  s.smartPunct.onTextCommitted(out);
+  s.smartPunct.onTextCommitted(finalOut);
   s.literals.clear();
   s.assembled.clear();
   s.page = 0;
@@ -2017,13 +2064,15 @@ std::string ServerEngine::commitRaw(SessionState& s) {
   clearPicked(s);
   s.pickedQuickPhrases.clear();
   popup_->hide();
-  return out;
+  return finalOut;
 }
 
 std::string ServerEngine::commitComposing(SessionState& s) {
   if (!s.englishWord.empty()) {
     return commitRaw(s);
   }
+  const std::string editorBeforeCommit = s.editorContextBefore;
+  const std::string editorAfterCommit = s.editorContextAfter;
   auto& rime = zg::RimeEngine::instance();
   const std::string input = (s.rimeSession != 0) ? rime.input(s.rimeSession) : std::string();
   const auto snapshot = (s.rimeSession != 0) ? rime.snapshot(s.rimeSession, 1) : zg::RimeSnapshot{};
@@ -2034,8 +2083,11 @@ std::string ServerEngine::commitComposing(SessionState& s) {
   }
   out += display;
   recordCommitForSession(&s, display, false);
+  const std::string finalOut =
+      applyPanguAutoSpace(s, editorBeforeCommit, out, editorAfterCommit);
+  setEditorContextAfterFinalCommit(s, editorBeforeCommit, finalOut);
   s.demote.onNonTopCommit();
-  s.smartPunct.onTextCommitted(out);
+  s.smartPunct.onTextCommitted(finalOut);
   s.literals.clear();
   s.assembled.clear();
   s.page = 0;
@@ -2045,7 +2097,7 @@ std::string ServerEngine::commitComposing(SessionState& s) {
   clearPicked(s);
   s.pickedQuickPhrases.clear();
   popup_->hide();
-  return out;
+  return finalOut;
 }
 
 std::string ServerEngine::commitPreview(SessionState& s) {
@@ -2058,10 +2110,16 @@ std::string ServerEngine::commitPreview(SessionState& s) {
     if (!input.empty()) {
       const auto snapshot = rime.snapshot(s.rimeSession, 1);
       if (!snapshot.commitPreview.empty()) {
+        const std::string editorBeforeCommit = s.editorContextBefore;
+        const std::string editorAfterCommit = s.editorContextAfter;
         s.spelledInput = input;
         if (rime.commitComposition(s.rimeSession)) {
           std::string out = flushCommit(s);
           if (rime.input(s.rimeSession).empty()) {
+            const std::string finalOut =
+                applyPanguAutoSpace(s, editorBeforeCommit, out, editorAfterCommit);
+            setEditorContextAfterFinalCommit(s, editorBeforeCommit, finalOut);
+            s.smartPunct.onTextCommitted(finalOut);
             s.assembled.clear();
             s.page = 0;
             s.highlighted = 0;
@@ -2071,7 +2129,7 @@ std::string ServerEngine::commitPreview(SessionState& s) {
             clearPicked(s);
             s.pickedQuickPhrases.clear();
             popup_->hide();
-            return out;
+            return finalOut;
           }
         }
       }
@@ -3772,8 +3830,11 @@ std::vector<uint8_t> ServerEngine::handleRequest(uint64_t connectionId,
 
       switch (decision.action) {
         case zg::KeyAction::Ignore:
-        case zg::KeyAction::ForwardAscii:
+        case zg::KeyAction::ForwardAscii: {
           recordKeySym(tk.sym);
+          const bool isPriv = zg::AppSceneClassifier::isPrivateScope(
+              toCoreScopeFlags(s->inputScopeFlags));
+          const std::string editorBeforeKey = s->editorContextBefore;
           if (!probe.composing) {
             if (tk.sym == kSymBackSpace) {
               s->demote.onBackspaceChars(1);
@@ -3784,8 +3845,6 @@ std::vector<uint8_t> ServerEngine::handleRequest(uint64_t connectionId,
               }
             } else if (!isModifierVk(tk.vkCode)) {
               s->demote.reset();
-              const bool isPriv = zg::AppSceneClassifier::isPrivateScope(
-                  toCoreScopeFlags(s->inputScopeFlags));
               if (isPriv) {
                 s->directEnglish.reset();
               } else {
@@ -3797,9 +3856,6 @@ std::vector<uint8_t> ServerEngine::handleRequest(uint64_t connectionId,
               if (isNavigationOrEditResetVk(tk.vkCode)) {
                 s->editorContextBefore.clear();
                 s->editorContextAfter.clear();
-              } else if (tk.sym >= 0x20u && tk.sym <= 0x7Eu && !isPriv) {
-                updateEditorContextAfterCommit(
-                    *s, std::string(1, static_cast<char>(tk.sym)));
               }
             }
           }
@@ -3814,12 +3870,38 @@ std::vector<uint8_t> ServerEngine::handleRequest(uint64_t connectionId,
             fillFlags(false, "");
             return encodeFrame(OP_KEY_EVENT, kFlagNone, s->sessionId, encodeKeyEventResponse(resp));
           }
+          const bool isAsciiAlnumKey =
+              (tk.sym >= '0' && tk.sym <= '9') ||
+              (tk.sym >= 'a' && tk.sym <= 'z') ||
+              (tk.sym >= 'A' && tk.sym <= 'Z');
+          if (!probe.composing && !settings_.fullShape && settings_.panguAutoSpace &&
+              isAsciiAlnumKey && !isModifierVk(tk.vkCode) && !tk.ctrl && !tk.alt && !tk.super) {
+            const std::string chStr(1, static_cast<char>(tk.sym));
+            const auto pangu = planPanguAutoSpace(*s, editorBeforeKey, chStr, {});
+            if (pangu.leadingSpaceAdded) {
+              resp.commitTextUTF8 = pangu.text;
+              s->smartPunct.onTextCommitted(pangu.text);
+              if (!isPriv) {
+                setEditorContextAfterFinalCommit(*s, editorBeforeKey, pangu.text);
+              }
+              resp.eaten = 1;
+              fillFlags(hasPopupContent(*s), currentPreedit(*s));
+              return encodeFrame(OP_KEY_EVENT, kFlagNone, s->sessionId,
+                                 encodeKeyEventResponse(resp));
+            }
+          }
           if (!probe.composing && tk.sym != kSymBackSpace && !isModifierVk(tk.vkCode)) {
+            if (!isNavigationOrEditResetVk(tk.vkCode) &&
+                tk.sym >= 0x20u && tk.sym <= 0x7Eu && !isPriv) {
+              updateEditorContextAfterCommit(
+                  *s, std::string(1, static_cast<char>(tk.sym)));
+            }
             s->smartPunct.onPassThroughKey(tk.sym);
           }
           resp.eaten = 0;
           fillFlags(hasPopupContent(*s), currentPreedit(*s));
           return encodeFrame(OP_KEY_EVENT, kFlagNone, s->sessionId, encodeKeyEventResponse(resp));
+        }
 
         case zg::KeyAction::Swallow:
           resp.eaten = 1;
@@ -4080,12 +4162,18 @@ void ServerEngine::commitVoiceTextToTarget(const std::string& text,
     voiceDraftText_.clear();
   }
   if (!text.empty()) {
-    s->pendingCommits.push_back(text);
+    const std::string editorBeforeCommit = s->editorContextBefore;
+    const std::string editorAfterCommit = s->editorContextAfter;
+    const std::string finalText =
+        applyPanguAutoSpace(*s, editorBeforeCommit, text, editorAfterCommit);
+    s->pendingCommits.push_back(finalText);
     lastActivityMs_ = zg::monotonicMs();
     const bool privateTarget =
         zg::AppSceneClassifier::isPrivateScope(toCoreScopeFlags(s->inputScopeFlags));
     if (!privateTarget) {
       recordCommitForSession(s, text, /*asWord=*/false, /*countInStats=*/false);
+      setEditorContextAfterFinalCommit(*s, editorBeforeCommit, finalText);
+      s->smartPunct.onTextCommitted(finalText);
       if (settings_.typingTodayEnabled) {
         statsSession_.voiceCommit(text, steadyNowMs(),
                                   settings_.typingTodayEnabled,

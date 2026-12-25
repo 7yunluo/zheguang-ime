@@ -1581,6 +1581,85 @@ int runTests() {
     ZG_CHECK(cCode.eaten == 1 && !cCode.commitTextUTF8.empty() &&
              cCode.commitTextUTF8[0] != ' ');
     sendEnd(eng, 29, sCode);
+
+    // Full bidirectional Pangu live user flows (with empty surrounding text to verify tracked context too!):
+    {
+      const uint64_t sLive = sendHello(eng, 290, 0, 0, "notepad.exe");
+      sendFocus(eng, 290, sLive, 1, "notepad.exe", kInputScopeNone);
+
+      // (1) 你好 -> raw Enter `pangu` -> 的 => `你好 pangu 的` (BOTH left & right!)
+      std::string doc1;
+      for (char c : std::string("nihao")) sendKey(eng, 290, sLive, c, c);
+      doc1 += sendKey(eng, 290, sLive, ' ', VK_SPACE).commitTextUTF8;
+      for (char c : std::string("pangu")) sendKey(eng, 290, sLive, c, c);
+      doc1 += sendKey(eng, 290, sLive, 0, VK_RETURN).commitTextUTF8;
+      for (char c : std::string("de")) sendKey(eng, 290, sLive, c, c);
+      doc1 += sendKey(eng, 290, sLive, ' ', VK_SPACE).commitTextUTF8;
+      ZG_CHECK(doc1 == "\xE4\xBD\xA0\xE5\xA5\xBD pangu \xE7\x9A\x84");  // 你好 pangu 的
+
+      // Reset context via navigation key
+      sendKey(eng, 290, sLive, 0, VK_END);
+
+      // (2) 你好 -> direct digits `123` -> 个 => `你好 123 个`
+      std::string doc2;
+      for (char c : std::string("nihao")) sendKey(eng, 290, sLive, c, c);
+      doc2 += sendKey(eng, 290, sLive, ' ', VK_SPACE).commitTextUTF8;
+      for (char d : std::string("123")) {
+        auto r = sendKey(eng, 290, sLive, static_cast<uint16_t>(d), static_cast<uint16_t>(d));
+        if (r.eaten) {
+          doc2 += r.commitTextUTF8;
+        } else {
+          doc2.push_back(d);
+        }
+      }
+      for (char c : std::string("ge")) sendKey(eng, 290, sLive, c, c);
+      doc2 += sendKey(eng, 290, sLive, ' ', VK_SPACE).commitTextUTF8;
+      ZG_CHECK(doc2 == "\xE4\xBD\xA0\xE5\xA5\xBD 123 \xE4\xB8\xAA");  // 你好 123 个
+
+      sendKey(eng, 290, sLive, 0, VK_END);
+
+      // (3) 你好 -> ASCII mode `abc` -> CN `世界` => `你好 abc 世界`
+      std::string doc3;
+      for (char c : std::string("nihao")) sendKey(eng, 290, sLive, c, c);
+      doc3 += sendKey(eng, 290, sLive, ' ', VK_SPACE).commitTextUTF8;
+      auto toEn = sendKey(eng, 290, sLive, 0, 0, kModShiftTap);
+      ZG_CHECK(toEn.eaten == 1 && toEn.asciiMode == 1);
+      for (char a : std::string("abc")) {
+        auto r = sendKey(eng, 290, sLive, static_cast<uint16_t>(a),
+                         static_cast<uint16_t>(a - 'a' + 'A'));
+        if (r.eaten) {
+          doc3 += r.commitTextUTF8;
+        } else {
+          doc3.push_back(a);
+        }
+      }
+      auto toZh = sendKey(eng, 290, sLive, 0, 0, kModShiftTap);
+      ZG_CHECK(toZh.eaten == 1 && toZh.asciiMode == 0);
+      for (char c : std::string("shijie")) sendKey(eng, 290, sLive, c, c);
+      doc3 += sendKey(eng, 290, sLive, ' ', VK_SPACE).commitTextUTF8;
+      ZG_CHECK(doc3 == "\xE4\xBD\xA0\xE5\xA5\xBD abc \xE4\xB8\x96\xE7\x95\x8C");  // 你好 abc 世界
+
+      sendKey(eng, 290, sLive, 0, VK_END);
+
+      // (4) Mid-sentence insert: `你好|世界` + Shift+GitHub => `" GitHub "` -> `你好 GitHub 世界`
+      sendKey(eng, 290, sLive, 'G', 'G', kModShift, "\xE4\xBD\xA0\xE5\xA5\xBD",
+              "\xE4\xB8\x96\xE7\x95\x8C");
+      for (char c : std::string("it")) sendKey(eng, 290, sLive, c, c);
+      sendKey(eng, 290, sLive, 'H', 'H', kModShift);
+      for (char c : std::string("ub")) sendKey(eng, 290, sLive, c, c);
+      auto midCommit = sendKey(eng, 290, sLive, 0, VK_RETURN);
+      ZG_CHECK(midCommit.eaten == 1 && midCommit.commitTextUTF8 == " GitHub ");
+
+      // (5) URL / password scope suppresses direct-key & commit Pangu spaces completely
+      sendFocus(eng, 290, sLive, 1, "chrome.exe", kInputScopeUrl);
+      auto urlA = sendKey(eng, 290, sLive, 'a', 'A', 0, "\xE4\xBD\xA0\xE5\xA5\xBD", "");
+      ZG_CHECK(urlA.eaten == 0 && urlA.commitTextUTF8.empty());
+      sendFocus(eng, 290, sLive, 1, "chrome.exe", kInputScopePassword);
+      auto pwd1 = sendKey(eng, 290, sLive, '1', '1', 0, "\xE4\xBD\xA0\xE5\xA5\xBD", "");
+      ZG_CHECK(pwd1.eaten == 0 && pwd1.commitTextUTF8.empty());
+
+      sendEnd(eng, 290, sLive);
+    }
   }
 
   // 20. Abbreviation toggle: full_pinyin_abbrev defaults true, double_pinyin_abbrev defaults false;
