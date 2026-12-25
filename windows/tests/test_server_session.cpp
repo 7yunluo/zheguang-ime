@@ -1275,7 +1275,8 @@ int runTests() {
     sendKey(eng, 15, s, 0, VK_ESCAPE);
 
     // (c) Single character learning: "鱼" was picked twice during partial selection so it's now at slot #1 on "yu";
-    // and picking a fresh character from page 2 on "ma" brings it immediately to slot #1 (no single-char first-slot lock).
+    // and picking a fresh low-freq character once from page 2 on "ma" protects system top at slot #1
+    // while promoting the freshly picked character to the 30-min slot #2 hot-slot!
     for (char c : std::string("yu")) sendKey(eng, 15, s, c, c);
     ZG_CHECK(popup->visible && popup->lastState.candidates.size() >= 2);
     ZG_CHECK(popup->lastState.candidates[0].text == "\xE9\xB1\xBC");  // 鱼
@@ -1294,11 +1295,11 @@ int runTests() {
     ZG_CHECK(pickChar.eaten == 1 && pickChar.commitTextUTF8 == page2Char);
     sendKey(eng, 15, s, '.', VK_OEM_PERIOD);
 
-    // Retype "ma" in a fresh sentence: learned char takes slot #1, original system top moves to slot #2!
+    // Retype "ma" in a fresh sentence: system top stays protected at slot #1, freshly picked page-2 char rises to slot #2 hot-slot!
     for (char c : std::string("ma")) sendKey(eng, 15, s, c, c);
     ZG_CHECK(popup->visible && popup->lastState.candidates.size() >= 2);
-    ZG_CHECK(popup->lastState.candidates[0].text == page2Char);
-    ZG_CHECK(popup->lastState.candidates[1].text == originalTopMa);
+    ZG_CHECK(popup->lastState.candidates[0].text == originalTopMa);
+    ZG_CHECK(popup->lastState.candidates[1].text == page2Char);
     sendKey(eng, 15, s, 0, VK_ESCAPE);
 
     sendEnd(eng, 15, s);

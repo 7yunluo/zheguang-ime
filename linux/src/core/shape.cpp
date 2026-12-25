@@ -251,7 +251,8 @@ double permanentLearnedBoost(int count) {
 }
 
 Candidates rankWithLearnedBoost(Candidates items,
-                                const std::vector<LearnedCandidate> &learned) {
+                                const std::vector<LearnedCandidate> &learned,
+                                const LearnedRankOptions &options) {
   if (learned.empty()) {
     return items;
   }
@@ -260,6 +261,7 @@ Candidates rankWithLearnedBoost(Candidates items,
     int count = 0;
     int64_t recentAt = 0;
     double score = 0.0;
+    bool exactMatch = true;
     size_t order = 0;
   };
   const auto effectiveScore = [](int count, double score) -> double {
@@ -274,38 +276,39 @@ Candidates rankWithLearnedBoost(Candidates items,
     const auto &entry = learned[i];
     if (entry.word.empty()) continue;
     const double eff = effectiveScore(entry.count, entry.score);
+    const bool isExact = entry.exactMatch && !options.incompletePrefix;
     auto [it, inserted] = posByWord.emplace(entry.word, uniqueLearned.size());
     if (inserted) {
-      uniqueLearned.push_back(
-          LearnedInfo{entry.word, entry.count, entry.recentAt, eff, i});
+      uniqueLearned.push_back(LearnedInfo{entry.word, entry.count,
+                                          entry.recentAt, eff, isExact, i});
     } else {
-      if (entry.count > uniqueLearned[it->second].count) {
-        uniqueLearned[it->second].count = entry.count;
+      auto &dst = uniqueLearned[it->second];
+      if (entry.count > dst.count) {
+        dst.count = entry.count;
       }
-      if (entry.recentAt > uniqueLearned[it->second].recentAt) {
-        uniqueLearned[it->second].recentAt = entry.recentAt;
+      if (entry.recentAt > dst.recentAt) {
+        dst.recentAt = entry.recentAt;
       }
-      if (eff > uniqueLearned[it->second].score) {
-        uniqueLearned[it->second].score = eff;
+      if (eff > dst.score) {
+        dst.score = eff;
       }
+      dst.exactMatch = dst.exactMatch || isExact;
     }
   }
   if (uniqueLearned.empty()) {
     return items;
   }
+  // 长期排序主序严格按 score -> count -> recentAt(仅同分打破) -> order，不再用 30 分钟热槽无条件压死高频词
   std::stable_sort(uniqueLearned.begin(), uniqueLearned.end(),
                    [](const LearnedInfo &a, const LearnedInfo &b) {
-                     if ((a.recentAt > 0) != (b.recentAt > 0)) {
-                       return a.recentAt > 0;
-                     }
-                     if (a.recentAt != b.recentAt) {
-                       return a.recentAt > b.recentAt;
-                     }
                      if (std::fabs(a.score - b.score) > 1e-9) {
                        return a.score > b.score;
                      }
                      if (a.count != b.count) {
                        return a.count > b.count;
+                     }
+                     if (a.recentAt != b.recentAt) {
+                       return a.recentAt > b.recentAt;
                      }
                      return a.order < b.order;
                    });
@@ -324,78 +327,323 @@ Candidates rankWithLearnedBoost(Candidates items,
     itemIndexByWord.emplace(items[i].text, i);
   }
 
-  // 平滑效用排序：当系统词典已加载且学习词属于词典既有词时，
-  // 防止 1 次偶发误点（count==1 且无近期加权/高分）劫持系统第 1 位（平滑安放到第 2 位）；
-  // 词典外新词（OOV，如 晢珖）或累计 >= 2 次、有近期点击/显式高分的词照常竞争第 1 位。
-  auto canLeadTopSlot = [&](const LearnedInfo &entry) -> bool {
-    const auto found = itemIndexByWord.find(entry.word);
-    if (found == itemIndexByWord.end() || found->second == 0) {
-      return true;
+  const auto &dict = WordSet::instance();
+  const bool hasSystemWeights =
+      static_cast<bool>(options.systemWeightOf) || dict.loaded();
+  const auto sysWeightOf = [&](const std::string &word) -> int64_t {
+    if (options.systemWeightOf) {
+      return std::max<int64_t>(0, options.systemWeightOf(word));
     }
-    if (entry.count >= 2 || entry.recentAt > 0 || entry.score >= 1.05) {
-      return true;
-    }
-    const auto &dict = WordSet::instance();
     if (!dict.loaded()) {
-      return true;
+      return 0;
     }
     const std::string simp =
         HanVariant::instance().loaded()
-            ? HanVariant::instance().toSimplified(entry.word)
-            : entry.word;
-    return !dict.contains(simp);
+            ? HanVariant::instance().toSimplified(word)
+            : word;
+    return static_cast<int64_t>(std::max(0, dict.weightOf(simp)));
   };
 
-  std::vector<LearnedInfo> leadLearned;
-  std::vector<LearnedInfo> softLearned;
-  for (auto &entry : uniqueLearned) {
-    if (canLeadTopSlot(entry)) {
-      leadLearned.push_back(std::move(entry));
+  auto emitWord = [&](const std::string &word, Candidates &out,
+                      std::vector<bool> &taken, std::set<std::string> &seen) {
+    if (!seen.insert(word).second) {
+      return;
+    }
+    const auto found = itemIndexByWord.find(word);
+    if (found != itemIndexByWord.end() && !taken[found->second]) {
+      taken[found->second] = true;
+      out.push_back(std::move(items[found->second]));
     } else {
-      softLearned.push_back(std::move(entry));
+      out.push_back(Candidate{word, std::string(), -1, false});
+    }
+  };
+
+  // 查找唯一一个完整编码命中的 30 分钟热槽词（仅放第 2 位，绝不抢占第 1 位，残缺前缀不启用热槽）
+  auto findHotSlotWord = [&](const std::string &top1Word) -> std::string {
+    std::string bestWord;
+    int64_t bestRecent = 0;
+    for (const auto &entry : uniqueLearned) {
+      if (entry.word == top1Word) continue;
+      if (!entry.exactMatch || options.incompletePrefix) continue;
+      if (entry.recentAt > bestRecent) {
+        bestRecent = entry.recentAt;
+        bestWord = entry.word;
+      }
+    }
+    return bestWord;
+  };
+
+  // 残缺前缀下学习词接管第 1 位所需的最低纯长期次数与倍率门槛
+  constexpr int kPrefixTop1MinCount = 20;
+  constexpr int kPrefixTop1CountRatio = 4;
+  constexpr double kPrefixTop1Margin = 2.0;
+
+  if (!hasSystemWeights) {
+    // 词典未加载且未注入权重时的无词典退化路径（仍强制第 2 位热槽与残缺前缀首位保护）
+    const std::string topWord = items[0].text;
+    const LearnedInfo *topLearned = nullptr;
+    for (const auto &e : uniqueLearned) {
+      if (e.word == topWord) {
+        topLearned = &e;
+        break;
+      }
+    }
+    const int topCount = topLearned ? topLearned->count : 0;
+
+    std::vector<const LearnedInfo *> leadLearned;
+    std::vector<const LearnedInfo *> softLearned;
+    for (const auto &entry : uniqueLearned) {
+      const bool inItems = itemIndexByWord.count(entry.word) > 0;
+      const bool isPrefix = options.incompletePrefix || !entry.exactMatch;
+      bool canLead = false;
+      if (entry.word == topWord) {
+        canLead = true;
+      } else if (isPrefix) {
+        canLead = inItems && entry.count >= kPrefixTop1MinCount &&
+                  (topCount == 0 ||
+                   entry.count >= topCount * kPrefixTop1CountRatio);
+      } else {
+        canLead = true;
+      }
+      if (canLead) {
+        leadLearned.push_back(&entry);
+      } else {
+        softLearned.push_back(&entry);
+      }
+    }
+
+    Candidates result;
+    result.reserve(items.size() + uniqueLearned.size());
+    std::vector<bool> taken(items.size(), false);
+    std::set<std::string> seen;
+
+    // 1) 槽位 #1：高长期分守擂词，无则保留原系统首位
+    if (!leadLearned.empty()) {
+      emitWord(leadLearned.front()->word, result, taken, seen);
+    } else {
+      emitWord(topWord, result, taken, seen);
+    }
+    // 2) 槽位 #2：完整编码 30 分钟热槽（不越过槽位 #1）
+    const std::string hotWord =
+        result.empty() ? std::string() : findHotSlotWord(result.front().text);
+    if (!hotWord.empty()) {
+      emitWord(hotWord, result, taken, seen);
+    }
+    // 3) 其余高分学习词与软前移词
+    for (size_t i = 1; i < leadLearned.size(); ++i) {
+      emitWord(leadLearned[i]->word, result, taken, seen);
+    }
+    for (const auto *entry : softLearned) {
+      emitWord(entry->word, result, taken, seen);
+    }
+    for (size_t i = 0; i < items.size(); ++i) {
+      if (!taken[i] && seen.insert(items[i].text).second) {
+        result.push_back(std::move(items[i]));
+      }
+    }
+    return result;
+  }
+
+  // 平滑对数几率效用融合路径：未学高频系统词与学习词在同一效用标尺下公平竞争
+  const auto systemPrior = [&](int64_t weight, size_t rank,
+                               bool inSystem) -> double {
+    if (weight > 0) {
+      return 0.55 * std::log1p(static_cast<double>(weight));
+    }
+    if (inSystem) {
+      return std::max(0.0, 4.5 - 1.0 * std::log1p(static_cast<double>(rank)));
+    }
+    return 0.0;
+  };
+  const auto personalUtility = [&](const LearnedInfo &e,
+                                   bool isPrefix) -> double {
+    const double c = static_cast<double>(std::max(0, e.count));
+    if (isPrefix) {
+      // 残缺前缀严格只认长期累计次数（禁用余温与热槽加权）
+      if (c <= 0.0) return 0.0;
+      return 1.0 * std::log1p(c) * (c / (c + 2.0));
+    }
+    if (c <= 0.0 && e.score <= 0.0) return 0.0;
+    const double eff = e.score > 0.0 ? e.score : std::log1p(c);
+    const double conf = (c > 0.0) ? (c / (c + 1.0)) : 0.5;
+    return 1.35 * eff * conf;
+  };
+
+  const std::string topWord = items[0].text;
+  const int64_t topWeight = sysWeightOf(topWord);
+  const LearnedInfo *topLearned = nullptr;
+  for (const auto &e : uniqueLearned) {
+    if (e.word == topWord) {
+      topLearned = &e;
+      break;
+    }
+  }
+  const int topCount = topLearned ? topLearned->count : 0;
+  const bool topIsPrefix =
+      options.incompletePrefix || (topLearned != nullptr && !topLearned->exactMatch);
+  const double topSysPrior = systemPrior(topWeight, 0, true);
+  const double topPersUtil =
+      topLearned != nullptr ? personalUtility(*topLearned, topIsPrefix) : 0.0;
+  const double topUtility = topSysPrior + topPersUtil;
+
+  struct ScoredLearned {
+    const LearnedInfo *info = nullptr;
+    double utility = 0.0;
+    size_t wordLen = 0;
+    bool isPrefix = false;
+  };
+
+  std::vector<ScoredLearned> aboveTop;
+  std::vector<ScoredLearned> belowTop;
+  aboveTop.reserve(uniqueLearned.size());
+  belowTop.reserve(uniqueLearned.size());
+
+  for (const auto &entry : uniqueLearned) {
+    if (entry.word == topWord) continue;
+    const auto found = itemIndexByWord.find(entry.word);
+    const bool inItems = found != itemIndexByWord.end();
+    const size_t origRank = inItems ? found->second : items.size();
+    const int64_t w = sysWeightOf(entry.word);
+    const bool isOov = !inItems && w <= 0;
+    const bool isPrefix = options.incompletePrefix || !entry.exactMatch;
+    const double sysPrior = systemPrior(w, origRank, inItems);
+    const double persUtil = personalUtility(entry, isPrefix);
+    const double util = sysPrior + persUtil;
+
+    bool canBeatTop = false;
+    if (isPrefix) {
+      // 残缺前缀首位保护：绝不走 OOV 快道/热槽/余温，仅在长期次数压倒性占优时放行
+      if (inItems) {
+        if (w < topWeight || (topWeight > 0 && w <= 0)) {
+          canBeatTop = entry.count >= kPrefixTop1MinCount &&
+                       (topCount == 0 ||
+                        entry.count >= topCount * kPrefixTop1CountRatio) &&
+                       util > topUtility + kPrefixTop1Margin;
+        } else {
+          canBeatTop = entry.count >= 2 &&
+                       (topCount == 0 || entry.count > topCount) &&
+                       util > topUtility + 0.5;
+        }
+      }
+    } else if (isOov) {
+      // 完整编码下用户自造新词（如全拼 zheguang -> 晢珖）：首位无更高用户计数时允许领跑
+      canBeatTop = (topCount == 0) ||
+                   (entry.count > topCount && persUtil > topPersUtil);
+    } else if (!inItems) {
+      canBeatTop = entry.count >= 2 && util > topUtility;
+    } else {
+      canBeatTop = (entry.count >= 2 || entry.score >= 2.5) && util > topUtility;
+    }
+
+    ScoredLearned scored{&entry, util, utf8Length(entry.word), isPrefix};
+    if (canBeatTop) {
+      aboveTop.push_back(scored);
+    } else {
+      belowTop.push_back(scored);
     }
   }
 
+  const auto byUtilityDesc = [](const ScoredLearned &a,
+                                const ScoredLearned &b) {
+    if (std::fabs(a.utility - b.utility) > 1e-9) {
+      return a.utility > b.utility;
+    }
+    if (a.info->count != b.info->count) {
+      return a.info->count > b.info->count;
+    }
+    if (a.info->recentAt != b.info->recentAt) {
+      return a.info->recentAt > b.info->recentAt;
+    }
+    return a.info->order < b.info->order;
+  };
+  std::stable_sort(aboveTop.begin(), aboveTop.end(), byUtilityDesc);
+  std::stable_sort(belowTop.begin(), belowTop.end(), byUtilityDesc);
+
   Candidates result;
-  result.reserve(items.size() + leadLearned.size() + softLearned.size());
+  result.reserve(items.size() + uniqueLearned.size());
   std::vector<bool> taken(items.size(), false);
   std::set<std::string> seen;
 
-  auto appendLearned = [&](const LearnedInfo &entry) {
-    if (!seen.insert(entry.word).second) {
-      return;
+  // 1) 槽位 #1：若存在真正胜出守擂词的学习词则领跑，否则牢牢保住原系统第 1 位
+  if (!aboveTop.empty()) {
+    emitWord(aboveTop.front().info->word, result, taken, seen);
+  } else {
+    emitWord(topWord, result, taken, seen);
+  }
+
+  // 2) 槽位 #2：完整编码 30 分钟热槽（绝不夺走第 1 位，残缺前缀禁用）
+  const std::string hotWord =
+      result.empty() ? std::string() : findHotSlotWord(result.front().text);
+  if (!hotWord.empty()) {
+    emitWord(hotWord, result, taken, seen);
+  }
+
+  // 3) 其余高于原首位的学习词，以及原系统首位自身
+  for (size_t i = 1; i < aboveTop.size(); ++i) {
+    emitWord(aboveTop[i].info->word, result, taken, seen);
+  }
+  emitWord(topWord, result, taken, seen);
+
+  // 4) 剩余未学系统词与 belowTop 学习词按效用双指针稳定归并：
+  //    保持系统词之间原有相对顺序不变，避免单字尾词错位，也防止低次 OOV 词抢在常见系统词前面
+  std::set<std::string> belowWords;
+  for (const auto &entry : belowTop) {
+    if (seen.count(entry.info->word) == 0) {
+      belowWords.insert(entry.info->word);
     }
-    const auto found = itemIndexByWord.find(entry.word);
-    if (found != itemIndexByWord.end() && !taken[found->second]) {
-      taken[found->second] = true;
-      result.push_back(std::move(items[found->second]));
-    } else {
-      result.push_back(Candidate{entry.word, std::string(), -1, false});
-    }
+  }
+  struct SysSlot {
+    size_t idx = 0;
+    double utility = 0.0;
+    size_t wordLen = 0;
   };
-
-  for (const auto &entry : leadLearned) {
-    appendLearned(entry);
-  }
-  // 若无强置首学习词，先把原系统首选锚定在槽位 1，再把 1 次轻触学习词放到槽位 2
-  if (result.empty() && !items.empty() && !taken[0]) {
-    taken[0] = true;
-    seen.insert(items[0].text);
-    result.push_back(std::move(items[0]));
-  }
-  for (const auto &entry : softLearned) {
-    appendLearned(entry);
-  }
-
+  std::vector<SysSlot> remainingSys;
+  remainingSys.reserve(items.size());
   for (size_t i = 0; i < items.size(); ++i) {
-    if (taken[i]) {
+    if (taken[i] || seen.count(items[i].text) > 0 ||
+        belowWords.count(items[i].text) > 0) {
       continue;
     }
-    if (!seen.insert(items[i].text).second) {
-      continue;
-    }
-    result.push_back(std::move(items[i]));
+    const int64_t w = sysWeightOf(items[i].text);
+    remainingSys.push_back(SysSlot{
+        i, systemPrior(w, i, true), utf8Length(items[i].text)});
   }
+
+  size_t bi = 0;
+  size_t si = 0;
+  while (bi < belowTop.size() || si < remainingSys.size()) {
+    while (bi < belowTop.size() && seen.count(belowTop[bi].info->word) > 0) {
+      ++bi;
+    }
+    if (bi >= belowTop.size()) {
+      const size_t idx = remainingSys[si++].idx;
+      if (!taken[idx] && seen.insert(items[idx].text).second) {
+        taken[idx] = true;
+        result.push_back(std::move(items[idx]));
+      }
+      continue;
+    }
+    if (si >= remainingSys.size()) {
+      emitWord(belowTop[bi++].info->word, result, taken, seen);
+      continue;
+    }
+    const auto &b = belowTop[bi];
+    const auto &s = remainingSys[si];
+    // 系统词已退到更短字长（如双拼 uih 末尾的单字「是/时」）时，等长学习词排在单字尾之前
+    if ((b.wordLen > 0 && s.wordLen > 0 && s.wordLen < b.wordLen) ||
+        b.utility >= s.utility) {
+      emitWord(b.info->word, result, taken, seen);
+      ++bi;
+    } else {
+      const size_t idx = s.idx;
+      ++si;
+      if (!taken[idx] && seen.insert(items[idx].text).second) {
+        taken[idx] = true;
+        result.push_back(std::move(items[idx]));
+      }
+    }
+  }
+
   return result;
 }
 

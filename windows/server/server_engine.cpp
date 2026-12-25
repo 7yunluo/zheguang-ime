@@ -1419,7 +1419,8 @@ void ServerEngine::updateSessionAndPopup(SessionState& s, bool& outShowPopup,
             options.priorityWords.push_back(std::move(word));
           } else {
             options.learnedCandidates.push_back(
-                {std::move(word), entry.count, entry.recentAt, entry.personalScore});
+                {std::move(word), entry.count, entry.recentAt,
+                 entry.personalScore, entry.exactMatch});
           }
         }
         if (settings_.mixedInput) {
@@ -1703,6 +1704,7 @@ std::string ServerEngine::commitFirstCandidate(SessionState& s) {
   const int slot = std::clamp(s.page * pageSize + s.highlighted, 0,
                               static_cast<int>(s.assembled.size()) - 1);
   const std::string topBeforeCommit = s.assembled.front().text;
+  const bool topCoveredWhole = s.assembled.front().coversWholeInput;
   const std::string commitCtx = buildPrecedingContext(&s);
   const zg::Candidate first = s.assembled[static_cast<size_t>(slot)];
   s.spelledInput = rime.input(s.rimeSession);
@@ -1790,8 +1792,10 @@ std::string ServerEngine::commitFirstCandidate(SessionState& s) {
       zg::ContextualRegret::instance().recordBackspaceReplace(
           replaced->context, regCode, replaced->word, first.text);
       zg::ContextualRegret::instance().flush(/*force=*/false);
-    } else if (slot > 0 && !topBeforeCommit.empty() &&
-               topBeforeCommit != first.text) {
+    } else if (slot > 0 && !hadPicked && first.coversWholeInput &&
+               topCoveredWhole &&
+               zg::isCompleteCode(s.spelledInput, doublePinyinSchema_) &&
+               !topBeforeCommit.empty() && topBeforeCommit != first.text) {
       zg::ContextualRegret::instance().recordSkipTop1(
           commitCtx, s.spelledInput, topBeforeCommit, first.text);
       zg::ContextualRegret::instance().flush(/*force=*/false);
@@ -1800,7 +1804,12 @@ std::string ServerEngine::commitFirstCandidate(SessionState& s) {
           commitCtx, s.spelledInput, first.text);
     }
     if (!s.appId.empty()) {
-      zg::AppWords::instance().record(s.appId, first.text, s.spelledInput);
+      zg::AppWords::instance().record(
+          s.appId, first.text,
+          (first.coversWholeInput &&
+           zg::isCompleteCode(s.spelledInput, doublePinyinSchema_))
+              ? s.spelledInput
+              : std::string());
       zg::AppWords::instance().flush(/*force=*/false);
     }
   }
@@ -1861,6 +1870,7 @@ bool ServerEngine::selectSlot(SessionState& s, int slot, std::string& outCommitt
   }
   auto& rime = zg::RimeEngine::instance();
   const std::string topBeforeSlot = s.assembled.front().text;
+  const bool topCoveredWhole = s.assembled.front().coversWholeInput;
   const std::string slotCtx = buildPrecedingContext(&s);
   const zg::Candidate candidate = s.assembled[static_cast<size_t>(slot)];
   cancelSessionGuess(s);
@@ -1944,8 +1954,10 @@ bool ServerEngine::selectSlot(SessionState& s, int slot, std::string& outCommitt
         zg::ContextualRegret::instance().recordBackspaceReplace(
             replaced->context, regCode, replaced->word, candidate.text);
         zg::ContextualRegret::instance().flush(/*force=*/false);
-      } else if (slot > 0 && !topBeforeSlot.empty() &&
-                 topBeforeSlot != candidate.text) {
+      } else if (slot > 0 && !hadPicked && candidate.coversWholeInput &&
+                 topCoveredWhole &&
+                 zg::isCompleteCode(s.spelledInput, doublePinyinSchema_) &&
+                 !topBeforeSlot.empty() && topBeforeSlot != candidate.text) {
         zg::ContextualRegret::instance().recordSkipTop1(
             slotCtx, s.spelledInput, topBeforeSlot, candidate.text);
         zg::ContextualRegret::instance().flush(/*force=*/false);
@@ -1954,7 +1966,12 @@ bool ServerEngine::selectSlot(SessionState& s, int slot, std::string& outCommitt
             slotCtx, s.spelledInput, candidate.text);
       }
       if (!s.appId.empty()) {
-        zg::AppWords::instance().record(s.appId, candidate.text, s.spelledInput);
+        zg::AppWords::instance().record(
+            s.appId, candidate.text,
+            (candidate.coversWholeInput &&
+             zg::isCompleteCode(s.spelledInput, doublePinyinSchema_))
+                ? s.spelledInput
+                : std::string());
         zg::AppWords::instance().flush(/*force=*/false);
       }
     }

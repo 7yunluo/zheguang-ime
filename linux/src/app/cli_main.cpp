@@ -20,10 +20,12 @@
 #include <string>
 #include <vector>
 
+#include "core/contextual_regret.h"
 #include "core/correction.h"
 #include "core/english_learned.h"
 #include "core/fuzzy.h"
 #include "core/grammar_model.h"
+#include "core/han_variant.h"
 #include "core/paths.h"
 #include "core/pipeline.h"
 #include "core/punctuation.h"
@@ -190,7 +192,8 @@ zg::Candidates assembleSnapshot(const zg::Settings &settings,
       options.priorityWords.push_back(entry.word);
     } else {
       options.learnedCandidates.push_back(
-          {entry.word, entry.count, entry.recentAt, entry.personalScore});
+          {entry.word, entry.count, entry.recentAt, entry.personalScore,
+           entry.exactMatch});
     }
   }
   if (options.mixed) {
@@ -697,6 +700,10 @@ int main(int argc, char **argv) {
         }
         if (slot >= 0 && slot < static_cast<int>(assembled.size())) {
           const auto chosen = assembled[static_cast<size_t>(slot)];
+          const std::string topBefore = assembled.front().text;
+          const bool topCoveredWhole = assembled.front().coversWholeInput;
+          const std::string slotCtx =
+              zg::WordPairs::instance().activeRecentContext();
           const std::string beforeInput = engine.input(session);
           if (chosen.index >= 0) {
             engine.selectCandidate(session, chosen.index);
@@ -714,8 +721,26 @@ int main(int argc, char **argv) {
                 !committed.empty() ? committed : chosen.text;
             zg::WordPairs::instance().onCommittedText(finalWord);
             zg::SessionTopicCache::instance().recordCommitted(finalWord);
-            zg::UserWords::instance().learn(chosen.text, beforeInput,
-                                            effectiveSchema, slot == 0);
+            const std::string learnWord =
+                zg::HanVariant::instance().loaded()
+                    ? zg::HanVariant::instance().toSimplified(chosen.text)
+                    : chosen.text;
+            const bool hasCommentPinyin =
+                !chosen.comment.empty() && !zg::startsWith(chosen.comment, "纠:");
+            if (!hasCommentPinyin ||
+                !zg::UserWords::instance().learnPinyin(
+                    learnWord, chosen.comment, slot == 0, true)) {
+              zg::UserWords::instance().learn(learnWord, beforeInput,
+                                              effectiveSchema, slot == 0);
+            }
+            if (slot > 0 && chosen.coversWholeInput && topCoveredWhole &&
+                zg::isCompleteCode(beforeInput,
+                                   isDoublePinyinSchema(effectiveSchema)) &&
+                !topBefore.empty() && topBefore != chosen.text) {
+              zg::ContextualRegret::instance().recordSkipTop1(
+                  slotCtx, beforeInput, topBefore, chosen.text);
+              zg::ContextualRegret::instance().flush(/*force=*/false);
+            }
             if (zg::EnglishLearned::isPureEnglish(chosen.text)) {
               zg::EnglishLearned::instance().learn(chosen.text);
             }
@@ -739,6 +764,8 @@ int main(int argc, char **argv) {
       engine.processKey(session, keysym, mask);
       const std::string committed = engine.commit(session);
       if (!committed.empty()) {
+        zg::WordPairs::instance().onCommittedText(committed);
+        zg::SessionTopicCache::instance().recordCommitted(committed);
         std::printf("   => 上屏 \"%s\"\n", committed.c_str());
       }
       refresh(token);

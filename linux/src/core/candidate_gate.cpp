@@ -616,7 +616,8 @@ RerankTrace rerankCandidatesWithGate(
     bool traditional,
     bool allowCrossReading,
     bool allowZeroContextNBest,
-    const std::unordered_map<std::string, float> &extraBoosts) {
+    const std::unordered_map<std::string, float> &extraBoosts,
+    const std::unordered_map<std::string, float> &explicitRegretBoosts) {
   const auto totalStart = std::chrono::steady_clock::now();
   RerankTrace trace;
   trace.rerankKind = "composition";
@@ -882,48 +883,101 @@ RerankTrace rerankCandidatesWithGate(
 
   // COORDINATED_V1 / COORDINATED_V2
   const bool tiered = (mode == RerankMode::CoordinatedV2);
-  auto lookupBoost = [&](const CandidateEvidence &ev) -> float {
-    if (extraBoosts.empty()) return 0.0f;
-    if (const auto it = extraBoosts.find(ev.text); it != extraBoosts.end()) {
+  auto lookupFromMap = [&](const std::unordered_map<std::string, float> &table,
+                           const CandidateEvidence &ev) -> float {
+    if (table.empty()) return 0.0f;
+    if (const auto it = table.find(ev.text); it != table.end()) {
       return it->second;
     }
     const std::string simp = toSimplifiedIfLoaded(ev.text);
-    if (const auto it = extraBoosts.find(simp); it != extraBoosts.end()) {
+    if (const auto it = table.find(simp); it != table.end()) {
       return it->second;
     }
     return 0.0f;
   };
+  auto lookupAmbientBoost = [&](const CandidateEvidence &ev) -> float {
+    return lookupFromMap(extraBoosts, ev);
+  };
+  auto lookupRegretBoost = [&](const CandidateEvidence &ev) -> float {
+    return lookupFromMap(explicitRegretBoosts, ev);
+  };
+  auto lookupBoost = [&](const CandidateEvidence &ev) -> float {
+    return lookupAmbientBoost(ev) + lookupRegretBoost(ev);
+  };
 
   auto tryBoostOnlyReorder = [&]() -> bool {
-    if (!tiered || extraBoosts.empty() || trace.pinnedTop ||
+    if (!tiered || trace.pinnedTop ||
         first.source == CandidateSource::QuickPhrase ||
         evidences.size() < 2) {
       return false;
     }
+    // 残缺前缀（如双拼 3 键 uih、全拼残前缀 shih）严禁靠 boost 改写首位
+    if (!first.coversWholeInput) {
+      return false;
+    }
+    const bool hasContext = !context.empty();
+    const bool hasRegret = !explicitRegretBoosts.empty();
+    const bool allowAmbient = hasContext && !extraBoosts.empty();
+    if (!hasRegret && !allowAmbient) {
+      return false;
+    }
     const size_t headLen = utf8Length(first.text);
+    const bool canCrossReading = allowCrossReading && hasContext;
+    const std::string firstReading =
+        !normalizedReading.empty() ? normalizedReading
+                                   : normalizeCandidateSpelling(first.spelling);
     std::vector<size_t> slots;
     const size_t scan = std::min<size_t>(12, evidences.size());
     for (size_t i = 0; i < scan; ++i) {
       const auto &ev = evidences[i];
       if (ev.userPinned) break;
       if (ev.source == CandidateSource::QuickPhrase) continue;
-      if (i > 0 && headLen > 0 && utf8Length(ev.text) != headLen &&
-          !ev.coversWholeInput) {
-        continue;
+      if (!ev.coversWholeInput) continue;
+      if (i > 0) {
+        if (headLen > 0 && utf8Length(ev.text) != headLen) {
+          continue;
+        }
+        if (!canCrossReading) {
+          const std::string evReading = normalizeCandidateSpelling(ev.spelling);
+          if (firstReading.empty() || evReading != firstReading) {
+            continue;
+          }
+        }
       }
       slots.push_back(i);
     }
     if (slots.size() < 2) return false;
-    const float topB = lookupBoost(evidences[slots[0]]);
+
     size_t bestIdx = 0;
-    float bestDiff = 0.85f;  // 需要显著的主题/纠偏/应用词增益（如 1-shot regret 或强 topic）
-    for (size_t k = 1; k < slots.size(); ++k) {
-      const auto &ev = evidences[slots[k]];
-      if (ev.corrected && trace.trustedTop) continue;
-      const float diff = lookupBoost(ev) - topB;
-      if (diff > bestDiff) {
-        bestDiff = diff;
-        bestIdx = k;
+    // 1) 强显式退格纠偏（>= 1.5f）：允许在无上文或门控跳过时立即 1-shot 生效
+    if (hasRegret) {
+      const float topReg = lookupRegretBoost(evidences[slots[0]]);
+      float bestRegDiff = 1.5f;
+      for (size_t k = 1; k < slots.size(); ++k) {
+        const auto &ev = evidences[slots[k]];
+        if (ev.corrected && trace.trustedTop) continue;
+        const float diff = lookupRegretBoost(ev) - topReg;
+        if (diff >= bestRegDiff) {
+          bestRegDiff = diff;
+          bestIdx = k;
+        }
+      }
+    }
+    // 2) 环境主题/应用词增益（SessionTopicCache + AppWords）：严格限定在非空上文且同读音消歧内生效，
+    //    严禁跨读音或在空上文用停用词不对称劫持高频词首位
+    if (bestIdx == 0 && allowAmbient && !firstReading.empty()) {
+      const float topB = lookupBoost(evidences[slots[0]]);
+      float bestDiff = 0.85f;
+      for (size_t k = 1; k < slots.size(); ++k) {
+        const auto &ev = evidences[slots[k]];
+        if (ev.corrected && trace.trustedTop) continue;
+        if (trace.trustedTop && !ev.trustedDictionaryHit) continue;
+        if (normalizeCandidateSpelling(ev.spelling) != firstReading) continue;
+        const float diff = lookupBoost(ev) - topB;
+        if (diff > bestDiff) {
+          bestDiff = diff;
+          bestIdx = k;
+        }
       }
     }
     if (bestIdx == 0) return false;
@@ -1019,14 +1073,14 @@ RerankTrace rerankCandidatesWithGate(
 
   std::vector<size_t> order(slots.size());
   for (size_t i = 0; i < slots.size(); ++i) order[i] = i;
-  // 若存在强纠偏/主题信号（例如用户刚退格重选过）且首位非置顶/非保护短语，允许重排首位
+  // 若存在强显式退格纠偏信号（>= 1.5f）且首位非置顶/非保护短语，允许重排首位
   bool effectiveLockTop = decision.lockTopSlot;
   if (tiered && effectiveLockTop && !trace.pinnedTop &&
       first.source != CandidateSource::QuickPhrase &&
-      protectedWords.count(first.text) == 0 && !extraBoosts.empty()) {
-    const float topB = lookupBoost(evidences[slots[0]]);
+      protectedWords.count(first.text) == 0 && !explicitRegretBoosts.empty()) {
+    const float topReg = lookupRegretBoost(evidences[slots[0]]);
     for (size_t k = 1; k < slots.size(); ++k) {
-      if (lookupBoost(evidences[slots[k]]) - topB >= 1.5f) {
+      if (lookupRegretBoost(evidences[slots[k]]) - topReg >= 1.5f) {
         effectiveLockTop = false;
         break;
       }
@@ -1040,7 +1094,9 @@ RerankTrace rerankCandidatesWithGate(
   bool changed = false;
   for (size_t pos = startPos; pos < maxPos; ++pos) {
     const auto &topEv = evidences[slots[order[pos]]];
-    const float topBoost = lookupBoost(topEv);
+    const std::string topReading = normalizeCandidateSpelling(topEv.spelling);
+    const float topAmbient = lookupAmbientBoost(topEv);
+    const float topRegret = lookupRegretBoost(topEv);
     size_t best = pos;
     float lead = 0.65f;
     if (!hasContext) {
@@ -1055,20 +1111,28 @@ RerankTrace rerankCandidatesWithGate(
     const float penalty = (pos == 0 && hasContext) ? 0.25f : 0.35f;
     for (size_t i = pos + 1; i < slots.size(); ++i) {
       const auto &candEv = evidences[slots[order[i]]];
-      const float candBoost = lookupBoost(candEv);
-      const float boostDelta = candBoost - topBoost;
+      const float regretDelta = lookupRegretBoost(candEv) - topRegret;
+      // 环境主题/应用词增益仅用于同读音上下文消歧，避免跨读音停用词不对称劫持（如 shih 下的 时候 vs 适合）
+      const bool sameReading =
+          !topReading.empty() &&
+          normalizeCandidateSpelling(candEv.spelling) == topReading;
+      const float ambientDelta =
+          (hasContext && sameReading)
+              ? (lookupAmbientBoost(candEv) - topAmbient)
+              : 0.0f;
+      const float boostDelta = regretDelta + ambientDelta;
       // 规则 5：纠错候选只有在原始输入没有可信精确命中时，才允许争夺首位
       if (pos == 0 && candEv.corrected && decision.hasTrustedExactHit) {
         continue;
       }
-      // 保护用户学习词：非学习候选不得把已前移到次选位的学习词或词典外自造首选顶下去（除非用户刚对该词产生强纠偏）
-      if (topEv.userLearned && !candEv.userLearned && boostDelta < 1.5f &&
+      // 保护用户学习词：非学习候选不得把已前移到次选位的学习词或词典外自造首选顶下去（除非用户刚对该词产生强显式纠偏）
+      if (topEv.userLearned && !candEv.userLearned && regretDelta < 1.5f &&
           (pos > 0 || !topEv.trustedDictionaryHit)) {
         continue;
       }
-      // v2 分级保护：可信词典首位严禁被非可信词典词（如组句碎片）抢占（除非有用户 1-shot 强纠偏）
+      // v2 分级保护：可信词典首位严禁被非可信词典词（如组句碎片）抢占（除非有用户 1-shot 强显式纠偏）
       if (tiered && pos == 0 && trace.trustedTop &&
-          !candEv.trustedDictionaryHit && boostDelta < 1.5f) {
+          !candEv.trustedDictionaryHit && regretDelta < 1.5f) {
         continue;
       }
       const size_t distance =

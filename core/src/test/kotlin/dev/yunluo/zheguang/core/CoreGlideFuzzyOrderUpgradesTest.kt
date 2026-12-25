@@ -70,9 +70,13 @@ class CoreGlideFuzzyOrderUpgradesTest {
     fun `UserPriorityOrder prevents 1-count accidental hijack and computes smooth log-odds utility`() {
         assertFalse(UserPriorityOrder.canClaimTopSlot(count = 1, recentAt = 0L, score = 0.7, inSystemCandidates = true))
         assertTrue(UserPriorityOrder.canClaimTopSlot(count = 2, recentAt = 0L, score = 1.1, inSystemCandidates = true))
-        assertTrue(UserPriorityOrder.canClaimTopSlot(count = 1, recentAt = 1000L, score = 0.7, inSystemCandidates = true))
+        // 30 分钟热槽降级为第 2 位，不再单独赋予第 1 位抢占资格
+        assertFalse(UserPriorityOrder.canClaimTopSlot(count = 1, recentAt = 1000L, score = 0.7, inSystemCandidates = true))
         assertTrue(UserPriorityOrder.canClaimTopSlot(count = 1, recentAt = 0L, score = 0.7, inSystemCandidates = false))
         assertTrue(UserPriorityOrder.canClaimTopSlot(count = 1, recentAt = 0L, score = 2.6, inSystemCandidates = true))
+        // 不完整前缀禁止 OOV 与低次词抢占第 1 位
+        assertFalse(UserPriorityOrder.canClaimTopSlot(count = 5, recentAt = 1000L, score = 3.5, inSystemCandidates = false, incompletePrefix = true))
+        assertFalse(UserPriorityOrder.canClaimTopSlot(count = 10, recentAt = 1000L, score = 3.5, inSystemCandidates = true, incompletePrefix = true))
 
         val highSys = UserPriorityOrder.combinedUtility(systemWeight = 50_000L, systemRank = 0, personalCount = 0)
         val oneOff = UserPriorityOrder.combinedUtility(systemWeight = 50L, systemRank = 5, personalCount = 1)

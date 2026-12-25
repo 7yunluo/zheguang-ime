@@ -102,7 +102,7 @@ object VoiceHotwords {
         return dp[n]
     }
 
-    /** 计算词条的频次 + 14 天半衰期余温分（容忍轻微未来时钟偏差）。 */
+    /** 计算 ASR 热词的频次 + 14 天半衰期余温分（容忍轻微未来时钟偏差；与输入法首位保护解耦）。 */
     fun personalScore(count: Int, lastUsedSec: Long, nowSec: Long): Double {
         val effectiveNow = if (lastUsedSec > 0L && nowSec > 0L &&
             lastUsedSec > nowSec && lastUsedSec - nowSec <= 3600L
@@ -111,7 +111,11 @@ object VoiceHotwords {
         } else {
             nowSec
         }
-        return UserPriorityOrder.personalScore(count, lastUsedSec, effectiveNow)
+        val base = ln(1.0 + count.coerceAtLeast(0).toDouble())
+        if (lastUsedSec <= 0L || effectiveNow <= 0L) return base
+        val age = effectiveNow - lastUsedSec
+        if (age < 0L || age > UserPriorityOrder.WARM_MAX_AGE_SEC) return base
+        return base + 4.0 * Math.pow(0.5, age.toDouble() / (14.0 * 24.0 * 3600.0))
     }
 
     /** 从自学习英文词表筛选高价值英文热词（排除停用词与无意义双字母噪声，按词频 + 近期排位排序）。 */

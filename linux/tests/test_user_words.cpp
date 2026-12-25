@@ -245,8 +245,7 @@ void testRecentLearning() {
   CHECK(words.priorityFor("jia", "zheguang_pinyin") ==
         (std::vector<std::string>{"甲", "乙"}));
 
-  // 自动学习/导入单字：同音已有大量高词频历史字（如 玲 662、灵 66、领 26）时，
-  // 刚主动选中的「泠」立刻凭借近期时间戳排到最前（次选第 2 位）
+  // 自动学习/导入单字：同音已有高频守擂字（玲 662）时，刚主动选中的「泠」走第 2 位热槽，绝不抢走第 1 位
   words.upsert("玲", "ling", 662, false, false);
   words.upsert("灵", "ling", 66, false, false);
   words.upsert("领", "ling", 26, false, false);
@@ -254,20 +253,51 @@ void testRecentLearning() {
   CHECK(words.learnPinyin("泠", "ling", /*wasFirstSlot=*/false, /*persist=*/false));
   const auto lingEntries = words.priorityEntriesFor("ling", "zheguang_pinyin");
   CHECK(lingEntries.size() >= 4);
-  CHECK(lingEntries[0].word == "泠" && !lingEntries[0].manual && lingEntries[0].recentAt > 0);
-  CHECK(lingEntries[1].word == "玲" && lingEntries[1].count == 662);
+  CHECK(lingEntries[0].word == "玲" && lingEntries[0].count == 662);
+  CHECK(lingEntries[1].word == "泠" && !lingEntries[1].manual &&
+        lingEntries[1].recentAt > 0 && lingEntries[1].exactMatch);
 
-  // 对数词频 + 14 天半衰期余温：退下 30 分钟热槽后，数天至两周内仍稳居首页中前段，90 天外回落
+  // 对数词频 + 7 天半衰期受限余温（kWarmBoostMax=1.5）：
+  // 1) 刚学冷门字退下第 2 位热槽后 1~7 天内仍高于低频旧词（count=4），90 天外回落；
+  // 2) 40 倍次数差距（99 vs 3978）跨重启永不翻盘
   const int64_t nowSec = 1800000000LL;
   const double lingTop = zg::UserWords::personalScoreOf(662, 0, nowSec);
   const double lingMid = zg::UserWords::personalScoreOf(26, 0, nowSec);
   const double lingLow = zg::UserWords::personalScoreOf(4, 0, nowSec);
   const double warmDay1 = zg::UserWords::personalScoreOf(3, nowSec - 86400LL, nowSec);
-  const double warmDay14 = zg::UserWords::personalScoreOf(3, nowSec - 14LL * 86400LL, nowSec);
+  const double warmDay7 = zg::UserWords::personalScoreOf(3, nowSec - 7LL * 86400LL, nowSec);
   const double coldDay100 = zg::UserWords::personalScoreOf(3, nowSec - 100LL * 86400LL, nowSec);
-  CHECK(warmDay1 < lingTop && warmDay1 > lingMid);
-  CHECK(warmDay14 > lingMid);
+  CHECK(warmDay1 < lingTop && warmDay1 < lingMid && warmDay1 > lingLow);
+  CHECK(warmDay7 > lingLow);
   CHECK(coldDay100 < lingLow);
+  const double warm99 = zg::UserWords::personalScoreOf(99, nowSec - 3600LL, nowSec);
+  const double old3978 = zg::UserWords::personalScoreOf(3978, 0, nowSec);
+  CHECK(warm99 < old3978);
+
+  // 残缺前缀竞争检测（hasCompetingEntry）：当「适合(shi he)」存在时，
+  // 首槽确认「时候(shi hou)」命中共享前缀桶 uih / shih，开始记录真实计数避免不对称学习
+  words.remove("时候", false);
+  words.remove("适合", false);
+  CHECK(!words.learnPinyin("时候", "shi hou", /*wasFirstSlot=*/true, /*persist=*/false));
+  CHECK(words.learnPinyin("适合", "shi he", /*wasFirstSlot=*/false, /*persist=*/false));
+  // 先建小鹤双拼索引，再验证 uih 前缀桶触发首槽防御学习，且 uih 查桶标记 exactMatch=false、不热槽抢首位
+  const auto uihBefore = words.priorityEntriesFor("uih", "zheguang_flypy");
+  CHECK(uihBefore.size() == 1 && uihBefore[0].word == "适合" && !uihBefore[0].exactMatch);
+  CHECK(words.learnPinyin("时候", "shi hou", /*wasFirstSlot=*/true, /*persist=*/false));
+  CHECK(words.contains("时候"));
+  words.upsert("时候", "shi hou", 1000, false, false);
+  words.upsert("适合", "shi he", 10, false, false);
+  CHECK(words.learnPinyin("适合", "shi he", /*wasFirstSlot=*/false, /*persist=*/false));
+  const auto uihAfter = words.priorityEntriesFor("uih", "zheguang_flypy");
+  CHECK(uihAfter.size() >= 2 && uihAfter[0].word == "时候" && !uihAfter[0].exactMatch &&
+        uihAfter[1].word == "适合" && !uihAfter[1].exactMatch);
+  const auto uiheExact = words.priorityEntriesFor("uihe", "zheguang_flypy");
+  CHECK(uiheExact.size() == 1 && uiheExact[0].word == "适合" && uiheExact[0].exactMatch);
+  // 恢复原有夹具中的「时候」「适合」
+  words.remove("时候", false);
+  words.remove("适合", false);
+  words.upsert("时候", "shi hou", 30, false, true);
+  words.upsert("适合", "shi he", 4, false, true);
 
   // 部分选字用候选拼音学习：两字词按「ni hao」写入
   CHECK(words.learnPinyin("拟好", "ni hao", /*wasFirstSlot=*/false,
@@ -563,19 +593,23 @@ void testSentenceCorrection() {
 
 void testRemovePersisted(const std::filesystem::path &root) {
   zg::UserWords &words = zg::UserWords::instance();
-  // 持久化余温测试：落盘「泠」后模拟重启（reset + load），无内存热窗口时仍凭借 14 天余温排在 灵(66)/领(26) 之前
+  // 持久化余温测试：落盘「泠」后模拟重启（reset + load），无内存热窗口时凭借受限 7 天余温
+  // 高于低频历史字「凌(6)」，但不再越过高频历史字「玲(662) / 灵(66) / 领(26)」
   words.upsert("玲", "ling", 662, true, false);
   words.upsert("灵", "ling", 66, true, false);
   words.upsert("领", "ling", 26, true, false);
+  words.upsert("凌", "ling", 6, true, false);
   CHECK(words.learnPinyin("泠", "ling", /*wasFirstSlot=*/false, /*persist=*/true));
   words.reset();
   words.load(zg::pathToUtf8(root));
   const auto afterRestart = words.priorityEntriesFor("ling", "zheguang_pinyin");
-  CHECK(afterRestart.size() >= 4);
+  CHECK(afterRestart.size() >= 5);
   CHECK(afterRestart[0].word == "玲");
-  CHECK(afterRestart[1].word == "泠" && afterRestart[1].recentAt == 0 &&
-        afterRestart[1].personalScore > afterRestart[2].personalScore);
-  CHECK(afterRestart[2].word == "灵");
+  CHECK(afterRestart[1].word == "灵");
+  CHECK(afterRestart[2].word == "领");
+  CHECK(afterRestart[3].word == "泠" && afterRestart[3].recentAt == 0 &&
+        afterRestart[3].personalScore > afterRestart[4].personalScore);
+  CHECK(afterRestart[4].word == "凌");
 
   CHECK(words.contains("测试"));
   CHECK(words.contains("词库"));

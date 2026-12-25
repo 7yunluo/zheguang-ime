@@ -125,7 +125,8 @@ RerankTrace rerankCandidatesWithGate(
     bool traditional = false,
     bool allowCrossReading = false,
     bool allowZeroContextNBest = false,
-    const std::unordered_map<std::string, float> &extraBoosts = {});
+    const std::unordered_map<std::string, float> &extraBoosts = {},
+    const std::unordered_map<std::string, float> &explicitRegretBoosts = {});
 
 }  // namespace zg
 

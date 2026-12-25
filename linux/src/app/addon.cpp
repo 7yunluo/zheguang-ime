@@ -3084,7 +3084,8 @@ void ZheGuangEngine::update(InputContext *ic, ZheGuangState *state) {
           options.priorityWords.push_back(displayWord);
         } else {
           options.learnedCandidates.push_back(
-              {displayWord, entry.count, entry.recentAt, entry.personalScore});
+              {displayWord, entry.count, entry.recentAt, entry.personalScore,
+               entry.exactMatch});
         }
       }
       if (settings_.mixedInput) {
@@ -3385,6 +3386,7 @@ void ZheGuangEngine::commitFirstCandidate(InputContext *ic,
                               static_cast<int>(state->assembled.size()) - 1);
   const zg::Candidate first = state->assembled[static_cast<size_t>(slot)];
   const std::string topBeforePick = state->assembled.front().text;
+  const bool topCoveredWhole = state->assembled.front().coversWholeInput;
   const std::string commitCtx = zg::WordPairs::instance().activeRecentContext();
   state->spelledInput = engine().input(state->session);
   const std::string currentSchema = engine().currentSchema(state->session);
@@ -3480,7 +3482,10 @@ void ZheGuangEngine::commitFirstCandidate(InputContext *ic,
       zg::ContextualRegret::instance().recordBackspaceReplace(
           replaced->context, regCode, replaced->word, first.text);
       zg::ContextualRegret::instance().flush(/*force=*/false);
-    } else if (slot > 0 && !topBeforePick.empty() && topBeforePick != first.text) {
+    } else if (slot > 0 && !hadPicked && first.coversWholeInput &&
+               topCoveredWhole &&
+               zg::isCompleteCode(state->spelledInput, doublePinyinSchema_) &&
+               !topBeforePick.empty() && topBeforePick != first.text) {
       zg::ContextualRegret::instance().recordSkipTop1(
           commitCtx, state->spelledInput, topBeforePick, first.text);
       zg::ContextualRegret::instance().flush(/*force=*/false);
@@ -3488,8 +3493,12 @@ void ZheGuangEngine::commitFirstCandidate(InputContext *ic,
       zg::ContextualRegret::instance().recordIntentionalPick(
           commitCtx, state->spelledInput, first.text);
     }
-    zg::AppWords::instance().record(ic->program(), first.text,
-                                    state->spelledInput);
+    zg::AppWords::instance().record(
+        ic->program(), first.text,
+        (first.coversWholeInput &&
+         zg::isCompleteCode(state->spelledInput, doublePinyinSchema_))
+            ? state->spelledInput
+            : std::string());
     zg::AppWords::instance().flush(/*force=*/false);
   }
   state->directEnglish.reset();
@@ -3549,6 +3558,7 @@ bool ZheGuangEngine::selectSlot(InputContext *ic, ZheGuangState *state,
   // slot 是装配后列表里的绝对序号（按键那边已按当前页换算过）
   const zg::Candidate candidate = active->assembled[static_cast<size_t>(slot)];
   const std::string topBeforeSlot = active->assembled.front().text;
+  const bool topCoveredWhole = active->assembled.front().coversWholeInput;
   const std::string slotCtx = zg::WordPairs::instance().activeRecentContext();
   cancelStateGuess(active);
   const auto &hv = zg::HanVariant::instance();
@@ -3639,8 +3649,10 @@ bool ZheGuangEngine::selectSlot(InputContext *ic, ZheGuangState *state,
         zg::ContextualRegret::instance().recordBackspaceReplace(
             replaced->context, regCode, replaced->word, candidate.text);
         zg::ContextualRegret::instance().flush(/*force=*/false);
-      } else if (slot > 0 && !topBeforeSlot.empty() &&
-                 topBeforeSlot != candidate.text) {
+      } else if (slot > 0 && !hadPicked && candidate.coversWholeInput &&
+                 topCoveredWhole &&
+                 zg::isCompleteCode(active->spelledInput, doublePinyinSchema_) &&
+                 !topBeforeSlot.empty() && topBeforeSlot != candidate.text) {
         zg::ContextualRegret::instance().recordSkipTop1(
             slotCtx, active->spelledInput, topBeforeSlot, candidate.text);
         zg::ContextualRegret::instance().flush(/*force=*/false);
@@ -3648,8 +3660,12 @@ bool ZheGuangEngine::selectSlot(InputContext *ic, ZheGuangState *state,
         zg::ContextualRegret::instance().recordIntentionalPick(
             slotCtx, active->spelledInput, candidate.text);
       }
-      zg::AppWords::instance().record(ic->program(), candidate.text,
-                                      active->spelledInput);
+      zg::AppWords::instance().record(
+          ic->program(), candidate.text,
+          (candidate.coversWholeInput &&
+           zg::isCompleteCode(active->spelledInput, doublePinyinSchema_))
+              ? active->spelledInput
+              : std::string());
       zg::AppWords::instance().flush(/*force=*/false);
     }
     active->directEnglish.reset();

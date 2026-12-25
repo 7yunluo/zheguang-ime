@@ -299,16 +299,12 @@ void ContextualRegret::recordSkipTop1(const std::string &context,
   const std::string ch = normalizeWord(chosen);
   if (c.empty() || s.empty() || ch.empty() || s == ch) return;
   const std::string ctx2 = normalizeCtx2(context);
+  // 跳过首选仅作温和的上下文消歧微调，绝不写空上下文/全局记录，避免单次选 #2 导致跨周全局首位劫持
+  if (ctx2.empty()) return;
   const int64_t now = resolveNowSec(nowSec);
   std::lock_guard<std::mutex> lock(mutex_);
-  if (!ctx2.empty()) {
-    applyDeltaLocked(ctx2, c, s, 0.35f, 0.0f, false, now);
-    applyDeltaLocked(ctx2, c, ch, 0.0f, 1.0f, true, now);
-    applyDeltaLocked("", c, ch, 0.0f, 0.4f, false, now);
-  } else {
-    applyDeltaLocked("", c, s, 0.35f, 0.0f, false, now);
-    applyDeltaLocked("", c, ch, 0.0f, 1.0f, true, now);
-  }
+  applyDeltaLocked(ctx2, c, s, 0.10f, 0.0f, false, now);
+  applyDeltaLocked(ctx2, c, ch, 0.0f, 0.35f, true, now);
   pruneLocked(now);
 }
 

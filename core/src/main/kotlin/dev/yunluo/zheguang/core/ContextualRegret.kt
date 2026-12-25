@@ -11,10 +11,11 @@ import kotlin.math.pow
  * 持久化 1-Shot 纠错记忆与上下文悔恨表：
  *
  * - 当用户上屏了错误词 `wrong` 后立即退格并重选了 `right`（`recordBackspaceReplace`），
- *   立刻在 `(ctx2, code)` 与全局 `code` 下对 `wrong` 施加悔恨罚分（-2.0）、对 `right` 施加奖励（+2.0），
+ *   立刻在 `(ctx2, code)` 与全局 `code` 下对 `wrong` 施加悔恨罚分（-2.2）、对 `right` 施加奖励（+2.2），
  *   实现「错一次就永远记住、不再重犯」的 1-shot 纠错免疫；
  * - 当用户主动跳过首位候选 `skippedTop1` 而点选了次位候选 `chosen`（`recordSkipTop1`），
- *   给予 `chosen` +1.0、`skippedTop1` -0.35 的温和偏好信号；
+ *   仅在非空上下文 `ctx2` 下给予 `chosen` +0.35、`skippedTop1` -0.10 的温和局部偏好（全局为 0），
+ *   避免单次正常点选次选位破坏全局首位肌肉记忆；
  * - 当用户之后主动选择某个曾被惩罚的词（`recordIntentionalPick`），立即清零该词的悔恨值；
  * - 所有权重按 21 天半衰期懒惰衰减，支持 TSV 持久化与跨会话复用，且不污染无关编码（OOD = 0）。
  */
@@ -65,6 +66,8 @@ class ContextualRegret private constructor(
 
     /**
      * 记录「跳过首位」温和反馈：用户未采纳首位 [skippedTop1]，主动选中了同码候选 [chosenWord]。
+     *
+     * 仅记录局部上下文 `ctx2` 的温和偏好，不写入全局无上下文项，避免单次选第 2 位永久翻转全局首位。
      */
     fun recordSkipTop1(
         context: String,
@@ -78,13 +81,18 @@ class ContextualRegret private constructor(
         val normChosen = normalizeWord(chosenWord)
         if (normCode.isEmpty() || normSkipped.isEmpty() || normChosen.isEmpty() || normSkipped == normChosen) return
         val ctx2 = extractCtx2(context)
+        if (ctx2.isEmpty() && GLOBAL_SKIP_REGRET <= 0.0 && GLOBAL_SKIP_BOOST <= 0.0) return
         synchronized(lock) {
             if (ctx2.isNotEmpty()) {
                 applyUpdateLocked(ctx2, normCode, normSkipped, addRegret = SKIP_REGRET, addBoost = 0.0, decayBoostFactor = 0.85, clearRegret = false, nowSec = nowSec)
                 applyUpdateLocked(ctx2, normCode, normChosen, addRegret = 0.0, addBoost = SKIP_BOOST, decayBoostFactor = 1.0, clearRegret = true, nowSec = nowSec)
             }
-            applyUpdateLocked("", normCode, normSkipped, addRegret = GLOBAL_SKIP_REGRET, addBoost = 0.0, decayBoostFactor = 0.90, clearRegret = false, nowSec = nowSec)
-            applyUpdateLocked("", normCode, normChosen, addRegret = 0.0, addBoost = GLOBAL_SKIP_BOOST, decayBoostFactor = 1.0, clearRegret = true, nowSec = nowSec)
+            if (GLOBAL_SKIP_REGRET > 0.0) {
+                applyUpdateLocked("", normCode, normSkipped, addRegret = GLOBAL_SKIP_REGRET, addBoost = 0.0, decayBoostFactor = 0.90, clearRegret = false, nowSec = nowSec)
+            }
+            if (GLOBAL_SKIP_BOOST > 0.0) {
+                applyUpdateLocked("", normCode, normChosen, addRegret = 0.0, addBoost = GLOBAL_SKIP_BOOST, decayBoostFactor = 1.0, clearRegret = true, nowSec = nowSec)
+            }
             evictIfNeededLocked(nowSec)
         }
     }
@@ -177,25 +185,68 @@ class ContextualRegret private constructor(
     /**
      * 纯规则重排兜底（不依赖神经模型）：对候选按 `baseRankScore + netDelta` 稳定调序，
      * 用于无神经模型或离线状态机验证；若所有候选 `netDelta == 0` 则原样返回。
+     *
+     * 可选门控：
+     * - [eligibleForReorder] 过滤允许参与重排的候选（若首位不合格直接原样返回，保护不完整前缀）；
+     * - [canSwapTop1] 在候选试图改换第 1 位时做最终准入校验（如要求同读音或显式退格悔恨净差 >= 1.5）。
      */
     fun rerank(
         context: String,
         code: String,
         candidates: List<String>,
         nowSec: Long = currentUnixSec(),
+        eligibleForReorder: ((String) -> Boolean)? = null,
+        canSwapTop1: ((top: String, challenger: String, spread: Double) -> Boolean)? = null,
     ): List<String> {
         if (candidates.size < 2) return candidates
+        val topWord = candidates[0]
+        if (eligibleForReorder != null && !eligibleForReorder(topWord)) return candidates
         val boosts = buildExtraBoosts(context, code, candidates, nowSec)
         if (boosts.isEmpty()) return candidates
-        val scored = candidates.mapIndexed { idx, word ->
-            // 原始位次分按 -0.45 * idx 递减，保证单次退格替换 (+2.55 vs -2.55) 稳压首位，小噪声不乱动后排
-            val base = -0.45 * idx
-            val delta = boosts[word]?.toDouble() ?: 0.0
-            Triple(word, base + delta, idx)
+        val eligibleIndices = ArrayList<Int>(candidates.size)
+        for (i in candidates.indices) {
+            if (eligibleForReorder == null || eligibleForReorder(candidates[i])) {
+                eligibleIndices.add(i)
+            }
         }
-        return scored
-            .sortedWith(compareByDescending<Triple<String, Double, Int>> { it.second }.thenBy { it.third })
-            .map { it.first }
+        if (eligibleIndices.size < 2) return candidates
+
+        val topDelta = boosts[topWord]?.toDouble() ?: 0.0
+        val scored = eligibleIndices.map { origIdx ->
+            val word = candidates[origIdx]
+            // 原始位次分按 -0.45 * idx 递减，保证单次退格替换稳压首位，小噪声不乱动首位与后排
+            val base = -0.45 * origIdx
+            val delta = boosts[word]?.toDouble() ?: 0.0
+            Triple(word, base + delta, origIdx)
+        }
+        val comparator = compareByDescending<Triple<String, Double, Int>> { it.second }.thenBy { it.third }
+        val sorted = scored.sortedWith(comparator)
+        val finalOrder = if (canSwapTop1 == null || sorted.first().first == topWord) {
+            sorted
+        } else {
+            val topItem = scored.first()
+            val winner = sorted.firstOrNull { item ->
+                item.first == topWord || (
+                    item.second > topItem.second &&
+                        canSwapTop1(topWord, item.first, (boosts[item.first]?.toDouble() ?: 0.0) - topDelta)
+                    )
+            } ?: topItem
+            if (winner == sorted.first()) {
+                sorted
+            } else {
+                buildList(scored.size) {
+                    add(winner)
+                    for (item in sorted) {
+                        if (item.third != winner.third) add(item)
+                    }
+                }
+            }
+        }
+        val out = candidates.toMutableList()
+        for (pos in eligibleIndices.indices) {
+            out[eligibleIndices[pos]] = finalOrder[pos].first
+        }
+        return out
     }
 
     fun size(): Int = synchronized(lock) { entries.size }
@@ -293,15 +344,18 @@ class ContextualRegret private constructor(
         const val HALF_LIFE_SEC = 21.0 * 24.0 * 3600.0
         const val MAX_AGE_SEC = 90L * 24L * 3600L
 
-        const val BACKSPACE_REGRET = 2.0
-        const val BACKSPACE_BOOST = 2.0
-        const val GLOBAL_BACKSPACE_REGRET = 1.0
-        const val GLOBAL_BACKSPACE_BOOST = 1.0
+        const val BACKSPACE_REGRET = 2.2
+        const val BACKSPACE_BOOST = 2.2
+        const val GLOBAL_BACKSPACE_REGRET = 1.4
+        const val GLOBAL_BACKSPACE_BOOST = 1.4
 
-        const val SKIP_REGRET = 0.35
-        const val SKIP_BOOST = 1.0
-        const val GLOBAL_SKIP_REGRET = 0.15
-        const val GLOBAL_SKIP_BOOST = 0.40
+        const val SKIP_REGRET = 0.10
+        const val SKIP_BOOST = 0.35
+        const val GLOBAL_SKIP_REGRET = 0.0
+        const val GLOBAL_SKIP_BOOST = 0.0
+
+        /** 跨读音或无上文场景下允许改换第 1 位的显式退格悔恨最小净差门槛。 */
+        const val EXPLICIT_BACKSPACE_SWAP_THRESHOLD = 1.5
 
         private const val GLOBAL_MIX_WEIGHT = 0.55
         private const val MAX_COMPONENT = 8.0

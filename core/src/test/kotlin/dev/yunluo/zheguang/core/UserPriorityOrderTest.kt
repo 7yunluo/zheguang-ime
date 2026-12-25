@@ -20,27 +20,29 @@ class UserPriorityOrderTest {
     }
 
     @Test
-    fun `近期刚选中的字词排在历史高次数之前，窗口外回落到永久累计次数`() {
+    fun `近期刚选中的字词降级为第 2 位热槽不抢占高频首位，窗口外按 7 天半衰期余温平滑回落`() {
         val entries = listOf(
             UserWordEntry("玲", "ling", 662),
             UserWordEntry("灵", "ling", 66),
             UserWordEntry("泠", "ling", 3),
         )
         val now = 100_000L
+        // 30 分钟热槽严禁压过更强的第 1 位长期高频词「玲」，仅前移至第 2 位热槽
         assertEquals(
-            listOf("泠", "玲", "灵"),
+            listOf("玲", "泠", "灵"),
             UserPriorityOrder.order(entries, learnedAt = mapOf("泠" to now - 5_000L), now = now).map { it.word },
         )
-        // 超出 30 分钟热窗口后，14 天半衰期余温让「泠」稳在「玲(662)」后、「灵(66)/领(26)」前；90 天后才回落
+        // 超出 30 分钟热窗口后，7 天半衰期余温（上限 1.5）让「泠(3)」稳在「玲(662)/灵(66)」后、「领(10)/另(5)」前；90 天后回落
         val nowSec = 1_800_000_000L
         val entriesWithMid = listOf(
             UserWordEntry("玲", "ling", 662),
             UserWordEntry("灵", "ling", 66),
-            UserWordEntry("领", "ling", 26),
+            UserWordEntry("领", "ling", 10),
+            UserWordEntry("另", "ling", 5),
             UserWordEntry("泠", "ling", 3),
         )
         assertEquals(
-            listOf("玲", "泠", "灵", "领"),
+            listOf("玲", "灵", "泠", "领", "另"),
             UserPriorityOrder.order(
                 entriesWithMid,
                 lastUsedSec = mapOf("泠" to nowSec - 86_400L),
@@ -48,21 +50,40 @@ class UserPriorityOrderTest {
             ).map { it.word },
         )
         assertEquals(
-            listOf("玲", "灵", "泠", "领"),
+            listOf("玲", "灵", "领", "泠", "另"),
             UserPriorityOrder.order(
                 entriesWithMid,
-                lastUsedSec = mapOf("泠" to nowSec - 14L * 86_400L),
+                lastUsedSec = mapOf("泠" to nowSec - 7L * 86_400L),
                 nowSec = nowSec,
             ).map { it.word },
         )
         assertEquals(
-            listOf("玲", "灵", "领", "泠"),
+            listOf("玲", "灵", "领", "另", "泠"),
             UserPriorityOrder.order(
                 entriesWithMid,
                 lastUsedSec = mapOf("泠" to nowSec - 100L * 86_400L),
                 nowSec = nowSec,
             ).map { it.word },
         )
+    }
+
+    @Test
+    fun `余温上限收紧后 40 倍次数差距绝不因刚打过而倒挂`() {
+        val nowSec = 1_800_000_000L
+        val entries = listOf(
+            UserWordEntry("时候", "shi hou", 3978),
+            UserWordEntry("适合", "shi he", 99),
+        )
+        assertEquals(
+            listOf("时候", "适合"),
+            UserPriorityOrder.order(
+                entries,
+                lastUsedSec = mapOf("适合" to nowSec - 3600L),
+                nowSec = nowSec,
+            ).map { it.word },
+        )
+        assertEquals(1.5, UserPriorityOrder.WARM_BOOST_MAX)
+        assertEquals(7.0 * 24.0 * 3600.0, UserPriorityOrder.WARM_HALF_LIFE_SEC)
     }
 
     @Test

@@ -231,7 +231,7 @@ class CandidateOrderTest {
     }
 
     @Test
-    fun `近期刚选中的低次数单字排在历史高次数及未学过的系统单字之前`() {
+    fun `近期刚选中的低次数单字降级为第 2 位热槽，不抢占历史高次数首位`() {
         val result = CandidateOrder.rankWithLearnedBoost(
             listOf("领", "灵", "玲", "泠"),
             listOf(
@@ -240,7 +240,20 @@ class CandidateOrderTest {
                 CandidateOrder.LearnedCandidate("泠", 3, recentAt = 1000L),
             ),
         )
-        assertEquals(listOf("泠", "玲", "灵", "领"), result)
+        assertEquals(listOf("玲", "泠", "灵", "领"), result)
+    }
+
+    @Test
+    fun `软置顶候选仅前移到第 2 位起，绝不劫持第 1 位首选`() {
+        val input = listOf("时候", "是很", "事后", "适合")
+        assertEquals(
+            listOf("时候", "适合", "是很", "事后"),
+            CandidateOrder.promoteToSecondSlot(input, listOf("适合")),
+        )
+        assertEquals(
+            input,
+            CandidateOrder.promoteToSecondSlot(input, listOf("时候")),
+        )
     }
 
     @Test

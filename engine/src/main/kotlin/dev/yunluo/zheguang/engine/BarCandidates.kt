@@ -35,8 +35,11 @@ object BarCandidates {
      * @param nineDigits 九键数字方案：没有确定切分，长度交给 rime
      * @param chinese 中文模式；非中文直接原样返回
      * @param userWords 用户词集合，命中时不当生僻词后置
-     * @param priorityWords 需要强置顶的用户词与应用候选，按优先级排好
-     * @param learnedCandidates 自动学习词，按永久选中次数参与软排序
+     * @param priorityWords 需要强置顶的手动用户词，按优先级排好
+     * @param softPriorityWords 需要温和前移至第 2 位起的应用专属词（仅在完整编码下生效，绝不劫持第 1 位）
+     * @param learnedCandidates 自动学习词，按平滑对数几率参与排序
+     * @param systemWeightOf 系统词典词频查询函数，非空时启用平滑对数几率竞争
+     * @param incompletePrefix 是否为不完整前缀（如双拼 3 键 `uih`）；为 null 时按 [isIncompletePrefix] 自动判定
      * @param mixed 中英混输的摆放参数；为 null 时拉丁候选整批不要
      * @param rareChars 生僻字候选，整段接在最后，已有的候选不重复
      * @param blocked 长按删掉的词，只摘掉这几条，其他候选顺序不变
@@ -66,6 +69,9 @@ object BarCandidates {
         learnedCandidates: List<CandidateOrder.LearnedCandidate> = emptyList(),
         doublePinyinScheme: DoublePinyinScheme? = null,
         allowDoublePinyinAbbrev: Boolean = false,
+        softPriorityWords: List<String> = emptyList(),
+        systemWeightOf: ((String) -> Long)? = null,
+        incompletePrefix: Boolean? = null,
     ): List<String> {
         if (!chinese) return raw
         // 表情挂在它那个词后面，裁剪与生僻字后置只针对词，排完再挂回去
@@ -102,11 +108,60 @@ object BarCandidates {
             effectiveMixed ?: MixedContext(),
             SORT_WINDOW,
         )
-        val learnedRanked = CandidateOrder.rankWithLearnedBoost(ordered, learnedCandidates)
-        val promoted = CandidateOrder.promote(learnedRanked, priorityWords)
+        val effectiveIncompletePrefix = incompletePrefix ?: isIncompletePrefix(
+            input = input,
+            fullPinyin = fullPinyin,
+            nineDigits = nineDigits,
+            syllables = syllables,
+            doublePinyinScheme = effectiveScheme,
+        )
+        val learnedRanked = CandidateOrder.rankWithLearnedBoost(
+            candidates = ordered,
+            learned = learnedCandidates,
+            systemWeightOf = systemWeightOf,
+            incompletePrefix = effectiveIncompletePrefix,
+        )
+        val softPromoted = if (effectiveIncompletePrefix || softPriorityWords.isEmpty()) {
+            learnedRanked
+        } else {
+            CandidateOrder.promoteToSecondSlot(learnedRanked, softPriorityWords)
+        }
+        val promoted = CandidateOrder.promote(softPromoted, priorityWords)
         val kept = withoutBlocked(promoted, blocked)
         val result = CandidateOrder.attachEmoji(appendRare(kept, rareChars), emojiByWord)
         return withGuess(withSymbol(withPhrases(result, phrases), symbol), guess)
+    }
+
+    /** 判断当前输入编码是否为不完整前缀（如小鹤 3 键 `uih`、全拼半截声母 `shih`）。 */
+    fun isIncompletePrefix(
+        input: String,
+        fullPinyin: Boolean,
+        nineDigits: Boolean,
+        syllables: Int = 0,
+        doublePinyinScheme: DoublePinyinScheme? = null,
+    ): Boolean {
+        if (nineDigits || syllables > 0 || input.isEmpty()) return false
+        val normalized = input.trim().lowercase()
+        if (normalized.isEmpty()) return false
+        val parts = normalized.split(PreeditText.SEPARATOR).filter { it.isNotEmpty() }
+        if (parts.isEmpty()) return false
+        if (fullPinyin) {
+            return parts.any { part ->
+                val clean = part.filter { it in 'a'..'z' }
+                clean.isNotEmpty() && !Correction.strictSplits(clean)
+            }
+        }
+        val allowSemi = doublePinyinScheme == null || doublePinyinScheme == DoublePinyinScheme.MICROSOFT
+        return parts.any { part ->
+            val clean = part.filter { it in 'a'..'z' || (allowSemi && it == ';') }
+            if (clean.isEmpty()) return@any false
+            if (clean.length % 2 != 0) return@any true
+            if (doublePinyinScheme != null) {
+                DoublePinyin.decode(clean, doublePinyinScheme, limit = 1).none { !it.partial }
+            } else {
+                false
+            }
+        }
     }
 
     /** 把自学习英文词并到拉丁候选最前，纯英文按小写编码去重并保留学过的大小写，中英混词不动。 */

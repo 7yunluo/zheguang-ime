@@ -8711,10 +8711,11 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             )
         }
         recordCommit(composed, asWord = true)
+        val commitComplete = completeCode(currentInput)
         // 联想上文与按应用常用词都是按普通话语料建的，粤拼不参与
         if (!cantonese) {
             recordChineseText(composed)
-            recordAppWord(composed, explicitCode = commitCode.ifEmpty { null })
+            recordAppWord(composed, explicitCode = commitCode.takeIf { it.isNotEmpty() && commitComplete })
         }
         // 攒下的原文单独记：它不属于词面，也不会进词频与联想词对
         if (literals.isNotEmpty()) {
@@ -8743,7 +8744,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
                 if (isSingleHanChar(word) &&
                     stepSyllables.size == 1 &&
                     (!wasTopCandidate || libraryWord(word) in userWordSet ||
-                        hasCompetingPriorityWord(currentInput, libraryWord(word)))
+                        hasCompetingPriorityWord(currentInput, libraryWord(word), stepSyllables))
                 ) {
                     learnUserWord(word, stepSyllables[0])
                 }
@@ -8752,9 +8753,9 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
                 word.all { it in '一'..'鿿' }
             ) {
                 val libWord = libraryWord(word)
-                // 同码桶里已有竞争学习词时，确认首选词（含单字）也同步累加真实使用次数，消除「首词倒挂死锁」
+                // 同码桶（含共享前缀桶如 uih）已有竞争学习词时，确认首选词（含单字）也同步累加真实使用次数，消除「首词倒挂死锁」
                 if (!wasTopCandidate || libWord in userWordSet ||
-                    hasCompetingPriorityWord(currentInput, libWord)
+                    hasCompetingPriorityWord(currentInput, libWord, stepSyllables)
                 ) {
                     learnUserWord(word, stepSyllables.joinToString(" "))
                 }
@@ -8788,32 +8789,53 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
                 context = commitContext,
                 nowMs = commitNowMs,
             )
+            // 不完整前缀（如 uih）严禁写入 recordSkipTop1，避免单次选次选破坏首位肌肉记忆
+            val skipRecordAllowed = commitComplete && commitContext.isNotEmpty() && run {
+                if (candidateEvidences.isEmpty()) true else {
+                    val topEv = candidateEvidences.firstOrNull()
+                    val chosenEv = candidateEvidences.firstOrNull { it.text == word }
+                    topEv?.coversWholeInput == true && (chosenEv == null || chosenEv.coversWholeInput)
+                }
+            }
+            var regretUpdated = false
             when {
-                replaceEvent != null -> regret.recordBackspaceReplace(
-                    context = replaceEvent.context,
-                    code = replaceEvent.code,
-                    wrongWord = replaceEvent.wrongWord,
-                    rightWord = replaceEvent.rightWord,
-                    nowSec = commitNowSec,
-                )
-                !wasTopCandidate && !topCandidateAtCommit.isNullOrEmpty() && topCandidateAtCommit != word ->
-                    regret.recordSkipTop1(
-                        context = commitContext,
-                        code = commitCode,
-                        skippedTop1 = topCandidateAtCommit,
-                        chosenWord = word,
+                replaceEvent != null -> {
+                    regret.recordBackspaceReplace(
+                        context = replaceEvent.context,
+                        code = replaceEvent.code,
+                        wrongWord = replaceEvent.wrongWord,
+                        rightWord = replaceEvent.rightWord,
                         nowSec = commitNowSec,
                     )
-                else -> regret.recordIntentionalPick(
-                    context = commitContext,
-                    code = commitCode,
-                    word = word,
-                    nowSec = commitNowSec,
-                )
+                    regretUpdated = true
+                }
+                !wasTopCandidate && !topCandidateAtCommit.isNullOrEmpty() && topCandidateAtCommit != word -> {
+                    if (skipRecordAllowed) {
+                        regret.recordSkipTop1(
+                            context = commitContext,
+                            code = commitCode,
+                            skippedTop1 = topCandidateAtCommit,
+                            chosenWord = word,
+                            nowSec = commitNowSec,
+                        )
+                        regretUpdated = true
+                    }
+                }
+                else -> {
+                    regret.recordIntentionalPick(
+                        context = commitContext,
+                        code = commitCode,
+                        word = word,
+                        nowSec = commitNowSec,
+                    )
+                    regretUpdated = true
+                }
             }
-            contextualRegretDirty = true
-            contextualRegretRevision++
-            schedulePairFlush()
+            if (regretUpdated) {
+                contextualRegretDirty = true
+                contextualRegretRevision++
+                schedulePairFlush()
+            }
         }
         backspaceDemote.onCommitWithRollback(
             word = word,
@@ -10052,17 +10074,24 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
                 symbolCandidate = symbol
                 candidateEmojiByWord = CandidateOrder.splitEmoji(raw).second
                 val dpScheme = activeDoublePinyinScheme()
+                val lengthBasis = candidateLengthBasis.ifEmpty { input }
+                val lexicon = rimeEngine?.sentenceLexicon
+                val systemWeightOf: ((String) -> Long)? = lexicon?.let { dict ->
+                    { word -> dict.weightOf(libraryWord(word)) }
+                }
+                val incompletePrefix = !nineDigitMode() && !shapeInput && !cantonese && !completeCode(lengthBasis)
+                val appSoftBoosts = appBoostWordsFor(input, raw).filter { word ->
+                    chain.isEmpty() || nineSpellingOf(word).startsWith(chain)
+                }
                 val assembled = BarCandidates.assemble(
                     raw = raw,
-                    input = candidateLengthBasis.ifEmpty { input },
+                    input = lengthBasis,
                     fullPinyin = fullPinyinInput(),
                     // 字形输入没有确定切分，长度交给引擎
                     nineDigits = nineDigitMode() || shapeInput,
                     chinese = chineseLike,
                     userWords = userWordSet,
-                    priorityWords = priority.filter { it.manual }.map { it.word } + appBoostWordsFor(input, raw).filter { word ->
-                        chain.isEmpty() || nineSpellingOf(word).startsWith(chain)
-                    },
+                    priorityWords = priority.filter { it.manual }.map { it.word },
                     mixed = mixed,
                     // 引擎还没读完所有候选时不提前接生僻字：否则生僻字会插在引擎 #33+ 常规单字（如 xiao 的「咲」）前面，
                     // 并把候选条撑长，导致滑到前面几十个常规字时无法触发 loadMoreCandidates()
@@ -10077,6 +10106,9 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
                     },
                     doublePinyinScheme = dpScheme,
                     allowDoublePinyinAbbrev = activeDoublePinyinAbbrevEnabled(),
+                    softPriorityWords = appSoftBoosts,
+                    systemWeightOf = systemWeightOf,
+                    incompletePrefix = incompletePrefix,
                 )
                 // 按上文补齐并重排覆盖完整编码的同音候选
                 // 再把刚退格掉的上次首位候选临时往后挪 1 位
@@ -11211,22 +11243,34 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         val nowSec = nowMs / 1000L
         val noPersonalized = privateInput || activeFieldDecision.disableLearning ||
             ((currentInputEditorInfo?.imeOptions ?: 0) and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0
+        val isCompleteInput = completeCode(input)
         val extraBoosts = HashMap<String, Float>()
-        if (!noPersonalized) {
+        if (!noPersonalized && isCompleteInput) {
             val pool = words.take(24)
+            val ambientBoosts = HashMap<String, Float>()
             for ((w, b) in sessionTopicCache.buildExtraBoosts(pool, nowMs, privateInput = false)) {
-                extraBoosts[w] = (extraBoosts[w] ?: 0f) + b
-            }
-            for ((w, b) in loadContextualRegret().buildExtraBoosts(preceding, code, pool, nowSec)) {
-                extraBoosts[w] = (extraBoosts[w] ?: 0f) + b
+                ambientBoosts[w] = (ambientBoosts[w] ?: 0f) + b
             }
             val pkg = currentInputEditorInfo?.packageName
             if (!pkg.isNullOrBlank()) {
                 val aw = loadAppWords()
                 for (w in pool) {
                     val ab = aw.boostFor(pkg, w, nowSec = nowSec)
-                    if (ab > 0f) extraBoosts[w] = (extraBoosts[w] ?: 0f) + ab
+                    if (ab > 0f) ambientBoosts[w] = (ambientBoosts[w] ?: 0f) + ab
                 }
+            }
+            val filteredAmbient = CandidateGate.filterAmbientBoosts(
+                evidences = effectiveEvidences,
+                rawBoosts = ambientBoosts,
+                context = preceding,
+                completeInput = true,
+                topIsStopWord = sessionTopicCache.idfWeight(first) <= 0.0,
+            )
+            for ((w, b) in filteredAmbient) {
+                extraBoosts[w] = (extraBoosts[w] ?: 0f) + b
+            }
+            for ((w, b) in loadContextualRegret().buildExtraBoosts(preceding, code, pool, nowSec)) {
+                extraBoosts[w] = (extraBoosts[w] ?: 0f) + b
             }
         }
         val dictionary = rimeEngine?.sentenceLexicon?.takeUnless {
@@ -11255,15 +11299,21 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         ZgTrace.on("rerank") { result.trace.toTraceString() }
         var ranked = result.words
         var outEvidences = result.evidences
-        // 当神经重排跳过/未就绪/超时时，仍保证 1-Shot 纠错悔恨表即时生效
+        // 当神经重排跳过/未就绪/超时时，仅在完整编码且满足首位门控（同读音或显式退格悔恨 >= 1.5）下执行 1-Shot 悔恨重排
         val modelActive = result.trace.modelCalled &&
             result.trace.modelResult !in setOf("skipped", "unavailable", "timeout", "invalid")
-        if (!modelActive && !noPersonalized && ranked.size >= 2) {
-            val regretReranked = loadContextualRegret().rerank(preceding, code, ranked, nowSec)
-            if (regretReranked != ranked) {
-                ranked = regretReranked
-                val evByText = outEvidences.associateBy { it.text }
-                outEvidences = ranked.mapNotNull { evByText[it] }
+        if (!modelActive && !noPersonalized && isCompleteInput && outEvidences.size >= 2) {
+            val regretEvidences = CandidateGate.rerankWithRegret(
+                regret = loadContextualRegret(),
+                evidences = outEvidences,
+                context = preceding,
+                code = code,
+                completeInput = true,
+                nowSec = nowSec,
+            )
+            if (regretEvidences !== outEvidences) {
+                outEvidences = regretEvidences
+                ranked = outEvidences.map { it.text }
             }
         }
         if (ranked.size > words.size) {
@@ -11483,16 +11533,17 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         return loadAppWords().top(packageName, AppWords.MAX_CANDIDATES, minCount = AppWords.MIN_PROMOTE_COUNT)
     }
 
-    /** 当前应用里常打、且按 PMI/Lift 编码索引或全码匹配的专属词。 */
+    /** 当前应用里常打、且按 PMI/Lift 编码索引或全码匹配的专属词（仅在完整编码下供第 2 位起软提升，绝不强置顶第 1 位）。 */
     private fun appBoostWordsFor(input: String, raw: List<String>): List<String> {
         val packageName = currentInputEditorInfo?.packageName ?: return emptyList()
+        val complete = completeCode(input)
         val code = priorityInputCode(input).orEmpty()
         val byCode = if (code.length >= 2) {
             loadAppWords().lookupByCode(packageName, code, limit = 6).map { it.word }
         } else {
             emptyList()
         }
-        val boosted = (byCode + appBoostWords()).distinct()
+        val boosted = (if (complete) byCode + appBoostWords() else byCode).distinct()
         if (boosted.isEmpty()) return emptyList()
         val total = input.count { it != PreeditText.SEPARATOR[0] }
         if (total <= 0) return emptyList()
@@ -11507,7 +11558,13 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         val byCodeSet = byCode.toHashSet()
         return boosted.mapNotNull { word ->
             val candidate = byLibraryWord[word] ?: return@mapNotNull null
-            if (word in byCodeSet || consumesWholeInput(candidate, input, total)) candidate else null
+            if (MixedCandidates.isLatin(candidate)) {
+                if (word in byCodeSet) candidate else null
+            } else if (complete && consumesWholeInput(candidate, input, total)) {
+                candidate
+            } else {
+                null
+            }
         }
     }
 
@@ -12162,10 +12219,29 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         }
     }
 
-    /** 当前编码桶下是否已存在其他同码用户词（用于避免高频首选词被次选同音词倒挂锁死）。 */
-    private fun hasCompetingPriorityWord(input: String, currentWord: String): Boolean {
-        val code = priorityInputCode(input) ?: return false
-        return userPriorityIndex.lookup(code).any { it.word != currentWord }
+    /** 当前编码桶及共享前缀桶（如 `uih` / `shih`）中是否已存在其他竞争用户词，避免高频首选词在打全码时漏记次数。 */
+    private fun hasCompetingPriorityWord(
+        input: String,
+        currentWord: String,
+        syllables: List<String> = emptyList(),
+    ): Boolean {
+        val codes = LinkedHashSet<String>(4)
+        priorityInputCode(input)?.let(codes::add)
+        if (syllables.isNotEmpty()) {
+            when (inputMode) {
+                InputMode.FULL -> codes.addAll(UserWordCode.fullCodes(syllables, allowTrailingInitial = true))
+                InputMode.NINE -> UserWordCode.nineDigits(syllables).takeIf { it.isNotEmpty() }?.let(codes::add)
+                else -> codes.addAll(
+                    UserWordCode.doubleCodes(syllables, pinyinEngineScheme(), allowTrailingInitial = true),
+                )
+            }
+        }
+        if (codes.isEmpty()) return false
+        return userPriorityIndex.hasCompetingWord(
+            codes = codes.toList(),
+            currentWord = currentWord,
+            prefixWordLength = currentWord.length,
+        )
     }
 
     private fun isSystemDictionaryMultiWord(word: String): Boolean =
@@ -12513,17 +12589,24 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
                 .startsWith(chain.replace(PreeditText.SEPARATOR, ""))
         }
         candidateEmojiByWord = CandidateOrder.splitEmoji(ranked).second
+        val lengthBasis = candidateLengthBasis.ifEmpty { input }
+        val lexicon = rimeEngine?.sentenceLexicon
+        val systemWeightOf: ((String) -> Long)? = lexicon?.let { dict ->
+            { word -> dict.weightOf(libraryWord(word)) }
+        }
+        val incompletePrefix = !nineDigitMode() && !shapeInput && !cantonese && !completeCode(lengthBasis)
+        val appSoftBoosts = appBoostWordsFor(input, ranked).filter { word ->
+            chain.isEmpty() || nineSpellingOf(word).startsWith(chain)
+        }
         val assembled = BarCandidates.assemble(
             ranked,
-            candidateLengthBasis.ifEmpty { input },
+            lengthBasis,
             fullPinyinInput(),
             // 字形输入没有确定切分，长度交给引擎（与候选栏那条路径保持一致）
             nineDigitMode() || shapeInput,
             chineseLike,
             userWordSet,
-            priority.filter { it.manual }.map { it.word } + appBoostWordsFor(input, ranked).filter { word ->
-                chain.isEmpty() || nineSpellingOf(word).startsWith(chain)
-            },
+            priority.filter { it.manual }.map { it.word },
             mixedContext(input, ranked),
             rareCharsFor(input),
             blockedWords,
@@ -12535,6 +12618,9 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             },
             doublePinyinScheme = activeDoublePinyinScheme(),
             allowDoublePinyinAbbrev = activeDoublePinyinAbbrevEnabled(),
+            softPriorityWords = appSoftBoosts,
+            systemWeightOf = systemWeightOf,
+            incompletePrefix = incompletePrefix,
         )
         fullPanelLoadedInput = code
         val refined = refineSentenceCandidates(assembled, input, priority)

@@ -729,6 +729,131 @@ void testCoordinatedV2Rules() {
   }
 }
 
+void testSlot1MuscleMemoryAndBoostGates() {
+  zg::WordSet::instance().load(std::string(ZG_TEST_DIR) +
+                               "/../../engine-rime/src/main/assets/rime/zheguang_pinyin_26.dict.yaml");
+
+  // 1) RC4+RC5 回归：残缺前缀 uih 绝不被 SessionTopicCache / AppWords / ContextualRegret 改写首位
+  {
+    zg::SessionTopicCache::instance().reset();
+    zg::ContextualRegret::instance().reset();
+    zg::SessionTopicCache::instance().seedFromClipboard("非常适合", false);
+    zg::SessionTopicCache::instance().recordCommitted("适合");
+    zg::SessionTopicCache::instance().recordCommitted("适合");
+    zg::ContextualRegret::instance().recordSkipTop1("", "uih", "时候", "适合");
+
+    zg::AssembleOptions opts;
+    opts.doublePinyin = true;
+    opts.enableAbbreviation = false;
+    opts.schema = "zheguang_flypy";
+    opts.correction = false;
+    opts.enableSmartHelpers = false;
+    opts.learnedCandidates = {
+        {"适合", 2, 1000, 0.0, false},
+        {"是会", 2, 2000, 0.0, false},
+    };
+    const zg::Candidates uihRaw = {
+        {"时候", "shi hou", 0},
+        {"适合", "shi he", 1},
+        {"是很", "shi hen", 2},
+        {"事后", "shi hou", 3},
+        {"是", "shi", 4},
+    };
+    zg::RerankTrace tr;
+    opts.rerankTraceOut = &tr;
+    const auto out = zg::assemble(uihRaw, "uih", opts, {});
+    check("uih 残缺前缀守住 1时候 2适合 3是很 4事后 且 OOV 是会 不抢 #3",
+          out.size() >= 5 && out[0].text == "时候" && out[1].text == "适合" &&
+              out[2].text == "是很" && out[3].text == "事后" &&
+              out[4].text == "是会");
+    check("uih 残缺前缀不触发 boost_reordered", tr.modelResult != "boost_reordered");
+  }
+
+  // 2) RC5 回归：空上文下 SessionTopicCache 停用词不对称（因为=0 vs 引文=1.1）绝不劫持首位
+  {
+    zg::SessionTopicCache::instance().reset();
+    zg::ContextualRegret::instance().reset();
+    zg::SessionTopicCache::instance().seedFromClipboard("引文 适合", false);
+    zg::SessionTopicCache::instance().recordCommitted("引文");
+    zg::SessionTopicCache::instance().recordCommitted("引文");
+
+    zg::Candidates cs = {{"因为", "yin wei", 0}, {"引文", "yin wen", 1}};
+    zg::CandidateEvidenceList es(2);
+    es[0].text = "因为";
+    es[0].spelling = "yin'wei";
+    es[0].originalIndex = 0;
+    es[0].source = zg::CandidateSource::RimeDictionary;
+    es[0].coversWholeInput = true;
+    es[0].trustedDictionaryHit = true;
+    es[0].dictionaryWeight = 487000;
+    es[1].text = "引文";
+    es[1].spelling = "yin'wen";
+    es[1].originalIndex = 1;
+    es[1].source = zg::CandidateSource::RimeDictionary;
+    es[1].coversWholeInput = true;
+    es[1].trustedDictionaryHit = true;
+    es[1].dictionaryWeight = 511;
+
+    const auto tr = zg::rerankCandidatesWithGate(
+        cs, es, /*context=*/"", "yin'wei", zg::RerankMode::CoordinatedV2,
+        [](const std::string &, const std::vector<std::string> &t) {
+          return std::vector<float>(t.size(), -3.0f);
+        },
+        {}, nullptr, nullptr, false, /*allowCrossReading=*/true,
+        /*allowZeroContextNBest=*/true,
+        /*extraBoosts=*/{{"引文", 1.2f}},
+        /*explicitRegretBoosts=*/{});
+    check("空上文环境主题增益不得借停用词不对称劫持高频词首位",
+          cs.front().text == "因为" && tr.modelResult != "boost_reordered");
+  }
+
+  // 3) 正向保留：空上文下显式 1-shot 退格重选（recordBackspaceReplace）仍能立即纠偏完整编码同音词
+  {
+    zg::SessionTopicCache::instance().reset();
+    zg::ContextualRegret::instance().reset();
+    zg::ContextualRegret::instance().recordBackspaceReplace(
+        "", "shishi", "实施", "事实");
+    zg::AssembleOptions opts;
+    opts.correction = false;
+    opts.enableSmartHelpers = false;
+    opts.customRerankerFn = [](const std::string &,
+                               const std::vector<std::string> &texts) {
+      return std::vector<float>(texts.size(), -3.0f);
+    };
+    zg::Candidates raw = {{"实施", "shi shi", 0}, {"事实", "shi shi", 1}};
+    zg::RerankTrace tr;
+    opts.rerankTraceOut = &tr;
+    const auto out = zg::assemble(raw, "shishi", opts, {});
+    check("空上文显式 1-shot 退格重选仍立即将 事实 推上首位",
+          !out.empty() && out.front().text == "事实" &&
+              tr.modelResult == "boost_reordered");
+    zg::ContextualRegret::instance().reset();
+  }
+
+  // 4) 正向保留：非空上文下同读音 SessionTopicCache 主题召回（B7）仍然生效
+  {
+    zg::SessionTopicCache::instance().reset();
+    zg::ContextualRegret::instance().reset();
+    zg::SessionTopicCache::instance().seedFromClipboard("瑞金医院", false);
+    zg::AssembleOptions opts;
+    opts.editorContext = "明天去";
+    opts.correction = false;
+    opts.enableSmartHelpers = false;
+    opts.customRerankerFn = [](const std::string &,
+                               const std::vector<std::string> &texts) {
+      return std::vector<float>(texts.size(), -3.5f);
+    };
+    zg::Candidates raw = {
+        {"锐进医院", "rui jin yi yuan", 0},
+        {"瑞金医院", "rui jin yi yuan", 1},
+    };
+    const auto out = zg::assemble(raw, "ruijinyiyuan", opts, {});
+    check("非空上文同读音主题召回（瑞金医院）保持生效",
+          !out.empty() && out.front().text == "瑞金医院");
+    zg::SessionTopicCache::instance().reset();
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -741,6 +866,7 @@ int main() {
   testCoreInvariantsAndBmpOov();
   testCoordinatedV2Rules();
   testUpgradedDesktopCoreIntelligence();
+  testSlot1MuscleMemoryAndBoostGates();
   testRealRerankerModel();
 
   if (g_failures == 0) {

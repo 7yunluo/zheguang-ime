@@ -275,12 +275,91 @@ void testRankWithLearnedBoost() {
   CHECK(missing[1].text == "首选" && missing[1].index == 0);
   CHECK(missing[2].text == "甲" && missing[2].index == 1);
 
-  // 近期刚选中的低次数单字（如 泠 count=3）立刻排在历史高次数单字（如 玲 count=662）与系统单字之前
+  // 30 分钟热槽降级到第 2 位：刚选中的低次数单字（泠 count=3）不得越过历史高频守擂字（玲 count=662）劫持第 1 位，
+  // 而是稳居第 2 位，其余按长期累计次数降序排列
   const zg::Candidates recent = zg::rankWithLearnedBoost(
       {make("领", 0), make("灵", 1), make("玲", 2), make("泠", 8)},
       {{"玲", 662, 0}, {"灵", 66, 0}, {"泠", 3, 1000}});
-  expectTexts(recent, {"泠", "玲", "灵", "领"}, __LINE__);
-  expectIndices(recent, {8, 2, 1, 0}, __LINE__);
+  expectTexts(recent, {"玲", "泠", "灵", "领"}, __LINE__);
+  expectIndices(recent, {2, 8, 1, 0}, __LINE__);
+
+  // 接入系统词频权重后的平滑对数几率竞争 + 残缺前缀首位与 OOV 保护（复现并封堵 uih 全部退化路径）
+  const auto dictWeight = [](const std::string &w) -> int64_t {
+    if (w == "时候") return 74737;
+    if (w == "适合") return 41978;
+    if (w == "是很") return 5997;
+    if (w == "事后") return 5516;
+    if (w == "是") return 500000;
+    if (w == "因为") return 487000;
+    if (w == "引文") return 511;
+    if (w == "领") return 16433;
+    if (w == "灵") return 10984;
+    if (w == "玲") return 1914;
+    if (w == "泠") return 113;
+    return 0;
+  };
+  const zg::Candidates uihRaw = {make("时候", 0), make("适合", 1), make("是很", 2),
+                                 make("事后", 3), make("是", 4)};
+
+  // RC1: 30 分钟热槽不得在残缺前缀 uih 劫持首位
+  {
+    zg::LearnedRankOptions opts;
+    opts.incompletePrefix = true;
+    opts.systemWeightOf = dictWeight;
+    const zg::Candidates out = zg::rankWithLearnedBoost(
+        uihRaw,
+        {{"时候", 1000, 0, 0.0, false}, {"适合", 10, 1000, 0.0, false}},
+        opts);
+    expectTexts(out, {"时候", "适合", "是很", "事后", "是"}, __LINE__);
+  }
+
+  // RC2: 时候未学习(cnt=0) + 适合(cnt=2) + OOV 是会(cnt=2, dict=0)：
+  // 时候保住 #1，且低次 OOV「是会」不得抢在常见系统词「是很」「事后」前面（仅排在单字尾「是」前）
+  {
+    zg::LearnedRankOptions opts;
+    opts.incompletePrefix = true;
+    opts.systemWeightOf = dictWeight;
+    const zg::Candidates out = zg::rankWithLearnedBoost(
+        uihRaw,
+        {{"适合", 2, 0, 0.0, false}, {"是会", 2, 0, 0.0, false}},
+        opts);
+    expectTexts(out, {"时候", "适合", "是很", "事后", "是会", "是"}, __LINE__);
+  }
+
+  // RC3: 跨重启余温（适合 cnt=99, 1h 前 vs 时候 cnt=3978）不得在残缺前缀翻盘
+  {
+    zg::LearnedRankOptions opts;
+    opts.incompletePrefix = true;
+    opts.systemWeightOf = dictWeight;
+    const zg::Candidates out = zg::rankWithLearnedBoost(
+        uihRaw,
+        {{"时候", 3978, 0, 8.289, false}, {"适合", 99, 0, 6.10, false}},
+        opts);
+    expectTexts(out, {"时候", "适合", "是很", "事后", "是"}, __LINE__);
+  }
+
+  // 极端词频差距残缺前缀（ybw: 因为 487k vs 引文 511 cnt=10 热槽）：绝对保住「因为」首位
+  {
+    zg::LearnedRankOptions opts;
+    opts.incompletePrefix = true;
+    opts.systemWeightOf = dictWeight;
+    const zg::Candidates ybwRaw = {make("因为", 0), make("以为", 1), make("引文", 5)};
+    const zg::Candidates out = zg::rankWithLearnedBoost(
+        ybwRaw, {{"引文", 10, 1000, 0.0, false}}, opts);
+    CHECK(!out.empty() && out[0].text == "因为");
+  }
+
+  // 完整编码下接入系统词频：领(16433) vs 单次刚选中的泠(113, cnt=1, recentAt=1000) -> 领稳守 #1，泠进 #2 热槽
+  {
+    zg::LearnedRankOptions opts;
+    opts.incompletePrefix = false;
+    opts.systemWeightOf = dictWeight;
+    const zg::Candidates lingRaw = {make("领", 0), make("灵", 1), make("玲", 2),
+                                    make("泠", 8)};
+    const zg::Candidates out = zg::rankWithLearnedBoost(
+        lingRaw, {{"泠", 1, 1000, 0.0, true}}, opts);
+    expectTexts(out, {"领", "泠", "灵", "玲"}, __LINE__);
+  }
 }
 
 // 屏蔽过滤：词面或简体形式命中就摘掉。

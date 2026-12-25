@@ -46,13 +46,29 @@ class ContextualRegretTest {
     }
 
     @Test
-    fun `跳过首位提供温和偏好，主动选择曾惩罚词立即清零悔恨`() {
+    fun `跳过首位仅提供温和局部上下文偏好且全局为零，主动选择曾惩罚词立即清零悔恨`() {
         val regret = ContextualRegret.empty()
         val t0 = 1_700_000_000L
 
         regret.recordSkipTop1("明天", "shishi", skippedTop1 = "事实", chosenWord = "试试", nowSec = t0)
-        assertTrue(regret.netDelta("明天", "shishi", "试试", nowSec = t0) > 0.9f)
-        assertTrue(regret.netDelta("明天", "shishi", "事实", nowSec = t0) < -0.3f)
+        // 仅写入局部 ctx2 温和偏好（+0.35 / -0.10），全局与跨上下文严格为 0，单次点选次选不翻转首位
+        assertTrue(regret.netDelta("明天", "shishi", "试试", nowSec = t0) in 0.30f..0.40f)
+        assertTrue(regret.netDelta("明天", "shishi", "事实", nowSec = t0) in -0.15f..-0.05f)
+        assertEquals(0f, regret.netDelta("", "shishi", "试试", nowSec = t0))
+        assertEquals(0f, regret.netDelta("昨天", "shishi", "试试", nowSec = t0))
+        assertEquals(
+            listOf("事实", "试试"),
+            regret.rerank("明天", "shishi", listOf("事实", "试试"), nowSec = t0),
+        )
+        assertEquals(
+            listOf("事实", "试试"),
+            regret.rerank("", "shishi", listOf("事实", "试试"), nowSec = t0),
+        )
+
+        // 空上下文调用 recordSkipTop1 不产生任何全局记录
+        regret.recordSkipTop1("", "uih", skippedTop1 = "时候", chosenWord = "适合", nowSec = t0)
+        assertEquals(0f, regret.netDelta("", "uih", "适合", nowSec = t0))
+        assertEquals(0f, regret.netDelta("", "uih", "时候", nowSec = t0))
 
         // 先退格惩罚「遮光」，随后用户主动点选「遮光」→ 立刻原谅，悔恨清零
         regret.recordBackspaceReplace("窗户", "zheguang", wrongWord = "遮光", rightWord = "晢珖", nowSec = t0)

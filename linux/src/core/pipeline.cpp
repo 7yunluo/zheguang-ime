@@ -195,23 +195,27 @@ void rankHomophones(Candidates &words, const std::string &code,
   const std::string rightCtx = extractRightContextForReranker(
       options.rightContext, isPrivate, options.noPersonalized);
 
-  // 聚合跨句主题缓存、1-shot 纠偏、应用专属词与外部附加增益
-  std::unordered_map<std::string, float> mergedBoosts = options.extraBoosts;
-  if (!isPrivate && !options.noPersonalized) {
+  // 拆开环境主题/应用词增益（仅限完整编码且上下文同读音消歧）与显式退格纠偏增益（允许 1-shot 空上文纠偏）
+  const bool completeCode = isCompleteCode(code, options.doublePinyin);
+  std::unordered_map<std::string, float> ambientBoosts = options.extraBoosts;
+  std::unordered_map<std::string, float> explicitRegretBoosts;
+  if (!isPrivate && !options.noPersonalized && completeCode) {
     const auto &topicCache = SessionTopicCache::instance();
     const auto &regret = ContextualRegret::instance();
     const auto &appWords = AppWords::instance();
     const size_t boostScan = std::min<size_t>(24, words.size());
     for (size_t i = 0; i < boostScan; ++i) {
       const std::string &w = words[i].text;
-      float total = 0.0f;
-      total += topicCache.boostFor(w);
-      total += regret.netDelta(rerankerContext, code, w);
+      float ambient = topicCache.boostFor(w);
       if (!options.appId.empty()) {
-        total += appWords.boostFor(options.appId, w);
+        ambient += appWords.boostFor(options.appId, w);
       }
-      if (std::fabs(total) > 1e-4f) {
-        mergedBoosts[w] += total;
+      if (std::fabs(ambient) > 1e-4f) {
+        ambientBoosts[w] += ambient;
+      }
+      const float regDelta = regret.netDelta(rerankerContext, code, w);
+      if (std::fabs(regDelta) > 1e-4f) {
+        explicitRegretBoosts[w] += regDelta;
       }
     }
   }
@@ -275,7 +279,8 @@ void rankHomophones(Candidates &words, const std::string &code,
   const RerankTrace trace = rerankCandidatesWithGate(
       words, evidences, rerankerContext, expectedReading, options.rerankMode,
       scoreFn, /*protectedWords=*/{}, inVocab, completionFn,
-      options.traditional, allowCross, allowZeroCtx, mergedBoosts);
+      options.traditional, allowCross, allowZeroCtx, ambientBoosts,
+      explicitRegretBoosts);
   if (traceOut != nullptr) {
     *traceOut = trace;
   }
@@ -1051,6 +1056,10 @@ int expectedSyllables(const std::string &input, bool doublePinyin) {
                       : fullPinyinSyllableCount(input);
 }
 
+bool isCompleteCode(const std::string &input, bool doublePinyin) {
+  return codeComplete(input, doublePinyin);
+}
+
 Candidates assemble(const Candidates &raw, const std::string &input,
                     const AssembleOptions &options, const ProbeFn &probe) {
   // 快速打符号：编码整串是英文名，或编码打完且候选最前面几条是汉字符号名
@@ -1555,11 +1564,14 @@ Candidates assemble(const Candidates &raw, const std::string &input,
       UserWords::instance().sentenceWordsFor(
           activeCode, effectiveSchema, options.fuzzyRules, words, probe);
 
-  // 用户词（含自动学习词、导入用户词库、应用专属词及单字）经平滑效用排序软前移；
+  // 用户词（含自动学习词、导入用户词库、应用专属词及单字）经平滑对数几率效用排序；
+  // 残缺前缀（如双拼 3 键 uih、全拼残前缀 shih）严禁靠热槽/余温/OOV/应用词劫持首位；
   // 手动用户词与常用字词参组整句继续最优先置顶，原候选里的同名让位
   const bool isPrivateScope =
       options.privateInput ||
       AppSceneClassifier::isPrivateScope(options.inputScopeFlags);
+  const bool isIncompletePrefix =
+      !activeCode.empty() && !codeComplete(activeCode, options.doublePinyin);
   std::vector<LearnedCandidate> mergedLearned;
   mergedLearned.reserve(options.learnedCandidates.size() + 4);
   for (const auto &entry : options.learnedCandidates) {
@@ -1568,7 +1580,7 @@ Candidates assemble(const Candidates &raw, const std::string &input,
     }
   }
   if (!isPrivateScope && !options.noPersonalized && !options.appId.empty() &&
-      !activeCode.empty()) {
+      !activeCode.empty() && !isIncompletePrefix) {
     for (const auto &appWord :
          AppWords::instance().candidatesFor(options.appId, activeCode, 2)) {
       if (candidateFitsLength(appWord, expected)) {
@@ -1576,12 +1588,14 @@ Candidates assemble(const Candidates &raw, const std::string &input,
             (options.traditional && HanVariant::instance().loaded())
                 ? HanVariant::instance().toTraditional(appWord)
                 : appWord;
-        mergedLearned.push_back(LearnedCandidate{display, 1, 0, 0.85});
+        mergedLearned.push_back(LearnedCandidate{display, 1, 0, 0.85, true});
       }
     }
   }
   if (!mergedLearned.empty()) {
-    words = rankWithLearnedBoost(std::move(words), mergedLearned);
+    LearnedRankOptions rankOpts;
+    rankOpts.incompletePrefix = isIncompletePrefix;
+    words = rankWithLearnedBoost(std::move(words), mergedLearned, rankOpts);
   }
   if (!options.priorityWords.empty() || !sentenceWords.empty()) {
     // 字数比输入音节数还多的词不置顶，否则会顶掉长度裁剪的结果

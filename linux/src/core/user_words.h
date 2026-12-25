@@ -62,9 +62,10 @@ class UserWords {
     bool manual = false;
     int64_t recentAt = 0;
     double personalScore = 0.0;
+    bool exactMatch = true;
   };
 
-  /** 计算「对数词频 + 14 天半衰期余温」长期个人排序分（供排序与单测复用）。 */
+  /** 计算「对数词频 + 7 天半衰期受限余温」长期个人排序分（供排序与单测复用）。 */
   static double personalScoreOf(int count, int64_t lastUsedSec, int64_t nowSec);
 
   /** 查指定词在当前输入编码/方案下对应的规范全拼音节；查不到时返回空串。 */

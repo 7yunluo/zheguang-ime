@@ -70,6 +70,9 @@ void preparePipeline(const std::string &dataDir,
 /** 输入音节数与输入串算出来的预期字数。 */
 int expectedSyllables(const std::string &input, bool doublePinyin);
 
+/** 整串编码是否完整闭合（全拼按严格音节切分，双拼按两键一音节判断；残缺前缀返回 false）。 */
+bool isCompleteCode(const std::string &input, bool doublePinyin);
+
 /** 拼装候选：长度裁剪 → 中英混输摆放 → 生僻字后置 → 纠错追加 → 用户词置顶 → 表情挂回。 */
 Candidates assemble(const Candidates &raw, const std::string &input,
                     const AssembleOptions &options, const ProbeFn &probe);

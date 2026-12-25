@@ -47,12 +47,22 @@ int main() {
   const float crossRight = cr.netDelta("另外", "shishi", "事实", t0 + 2);
   check("跨上文保留全局弱纠偏", crossRight > 0.3f && crossWrong < -0.3f);
 
-  // 2) 跳过首位记录
+  // 2) 跳过首位记录：仅在非空上下文下温和微调（boost=0.35, regret=0.10），绝不写全局或空上下文
   cr.recordSkipTop1("明天", "kaishi", "开始", "凯时", t0 + 5);
-  check("跳过首位提权选中词",
-        cr.netDelta("明天", "kaishi", "凯时", t0 + 6) > 0.9f);
-  check("跳过首位轻微压制原首位",
-        cr.netDelta("明天", "kaishi", "开始", t0 + 6) < -0.2f);
+  const float skipChosen = cr.netDelta("明天", "kaishi", "凯时", t0 + 6);
+  const float skipTop = cr.netDelta("明天", "kaishi", "开始", t0 + 6);
+  check("跳过首位在同上下文温和提权选中词",
+        skipChosen > 0.25f && skipChosen < 0.50f);
+  check("跳过首位在同上下文轻微压制原首位",
+        skipTop < -0.05f && skipTop > -0.20f);
+  check("跳过首位不泄漏到空上下文/全局",
+        cr.netDelta("", "kaishi", "凯时", t0 + 6) == 0.0f &&
+            cr.netDelta("另外", "kaishi", "凯时", t0 + 6) == 0.0f);
+
+  cr.recordSkipTop1("", "uih", "时候", "适合", t0 + 7);
+  check("空上下文跳过首位不写入任何全局偏置",
+        cr.netDelta("", "uih", "适合", t0 + 8) == 0.0f &&
+            cr.netDelta("", "uih", "时候", t0 + 8) == 0.0f);
 
   // 3) 主动选词清除旧后悔惩罚
   cr.recordIntentionalPick("尊重", "shishi", "实施", t0 + 10);

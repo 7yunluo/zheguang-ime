@@ -35,6 +35,13 @@ struct LearnedCandidate {
   int count = 0;
   int64_t recentAt = 0;
   double score = 0.0;
+  bool exactMatch = true;
+};
+
+/** 个人学习词排序选项：残缺前缀保护与可选系统词典权重查询器。 */
+struct LearnedRankOptions {
+  bool incompletePrefix = false;
+  std::function<int64_t(const std::string &)> systemWeightOf;
 };
 
 /** 按永久选中次数计算饱和加分，不随时间衰减。 */
@@ -69,12 +76,15 @@ Candidates partitionRare(Candidates items, const std::set<std::string> &commonCh
                          const std::set<std::string> &userWords);
 
 /**
- * 按永久学习次数调整候选顺序（与 Android CandidateOrder.rankWithLearnedBoost 对齐）。
- * 原始候选第 1 位保留（引擎原本已在第 1 位的学习词保持第 1 位），其余自动学习词（含词典外新词、
- * 靠后词条与单字）统一前移至第 2 位起，按永久累计次数降序排列。
+ * 按平滑对数几率效用调整学习词与系统候选顺序（兼顾首位肌肉记忆保护与第 2 位热槽）：
+ * - 30 分钟近期热槽仅作第 2 位热槽或同分打破器，绝不越过更高长期效用的守擂词劫持第 1 位；
+ * - 词典已加载或传入 systemWeightOf 时，未学高频系统词与学习词在同一效用标尺下公平竞争；
+ * - 残缺前缀查询（incompletePrefix 或 !exactMatch，如双拼 3 键 uih）严禁靠热槽/余温/OOV 劫持第 1 位，
+ *   也禁止低次 OOV 词抢在常见系统词前。
  */
 Candidates rankWithLearnedBoost(Candidates items,
-                                const std::vector<LearnedCandidate> &learned);
+                                const std::vector<LearnedCandidate> &learned,
+                                const LearnedRankOptions &options = {});
 
 /** 用户词置顶：priorityWords 按给定顺序提到最前，其余保持原序并去重。 */
 Candidates promote(Candidates items, const std::vector<std::string> &priorityWords);

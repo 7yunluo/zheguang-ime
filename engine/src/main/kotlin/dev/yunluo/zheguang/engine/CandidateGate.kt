@@ -4,6 +4,7 @@
 package dev.yunluo.zheguang.engine
 
 import dev.yunluo.zheguang.core.BertVocab
+import dev.yunluo.zheguang.core.ContextualRegret
 import dev.yunluo.zheguang.core.FuzzyPinyinRules
 import dev.yunluo.zheguang.core.FuzzyReadings
 import dev.yunluo.zheguang.core.HanVariant
@@ -550,6 +551,84 @@ object CandidateGate {
                 fuzzyMatched = fuzzyMatched,
             )
         }
+    }
+
+    /**
+     * 过滤环境话题/应用软加分（`SessionTopicCache`、`AppWords`）：
+     * - 不完整前缀（`!completeInput` 或首位 `!coversWholeInput`）一律返回空，绝不劫持首位；
+     * - 空上下文时若首位是停用词/高泛化词（[topIsStopWord]）则整体跳过以消除停用词不对称劫持，
+     *   否则仅对与首位同读音且完整覆盖输入的候选放行（保住同音实体召回，拦截跨读音误劫持）；
+     * - 非空上下文时对完整覆盖输入的候选正常放行。
+     */
+    fun filterAmbientBoosts(
+        evidences: List<CandidateEvidence>,
+        rawBoosts: Map<String, Float>,
+        context: String,
+        completeInput: Boolean,
+        topIsStopWord: Boolean = false,
+    ): Map<String, Float> {
+        if (rawBoosts.isEmpty() || evidences.isEmpty() || !completeInput) return emptyMap()
+        val first = evidences.first()
+        if (!first.coversWholeInput || first.userPinned || first.source == CandidateSource.QUICK_PHRASE) {
+            return emptyMap()
+        }
+        if (context.isEmpty() && topIsStopWord) return emptyMap()
+        val topReading = normalizeSpelling(first.spelling)
+        var out: HashMap<String, Float>? = null
+        for (ev in evidences) {
+            val boost = rawBoosts[ev.text] ?: continue
+            if (boost == 0f || !ev.coversWholeInput) continue
+            if (context.isEmpty()) {
+                val candReading = normalizeSpelling(ev.spelling)
+                if (topReading.isEmpty() || candReading != topReading) continue
+            }
+            val map = out ?: HashMap<String, Float>(rawBoosts.size).also { out = it }
+            map[ev.text] = boost
+        }
+        return out ?: emptyMap()
+    }
+
+    /**
+     * 离线/跳过神经重排时的悔恨表安全重排入口：
+     * - 不完整前缀（`!completeInput` 或首位 `!coversWholeInput`）一律跳过；
+     * - 仅允许完整覆盖输入且非强置顶的候选参与重排；
+     * - 改换第 1 位要求满足「与首位同读音」或「显式退格替换强悔恨（净差 >= [ContextualRegret.EXPLICIT_BACKSPACE_SWAP_THRESHOLD]）」。
+     */
+    fun rerankWithRegret(
+        regret: ContextualRegret,
+        evidences: List<CandidateEvidence>,
+        context: String,
+        code: String,
+        completeInput: Boolean,
+        nowSec: Long,
+    ): List<CandidateEvidence> {
+        if (!completeInput || evidences.size < 2) return evidences
+        val first = evidences.first()
+        if (!first.coversWholeInput || first.userPinned || first.source == CandidateSource.QUICK_PHRASE) {
+            return evidences
+        }
+        val words = evidences.map { it.text }
+        val evByText = HashMap<String, CandidateEvidence>(evidences.size * 2)
+        for (ev in evidences) evByText.putIfAbsent(ev.text, ev)
+        val topReading = normalizeSpelling(first.spelling)
+        val reordered = regret.rerank(
+            context = context,
+            code = code,
+            candidates = words,
+            nowSec = nowSec,
+            eligibleForReorder = { w ->
+                val ev = evByText[w]
+                ev != null && ev.coversWholeInput && !ev.userPinned && ev.source != CandidateSource.QUICK_PHRASE
+            },
+            canSwapTop1 = { _, challenger, spread ->
+                val chalEv = evByText[challenger]
+                val sameReading = topReading.isNotEmpty() && chalEv != null &&
+                    normalizeSpelling(chalEv.spelling) == topReading
+                sameReading || spread >= ContextualRegret.EXPLICIT_BACKSPACE_SWAP_THRESHOLD
+            },
+        )
+        if (reordered == words) return evidences
+        return reordered.mapNotNull { evByText[it] }
     }
 
     /** 精确整串 DP：要求每个音节都至少吃掉 1 个键，且恰好消耗完整个 [cleanRaw]（不放行超长补全）。 */

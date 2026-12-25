@@ -209,7 +209,20 @@ double computePersonalScore(int count, int64_t lastUsedSec, int64_t nowSec) {
       (lastUsedSec > 0 && nowSec > 0 && lastUsedSec > nowSec && lastUsedSec - nowSec <= 3600)
           ? lastUsedSec
           : nowSec;
-  return zg::UserWords::personalScoreOf(count, lastUsedSec, effectiveNow);
+  double score = zg::UserWords::personalScoreOf(count, lastUsedSec, effectiveNow);
+  // ASR hotword biasing benefits from stronger recent-entity recall (no keyboard Slot-#1 conflict).
+  if (lastUsedSec > 0 && effectiveNow > 0) {
+    const int64_t age = effectiveNow - lastUsedSec;
+    if (age >= 0 && age <= kRecentMaxAgeSec) {
+      constexpr double kAsrRecencyBonusMax = 2.5;
+      constexpr double kAsrRecencyHalfLifeSec = 14.0 * 24.0 * 3600.0;
+      const double c = static_cast<double>(std::max(0, count));
+      const double confidence = (c + 0.3) / (c + 0.4);
+      score += kAsrRecencyBonusMax * confidence *
+               std::pow(0.5, static_cast<double>(age) / kAsrRecencyHalfLifeSec);
+    }
+  }
+  return score;
 }
 
 void readUserDictTabFile(const std::filesystem::path &file,

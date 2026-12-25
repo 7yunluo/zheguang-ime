@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -30,11 +31,11 @@ namespace {
 constexpr int kSystemWordPromoteCount = 3;
 /** 目录时间戳检查的最小间隔，避免每次按键高频 stat 磁盘。 */
 constexpr int64_t kStampCheckIntervalMs = 1500;
-/** 近期选词窗口（30 分钟）：窗口内刚打过的字词优先排到第 2 位，过期后平滑回落到对数词频+余温排序。 */
+/** 近期选词窗口（30 分钟）：窗口内刚打过的完整编码字词优先排到第 2 位（不抢第 1 位），过期后平滑回落。 */
 constexpr int64_t kRecentWindowMs = 30LL * 60 * 1000;
-/** 持久化余温加分上限与 14 天半衰期（90 天外清理，确保刚打过的冷门字退下第 2 位后数周内仍留在首页中前段）。 */
-constexpr double kWarmBoostMax = 4.0;
-constexpr double kWarmHalfLifeSec = 14.0 * 24.0 * 3600.0;
+/** 持久化余温加分上限与 7 天半衰期（90 天外清理；受限上限避免低频词跨重启反超数十倍高频旧词）。 */
+constexpr double kWarmBoostMax = 1.5;
+constexpr double kWarmHalfLifeSec = 7.0 * 24.0 * 3600.0;
 constexpr int64_t kWarmMaxAgeSec = 90LL * 24 * 3600;
 constexpr size_t kRecentFileCompactThreshold = 2000;
 constexpr double kScoreEpsilon = 1e-9;
@@ -824,32 +825,97 @@ bool UserWords::learnPinyin(const std::string &word, const std::string &pinyin,
 
 bool UserWords::hasCompetingEntry(const std::string &word,
                                   const std::string &pinyin) const {
-  if (indexReady_ && !indexedSchema_.empty()) {
-    const std::vector<std::string> syllables = splitPinyin(pinyin);
+  const std::vector<std::string> syllables = splitPinyin(pinyin);
+  if (indexReady_ && !indexedSchema_.empty() && !syllables.empty()) {
+    const bool doublePinyin = isDoubleSchema(indexedSchema_);
+    const bool valid = std::all_of(
+        syllables.begin(), syllables.end(),
+        [](const std::string &s) { return isValidSyllable(s); });
     std::string code;
-    if (isDoubleSchema(indexedSchema_)) {
+    if (doublePinyin) {
       code = doubleCode(syllables, indexedSchema_);
     } else {
       for (const std::string &s : syllables) {
         code += s;
       }
     }
+    std::vector<std::string> keys;
     if (!code.empty()) {
-      const auto found = index_.find(code);
-      if (found != index_.end()) {
-        for (const uint32_t slot : found->second) {
-          const Entry &e = entries_[slot];
-          if (e.count > 0 && e.word != word &&
-              utf8Length(e.word) == syllables.size()) {
-            return true;
+      keys.push_back(code);
+      if (syllables.size() >= 2 && valid) {
+        if (doublePinyin) {
+          if (code.size() == syllables.size() * 2) {
+            keys.push_back(code.substr(0, code.size() - 1));
+          }
+        } else {
+          const std::string initial = syllableInitial(syllables.back());
+          if (!initial.empty()) {
+            std::string prefix;
+            for (size_t k = 0; k + 1 < syllables.size(); ++k) {
+              prefix += syllables[k];
+            }
+            const char head = initial[0];
+            const bool mayFormSyllable = head == 'n' || head == 'g' || head == 'r';
+            const std::string first = prefix + initial.substr(0, 1);
+            if (first != code && (!mayFormSyllable || !strictSplits(first))) {
+              keys.push_back(first);
+            }
+            if (initial.size() > 1) {
+              const std::string whole = prefix + initial;
+              if (whole != code && whole != first) {
+                keys.push_back(whole);
+              }
+            }
           }
         }
       }
     }
+    for (const std::string &key : keys) {
+      const auto found = index_.find(key);
+      if (found == index_.end()) continue;
+      for (const uint32_t slot : found->second) {
+        const Entry &e = entries_[slot];
+        if (e.count > 0 && e.word != word &&
+            utf8Length(e.word) == syllables.size()) {
+          return true;
+        }
+      }
+    }
   }
+  const std::string lastInit =
+      syllables.size() >= 2 ? syllableInitial(syllables.back()) : std::string();
+  const char lastHead =
+      !lastInit.empty() ? lastInit[0]
+                        : (syllables.size() >= 2 && !syllables.back().empty()
+                               ? syllables.back()[0]
+                               : '\0');
   for (const Entry &e : entries_) {
-    if (e.count > 0 && e.word != word && e.pinyin == pinyin) {
+    if (e.count <= 0 || e.word == word) {
+      continue;
+    }
+    if (e.pinyin == pinyin) {
       return true;
+    }
+    // 即使索引尚未构建，也检查共享前缀桶的竞争词（如 shi hou vs shi he 共享双拼 uih / 全拼 shih）
+    if (syllables.size() >= 2 && utf8Length(e.word) == syllables.size() &&
+        lastHead != '\0') {
+      const std::vector<std::string> eSyls = splitPinyin(e.pinyin);
+      if (eSyls.size() == syllables.size()) {
+        bool prefixSame = true;
+        for (size_t k = 0; k + 1 < syllables.size(); ++k) {
+          if (eSyls[k] != syllables[k]) {
+            prefixSame = false;
+            break;
+          }
+        }
+        if (prefixSame && !eSyls.back().empty()) {
+          const std::string eInit = syllableInitial(eSyls.back());
+          const char eHead = !eInit.empty() ? eInit[0] : eSyls.back()[0];
+          if (eHead == lastHead) {
+            return true;
+          }
+        }
+      }
     }
   }
   return false;
@@ -1084,10 +1150,24 @@ std::vector<UserWords::PriorityCandidate> UserWords::priorityEntriesForNoReload(
   if (code.empty()) {
     return {};
   }
+  const bool doublePinyin = isDoubleSchema(schemaId);
+  const auto fullCodeOf = [&](const Entry &e) -> std::string {
+    const std::vector<std::string> syls = splitPinyin(e.pinyin);
+    if (syls.empty()) return {};
+    if (doublePinyin) {
+      return doubleCode(syls, schemaId);
+    }
+    std::string out;
+    for (const std::string &s : syls) {
+      out += s;
+    }
+    return out;
+  };
   const std::vector<std::string> codes =
       fuzzyPriorityCodes(code, schemaId, fuzzyIds);
   std::vector<uint32_t> bucket;
   std::set<std::string> exactWords;
+  std::set<std::string> completeCodeWords;
   for (size_t i = 0; i < codes.size(); ++i) {
     const auto found = index_.find(codes[i]);
     if (found == index_.end()) continue;
@@ -1101,6 +1181,9 @@ std::vector<UserWords::PriorityCandidate> UserWords::priorityEntriesForNoReload(
       }
       bucket.push_back(slot);
       if (i == 0) exactWords.insert(entry.word);
+      if (fullCodeOf(entry) == codes[i]) {
+        completeCodeWords.insert(entry.word);
+      }
     }
   }
   if (bucket.empty()) {
@@ -1124,20 +1207,14 @@ std::vector<UserWords::PriorityCandidate> UserWords::priorityEntriesForNoReload(
     const int64_t ts = (it != lastUsedSec_.end()) ? it->second : 0;
     return personalScoreOf(e.count, ts, nowSec);
   };
+  // 主序严格按手动置顶 -> 长期分(对数词频+受限余温) -> 累计次数 -> 近期时间(仅作同分打破器)，
+  // 不再用 30 分钟热槽无条件压死历史高频词（热槽严格降级到第 2 位）
   std::sort(bucket.begin(), bucket.end(),
             [&](uint32_t left, uint32_t right) {
               const Entry &a = entries_[left];
               const Entry &b = entries_[right];
               if (a.manual != b.manual) {
                 return a.manual;
-              }
-              const int64_t recA = recentAtOf(a);
-              const int64_t recB = recentAtOf(b);
-              if ((recA > 0) != (recB > 0)) {
-                return recA > 0;
-              }
-              if (recA != recB) {
-                return recA > recB;
               }
               const double scoreA = scoreOf(a);
               const double scoreB = scoreOf(b);
@@ -1146,6 +1223,11 @@ std::vector<UserWords::PriorityCandidate> UserWords::priorityEntriesForNoReload(
               }
               if (a.count != b.count) {
                 return a.count > b.count;
+              }
+              const int64_t recA = recentAtOf(a);
+              const int64_t recB = recentAtOf(b);
+              if (recA != recB) {
+                return recA > recB;
               }
               const bool exactA = exactWords.count(a.word) > 0;
               const bool exactB = exactWords.count(b.word) > 0;
@@ -1160,9 +1242,34 @@ std::vector<UserWords::PriorityCandidate> UserWords::priorityEntriesForNoReload(
   for (const uint32_t index : bucket) {
     const Entry &entry = entries_[index];
     if (shown.insert(entry.word).second) {
+      const bool isComplete = completeCodeWords.count(entry.word) > 0;
       result.push_back(PriorityCandidate{
           entry.word, entry.count, entry.manual, recentAtOf(entry),
-          scoreOf(entry)});
+          scoreOf(entry), isComplete});
+    }
+  }
+  // 30 分钟热槽降级到自动学习段的第 2 位（首位永远留给长期最高分守擂词），且仅在完整编码命中时生效
+  if (!forComposition) {
+    size_t firstAuto = 0;
+    while (firstAuto < result.size() && result[firstAuto].manual) {
+      ++firstAuto;
+    }
+    if (result.size() > firstAuto + 1) {
+      size_t bestHot = result.size();
+      int64_t bestRecent = 0;
+      for (size_t k = firstAuto + 1; k < result.size(); ++k) {
+        if (result[k].exactMatch && result[k].recentAt > bestRecent) {
+          bestRecent = result[k].recentAt;
+          bestHot = k;
+        }
+      }
+      if (bestHot < result.size() && bestHot > firstAuto + 1) {
+        PriorityCandidate hot = std::move(result[bestHot]);
+        result.erase(result.begin() + static_cast<std::ptrdiff_t>(bestHot));
+        result.insert(
+            result.begin() + static_cast<std::ptrdiff_t>(firstAuto + 1),
+            std::move(hot));
+      }
     }
   }
   return result;

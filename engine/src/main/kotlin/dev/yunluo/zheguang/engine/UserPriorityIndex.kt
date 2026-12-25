@@ -80,6 +80,33 @@ class UserPriorityIndex private constructor(
         return combined
     }
 
+    /**
+     * 判断 [codes] 对应的编码桶（含完整码与末音节声母前缀桶，如 `uihz` + `uih`）中是否存在其他竞争用户词。
+     *
+     * 第一个编码按精确桶查竞争；后续前缀桶在指定 [prefixWordLength] > 0 时匹配同字长竞争词，
+     * 从而在次选词（如 `适合`）存在后，打完整码或前缀码确认首选词（如 `时候`）也能记录真实用户次数。
+     */
+    fun hasCompetingWord(
+        codes: List<String>,
+        currentWord: String,
+        prefixWordLength: Int = 0,
+    ): Boolean {
+        if (codes.isEmpty() || currentWord.isEmpty()) return false
+        for (index in codes.indices) {
+            val code = codes[index]
+            if (code.isEmpty()) continue
+            val bucket = lookup(code)
+            if (bucket.isEmpty()) continue
+            val hit = if (index == 0 || prefixWordLength <= 0) {
+                bucket.any { it.word != currentWord }
+            } else {
+                bucket.any { it.word != currentWord && it.word.length == prefixWordLength }
+            }
+            if (hit) return true
+        }
+        return false
+    }
+
     /** 增量新增或更新一条用户词；只改小覆盖表，不碰底层数组。 */
     fun upsert(entry: UserWordEntry) {
         val codes = codesOf(entry)

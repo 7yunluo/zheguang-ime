@@ -583,13 +583,14 @@ class CoreDecodingUpgradesTest {
         assertEquals("高频词", accidental[0])
         assertEquals("偶发词", accidental[1])
 
-        // 近期热窗口内选中的词进入首位
+        // 近期热窗口内选中的低次词落第 2 位热槽，保护高频系统首位不被劫持
         val recent = CandidateOrder.rankWithLearnedBoost(
             candidates,
             listOf(CandidateOrder.LearnedCandidate("偶发词", count = 1, recentAt = 1_000L)),
             systemWeightOf = { weights[it] ?: 0L },
         )
-        assertEquals("偶发词", recent[0])
+        assertEquals("高频词", recent[0])
+        assertEquals("偶发词", recent[1])
 
         // 高频真实个人词（count >= 5）压过系统首选进入首位
         val frequent = CandidateOrder.rankWithLearnedBoost(

@@ -125,17 +125,46 @@ object CandidateOrder {
     }
 
     /**
-     * 按个人使用记录调整候选顺序，采用防单次劫持的平滑对数几率排序。
+     * 把软置顶候选（如当前应用专属词）温和提到第 2 位起并去重，严格保护第 1 位首选不被劫持。
+     */
+    fun promoteToSecondSlot(
+        candidates: List<String>,
+        softPriority: List<String>,
+    ): List<String> {
+        if (softPriority.isEmpty() || candidates.size < 2) return candidates
+        val top = candidates.first()
+        val seen = HashSet<String>(candidates.size + softPriority.size)
+        seen.add(top)
+        val toInsert = ArrayList<String>(softPriority.size)
+        for (word in softPriority) {
+            if (word.isNotEmpty() && seen.add(word)) toInsert.add(word)
+        }
+        if (toInsert.isEmpty()) return candidates
+        return buildList(candidates.size + toInsert.size) {
+            add(top)
+            addAll(toInsert)
+            for (i in 1 until candidates.size) {
+                val word = candidates[i]
+                if (seen.add(word)) add(word)
+            }
+        }
+    }
+
+    /**
+     * 按个人使用记录调整候选顺序，采用防单次劫持与首位肌肉记忆保护的平滑对数几率排序。
      *
-     * - 真实个人词（`count >= 2`、近期热槽 `recentAt > 0`、强余温分 `score >= 2.5`、或词典外自造新词）可竞争第 1 位；
-     * - 系统已有词仅有 1 次非近期历史选中（`count == 1 && recentAt == 0`）时不抢占未学习系统首选的第 1 位，
-     *   平滑落在第 2 位；
-     * - 传入 [systemWeightOf] 时按 [UserPriorityOrder.combinedUtility] 在前窗内统一做平滑对数几率竞争。
+     * - 30 分钟近期热槽降级为第 2 位热槽，绝不凭近期时间戳压过长期更强的第 1 位首选；
+     * - 完整编码下，真实个人词（`count >= 2`、强得分 `score >= 2.5`、或词典外自造新词）可竞争第 1 位；
+     *   系统已有词仅有 1 次选中时不抢占系统首选，平滑落第 2 位；
+     * - 不完整前缀（[incompletePrefix] 为真，如 3 键双拼 `uih`）严格保护高频系统首选：
+     *   禁止通过热槽、余温或词典外 OOV 快车道劫持第 1 位，且低次 OOV 词按效用排在常见系统词之后；
+     * - 传入 [systemWeightOf]（或不完整前缀回退位次先验）时按 [UserPriorityOrder.combinedUtility] 统一竞争。
      */
     fun rankWithLearnedBoost(
         candidates: List<String>,
         learned: List<LearnedCandidate>,
         systemWeightOf: ((String) -> Long)? = null,
+        incompletePrefix: Boolean = false,
     ): List<String> {
         if (learned.isEmpty()) return candidates
 
@@ -164,24 +193,31 @@ object CandidateOrder {
         }
         if (learnedByWord.isEmpty()) return candidates
 
+        // 主序严格按长期个人强度（score -> count），recentAt 仅作同分次序与第 2 位热槽，不再字典序抢占首位
         val comparator = Comparator<LearnedCandidate> { a, b ->
-            if ((a.recentAt > 0L) != (b.recentAt > 0L)) return@Comparator if (a.recentAt > 0L) -1 else 1
-            if (a.recentAt != b.recentAt) return@Comparator b.recentAt.compareTo(a.recentAt)
             if (abs(a.score - b.score) > 1e-9) return@Comparator b.score.compareTo(a.score)
             if (a.count != b.count) return@Comparator b.count.compareTo(a.count)
+            if (a.recentAt != b.recentAt) return@Comparator b.recentAt.compareTo(a.recentAt)
             (learnedOrder[a.word] ?: Int.MAX_VALUE).compareTo(learnedOrder[b.word] ?: Int.MAX_VALUE)
         }
 
         val boostedWords = learnedByWord.values.sortedWith(comparator)
         if (candidates.isEmpty()) {
-            return boostedWords.map { it.word }
+            return applyHotSlotSecond(boostedWords).map { it.word }
         }
 
         val candidateSet = candidates.toHashSet()
         val systemTop = candidates.first()
 
-        if (systemWeightOf != null) {
-            return rankWithSmoothLogOdds(candidates, candidateSet, boostedWords, learnedByWord, systemWeightOf)
+        if (systemWeightOf != null || incompletePrefix) {
+            return rankWithSmoothLogOdds(
+                candidates = candidates,
+                candidateSet = candidateSet,
+                boostedWords = boostedWords,
+                learnedByWord = learnedByWord,
+                systemWeightOf = systemWeightOf ?: { 0L },
+                incompletePrefix = incompletePrefix,
+            )
         }
 
         val topEligible = ArrayList<LearnedCandidate>(boostedWords.size)
@@ -193,6 +229,7 @@ object CandidateOrder {
                 recentAt = item.recentAt,
                 score = item.score,
                 inSystemCandidates = inSystem,
+                incompletePrefix = false,
             )
             if (canTop) {
                 topEligible.add(item)
@@ -203,24 +240,50 @@ object CandidateOrder {
 
         val result = ArrayList<String>(candidates.size + boostedWords.size)
         val seen = HashSet<String>(candidates.size + boostedWords.size)
-        if (topEligible.isEmpty() && guardedOneOffs.isNotEmpty()) {
-            // 仅有偶发 1 次非近期学习词时保留系统首选在第 1 位，把学习词平滑放在第 2 位
-            if (seen.add(systemTop)) result.add(systemTop)
-            for (item in guardedOneOffs) {
-                if (seen.add(item.word)) result.add(item.word)
-            }
+        val slot1Word: String
+        val remainingEligible: List<LearnedCandidate>
+        if (topEligible.isNotEmpty()) {
+            slot1Word = topEligible[0].word
+            remainingEligible = topEligible.subList(1, topEligible.size)
         } else {
-            for (item in topEligible) {
-                if (seen.add(item.word)) result.add(item.word)
-            }
-            for (item in guardedOneOffs) {
-                if (seen.add(item.word)) result.add(item.word)
-            }
+            slot1Word = systemTop
+            remainingEligible = emptyList()
         }
-        for (word in candidates) {
-            if (seen.add(word)) result.add(word)
+        if (seen.add(slot1Word)) result.add(slot1Word)
+
+        // 第 2 位热槽：除第 1 位外，30 分钟内刚学过的词按最近时间紧随第 1 位之后
+        val hotSlot2 = ArrayList<LearnedCandidate>()
+        val restEligible = ArrayList<LearnedCandidate>(remainingEligible.size)
+        val restGuarded = ArrayList<LearnedCandidate>(guardedOneOffs.size)
+        for (item in remainingEligible) {
+            if (item.recentAt > 0L) hotSlot2.add(item) else restEligible.add(item)
         }
+        for (item in guardedOneOffs) {
+            if (item.recentAt > 0L) hotSlot2.add(item) else restGuarded.add(item)
+        }
+        hotSlot2.sortByDescending { it.recentAt }
+        for (item in hotSlot2) if (seen.add(item.word)) result.add(item.word)
+        for (item in restEligible) if (seen.add(item.word)) result.add(item.word)
+        for (item in restGuarded) if (seen.add(item.word)) result.add(item.word)
+        for (word in candidates) if (seen.add(word)) result.add(word)
         return result
+    }
+
+    private fun applyHotSlotSecond(sorted: List<LearnedCandidate>): List<LearnedCandidate> {
+        if (sorted.size < 2) return sorted
+        val recentTail = ArrayList<LearnedCandidate>()
+        val restTail = ArrayList<LearnedCandidate>(sorted.size - 1)
+        for (i in 1 until sorted.size) {
+            val item = sorted[i]
+            if (item.recentAt > 0L) recentTail.add(item) else restTail.add(item)
+        }
+        if (recentTail.isEmpty()) return sorted
+        recentTail.sortByDescending { it.recentAt }
+        return ArrayList<LearnedCandidate>(sorted.size).apply {
+            add(sorted[0])
+            addAll(recentTail)
+            addAll(restTail)
+        }
     }
 
     private fun rankWithSmoothLogOdds(
@@ -229,6 +292,7 @@ object CandidateOrder {
         boostedWords: List<LearnedCandidate>,
         learnedByWord: Map<String, LearnedCandidate>,
         systemWeightOf: (String) -> Long,
+        incompletePrefix: Boolean,
     ): List<String> {
         val rankOf = HashMap<String, Int>(candidates.size)
         for (i in candidates.indices) {
@@ -237,13 +301,6 @@ object CandidateOrder {
         val systemTop = candidates.first()
         val oovLearned = boostedWords.filter { it.word !in candidateSet }
         val inSystemLearned = boostedWords.filter { it.word in candidateSet }
-        if (inSystemLearned.isEmpty()) {
-            val result = ArrayList<String>(candidates.size + oovLearned.size)
-            val seen = HashSet<String>(candidates.size + oovLearned.size)
-            for (item in oovLearned) if (seen.add(item.word)) result.add(item.word)
-            for (word in candidates) if (seen.add(word)) result.add(word)
-            return result
-        }
 
         val topLearned = learnedByWord[systemTop]
         val topWeight = systemWeightOf(systemTop)
@@ -251,43 +308,167 @@ object CandidateOrder {
             systemWeight = topWeight,
             systemRank = 0,
             personalCount = topLearned?.count ?: 0,
-            recentAt = topLearned?.recentAt ?: 0L,
+            recentAt = 0L,
             personalScore = topLearned?.score ?: 0.0,
+            incompletePrefix = incompletePrefix,
         )
 
         val aboveTop = ArrayList<Pair<LearnedCandidate, Double>>()
+        val recentSlot2 = ArrayList<LearnedCandidate>()
         val belowTop = ArrayList<Pair<LearnedCandidate, Double>>()
+
         for (item in inSystemLearned) {
             if (item.word == systemTop) continue
             val rank = rankOf[item.word] ?: candidates.size
+            val itemWeight = systemWeightOf(item.word)
             val util = UserPriorityOrder.combinedUtility(
-                systemWeight = systemWeightOf(item.word),
+                systemWeight = itemWeight,
                 systemRank = rank,
                 personalCount = item.count,
-                recentAt = item.recentAt,
+                recentAt = 0L,
                 personalScore = item.score,
+                incompletePrefix = incompletePrefix,
             )
             val canTop = UserPriorityOrder.canClaimTopSlot(
                 count = item.count,
                 recentAt = item.recentAt,
                 score = item.score,
                 inSystemCandidates = true,
+                incompletePrefix = incompletePrefix,
+            ) && (
+                !incompletePrefix || UserPriorityOrder.canDominateIncompletePrefixTopSlot(
+                    candSystemWeight = itemWeight,
+                    candSystemRank = rank,
+                    candCount = item.count,
+                    topSystemWeight = topWeight,
+                    topCount = topLearned?.count ?: 0,
+                )
             )
             if (canTop && util > topUtility) {
                 aboveTop.add(item to util)
+            } else if (item.recentAt > 0L) {
+                recentSlot2.add(item)
             } else {
                 belowTop.add(item to util)
             }
         }
         aboveTop.sortByDescending { it.second }
-        belowTop.sortByDescending { it.second }
 
         val result = ArrayList<String>(candidates.size + oovLearned.size)
         val seen = HashSet<String>(candidates.size + oovLearned.size)
-        for (item in oovLearned) if (seen.add(item.word)) result.add(item.word)
-        for ((item, _) in aboveTop) if (seen.add(item.word)) result.add(item.word)
-        if (seen.add(systemTop)) result.add(systemTop)
-        for ((item, _) in belowTop) if (seen.add(item.word)) result.add(item.word)
+
+        if (!incompletePrefix) {
+            val remainingAbove = ArrayList<Pair<LearnedCandidate, Double>>()
+            if (oovLearned.isNotEmpty() && aboveTop.isEmpty()) {
+                val topOov = oovLearned[0]
+                if (seen.add(topOov.word)) result.add(topOov.word)
+                val otherOov = ArrayList<LearnedCandidate>()
+                for (i in 1 until oovLearned.size) {
+                    val item = oovLearned[i]
+                    if (item.recentAt > 0L) recentSlot2.add(item) else otherOov.add(item)
+                }
+                recentSlot2.sortByDescending { it.recentAt }
+                for (item in recentSlot2) if (seen.add(item.word)) result.add(item.word)
+                for (item in otherOov) if (seen.add(item.word)) result.add(item.word)
+                if (seen.add(systemTop)) result.add(systemTop)
+            } else if (aboveTop.isNotEmpty()) {
+                if (seen.add(aboveTop[0].first.word)) result.add(aboveTop[0].first.word)
+                for (i in 1 until aboveTop.size) {
+                    val pair = aboveTop[i]
+                    if (pair.first.recentAt > 0L) recentSlot2.add(pair.first) else remainingAbove.add(pair)
+                }
+                val nonRecentOov = ArrayList<LearnedCandidate>()
+                for (item in oovLearned) {
+                    if (item.recentAt > 0L) recentSlot2.add(item) else nonRecentOov.add(item)
+                }
+                recentSlot2.sortByDescending { it.recentAt }
+                for (item in recentSlot2) if (seen.add(item.word)) result.add(item.word)
+                for (item in nonRecentOov) if (seen.add(item.word)) result.add(item.word)
+                for ((item, _) in remainingAbove) if (seen.add(item.word)) result.add(item.word)
+                if (seen.add(systemTop)) result.add(systemTop)
+            } else {
+                if (seen.add(systemTop)) result.add(systemTop)
+                recentSlot2.sortByDescending { it.recentAt }
+                for (item in recentSlot2) if (seen.add(item.word)) result.add(item.word)
+            }
+            belowTop.sortByDescending { it.second }
+            for ((item, _) in belowTop) if (seen.add(item.word)) result.add(item.word)
+            for (word in candidates) if (seen.add(word)) result.add(word)
+            return result
+        }
+
+        // 不完整前缀（如 uih）：
+        // 1) 首位严格保护（仅压倒性长期次数胜者可超越 systemTop，OOV 与热槽绝不抢首位）；
+        // 2) 第 2 位保留系统内热槽词（OOV 词不享有不完整前缀热槽）；
+        // 3) 其余学习词（含 OOV 词如「是会」）与未学习系统候选（如「是很」「事后」）按平滑效用公平归并。
+        val remainingAbove = ArrayList<Pair<LearnedCandidate, Double>>()
+        if (aboveTop.isNotEmpty()) {
+            if (seen.add(aboveTop[0].first.word)) result.add(aboveTop[0].first.word)
+            for (i in 1 until aboveTop.size) {
+                val pair = aboveTop[i]
+                if (pair.first.recentAt > 0L) recentSlot2.add(pair.first) else remainingAbove.add(pair)
+            }
+            recentSlot2.sortByDescending { it.recentAt }
+            for (item in recentSlot2) if (seen.add(item.word)) result.add(item.word)
+            for ((item, _) in remainingAbove) if (seen.add(item.word)) result.add(item.word)
+            if (seen.add(systemTop)) result.add(systemTop)
+        } else {
+            if (seen.add(systemTop)) result.add(systemTop)
+            recentSlot2.sortByDescending { it.recentAt }
+            for (item in recentSlot2) if (seen.add(item.word)) result.add(item.word)
+        }
+
+        val tailLearned = ArrayList<Pair<String, Double>>(belowTop.size + oovLearned.size)
+        for ((item, util) in belowTop) {
+            if (item.word !in seen) tailLearned.add(item.word to util)
+        }
+        for (item in oovLearned) {
+            if (item.word !in seen) {
+                val util = UserPriorityOrder.combinedUtility(
+                    systemWeight = 0L,
+                    systemRank = -1,
+                    personalCount = item.count,
+                    recentAt = 0L,
+                    personalScore = item.score,
+                    incompletePrefix = true,
+                )
+                tailLearned.add(item.word to util)
+            }
+        }
+        tailLearned.sortByDescending { it.second }
+
+        val tailSystem = ArrayList<Pair<String, Double>>(candidates.size)
+        for (i in candidates.indices) {
+            val word = candidates[i]
+            if (word in seen || word in learnedByWord) continue
+            val sysUtil = UserPriorityOrder.combinedUtility(
+                systemWeight = systemWeightOf(word),
+                systemRank = i,
+                personalCount = 0,
+                incompletePrefix = true,
+            )
+            tailSystem.add(word to sysUtil)
+        }
+
+        var li = 0
+        var si = 0
+        while (li < tailLearned.size && si < tailSystem.size) {
+            if (tailLearned[li].second >= tailSystem[si].second) {
+                val w = tailLearned[li++].first
+                if (seen.add(w)) result.add(w)
+            } else {
+                val w = tailSystem[si++].first
+                if (seen.add(w)) result.add(w)
+            }
+        }
+        while (li < tailLearned.size) {
+            val w = tailLearned[li++].first
+            if (seen.add(w)) result.add(w)
+        }
+        while (si < tailSystem.size) {
+            val w = tailSystem[si++].first
+            if (seen.add(w)) result.add(w)
+        }
         for (word in candidates) if (seen.add(word)) result.add(word)
         return result
     }
