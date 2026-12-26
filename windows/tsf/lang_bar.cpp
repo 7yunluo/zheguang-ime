@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "lang_bar.h"
+#include "lang_bar_icon.h"
 #include "text_service.h"
 #include "tsf_guids.h"
 
@@ -9,10 +10,8 @@
 #include <olectl.h>
 
 #include <algorithm>
-#include <cstdint>
 #include <cstring>
 #include <cwchar>
-#include <vector>
 
 namespace zg::tsf {
 
@@ -26,98 +25,6 @@ bool isSystemTaskbarLightTheme() {
       L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
       L"SystemUsesLightTheme", RRF_RT_REG_DWORD, nullptr, &value, &size);
   return rc == ERROR_SUCCESS && value != 0;
-}
-
-HICON createGlyphIcon(const wchar_t* glyph, int size, bool lightTaskbar) {
-  const int ssSize = size * 2;
-
-  BITMAPINFO ssBmi{};
-  ssBmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-  ssBmi.bmiHeader.biWidth = ssSize;
-  ssBmi.bmiHeader.biHeight = -ssSize;
-  ssBmi.bmiHeader.biPlanes = 1;
-  ssBmi.bmiHeader.biBitCount = 32;
-  ssBmi.bmiHeader.biCompression = BI_RGB;
-
-  BITMAPINFO outBmi{};
-  outBmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-  outBmi.bmiHeader.biWidth = size;
-  outBmi.bmiHeader.biHeight = -size;
-  outBmi.bmiHeader.biPlanes = 1;
-  outBmi.bmiHeader.biBitCount = 32;
-  outBmi.bmiHeader.biCompression = BI_RGB;
-
-  void* ssBits = nullptr;
-  void* outBits = nullptr;
-  HDC screenDc = GetDC(nullptr);
-  HDC memDc = CreateCompatibleDC(screenDc);
-  HBITMAP ssBmp = CreateDIBSection(memDc, &ssBmi, DIB_RGB_COLORS, &ssBits, nullptr, 0);
-  HBITMAP outBmp = CreateDIBSection(memDc, &outBmi, DIB_RGB_COLORS, &outBits, nullptr, 0);
-  if (!ssBmp || !ssBits || !outBmp || !outBits) {
-    if (ssBmp) DeleteObject(ssBmp);
-    if (outBmp) DeleteObject(outBmp);
-    DeleteDC(memDc);
-    ReleaseDC(nullptr, screenDc);
-    return nullptr;
-  }
-
-  std::memset(ssBits, 0, static_cast<size_t>(ssSize) * static_cast<size_t>(ssSize) * 4u);
-  HGDIOBJ oldBmp = SelectObject(memDc, ssBmp);
-
-  // Render crisp 2x supersampled grayscale text onto a black surface so pixel luminance
-  // directly yields smooth alpha coverage for a transparent native-style 中/英 indicator.
-  const int fontPx = -std::max(24, (ssSize * 88) / 100);
-  HFONT font = CreateFontW(fontPx, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-                           DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                           ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_SWISS,
-                           L"Microsoft YaHei UI");
-  HGDIOBJ oldFont = SelectObject(memDc, font);
-  SetBkMode(memDc, TRANSPARENT);
-  SetTextColor(memDc, RGB(255, 255, 255));
-  RECT rc{0, 0, ssSize, ssSize};
-  DrawTextW(memDc, glyph, -1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-  SelectObject(memDc, oldFont);
-  DeleteObject(font);
-  GdiFlush();
-
-  const uint32_t fgR = lightTaskbar ? 24u : 255u;
-  const uint32_t fgG = lightTaskbar ? 24u : 255u;
-  const uint32_t fgB = lightTaskbar ? 24u : 255u;
-
-  const auto* src = static_cast<const uint32_t*>(ssBits);
-  auto* dst = static_cast<uint32_t*>(outBits);
-  for (int y = 0; y < size; ++y) {
-    const int sy = y * 2;
-    for (int x = 0; x < size; ++x) {
-      const int sx = x * 2;
-      const uint32_t c00 = (src[sy * ssSize + sx] >> 16) & 0xFFu;
-      const uint32_t c01 = (src[sy * ssSize + sx + 1] >> 16) & 0xFFu;
-      const uint32_t c10 = (src[(sy + 1) * ssSize + sx] >> 16) & 0xFFu;
-      const uint32_t c11 = (src[(sy + 1) * ssSize + sx + 1] >> 16) & 0xFFu;
-      const uint32_t alpha = (c00 + c01 + c10 + c11 + 2u) / 4u;
-      const uint32_t r = (fgR * alpha + 127u) / 255u;
-      const uint32_t g = (fgG * alpha + 127u) / 255u;
-      const uint32_t b = (fgB * alpha + 127u) / 255u;
-      dst[y * size + x] = (alpha << 24) | (r << 16) | (g << 8) | b;
-    }
-  }
-
-  SelectObject(memDc, oldBmp);
-  DeleteObject(ssBmp);
-  DeleteDC(memDc);
-  ReleaseDC(nullptr, screenDc);
-
-  const size_t maskStride = static_cast<size_t>(((size + 15) / 16) * 2);
-  std::vector<uint8_t> maskBits(maskStride * static_cast<size_t>(size), 0u);
-  HBITMAP maskBmp = CreateBitmap(size, size, 1, 1, maskBits.data());
-  ICONINFO ii{};
-  ii.fIcon = TRUE;
-  ii.hbmMask = maskBmp;
-  ii.hbmColor = outBmp;
-  HICON hIcon = CreateIconIndirect(&ii);
-  DeleteObject(maskBmp);
-  DeleteObject(outBmp);
-  return hIcon;
 }
 
 }  // namespace
