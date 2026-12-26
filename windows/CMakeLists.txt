@@ -73,6 +73,11 @@ if(ZG_BUILD_TESTS)
   target_link_libraries(test_tsf_com PRIVATE ole32 oleaut32 uuid comctl32)
   zg_apply_msvc_flags(test_tsf_com)
   add_test(NAME test_tsf_com COMMAND test_tsf_com "$<TARGET_FILE:ZheGuangTSF>")
+
+  add_executable(test_lang_bar_icon tests/test_lang_bar_icon.cpp tsf/lang_bar_icon.cpp)
+  target_link_libraries(test_lang_bar_icon PRIVATE user32 gdi32)
+  zg_apply_msvc_flags(test_lang_bar_icon)
+  add_test(NAME test_lang_bar_icon COMMAND test_lang_bar_icon)
 endif()
 
 if(CMAKE_SIZEOF_VOID_P EQUAL 8 AND NOT ZG_TSF_ONLY)

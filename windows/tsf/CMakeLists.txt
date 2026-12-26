@@ -39,6 +39,7 @@ add_library(ZheGuangTSF SHARED
   ipc_client.cpp
   display_attr.cpp
   lang_bar.cpp
+  lang_bar_icon.cpp
   edit_session.cpp
   popup_proxy.cpp
   text_service.cpp
