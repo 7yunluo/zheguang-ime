@@ -4,13 +4,33 @@
 #include "lang_bar_icon.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <vector>
 
 namespace zg::tsf {
+namespace {
+
+bool drawFontGlyph(HDC dc, const wchar_t* glyph, int size) {
+  WORD index = 0;
+  if (GetGlyphIndicesW(dc, glyph, 1, &index, GGI_MARK_NONEXISTING_GLYPHS) != 1 ||
+      index == 0xffff) {
+    // Let Windows select a fallback font if this face lacks the character.
+    RECT rect{0, 0, size, size};
+    return DrawTextW(dc, glyph, 1, &rect, DT_CENTER | DT_VCENTER | DT_SINGLELINE) != 0;
+  }
+  TEXTMETRICW metrics{};
+  if (!GetTextMetricsW(dc, &metrics)) return false;
+  if (SetTextAlign(dc, TA_CENTER | TA_TOP) == GDI_ERROR) return false;
+  const wchar_t glyphId = static_cast<wchar_t>(index);
+  return ExtTextOutW(dc, size / 2, (size - metrics.tmHeight) / 2, ETO_GLYPH_INDEX,
+                     nullptr, &glyphId, 1, nullptr) != FALSE;
+}
+
+}  // namespace
 
 HICON createGlyphIcon(const wchar_t* glyph, int size, bool lightTaskbar) {
-  if (!glyph || size <= 0) return nullptr;
+  if (!glyph || !*glyph || size <= 0) return nullptr;
 
   BITMAPINFO bmi{};
   bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
@@ -29,9 +49,9 @@ HICON createGlyphIcon(const wchar_t* glyph, int size, bool lightTaskbar) {
     return nullptr;
   }
 
-  // Hint at the final pixel size. Averaging a 2x raster can split a thin
-  // stroke across two translucent rows, especially the lower bar of 中.
-  const int fontPx = -MulDiv(size, 88, 100);
+  // YaHei UI's 14px hinted 中 has a 12px frame and a 1px stem.
+  // Its 13px glyph keeps the same ink height with equal counters.
+  const int fontPx = size == 16 ? -13 : -MulDiv(size, 88, 100);
   HFONT font = CreateFontW(fontPx, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
                            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
                            ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_SWISS,
@@ -42,9 +62,7 @@ HICON createGlyphIcon(const wchar_t* glyph, int size, bool lightTaskbar) {
   HGDIOBJ oldFont = font ? SelectObject(dc, font) : nullptr;
   SetBkMode(dc, TRANSPARENT);
   SetTextColor(dc, RGB(255, 255, 255));
-  RECT rect{0, 0, size, size};
-  constexpr UINT flags = DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX;
-  const bool drawn = oldBitmap && oldFont && DrawTextW(dc, glyph, -1, &rect, flags);
+  const bool drawn = oldBitmap && oldFont && drawFontGlyph(dc, glyph, size);
   GdiFlush();
   DeleteDC(dc);
   if (font) DeleteObject(font);
@@ -55,7 +73,8 @@ HICON createGlyphIcon(const wchar_t* glyph, int size, bool lightTaskbar) {
 
   // White on black gives grayscale coverage, independent of the taskbar color.
   const uint32_t fg = lightTaskbar ? 24u : 255u;
-  int top = size, bottom = -1;
+  int left = size, right = -1, top = size, bottom = -1;
+  double weight = 0, sumX = 0, sumY = 0;
   for (int y = 0; y < size; ++y) {
     for (int x = 0; x < size; ++x) {
       uint32_t& pixel = pixels[y * size + x];
@@ -63,21 +82,31 @@ HICON createGlyphIcon(const wchar_t* glyph, int size, bool lightTaskbar) {
       const uint32_t channel = (fg * alpha + 127u) / 255u;
       pixel = (alpha << 24) | (channel * 0x010101u);
       if (alpha) {
+        left = std::min(left, x);
+        right = std::max(right, x);
         top = std::min(top, y);
         bottom = y;
+        weight += alpha;
+        sumX += x * alpha;
+        sumY += y * alpha;
       }
     }
   }
-  if (bottom < top) {
+  if (weight == 0) {
     DeleteObject(bitmap);
     return nullptr;
   }
 
-  // DT_VCENTER centers the font's line box. Move only blank rows around
-  // the actual glyph so switching modes keeps both characters centered.
-  const int targetTop = (size - (bottom - top + 1)) / 2;
-  const int rows = (top - targetTop + size) % size;
-  std::rotate(pixels, pixels + rows * size, pixels + size * size);
+  // Center the ink in whole pixels. Limit the shift on each axis so
+  // only transparent pixels can wrap around a row or bitmap boundary.
+  const double center = (size - 1) * 0.5;
+  const int dx = std::clamp(static_cast<int>(std::round(center - sumX / weight)),
+                            -left, size - 1 - right);
+  const int dy = std::clamp(static_cast<int>(std::round(center - sumY / weight)),
+                            -top, size - 1 - bottom);
+  const int count = size * size;
+  const int offset = (count - dy * size - dx) % count;
+  std::rotate(pixels, pixels + offset, pixels + count);
 
   const int maskStride = ((size + 15) / 16) * 2;
   std::vector<uint8_t> maskBits(maskStride * size, 0u);

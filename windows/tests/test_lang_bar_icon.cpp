@@ -46,7 +46,9 @@ std::vector<uint32_t> readIcon(const wchar_t* glyph, int size, bool light) {
 void checkGlyph(const wchar_t* glyph, int size) {
   const auto light = readIcon(glyph, size, true);
   const auto dark = readIcon(glyph, size, false);
-  int top = size, bottom = -1, strongRows = 0;
+  int left = size, right = -1, top = size, bottom = -1, strongRows = 0;
+  int64_t weight = 0, momentX = 0, momentY = 0;
+  std::vector<int> columns(size);
   for (int y = 0; y < size; ++y) {
     int strong = 0;
     for (int x = 0; x < size; ++x) {
@@ -55,15 +57,31 @@ void checkGlyph(const wchar_t* glyph, int size) {
       ZG_CHECK(dark[i] == alpha * 0x01010101u);
       ZG_CHECK(light[i] == (alpha << 24) + ((24u * alpha + 127u) / 255u) * 0x010101u);
       if (alpha > 0) {
+        left = std::min(left, x);
+        right = std::max(right, x);
         top = std::min(top, y);
         bottom = y;
+        weight += alpha;
+        momentX += (2 * x + 1 - size) * static_cast<int>(alpha);
+        momentY += (2 * y + 1 - size) * static_cast<int>(alpha);
       }
-      if (alpha >= 192) ++strong;
+      if (alpha >= 192) {
+        ++strong;
+        ++columns[x];
+      }
     }
     if (strong >= size / 2) ++strongRows;
   }
   ZG_CHECK(bottom >= top && top > 0 && bottom < size - 1);
-  ZG_CHECK(std::abs(top - (size - 1 - bottom)) <= 1);
+  ZG_CHECK(right >= left && left > 0 && right < size - 1);
+  if (size == 16 && *glyph == L'中') {
+    // The original 14px glyph left four blank columns on one side of
+    // the stem and five on the other, even with equal outer margins.
+    const auto stem = std::max_element(columns.begin(), columns.end()) - columns.begin();
+    ZG_CHECK(stem - left == right - stem);
+  }
+  // Moments use doubled pixel coordinates, so one unit is half a pixel.
+  ZG_CHECK(std::abs(momentX) <= weight && std::abs(momentY) <= weight);
   // At 16px the old 2x box filter left only one strong horizontal in each
   // glyph. Check coverage instead of pinning a particular font bitmap.
   if (size == 16) ZG_CHECK(strongRows >= 2);
