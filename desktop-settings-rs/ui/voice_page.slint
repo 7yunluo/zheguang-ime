@@ -256,7 +256,6 @@ export component VoicePage inherits VerticalLayout {
     in property <bool> voice-enabled: true;
     in property <string> voice-engine-mode: "xasr_streaming";
     in property <string> voice-offline-engine-mode: "";
-    in property <string> voice-provider: "cpu";
 
     // 2. Triggers & Floating Orb
     in property <string> voice-hold-key: "Alt_R";
@@ -438,54 +437,6 @@ export component VoicePage inherits VerticalLayout {
                 color: Theme.on-surface-variant;
                 font-size: 11.5px;
                 wrap: word-wrap;
-            }
-        }
-
-        Divider {}
-
-        HorizontalLayout {
-            spacing: 10px;
-            alignment: space-between;
-
-            VerticalLayout {
-                horizontal-stretch: 1;
-                spacing: 2px;
-                alignment: center;
-
-                Text {
-                    text: "推理后端";
-                    color: Theme.on-surface;
-                    font-size: 13px;
-                    font-weight: 500;
-                }
-
-                Text {
-                    text: "DirectML / CUDA / OpenVINO / QNN / CoreML 硬件加速预留给后续版本";
-                    color: Theme.on-surface-variant;
-                    font-size: 11.5px;
-                    wrap: word-wrap;
-                }
-            }
-
-            Rectangle {
-                y: (parent.height - self.height) / 2;
-                height: 28px;
-                border-radius: 14px;
-                background: Theme.primary-container;
-
-                HorizontalLayout {
-                    padding-left: 12px;
-                    padding-right: 12px;
-                    alignment: center;
-
-                    Text {
-                        text: root.voice-provider == "cpu" ? "CPU 多核（默认）" : root.voice-provider;
-                        color: Theme.on-primary-container;
-                        font-size: 11.5px;
-                        font-weight: 600;
-                        vertical-alignment: center;
-                    }
-                }
             }
         }
     }

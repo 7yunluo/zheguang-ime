@@ -15,6 +15,7 @@
 #include <thread>
 #include <vector>
 
+#include "core/npu_runtime.h"
 #include "core/settings.h"
 #include "speech_text_clean.h"
 #include "voice_corrector.h"
@@ -84,6 +85,85 @@ bool isModelInstalled(const std::string &modelRootDir, const std::string &modeId
 
 /** Return sherpa-onnx C API runtime version string. */
 std::string sherpaVersionString();
+
+/** Return true if the loaded sherpa-onnx-c-api shared library exports our Plugin EP v2 patch. */
+bool sherpaHasPluginEpV2();
+
+/** Snapshot of requested vs active inference provider state for IPC status/warmup telemetry. */
+struct SpeechProviderStatus {
+  std::string requestedProvider = "cpu";
+  std::string activeProvider = "cpu";
+  std::string fallbackReason;
+  std::string resolvedMode;
+  std::string primaryModelPath;
+  bool pluginEpSupported = false;
+  bool usingPreCompiledContext = false;
+};
+
+/** Pure planner output describing how an ASR model should be loaded across CPU / Plugin EP v2. */
+struct SpeechExecutionPlan {
+  std::string sherpaProviderArg = "cpu";
+  std::string primaryModelPath;
+  std::string activeProvider = "cpu";
+  std::string fallbackReason;
+  bool pluginEpSupported = false;
+  bool usingPreCompiledContext = false;
+  bool shouldTriggerAsyncCompile = false;
+  std::string asyncCompileModelPath;
+  std::string asyncCompileEpId;
+  std::string asyncCompileCacheDir;
+  std::string asyncCompileCacheKey;
+};
+
+/** Outcome of polling a pending out-of-process NPU compilation manifest. */
+enum class PendingCompilePollAction {
+  kNone = 0,         // No pending compile or still compiling (Missing)
+  kReloadForNpu,     // Manifest is Ready with an existing .ctx.onnx -> reload onto NPU
+  kLatchedTerminal,  // Manifest reached Failed / SlowerThanCpu -> latched, stop polling
+};
+
+struct PendingCompileState {
+  std::string cacheDir;
+  std::string cacheKey;
+
+  bool active() const { return !cacheDir.empty() && !cacheKey.empty(); }
+  void clear() {
+    cacheDir.clear();
+    cacheKey.clear();
+  }
+};
+
+/**
+ * Poll a pending async NPU compile manifest and transition state cleanly.
+ * - Missing: keeps pending state active and returns kNone.
+ * - Ready (with existing contextModel file): clears pending state and returns kReloadForNpu.
+ * - Failed / SlowerThanCpu (or Ready with missing contextModel): clears pending state,
+ *   updates status.fallbackReason, and returns kLatchedTerminal.
+ */
+PendingCompilePollAction pollPendingSpeechNpuCompile(PendingCompileState &pending,
+                                                     SpeechProviderStatus &status);
+
+/**
+ * Resolve execution provider & model path for a desktop-speech ASR model.
+ * Guarantees:
+ * - Built-in "cpu", "cuda", and "coreml" (macOS) are handled directly without Plugin EP lookup.
+ * - Variable-frame offline models (supportsStaticNpuChunks == false) stay on CPU with
+ *   fallbackReason = "dynamic_frames_unsupported_on_npu" when an NPU / Plugin EP is requested.
+ * - Never passes raw "qnn" to an unpatched sherpa-onnx DLL (prevents _Exit(-1) crashes).
+ * - Never loads DynamicQuantizeLinear INT8 or unverified dynamic models on NPU.
+ * - Uses pre-compiled EPContext (.ctx.onnx) when ready; otherwise schedules isolated async compile
+ *   and runs safely on CPU in the meantime.
+ */
+SpeechExecutionPlan planSpeechProviderExecution(
+    const std::string &requestedProvider,
+    const std::string &cpuModelPath,
+    const std::string &npuModelPath,
+    bool pluginEpSupported,
+    const std::string &cpuSubmodelsCsv = "",
+    const std::string &cacheDirOverride = "",
+    const std::vector<zg::npu::EpPluginInfo> *pluginsOverride = nullptr,
+    const std::string *driverVersionOverride = nullptr,
+    bool supportsStaticNpuChunks = true);
 
 /**
  * Look back from Silero VAD's segment start into the rolling audio history to recover
@@ -162,6 +242,9 @@ class SherpaEngine {
   /** Return steady clock timestamp (ms) of the last worker activity. */
   int64_t lastActivityMs() const { return lastActivityMs_.load(std::memory_order_acquire); }
 
+  /** Return snapshot of active execution provider & fallback reason (thread-safe). */
+  SpeechProviderStatus providerStatus() const;
+
   /**
    * Synchronous one-shot transcription for CLI `--transcribe`.
    * Returns false on model/load failure with message in outError.
@@ -197,6 +280,10 @@ class SherpaEngine {
                           std::string &outResolvedMode,
                           std::string &outError);
   void refreshIdlePersonalDictsLocked(int64_t idleMs);
+  void updateCombinedProviderStatusLocked(bool useOnline,
+                                          bool useOffline,
+                                          const std::string &requestedProvider,
+                                          const std::string &resolvedMode);
 
   std::string postProcessText(const std::string &rawText,
                               const std::string &langTag,
@@ -243,7 +330,7 @@ class SherpaEngine {
   SpeechPunctuationMode loadedPunctMode_ = SpeechPunctuationMode::Auto;
 
   std::mutex queueMutex_;
-  std::condition_variable queueCv_;
+  mutable std::condition_variable queueCv_;
   std::deque<WorkerCmd> queue_;
   std::atomic<bool> stopWorker_{false};
   std::thread workerThread_;
@@ -251,6 +338,13 @@ class SherpaEngine {
   std::atomic<int64_t> activeSessionId_{-1};
   std::atomic<int64_t> lastActivityMs_{0};
   std::atomic<int64_t> idleUnloadMs_{kDefaultIdleUnloadMs};
+
+  mutable std::mutex statusMutex_;
+  mutable SpeechProviderStatus providerStatus_;
+  mutable SpeechProviderStatus onlineProviderStatus_;
+  mutable SpeechProviderStatus offlineProviderStatus_;
+  mutable PendingCompileState pendingCompile_;
+  mutable std::atomic<bool> pendingNpuReloadReady_{false};
 
   std::mutex polishCancelMutex_;
   std::shared_ptr<OnlineCancelToken> activePolishCancel_;

@@ -382,9 +382,42 @@ pub fn base_models_status_text(root_dir: &Path) -> String {
     }
 }
 
+fn npu_qdq_alternates(model_id: &str, rel_path: &str) -> &'static [&'static str] {
+    match (model_id, rel_path) {
+        (MODEL_XASR_STREAMING, "encoder.int8.onnx") => &["encoder.npu.qdq.onnx"],
+        (MODEL_XASR, "encoder-epoch-99-avg-1.int8.onnx") => {
+            &["encoder-epoch-99-avg-1.npu.qdq.onnx", "encoder.npu.qdq.onnx"]
+        }
+        (MODEL_SENSEVOICE, "model.int8.onnx") => &["model.npu.qdq.onnx"],
+        (MODEL_QWEN3_ASR, "conv_frontend.onnx") => &["conv_frontend.npu.qdq.onnx"],
+        (MODEL_QWEN3_ASR, "encoder.int8.onnx") => &["encoder.npu.qdq.onnx"],
+        (MODEL_QWEN3_ASR, "decoder.int8.onnx") => &["decoder.npu.qdq.onnx"],
+        _ => &[],
+    }
+}
+
+fn satisfied_model_file_path(
+    dir: &Path,
+    model_id: &str,
+    spec: &SpeechModelFileSpec,
+) -> Option<PathBuf> {
+    if is_file_spec_present(dir, spec) {
+        return Some(dir.join(spec.rel_path));
+    }
+    for alt in npu_qdq_alternates(model_id, spec.rel_path) {
+        let p = dir.join(alt);
+        if is_valid_onnx_file(&p, 1024) {
+            return Some(p);
+        }
+    }
+    None
+}
+
 pub fn is_model_ready(root_dir: &Path, spec: &SpeechModelSpec) -> bool {
     let dir = model_dir(root_dir, spec.id);
-    spec.files.iter().all(|f| is_file_spec_present(&dir, f))
+    spec.files
+        .iter()
+        .all(|f| satisfied_model_file_path(&dir, spec.id, f).is_some())
 }
 
 pub fn inspect_model_status(root_dir: &Path, spec: &SpeechModelSpec) -> VoiceModelDiskStatus {
@@ -403,15 +436,14 @@ pub fn inspect_model_status(root_dir: &Path, spec: &SpeechModelSpec) -> VoiceMod
         }
     } else {
         for f in spec.files {
-            let final_p = dir.join(f.rel_path);
             let part_p = dir.join(format!("{}.part", f.rel_path));
             if let Ok(meta) = fs::metadata(&part_p) {
                 if meta.is_file() {
                     partial = partial.saturating_add(meta.len());
                 }
             }
-            if is_file_spec_present(&dir, f) {
-                if let Ok(meta) = fs::metadata(&final_p) {
+            if let Some(present_path) = satisfied_model_file_path(&dir, spec.id, f) {
+                if let Ok(meta) = fs::metadata(&present_path) {
                     partial = partial.saturating_add(meta.len());
                 }
             }
@@ -997,8 +1029,8 @@ where
     for f in spec.files {
         let final_path = dir.join(f.rel_path);
         let part_path = dir.join(format!("{}.part", f.rel_path));
-        if is_file_spec_present(&dir, f) {
-            base = base.saturating_add(fs::metadata(&final_path).map(|m| m.len()).unwrap_or(0));
+        if let Some(existing_path) = satisfied_model_file_path(&dir, spec.id, f) {
+            base = base.saturating_add(fs::metadata(&existing_path).map(|m| m.len()).unwrap_or(0));
             continue;
         }
         let stage = format!("正在下载 {}", f.rel_path);
@@ -1926,6 +1958,90 @@ mod tests {
 
         fs::write(d.join("tokenizer").join("vocab.json"), b"{}").unwrap();
         assert!(is_model_ready(&tmp.0, qwen));
+    }
+
+    #[test]
+    fn npu_qdq_variants_satisfy_speech_model_readiness_with_valid_onnx_headers() {
+        let write_valid_onnx = |path: &Path| {
+            let mut f = File::create(path).unwrap();
+            let mut hdr = Vec::new();
+            hdr.extend_from_slice(&[0x08, 0x08]);
+            hdr.extend_from_slice(&[0x12, 0x07]);
+            hdr.extend_from_slice(b"pytorch");
+            hdr.extend_from_slice(&[0x1A, 0x03]);
+            hdr.extend_from_slice(b"2.2");
+            hdr.extend_from_slice(&[0x22, 0x02, b'v', b'1']);
+            // Field 7 (graph, wire_type=2, tag=0x3A) spanning past the 512-byte header window.
+            hdr.extend_from_slice(&[0x3A, 0x80, 0x08]);
+            f.write_all(&hdr).unwrap();
+            f.set_len(2048).unwrap();
+        };
+        let write_sized = |path: &Path, len: u64| {
+            let f = File::create(path).unwrap();
+            f.set_len(len).unwrap();
+        };
+
+        // 1. xasr-streaming with standalone encoder.npu.qdq.onnx
+        let tmp = TempDir::new("npu_qdq_speech");
+        let xs = find_model_spec(MODEL_XASR_STREAMING).unwrap();
+        let d_xs = model_dir(&tmp.0, MODEL_XASR_STREAMING);
+        fs::create_dir_all(&d_xs).unwrap();
+        write_sized(&d_xs.join("decoder.onnx"), 11_309_084);
+        write_sized(&d_xs.join("joiner.int8.onnx"), 2_581_422);
+        write_sized(&d_xs.join("tokens.txt"), 58_806);
+        assert!(!is_model_ready(&tmp.0, xs));
+        // Invalid HTML header masquerading as encoder.npu.qdq.onnx must be rejected.
+        {
+            let mut f = File::create(d_xs.join("encoder.npu.qdq.onnx")).unwrap();
+            f.write_all(b"<html>bad</html>").unwrap();
+            f.set_len(2048).unwrap();
+        }
+        assert!(!is_model_ready(&tmp.0, xs));
+        write_valid_onnx(&d_xs.join("encoder.npu.qdq.onnx"));
+        assert!(is_model_ready(&tmp.0, xs));
+        assert!(matches!(
+            inspect_model_status(&tmp.0, xs),
+            VoiceModelDiskStatus::Installed { .. }
+        ));
+
+        // 2. xasr offline with encoder-epoch-99-avg-1.npu.qdq.onnx and fallback encoder.npu.qdq.onnx
+        let xa = find_model_spec(MODEL_XASR).unwrap();
+        let d_xa = model_dir(&tmp.0, MODEL_XASR);
+        fs::create_dir_all(&d_xa).unwrap();
+        write_sized(&d_xa.join("decoder-epoch-99-avg-1.onnx"), 11_309_084);
+        write_sized(&d_xa.join("joiner-epoch-99-avg-1.int8.onnx"), 2_581_422);
+        write_sized(&d_xa.join("tokens.txt"), 58_806);
+        assert!(!is_model_ready(&tmp.0, xa));
+        write_valid_onnx(&d_xa.join("encoder-epoch-99-avg-1.npu.qdq.onnx"));
+        assert!(is_model_ready(&tmp.0, xa));
+        fs::remove_file(d_xa.join("encoder-epoch-99-avg-1.npu.qdq.onnx")).unwrap();
+        assert!(!is_model_ready(&tmp.0, xa));
+        write_valid_onnx(&d_xa.join("encoder.npu.qdq.onnx"));
+        assert!(is_model_ready(&tmp.0, xa));
+
+        // 3. sensevoice with model.npu.qdq.onnx
+        let sv = find_model_spec(MODEL_SENSEVOICE).unwrap();
+        let d_sv = model_dir(&tmp.0, MODEL_SENSEVOICE);
+        fs::create_dir_all(&d_sv).unwrap();
+        write_sized(&d_sv.join("tokens.txt"), 315_894);
+        assert!(!is_model_ready(&tmp.0, sv));
+        write_valid_onnx(&d_sv.join("model.npu.qdq.onnx"));
+        assert!(is_model_ready(&tmp.0, sv));
+        assert!(matches!(
+            inspect_model_status(&tmp.0, sv),
+            VoiceModelDiskStatus::Installed { .. }
+        ));
+
+        // 4. qwen3-asr with conv_frontend.npu.qdq.onnx + encoder.npu.qdq.onnx + decoder.npu.qdq.onnx
+        let qw = find_model_spec(MODEL_QWEN3_ASR).unwrap();
+        let d_qw = model_dir(&tmp.0, MODEL_QWEN3_ASR);
+        fs::create_dir_all(d_qw.join("tokenizer")).unwrap();
+        fs::write(d_qw.join("tokenizer").join("vocab.json"), b"{}").unwrap();
+        write_valid_onnx(&d_qw.join("conv_frontend.npu.qdq.onnx"));
+        write_valid_onnx(&d_qw.join("encoder.npu.qdq.onnx"));
+        assert!(!is_model_ready(&tmp.0, qw));
+        write_valid_onnx(&d_qw.join("decoder.npu.qdq.onnx"));
+        assert!(is_model_ready(&tmp.0, qw));
     }
 
     #[test]

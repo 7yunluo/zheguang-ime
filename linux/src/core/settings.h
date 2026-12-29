@@ -56,6 +56,7 @@ struct Settings {
   int64_t grammarModelRevision = 0;        // 递增版本号，用于触发模型切换/重下/删除后的热重载与句柄释放
   bool sentenceGuess = false;              // 「猜你想打」独立开关：输入停顿时由端侧 ONNX 模型在二号位给出整句猜测
   int64_t sentenceGuessModelRevision = 0;  // 「猜你想打」模型文件变更版本号（下载或删除后递增，触发后台卸载/重载）
+  std::string guessProvider = "cpu";       // 「猜你想打」推理加速后端（cpu/auto/npu/vitisai/openvino/qnn/directml/cuda/coreml）
   int pageSize = 9;                        // 候选每页条数
   int candidateLimit = 40;                 // 一次向后读多少条候选
   bool clipboardHistoryEnabled = true;     // 是否自动记录本地剪贴板历史
@@ -68,7 +69,7 @@ struct Settings {
   bool voiceEnabled = true;                                     // 语音输入总开关
   std::string voiceEngineMode = "xasr_streaming";               // 引擎模式：xasr_streaming / qwen3_asr / two_pass / xasr / sensevoice / online_api
   std::string voiceOfflineEngineMode;                           // 双模型精校首选离线模型（空=自动：qwen3_asr > xasr > sensevoice）
-  std::string voiceProvider = "cpu";                            // 推理后端（首期 cpu，预留 directml/cuda/openvino/qnn/coreml）
+  std::string voiceProvider = "cpu";                            // 推理后端（cpu/auto/npu/vitisai/openvino/qnn/directml/cuda/coreml）
   std::string voiceHoldKey = "Alt_R";                           // 长按语音按键（默认右 Alt，支持自定义改键或 none）
   int voiceHoldThresholdMs = 300;                               // 长按判定阈值（200..600 ms）
   std::string voiceModeShortcut = "none";                       // 切换语音模式（显示/隐藏光标悬浮球）快捷键
@@ -114,6 +115,9 @@ bool isValidSwitchBehavior(const std::string &value);
 
 /** 规范化纠错强度（never / careful / standard / eager，其余回落 careful）。 */
 std::string normalizeCorrectionStrength(const std::string &value);
+
+/** 规范化推理加速后端（cpu / auto / npu / vitisai / openvino / qnn / directml / cuda / coreml，其余回落 cpu）。 */
+std::string normalizeAcceleratorProvider(const std::string &value);
 
 /** 规范化语音标点模式（auto / omit_trailing / omit_all / space，其余回落 auto）。 */
 std::string normalizeVoicePunctuationMode(const std::string &value);

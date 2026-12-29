@@ -31,8 +31,10 @@ constexpr int kGuessRerankerMaxContextChars = 64;
 constexpr int kGuessDebounceMs = 200;
 
 constexpr const char *kGuessModelFileName = "macbert4csc-int8.onnx";
+constexpr const char *kGuessNpuModelFileName = "macbert4csc-npu-qdq.onnx";
 constexpr const char *kGuessVocabFileName = "vocab.txt";
 constexpr const char *kGuessQidebertaModelFileName = "qideberta-csc-int8.onnx";
+constexpr const char *kGuessQidebertaNpuModelFileName = "qideberta-csc-npu-qdq.onnx";
 constexpr const char *kGuessQidebertaVocabFileName = "qideberta-vocab.txt";
 constexpr const char *kGuessRerankerModelFileName = "lm_step.ort";
 constexpr const char *kGuessRerankerVocabFileName = "rerank-vocab.json";
@@ -47,12 +49,14 @@ std::string guessRerankerVocabFilePath();
 std::string guessRerankerConfigFilePath();
 
 /**
- * 解析当前生效的 CSC 主模型与词表路径（在 [modelsDir] 下优先选用
- * `qideberta-csc-int8.onnx + qideberta-vocab.txt`，否则回落到
- * `macbert4csc-int8.onnx + vocab.txt`）。未找到合法对时返回空串对。
+ * 解析当前生效的 CSC 主模型与词表路径。
+ * 当 `preferNpuModel == true` 时优先匹配 `qideberta-csc-npu-qdq.onnx` / `macbert4csc-npu-qdq.onnx`，
+ * 否则（或 NPU 模型不存在时）回落到 `qideberta-csc-int8.onnx` / `macbert4csc-int8.onnx`。
+ * 未找到合法对时返回空串对。
  */
 std::pair<std::string, std::string> resolveActiveGuessCscPaths(
-    const std::string &modelsDir = {});
+    const std::string &modelsDir = {},
+    bool preferNpuModel = false);
 
 /** 解析重排模型路径（兼容 `rerank-vocab.json`/`vocab.json` 与 `rerank-model.json`/`model.json`）。 */
 struct RerankerModelPaths {

@@ -1,0 +1,954 @@
+diff --git a/sherpa-onnx/c-api/c-api.cc b/sherpa-onnx/c-api/c-api.cc
+index 8ab11a1..65d96cf 100644
+--- a/sherpa-onnx/c-api/c-api.cc
++++ b/sherpa-onnx/c-api/c-api.cc
+@@ -6,6 +6,7 @@
+ 
+ #include <algorithm>
+ #include <cstring>
++#include <exception>
+ #include <memory>
+ #include <sstream>
+ #include <string>
+@@ -33,6 +34,7 @@
+ #include "sherpa-onnx/csrc/online-recognizer.h"
+ #include "sherpa-onnx/csrc/online-speech-denoiser.h"
+ #include "sherpa-onnx/csrc/resample.h"
++#include "sherpa-onnx/csrc/session.h"
+ #include "sherpa-onnx/csrc/speaker-embedding-extractor.h"
+ #include "sherpa-onnx/csrc/speaker-embedding-manager.h"
+ #include "sherpa-onnx/csrc/spoken-language-identification.h"
+@@ -58,6 +60,9 @@ const char *SherpaOnnxGetGitDate() { return sherpa_onnx::GetGitDate(); }
+ const char *SherpaOnnxGetOnnxruntimeVersionStr() {
+   return sherpa_onnx::GetOnnxruntimeVersionStr();
+ }
++int32_t SherpaOnnxHasPluginEpV2() {
++  return sherpa_onnx::HasPluginEpV2Support() ? 1 : 0;
++}
+ 
+ // On WASM builds, multi-threading is not supported. Clamp num_threads to 1.
+ static int32_t GetNumThreads(int32_t num_threads) {
+@@ -207,20 +212,33 @@ static sherpa_onnx::OnlineRecognizerConfig GetOnlineRecognizerConfig(
+ 
+ const SherpaOnnxOnlineRecognizer *SherpaOnnxCreateOnlineRecognizer(
+     const SherpaOnnxOnlineRecognizerConfig *config) {
+-  sherpa_onnx::OnlineRecognizerConfig recognizer_config =
+-      GetOnlineRecognizerConfig(config);
+-
+-  if (!recognizer_config.Validate()) {
+-    SHERPA_ONNX_LOGE("Errors in config!");
++  if (!config) {
++    SHERPA_ONNX_LOGE("SherpaOnnxCreateOnlineRecognizer: config is null");
+     return nullptr;
+   }
+ 
+-  SherpaOnnxOnlineRecognizer *recognizer = new SherpaOnnxOnlineRecognizer;
++  try {
++    sherpa_onnx::OnlineRecognizerConfig recognizer_config =
++        GetOnlineRecognizerConfig(config);
+ 
+-  recognizer->impl =
+-      std::make_unique<sherpa_onnx::OnlineRecognizer>(recognizer_config);
++    if (!recognizer_config.Validate()) {
++      SHERPA_ONNX_LOGE("Errors in config!");
++      return nullptr;
++    }
+ 
+-  return recognizer;
++    auto recognizer = std::make_unique<SherpaOnnxOnlineRecognizer>();
++    recognizer->impl =
++        std::make_unique<sherpa_onnx::OnlineRecognizer>(recognizer_config);
++
++    return recognizer.release();
++  } catch (const std::exception &e) {
++    SHERPA_ONNX_LOGE("SherpaOnnxCreateOnlineRecognizer failed: %s", e.what());
++    return nullptr;
++  } catch (...) {
++    SHERPA_ONNX_LOGE(
++        "SherpaOnnxCreateOnlineRecognizer failed: unknown exception");
++    return nullptr;
++  }
+ }
+ 
+ void SherpaOnnxDestroyOnlineRecognizer(
+@@ -267,18 +285,32 @@ int32_t SherpaOnnxIsOnlineStreamReady(
+ void SherpaOnnxDecodeOnlineStream(const SherpaOnnxOnlineRecognizer *recognizer,
+                                   const SherpaOnnxOnlineStream *stream) {
+   if (!recognizer || !stream) return;
+-  recognizer->impl->DecodeStream(stream->impl.get());
++  try {
++    recognizer->impl->DecodeStream(stream->impl.get());
++  } catch (const std::exception &e) {
++    SHERPA_ONNX_LOGE("SherpaOnnxDecodeOnlineStream failed: %s", e.what());
++  } catch (...) {
++    SHERPA_ONNX_LOGE("SherpaOnnxDecodeOnlineStream failed: unknown exception");
++  }
+ }
+ 
+ void SherpaOnnxDecodeMultipleOnlineStreams(
+     const SherpaOnnxOnlineRecognizer *recognizer,
+     const SherpaOnnxOnlineStream **streams, int32_t n) {
+-  if (!recognizer || !streams) return;
+-  std::vector<sherpa_onnx::OnlineStream *> ss(n);
+-  for (int32_t i = 0; i != n; ++i) {
+-    ss[i] = streams[i]->impl.get();
++  if (!recognizer || !streams || n <= 0) return;
++  try {
++    std::vector<sherpa_onnx::OnlineStream *> ss(n);
++    for (int32_t i = 0; i != n; ++i) {
++      ss[i] = streams[i]->impl.get();
++    }
++    recognizer->impl->DecodeStreams(ss.data(), n);
++  } catch (const std::exception &e) {
++    SHERPA_ONNX_LOGE("SherpaOnnxDecodeMultipleOnlineStreams failed: %s",
++                     e.what());
++  } catch (...) {
++    SHERPA_ONNX_LOGE(
++        "SherpaOnnxDecodeMultipleOnlineStreams failed: unknown exception");
+   }
+-  recognizer->impl->DecodeStreams(ss.data(), n);
+ }
+ 
+ const SherpaOnnxOnlineRecognizerResult *SherpaOnnxGetOnlineStreamResult(
+@@ -691,20 +723,33 @@ static sherpa_onnx::OfflineRecognizerConfig GetOfflineRecognizerConfig(
+ 
+ const SherpaOnnxOfflineRecognizer *SherpaOnnxCreateOfflineRecognizer(
+     const SherpaOnnxOfflineRecognizerConfig *config) {
+-  sherpa_onnx::OfflineRecognizerConfig recognizer_config =
+-      GetOfflineRecognizerConfig(config);
+-
+-  if (!recognizer_config.Validate()) {
+-    SHERPA_ONNX_LOGE("Errors in config");
++  if (!config) {
++    SHERPA_ONNX_LOGE("SherpaOnnxCreateOfflineRecognizer: config is null");
+     return nullptr;
+   }
+ 
+-  SherpaOnnxOfflineRecognizer *recognizer = new SherpaOnnxOfflineRecognizer;
++  try {
++    sherpa_onnx::OfflineRecognizerConfig recognizer_config =
++        GetOfflineRecognizerConfig(config);
+ 
+-  recognizer->impl =
+-      std::make_unique<sherpa_onnx::OfflineRecognizer>(recognizer_config);
++    if (!recognizer_config.Validate()) {
++      SHERPA_ONNX_LOGE("Errors in config");
++      return nullptr;
++    }
+ 
+-  return recognizer;
++    auto recognizer = std::make_unique<SherpaOnnxOfflineRecognizer>();
++    recognizer->impl =
++        std::make_unique<sherpa_onnx::OfflineRecognizer>(recognizer_config);
++
++    return recognizer.release();
++  } catch (const std::exception &e) {
++    SHERPA_ONNX_LOGE("SherpaOnnxCreateOfflineRecognizer failed: %s", e.what());
++    return nullptr;
++  } catch (...) {
++    SHERPA_ONNX_LOGE(
++        "SherpaOnnxCreateOfflineRecognizer failed: unknown exception");
++    return nullptr;
++  }
+ }
+ 
+ void SherpaOnnxOfflineRecognizerSetConfig(
+@@ -772,18 +817,32 @@ void SherpaOnnxDecodeOfflineStream(
+     const SherpaOnnxOfflineRecognizer *recognizer,
+     const SherpaOnnxOfflineStream *stream) {
+   if (!recognizer || !stream) return;
+-  recognizer->impl->DecodeStream(stream->impl.get());
++  try {
++    recognizer->impl->DecodeStream(stream->impl.get());
++  } catch (const std::exception &e) {
++    SHERPA_ONNX_LOGE("SherpaOnnxDecodeOfflineStream failed: %s", e.what());
++  } catch (...) {
++    SHERPA_ONNX_LOGE("SherpaOnnxDecodeOfflineStream failed: unknown exception");
++  }
+ }
+ 
+ void SherpaOnnxDecodeMultipleOfflineStreams(
+     const SherpaOnnxOfflineRecognizer *recognizer,
+     const SherpaOnnxOfflineStream **streams, int32_t n) {
+-  if (!recognizer || !streams) return;
+-  std::vector<sherpa_onnx::OfflineStream *> ss(n);
+-  for (int32_t i = 0; i != n; ++i) {
+-    ss[i] = streams[i]->impl.get();
++  if (!recognizer || !streams || n <= 0) return;
++  try {
++    std::vector<sherpa_onnx::OfflineStream *> ss(n);
++    for (int32_t i = 0; i != n; ++i) {
++      ss[i] = streams[i]->impl.get();
++    }
++    recognizer->impl->DecodeStreams(ss.data(), n);
++  } catch (const std::exception &e) {
++    SHERPA_ONNX_LOGE("SherpaOnnxDecodeMultipleOfflineStreams failed: %s",
++                     e.what());
++  } catch (...) {
++    SHERPA_ONNX_LOGE(
++        "SherpaOnnxDecodeMultipleOfflineStreams failed: unknown exception");
+   }
+-  recognizer->impl->DecodeStreams(ss.data(), n);
+ }
+ 
+ const SherpaOnnxOfflineRecognizerResult *SherpaOnnxGetOfflineStreamResult(
+diff --git a/sherpa-onnx/c-api/c-api.h b/sherpa-onnx/c-api/c-api.h
+index 5fe0813..5237bb9 100644
+--- a/sherpa-onnx/c-api/c-api.h
++++ b/sherpa-onnx/c-api/c-api.h
+@@ -160,6 +160,12 @@ SHERPA_ONNX_API const char *SherpaOnnxGetGitDate();
+  */
+ SHERPA_ONNX_API const char *SherpaOnnxGetOnnxruntimeVersionStr();
+ 
++/**
++ * @brief Return 1 if this build supports ONNX Runtime Plugin EP v2
++ *        (`provider="plugin:<config_file>"`), otherwise 0.
++ */
++SHERPA_ONNX_API int32_t SherpaOnnxHasPluginEpV2();
++
+ /**
+  * @brief Check whether a file exists.
+  *
+diff --git a/sherpa-onnx/c-api/sherpa-onnx-symbols-c.exp b/sherpa-onnx/c-api/sherpa-onnx-symbols-c.exp
+index 7fb988c..c43aa02 100644
+--- a/sherpa-onnx/c-api/sherpa-onnx-symbols-c.exp
++++ b/sherpa-onnx/c-api/sherpa-onnx-symbols-c.exp
+@@ -89,6 +89,7 @@ _SherpaOnnxGetOnlineStreamResult
+ _SherpaOnnxGetOnlineStreamResultAsJson
+ _SherpaOnnxGetOnnxruntimeVersionStr
+ _SherpaOnnxGetVersionStr
++_SherpaOnnxHasPluginEpV2
+ _SherpaOnnxIsKeywordStreamReady
+ _SherpaOnnxIsOnlineStreamReady
+ _SherpaOnnxLinearResamplerResample
+diff --git a/sherpa-onnx/csrc/offline-model-config.cc b/sherpa-onnx/csrc/offline-model-config.cc
+index 7d452b7..2bfca61 100644
+--- a/sherpa-onnx/csrc/offline-model-config.cc
++++ b/sherpa-onnx/csrc/offline-model-config.cc
+@@ -201,6 +201,7 @@ bool OfflineModelConfig::Validate() const {
+     return false;
+   }
+ 
++#if defined(SHERPA_ONNX_ENABLE_QNN) && SHERPA_ONNX_ENABLE_QNN
+   if (provider == "qnn" &&
+       (!transducer.encoder_filename.empty() ||
+        !transducer.decoder_filename.empty() ||
+@@ -214,6 +215,7 @@ bool OfflineModelConfig::Validate() const {
+         transducer.joiner_filename.c_str());
+     return false;
+   }
++#endif
+ 
+   if (!transducer.encoder_filename.empty() || !transducer.decoder_filename.empty() ||
+       !transducer.joiner_filename.empty() ||
+diff --git a/sherpa-onnx/csrc/offline-qwen3-asr-model.cc b/sherpa-onnx/csrc/offline-qwen3-asr-model.cc
+index 689afaa..f73e6cd 100644
+--- a/sherpa-onnx/csrc/offline-qwen3-asr-model.cc
++++ b/sherpa-onnx/csrc/offline-qwen3-asr-model.cc
+@@ -123,9 +123,12 @@ class OfflineQwen3ASRModel::Impl {
+   explicit Impl(const OfflineModelConfig &config)
+       : config_(config),
+         env_(ORT_LOGGING_LEVEL_ERROR, "qwen3-asr"),
+-        sess_opts_conv_(GetSessionOptions(config)),
+-        sess_opts_encoder_(GetSessionOptions(config)),
+-        sess_opts_decoder_(GetSessionOptions(config)),
++        sess_opts_conv_(GetSessionOptionsForSubmodel(
++            config.num_threads, config.provider, "conv_frontend")),
++        sess_opts_encoder_(GetSessionOptionsForSubmodel(
++            config.num_threads, config.provider, "encoder")),
++        sess_opts_decoder_(GetSessionOptionsForSubmodel(
++            config.num_threads, config.provider, "decoder")),
+         allocator_(),
+         cpu_mem_info_(
+             Ort::MemoryInfo::CreateCpu(OrtDeviceAllocator, OrtMemTypeDefault)),
+@@ -154,9 +157,12 @@ class OfflineQwen3ASRModel::Impl {
+   Impl(Manager *mgr, const OfflineModelConfig &config)
+       : config_(config),
+         env_(ORT_LOGGING_LEVEL_ERROR, "qwen3-asr"),
+-        sess_opts_conv_(GetSessionOptions(config)),
+-        sess_opts_encoder_(GetSessionOptions(config)),
+-        sess_opts_decoder_(GetSessionOptions(config)),
++        sess_opts_conv_(GetSessionOptionsForSubmodel(
++            config.num_threads, config.provider, "conv_frontend")),
++        sess_opts_encoder_(GetSessionOptionsForSubmodel(
++            config.num_threads, config.provider, "encoder")),
++        sess_opts_decoder_(GetSessionOptionsForSubmodel(
++            config.num_threads, config.provider, "decoder")),
+         allocator_(),
+         cpu_mem_info_(
+             Ort::MemoryInfo::CreateCpu(OrtDeviceAllocator, OrtMemTypeDefault)),
+diff --git a/sherpa-onnx/csrc/offline-recognizer-impl.cc b/sherpa-onnx/csrc/offline-recognizer-impl.cc
+index 2f20588..10c3104 100644
+--- a/sherpa-onnx/csrc/offline-recognizer-impl.cc
++++ b/sherpa-onnx/csrc/offline-recognizer-impl.cc
+@@ -230,11 +230,8 @@ std::unique_ptr<OfflineRecognizerImpl> OfflineRecognizerImpl::Create(
+     }
+ #else
+     SHERPA_ONNX_LOGE(
+-        "Please rebuild sherpa-onnx with -DSHERPA_ONNX_ENABLE_QNN=ON if "
+-        "you want to use qnn. See also "
+-        "https://k2-fsa.github.io/sherpa/onnx/qnn/build.html");
+-    SHERPA_ONNX_EXIT(-1);
+-    return nullptr;
++        "QNN native backend is not enabled in this build; falling back to "
++        "ONNX Runtime CPU.");
+ #endif
+   }
+ 
+@@ -599,11 +596,8 @@ std::unique_ptr<OfflineRecognizerImpl> OfflineRecognizerImpl::Create(
+     }
+ #else
+     SHERPA_ONNX_LOGE(
+-        "Please rebuild sherpa-onnx with -DSHERPA_ONNX_ENABLE_QNN=ON if "
+-        "you want to use qnn. See also "
+-        "https://k2-fsa.github.io/sherpa/onnx/qnn/build.html");
+-    SHERPA_ONNX_EXIT(-1);
+-    return nullptr;
++        "QNN native backend is not enabled in this build; falling back to "
++        "ONNX Runtime CPU.");
+ #endif
+   }
+ 
+diff --git a/sherpa-onnx/csrc/offline-transducer-model.cc b/sherpa-onnx/csrc/offline-transducer-model.cc
+index b7fff5a..beb1c2e 100644
+--- a/sherpa-onnx/csrc/offline-transducer-model.cc
++++ b/sherpa-onnx/csrc/offline-transducer-model.cc
+@@ -96,7 +96,12 @@ class OfflineTransducerModel::Impl {
+   explicit Impl(const OfflineModelConfig &config)
+       : config_(config),
+         env_(ORT_LOGGING_LEVEL_ERROR),
+-        sess_opts_(GetSessionOptions(config)),
++        sess_opts_(GetSessionOptionsForSubmodel(config.num_threads,
++                                                config.provider, "encoder")),
++        decoder_sess_opts_(GetSessionOptionsForSubmodel(
++            config.num_threads, config.provider, "decoder")),
++        joiner_sess_opts_(GetSessionOptionsForSubmodel(
++            config.num_threads, config.provider, "joiner")),
+         allocator_{} {
+     encoder_sess_ = std::make_unique<Ort::Session>(
+         env_, SHERPA_ONNX_TO_ORT_PATH(config.transducer.encoder_filename),
+@@ -105,12 +110,12 @@ class OfflineTransducerModel::Impl {
+ 
+     decoder_sess_ = std::make_unique<Ort::Session>(
+         env_, SHERPA_ONNX_TO_ORT_PATH(config.transducer.decoder_filename),
+-        sess_opts_);
++        decoder_sess_opts_);
+     InitDecoder(nullptr, 0);
+ 
+     joiner_sess_ = std::make_unique<Ort::Session>(
+         env_, SHERPA_ONNX_TO_ORT_PATH(config.transducer.joiner_filename),
+-        sess_opts_);
++        joiner_sess_opts_);
+     InitJoiner(nullptr, 0);
+   }
+ 
+@@ -118,7 +123,12 @@ class OfflineTransducerModel::Impl {
+   Impl(Manager *mgr, const OfflineModelConfig &config)
+       : config_(config),
+         env_(ORT_LOGGING_LEVEL_ERROR),
+-        sess_opts_(GetSessionOptions(config)),
++        sess_opts_(GetSessionOptionsForSubmodel(config.num_threads,
++                                                config.provider, "encoder")),
++        decoder_sess_opts_(GetSessionOptionsForSubmodel(
++            config.num_threads, config.provider, "decoder")),
++        joiner_sess_opts_(GetSessionOptionsForSubmodel(
++            config.num_threads, config.provider, "joiner")),
+         allocator_{} {
+     {
+       auto buf = ReadFile(mgr, config.transducer.encoder_filename);
+@@ -270,7 +280,7 @@ class OfflineTransducerModel::Impl {
+   void InitDecoder(void *model_data, size_t model_data_length) {
+     if (model_data) {
+       decoder_sess_ = std::make_unique<Ort::Session>(
+-          env_, model_data, model_data_length, sess_opts_);
++          env_, model_data, model_data_length, decoder_sess_opts_);
+     } else if (!decoder_sess_) {
+       SHERPA_ONNX_LOGE(
+           "Please pass model data or initialize the decoder session outside of "
+@@ -307,7 +317,7 @@ class OfflineTransducerModel::Impl {
+   void InitJoiner(void *model_data, size_t model_data_length) {
+     if (model_data) {
+       joiner_sess_ = std::make_unique<Ort::Session>(
+-          env_, model_data, model_data_length, sess_opts_);
++          env_, model_data, model_data_length, joiner_sess_opts_);
+     } else if (!joiner_sess_) {
+       SHERPA_ONNX_LOGE(
+           "Please pass model data or initialize the joiner session outside of "
+@@ -335,6 +345,8 @@ class OfflineTransducerModel::Impl {
+   OfflineModelConfig config_;
+   Ort::Env env_;
+   Ort::SessionOptions sess_opts_;
++  Ort::SessionOptions decoder_sess_opts_;
++  Ort::SessionOptions joiner_sess_opts_;
+   Ort::AllocatorWithDefaultOptions allocator_;
+ 
+   std::unique_ptr<Ort::Session> encoder_sess_;
+diff --git a/sherpa-onnx/csrc/online-model-config.cc b/sherpa-onnx/csrc/online-model-config.cc
+index eafe1cb..ff606e1 100644
+--- a/sherpa-onnx/csrc/online-model-config.cc
++++ b/sherpa-onnx/csrc/online-model-config.cc
+@@ -131,6 +131,7 @@ bool OnlineModelConfig::Validate() const {
+     }
+   }
+ 
++#if defined(SHERPA_ONNX_ENABLE_QNN) && SHERPA_ONNX_ENABLE_QNN
+   if (provider_config.provider == "qnn") {
+     if (!transducer.encoder.empty() && (EndsWith(transducer.encoder, ".onnx") ||
+                                         EndsWith(transducer.decoder, ".onnx") ||
+@@ -143,6 +144,7 @@ bool OnlineModelConfig::Validate() const {
+       return false;
+     }
+   }
++#endif
+ 
+   if (!tokens_buf.empty() && FileExists(tokens)) {
+     SHERPA_ONNX_LOGE(
+diff --git a/sherpa-onnx/csrc/online-recognizer-impl.cc b/sherpa-onnx/csrc/online-recognizer-impl.cc
+index 918ad5d..a338205 100644
+--- a/sherpa-onnx/csrc/online-recognizer-impl.cc
++++ b/sherpa-onnx/csrc/online-recognizer-impl.cc
+@@ -97,10 +97,8 @@ std::unique_ptr<OnlineRecognizerImpl> OnlineRecognizerImpl::Create(
+     SHERPA_ONNX_EXIT(-1);
+ #else
+     SHERPA_ONNX_LOGE(
+-        "Please rebuild sherpa-onnx with -DSHERPA_ONNX_ENABLE_QNN=ON if you "
+-        "want to use qnn.");
+-    SHERPA_ONNX_EXIT(-1);
+-    return nullptr;
++        "QNN native backend is not enabled in this build; falling back to "
++        "ONNX Runtime CPU.");
+ #endif
+   }
+ 
+@@ -187,10 +185,8 @@ std::unique_ptr<OnlineRecognizerImpl> OnlineRecognizerImpl::Create(
+     SHERPA_ONNX_EXIT(-1);
+ #else
+     SHERPA_ONNX_LOGE(
+-        "Please rebuild sherpa-onnx with -DSHERPA_ONNX_ENABLE_QNN=ON if you "
+-        "want to use qnn.");
+-    SHERPA_ONNX_EXIT(-1);
+-    return nullptr;
++        "QNN native backend is not enabled in this build; falling back to "
++        "ONNX Runtime CPU.");
+ #endif
+   }
+ 
+diff --git a/sherpa-onnx/csrc/provider.cc b/sherpa-onnx/csrc/provider.cc
+index bc83dce..75f9a26 100644
+--- a/sherpa-onnx/csrc/provider.cc
++++ b/sherpa-onnx/csrc/provider.cc
+@@ -33,6 +33,9 @@ Provider StringToProvider(std::string s) {
+     return Provider::kSpacemiT;
+   } else if (s == "openvino") {
+     return Provider::kOpenVINO;
++  } else if (s == "plugin" || s == "vitisai" || s == "openvino_plugin" ||
++             s == "ort_qnn" || s == "qnn") {
++    return Provider::kPlugin;
+   } else {
+     SHERPA_ONNX_LOGE("Unsupported string: %s. Fallback to cpu", s.c_str());
+     return Provider::kCPU;
+diff --git a/sherpa-onnx/csrc/provider.h b/sherpa-onnx/csrc/provider.h
+index 0ad5be2..479d77a 100644
+--- a/sherpa-onnx/csrc/provider.h
++++ b/sherpa-onnx/csrc/provider.h
+@@ -23,6 +23,7 @@ enum class Provider {
+   kDirectML = 6,  // DmlExecutionProvider
+   kSpacemiT = 7,  // SpacemiTExecutionProvider
+   kOpenVINO = 8,  // OpenVINOExecutionProvider
++  kPlugin = 9,    // ORT Plugin EP v2 (VitisAI / OpenVINO / QNN / etc.)
+ };
+ 
+ /**
+diff --git a/sherpa-onnx/csrc/session.cc b/sherpa-onnx/csrc/session.cc
+index e5c220c..bd652cb 100755
+--- a/sherpa-onnx/csrc/session.cc
++++ b/sherpa-onnx/csrc/session.cc
+@@ -6,7 +6,9 @@
+ 
+ #include <algorithm>
+ #include <fstream>
++#include <mutex>
+ #include <sstream>
++#include <stdexcept>
+ #include <string>
+ #include <unordered_map>
+ #include <utility>
+@@ -45,9 +47,16 @@ static void OrtStatusFailure(OrtStatus *status, const char *s) {
+   api.ReleaseStatus(status);
+ }
+ 
+-static void ParseConfigFile(
++static bool IsPluginProviderName(const std::string &lower_name) {
++  return lower_name == "plugin" || lower_name == "vitisai" ||
++         lower_name == "openvino_plugin" || lower_name == "ort_qnn" ||
++         lower_name == "qnn";
++}
++
++static bool ParseConfigFile(
+     const std::string &config_path,
+-    std::unordered_map<std::string, std::string> &config) {
++    std::unordered_map<std::string, std::string> &config,
++    bool allow_fallback) {
+   // The config file should be in the format of key=value per line, e.g.,
+   // GraphOptimizationLevel=0 or GraphOptimizationLevel = 0
+   // LogSeverityLevel=1
+@@ -58,6 +67,14 @@ static void ParseConfigFile(
+   // Keys prefixed with "SessionConfig." are forwarded (prefix stripped) to
+   // Ort::SessionOptions::AddConfigEntry, e.g.,
+   // SessionConfig.mlas.disable_kleidiai=1
++  // For ORT Plugin EP v2 ("plugin:<config_path>"), supported keys include:
++  //   ep_name=VitisAIExecutionProvider
++  //   ep_library_path=C:\path\to\onnxruntime_vitisai_ep.dll
++  //   device_type=npu|gpu|cpu|any
++  //   ep_context_enable=0|1
++  //   ep_context_file_path=C:\path\to\model.ctx.onnx
++  //   cpu_submodels=decoder,joiner
++  //   opt.<key>=<value>   (e.g. opt.cache_dir=C:\path\to\cache)
+   // # is treated as comment. Empty lines are ignored. The legacy key:value
+   // format is still supported for backward compatibility.
+   // additionally, DEBUG=1 can be set to print all configs read from the file.
+@@ -66,6 +83,9 @@ static void ParseConfigFile(
+   if (!is.is_open()) {
+     SHERPA_ONNX_LOGE("Failed to open provider config file: %s",
+                      config_path.c_str());
++    if (allow_fallback) {
++      return false;
++    }
+     SHERPA_ONNX_EXIT(-1);
+   }
+ 
+@@ -73,6 +93,12 @@ static void ParseConfigFile(
+   int32_t line_num = 0;
+   while (std::getline(is, line)) {
+     ++line_num;
++    if (line_num == 1 && line.size() >= 3 &&
++        static_cast<unsigned char>(line[0]) == 0xEF &&
++        static_cast<unsigned char>(line[1]) == 0xBB &&
++        static_cast<unsigned char>(line[2]) == 0xBF) {
++      line.erase(0, 3);
++    }
+     line = Trim(line);
+     if (line.empty() || line[0] == '#') {
+       continue;
+@@ -96,32 +122,38 @@ static void ParseConfigFile(
+ 
+     config[std::move(key)] = std::move(value);
+   }
++  return true;
+ }
+ 
+-static void SplitProviderAndConfig(
++static bool SplitProviderAndConfig(
+     const std::string &s, std::string &provider_str,
+     std::unordered_map<std::string, std::string> &config) {
+   // provider string format: provider_name[:config_path], e.g.,
+-  // tensorrt:trt_config.config or spacemit:spacemit_config.config or cpu. The
+-  // config file is optional. If it is not provided, default config will be
+-  // used.
++  // tensorrt:trt_config.config or spacemit:spacemit_config.config or
++  // plugin:C:\path\to\ep.cfg or cpu. The config file is optional.
+   provider_str = Trim(s);
+   config.clear();
+ 
+   auto pos = provider_str.find(':');
+   if (pos == std::string::npos) {
+-    return;
++    return true;
+   }
+ 
+   std::string config_path = Trim(provider_str.substr(pos + 1));
+   provider_str = Trim(provider_str.substr(0, pos));
++  const bool allow_fallback = IsPluginProviderName(ToLowerAscii(provider_str));
+ 
+   if (config_path.empty()) {
+     SHERPA_ONNX_LOGE("Provider config path is empty: %s", s.c_str());
++    if (allow_fallback) {
++      return false;
++    }
+     SHERPA_ONNX_EXIT(-1);
+   }
+ 
+-  ParseConfigFile(config_path, config);
++  if (!ParseConfigFile(config_path, config, allow_fallback)) {
++    return false;
++  }
+ 
+   if (config.find("DEBUG") != config.end()) {
+     auto config_debug = ToIntOrDefault(config["DEBUG"], 0) == 1;
+@@ -134,6 +166,112 @@ static void SplitProviderAndConfig(
+       }
+     }
+   }
++  return true;
++}
++
++static bool SubmodelPinnedToCpu(const std::string &provider_str,
++                                const std::string &model_type) {
++  if (model_type.empty()) {
++    return false;
++  }
++  std::string raw_name = Trim(provider_str);
++  std::string config_path;
++  auto pos = raw_name.find(':');
++  if (pos != std::string::npos) {
++    config_path = Trim(raw_name.substr(pos + 1));
++    raw_name = Trim(raw_name.substr(0, pos));
++  }
++  const std::string lower_prov = ToLowerAscii(raw_name);
++  if (lower_prov == "openvino" &&
++      (model_type == "decoder" || model_type == "joiner")) {
++    return true;
++  }
++  if (!IsPluginProviderName(lower_prov)) {
++    return false;
++  }
++  if (!config_path.empty()) {
++    std::unordered_map<std::string, std::string> cfg;
++    if (ParseConfigFile(config_path, cfg, true)) {
++      auto it = cfg.find("cpu_submodels");
++      if (it == cfg.end()) {
++        it = cfg.find("opt.cpu_submodels");
++      }
++      if (it != cfg.end()) {
++        std::vector<std::string> items = SplitStringAndTrim(it->second, ',');
++        const std::string lower_type = ToLowerAscii(model_type);
++        for (const auto &item : items) {
++          if (ToLowerAscii(item) == lower_type) {
++            return true;
++          }
++        }
++        return false;
++      }
++    }
++  }
++  // By default keep tiny latency-sensitive transducer decoder/joiner on CPU.
++  return (model_type == "decoder" || model_type == "joiner");
++}
++
++#if ORT_API_VERSION >= 22
++static std::string DefaultPluginEpName(const std::string &lower_prov) {
++  if (lower_prov == "vitisai") return "VitisAIExecutionProvider";
++  if (lower_prov == "openvino_plugin") return "OpenVINOExecutionProvider";
++  if (lower_prov == "ort_qnn" || lower_prov == "qnn") {
++    return "QNNExecutionProvider";
++  }
++  return {};
++}
++
++static bool MatchesPluginDeviceType(OrtHardwareDeviceType hw_type,
++                                    const std::string &device_type) {
++  if (device_type == "npu") {
++    return hw_type == OrtHardwareDeviceType_NPU;
++  }
++  if (device_type == "gpu") {
++    return hw_type == OrtHardwareDeviceType_GPU;
++  }
++  if (device_type == "cpu") {
++    return hw_type == OrtHardwareDeviceType_CPU;
++  }
++  return true;  // "any"
++}
++
++static std::vector<const OrtEpDevice *> FindPluginEpDevices(
++    const OrtApi &api, const OrtEnv *env, const std::string &ep_name,
++    const std::string &device_type) {
++  std::vector<const OrtEpDevice *> matched;
++  const OrtEpDevice *const *devices = nullptr;
++  size_t num_devices = 0;
++  OrtStatus *st = api.GetEpDevices(env, &devices, &num_devices);
++  if (st != nullptr) {
++    SHERPA_ONNX_LOGE("GetEpDevices failed: %s", api.GetErrorMessage(st));
++    api.ReleaseStatus(st);
++    return matched;
++  }
++  const std::string target_ep_lower = ToLowerAscii(ep_name);
++  for (size_t i = 0; i < num_devices; ++i) {
++    const OrtEpDevice *dev = devices[i];
++    if (!dev) continue;
++    const char *name = api.EpDevice_EpName(dev);
++    if (!name) continue;
++    if (ToLowerAscii(std::string(name)) != target_ep_lower) continue;
++    const OrtHardwareDevice *hw = api.EpDevice_Device(dev);
++    if (!hw) continue;
++    const OrtHardwareDeviceType hw_type = api.HardwareDevice_Type(hw);
++    if (MatchesPluginDeviceType(hw_type, device_type)) {
++      matched.push_back(dev);
++    }
++  }
++  return matched;
++}
++#endif
++
++bool HasPluginEpV2Support() {
++#if ORT_API_VERSION >= 22
++  return true;
++#else
++  return false;
++#endif
+ }
+ 
+ Ort::SessionOptions GetSessionOptionsImpl(
+@@ -142,9 +280,21 @@ Ort::SessionOptions GetSessionOptionsImpl(
+   std::unordered_map<std::string, std::string> config;
+   std::string new_provider_str;
+ 
+-  SplitProviderAndConfig(provider_str, new_provider_str, config);
+-
+-  Provider p = StringToProvider(new_provider_str);
++  const bool config_ok =
++      SplitProviderAndConfig(provider_str, new_provider_str, config);
++
++  const std::string lower_new_provider = ToLowerAscii(new_provider_str);
++  Provider p = config_ok ? StringToProvider(new_provider_str) : Provider::kCPU;
++  if (!config_ok) {
++    SHERPA_ONNX_LOGE(
++        "Failed to parse plugin provider config '%s'.",
++        provider_str.c_str());
++    if (lower_new_provider == "plugin") {
++      throw std::runtime_error(
++          "Failed to parse plugin provider config: " + provider_str);
++    }
++    config.clear();
++  }
+ 
+   Ort::SessionOptions sess_opts;
+   sess_opts.SetIntraOpNumThreads(num_threads);
+@@ -179,8 +329,19 @@ Ort::SessionOptions GetSessionOptionsImpl(
+   }
+ 
+   if (config.find("ProfilingFilePrefix") != config.end()) {
+-    sess_opts.EnableProfiling(
+-        SHERPA_ONNX_TO_ORT_PATH(config["ProfilingFilePrefix"]));
++    const std::string lower_prov = ToLowerAscii(new_provider_str);
++    const std::string ep_name_cfg =
++        config.count("ep_name") ? ToLowerAscii(config["ep_name"]) : "";
++    if (p == Provider::kPlugin &&
++        (lower_prov == "vitisai" ||
++         ep_name_cfg.find("vitisai") != std::string::npos)) {
++      SHERPA_ONNX_LOGE(
++          "Ignoring ProfilingFilePrefix for VitisAI Plugin EP to prevent "
++          "ORT profiler teardown crash.");
++    } else {
++      sess_opts.EnableProfiling(
++          SHERPA_ONNX_TO_ORT_PATH(config["ProfilingFilePrefix"]));
++    }
+     config.erase("ProfilingFilePrefix");
+   }
+ 
+@@ -508,6 +669,166 @@ Ort::SessionOptions GetSessionOptionsImpl(
+           "OpenVINO requires ONNX Runtime 1.17 or newer. Current API version: "
+           "%d. Fallback to cpu!",
+           static_cast<int32_t>(ORT_API_VERSION));
++#endif
++      break;
++    }
++    case Provider::kPlugin: {
++#if ORT_API_VERSION >= 22
++      const std::string lower_prov = ToLowerAscii(new_provider_str);
++      const bool strict_plugin = (lower_prov == "plugin");
++      std::string ep_name = DefaultPluginEpName(lower_prov);
++      if (auto it = config.find("ep_name");
++          it != config.end() && !it->second.empty()) {
++        ep_name = it->second;
++      }
++      if (ep_name.empty()) {
++        SHERPA_ONNX_LOGE(
++            "Plugin EP requires 'ep_name' in config file.");
++        if (strict_plugin) {
++          throw std::runtime_error("Plugin EP config missing 'ep_name'");
++        }
++        break;
++      }
++
++      std::string ep_library_path;
++      if (auto it = config.find("ep_library_path"); it != config.end()) {
++        ep_library_path = it->second;
++      }
++
++      std::string device_type = "npu";
++      if (auto it = config.find("device_type");
++          it != config.end() && !it->second.empty()) {
++        device_type = ToLowerAscii(it->second);
++      }
++
++      std::string registration_name = ep_name;
++      if (auto it = config.find("registration_name");
++          it != config.end() && !it->second.empty()) {
++        registration_name = it->second;
++      }
++
++      std::string ep_context_enable;
++      if (auto it = config.find("ep_context_enable"); it != config.end()) {
++        ep_context_enable = ToLowerAscii(it->second);
++      }
++      std::string ep_context_file_path;
++      if (auto it = config.find("ep_context_file_path"); it != config.end()) {
++        ep_context_file_path = it->second;
++      }
++
++      // Forward ONLY explicit opt.<key>=<value> provider options (e.g. opt.cache_dir).
++      // Do not forward top-level cache_dir unconditionally to EPs that do not accept it
++      // (such as QNN EP or precompiled .ctx.onnx sessions).
++      std::unordered_map<std::string, std::string> ep_options;
++      static constexpr const char kOptPrefix[] = "opt.";
++      static constexpr size_t kOptPrefixLen = sizeof(kOptPrefix) - 1;
++      for (const auto &kv : config) {
++        if (kv.first.compare(0, kOptPrefixLen, kOptPrefix) == 0 &&
++            kv.first.size() > kOptPrefixLen) {
++          std::string opt_key = kv.first.substr(kOptPrefixLen);
++          if (opt_key == "cpu_submodels") continue;
++          ep_options[std::move(opt_key)] = kv.second;
++        }
++      }
++
++      static std::mutex plugin_ep_mutex;
++      std::lock_guard<std::mutex> lock(plugin_ep_mutex);
++
++      try {
++        const auto &api = Ort::GetApi();
++        Ort::Env plugin_env(ORT_LOGGING_LEVEL_ERROR, "sherpa-plugin-ep");
++
++        auto matched_devices =
++            FindPluginEpDevices(api, plugin_env, ep_name, device_type);
++        if (matched_devices.empty() && !ep_library_path.empty()) {
++          if (!FileExists(ep_library_path)) {
++            SHERPA_ONNX_LOGE(
++                "Plugin EP library does not exist: '%s'.",
++                ep_library_path.c_str());
++            if (strict_plugin) {
++              throw std::runtime_error(
++                  "Plugin EP library does not exist: " + ep_library_path);
++            }
++            break;
++          }
++          OrtStatus *reg_st = api.RegisterExecutionProviderLibrary(
++              plugin_env, registration_name.c_str(),
++              SHERPA_ONNX_TO_ORT_PATH(ep_library_path));
++          if (reg_st != nullptr) {
++            const char *msg = api.GetErrorMessage(reg_st);
++            SHERPA_ONNX_LOGE(
++                "RegisterExecutionProviderLibrary('%s', '%s') notice: %s",
++                registration_name.c_str(), ep_library_path.c_str(),
++                msg ? msg : "unknown error");
++            api.ReleaseStatus(reg_st);
++          }
++          matched_devices =
++              FindPluginEpDevices(api, plugin_env, ep_name, device_type);
++        }
++
++        if (matched_devices.empty()) {
++          SHERPA_ONNX_LOGE(
++              "Plugin EP '%s' (device_type=%s) found no matching OrtEpDevice.",
++              ep_name.c_str(), device_type.c_str());
++          if (strict_plugin) {
++            throw std::runtime_error(
++                "Plugin EP found no matching OrtEpDevice: " + ep_name);
++          }
++          break;
++        }
++
++        if (ep_context_enable == "1" || ep_context_enable == "true") {
++          sess_opts.AddConfigEntry("ep.context_enable", "1");
++          if (!ep_context_file_path.empty()) {
++            sess_opts.AddConfigEntry("ep.context_file_path",
++                                     ep_context_file_path.c_str());
++          }
++        }
++
++        std::vector<const char *> option_keys;
++        std::vector<const char *> option_values;
++        option_keys.reserve(ep_options.size());
++        option_values.reserve(ep_options.size());
++        for (const auto &kv : ep_options) {
++          option_keys.push_back(kv.first.c_str());
++          option_values.push_back(kv.second.c_str());
++        }
++
++        OrtStatus *app_st = api.SessionOptionsAppendExecutionProvider_V2(
++            sess_opts, plugin_env, matched_devices.data(),
++            matched_devices.size(),
++            option_keys.empty() ? nullptr : option_keys.data(),
++            option_values.empty() ? nullptr : option_values.data(),
++            option_keys.size());
++        if (app_st != nullptr) {
++          const char *msg = api.GetErrorMessage(app_st);
++          const std::string err_str = msg ? msg : "unknown error";
++          SHERPA_ONNX_LOGE(
++              "Failed to append Plugin EP '%s': %s.",
++              ep_name.c_str(), err_str.c_str());
++          api.ReleaseStatus(app_st);
++          if (strict_plugin) {
++            throw std::runtime_error(
++                "Failed to append Plugin EP '" + ep_name + "': " + err_str);
++          }
++        }
++      } catch (const std::exception &e) {
++        SHERPA_ONNX_LOGE(
++            "Exception enabling Plugin EP '%s': %s.",
++            ep_name.c_str(), e.what());
++        if (strict_plugin) {
++          throw;
++        }
++      }
++#else
++      SHERPA_ONNX_LOGE(
++          "Plugin EP v2 requires ONNX Runtime API >= 22. Current API version: "
++          "%d.",
++          static_cast<int32_t>(ORT_API_VERSION));
++      if (ToLowerAscii(new_provider_str) == "plugin") {
++        throw std::runtime_error(
++            "Plugin EP v2 requires ONNX Runtime API >= 22");
++      }
+ #endif
+       break;
+     }
+@@ -533,13 +854,9 @@ Ort::SessionOptions GetSessionOptions(const OnlineModelConfig &config,
+                                  &config.provider_config);
+   }
+ 
+-  // The transducer decoder and joiner are tiny, latency-sensitive graphs.
+-  // Keep them on CPU for OpenVINO: the encoder contains nearly all of the
+-  // compute and is the graph that benefits from NPU acceleration.
+-  std::string provider_name = config.provider_config.provider.substr(
+-      0, config.provider_config.provider.find(':'));
+-  if (ToLowerAscii(provider_name) == "openvino" &&
+-      (model_type == "decoder" || model_type == "joiner")) {
++  // Keep tiny latency-sensitive decoder/joiner on CPU for OpenVINO and Plugin EPs
++  // (unless overridden by cpu_submodels in the Plugin EP config file).
++  if (SubmodelPinnedToCpu(config.provider_config.provider, model_type)) {
+     return GetSessionOptionsImpl(config.num_threads, "cpu",
+                                  &config.provider_config);
+   }
+@@ -548,6 +865,15 @@ Ort::SessionOptions GetSessionOptions(const OnlineModelConfig &config,
+                                &config.provider_config);
+ }
+ 
++Ort::SessionOptions GetSessionOptionsForSubmodel(
++    int32_t num_threads, const std::string &provider_str,
++    const std::string &model_type) {
++  if (SubmodelPinnedToCpu(provider_str, model_type)) {
++    return GetSessionOptionsImpl(num_threads, "cpu");
++  }
++  return GetSessionOptionsImpl(num_threads, provider_str);
++}
++
+ Ort::SessionOptions GetSessionOptions(const OfflineLMConfig &config) {
+   return GetSessionOptionsImpl(config.lm_num_threads, config.lm_provider);
+ }
+diff --git a/sherpa-onnx/csrc/session.h b/sherpa-onnx/csrc/session.h
+index 131023e..416abfe 100644
+--- a/sherpa-onnx/csrc/session.h
++++ b/sherpa-onnx/csrc/session.h
+@@ -29,6 +29,12 @@ Ort::SessionOptions GetSessionOptions(const OnlineModelConfig &config,
+ Ort::SessionOptions GetSessionOptions(int32_t num_threads,
+                                       const std::string &provider_str);
+ 
++Ort::SessionOptions GetSessionOptionsForSubmodel(
++    int32_t num_threads, const std::string &provider_str,
++    const std::string &model_type);
++
++bool HasPluginEpV2Support();
++
+ template <typename T>
+ Ort::SessionOptions GetSessionOptions(const T &config) {
+   return GetSessionOptionsImpl(config.num_threads, config.provider);

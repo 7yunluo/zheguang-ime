@@ -49,14 +49,86 @@ pub fn open_directory_in_file_manager(dir: &Path) {
 pub struct ProcessResult {
     pub exit_code: i32,
     pub output_utf8: String,
+    pub stdout_utf8: String,
+    #[allow(dead_code)]
+    pub stderr_utf8: String,
+}
+
+fn is_cli_exe_name(exe_name: &str) -> bool {
+    let base = exe_name.strip_suffix(".exe").unwrap_or(exe_name);
+    base.eq_ignore_ascii_case("zheguang-cli")
+}
+
+/// Walks up from `start_dir` (e.g. `desktop-settings-rs/target/{debug,release}`) toward the
+/// repository root to locate a locally built companion binary before falling back to system
+/// installation folders such as `%ProgramFiles%\ZheGuang`.
+pub fn resolve_dev_tree_executable(start_dir: &Path, exe_name: &str) -> Option<PathBuf> {
+    if start_dir.as_os_str().is_empty() {
+        return None;
+    }
+    #[cfg(not(windows))]
+    let base_name = exe_name.strip_suffix(".exe").unwrap_or(exe_name);
+
+    for ancestor in start_dir.ancestors().take(7) {
+        #[cfg(windows)]
+        {
+            for rel in [
+                ["windows", "build-x64", "Release"],
+                ["windows", "build-x64", "RelWithDebInfo"],
+                ["windows", "build-x64", "Debug"],
+                ["windows", "build", "Release"],
+            ] {
+                let candidate = ancestor
+                    .join(rel[0])
+                    .join(rel[1])
+                    .join(rel[2])
+                    .join(exe_name);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            for rel in [
+                ["linux", "build"],
+                ["build", "Release"],
+                ["build", ""],
+            ] {
+                let mut dir = ancestor.join(rel[0]);
+                if !rel[1].is_empty() {
+                    dir = dir.join(rel[1]);
+                }
+                let candidate = dir.join(base_name);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+    None
 }
 
 pub fn resolve_sibling_executable(exe_name: &str) -> Option<PathBuf> {
+    if is_cli_exe_name(exe_name) {
+        if let Some(custom) = std::env::var_os("ZHEGUANG_CLI_PATH") {
+            if !custom.is_empty() {
+                let candidate = PathBuf::from(custom);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+
     let exe_dir = self_exe_dir();
     if !exe_dir.as_os_str().is_empty() {
         let local = exe_dir.join(exe_name);
         if local.is_file() {
             return Some(local);
+        }
+        if let Some(dev_exe) = resolve_dev_tree_executable(&exe_dir, exe_name) {
+            return Some(dev_exe);
         }
     }
 
@@ -148,6 +220,118 @@ pub fn resolve_sibling_executable(exe_name: &str) -> Option<PathBuf> {
     None
 }
 
+#[cfg(windows)]
+mod win_job {
+    use std::ffi::c_void;
+    use std::mem::size_of;
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+
+    const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS: u32 = 9;
+    const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct JobObjectBasicLimitInformation {
+        per_process_user_time_limit: i64,
+        per_job_user_time_limit: i64,
+        limit_flags: u32,
+        minimum_working_set_size: usize,
+        maximum_working_set_size: usize,
+        active_process_limit: u32,
+        affinity: usize,
+        priority_class: u32,
+        scheduling_class: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct IoCounters {
+        read_operation_count: u64,
+        write_operation_count: u64,
+        other_operation_count: u64,
+        read_transfer_count: u64,
+        write_transfer_count: u64,
+        other_transfer_count: u64,
+    }
+
+    #[repr(C)]
+    #[derive(Default)]
+    pub struct JobObjectExtendedLimitInformation {
+        basic_limit_information: JobObjectBasicLimitInformation,
+        io_info: IoCounters,
+        process_memory_limit: usize,
+        job_memory_limit: usize,
+        peak_process_memory_used: usize,
+        peak_job_memory_used: usize,
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateJobObjectW(lp_job_attributes: *const c_void, lp_name: *const u16) -> HANDLE;
+        fn SetInformationJobObject(
+            h_job: HANDLE,
+            job_object_information_class: u32,
+            lp_job_object_information: *const c_void,
+            cb_job_object_information_length: u32,
+        ) -> i32;
+        fn AssignProcessToJobObject(h_job: HANDLE, h_process: HANDLE) -> i32;
+        fn TerminateJobObject(h_job: HANDLE, u_exit_code: u32) -> i32;
+    }
+
+    pub struct WinJobGuard(HANDLE);
+
+    impl WinJobGuard {
+        pub fn new_kill_on_close() -> Option<Self> {
+            unsafe {
+                let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+                if job.is_null() {
+                    return None;
+                }
+                let mut info = JobObjectExtendedLimitInformation::default();
+                info.basic_limit_information.limit_flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                let ok = SetInformationJobObject(
+                    job,
+                    JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS,
+                    (&info as *const JobObjectExtendedLimitInformation).cast::<c_void>(),
+                    size_of::<JobObjectExtendedLimitInformation>() as u32,
+                );
+                if ok == 0 {
+                    CloseHandle(job);
+                    return None;
+                }
+                Some(Self(job))
+            }
+        }
+
+        pub fn assign_process(&self, proc_handle: HANDLE) {
+            if !self.0.is_null() && !proc_handle.is_null() {
+                unsafe {
+                    let _ = AssignProcessToJobObject(self.0, proc_handle);
+                }
+            }
+        }
+
+        pub fn terminate(&self, exit_code: u32) {
+            if !self.0.is_null() {
+                unsafe {
+                    let _ = TerminateJobObject(self.0, exit_code);
+                }
+            }
+        }
+    }
+
+    impl Drop for WinJobGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe {
+                    CloseHandle(self.0);
+                }
+                self.0 = std::ptr::null_mut();
+            }
+        }
+    }
+}
+
 pub fn run_hidden_process_capture(
     exe: &Path,
     args: &[String],
@@ -174,22 +358,37 @@ pub fn run_hidden_process_capture(
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
+            let msg = format!("启动进程失败 ({e})");
             return ProcessResult {
                 exit_code: 1,
-                output_utf8: format!("启动进程失败 ({e})"),
+                output_utf8: msg.clone(),
+                stdout_utf8: String::new(),
+                stderr_utf8: msg,
             };
         }
     };
 
+    #[cfg(windows)]
+    let job_guard = {
+        use std::os::windows::io::AsRawHandle;
+        let guard = win_job::WinJobGuard::new_kill_on_close();
+        if let Some(ref j) = guard {
+            j.assign_process(child.as_raw_handle());
+        }
+        guard
+    };
+
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
+    let (out_tx, out_rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(1);
+    let (err_tx, err_rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(1);
     let out_thread = std::thread::spawn(move || {
         use std::io::Read;
         let mut buf = Vec::new();
         if let Some(mut s) = stdout {
             let _ = s.read_to_end(&mut buf);
         }
-        buf
+        let _ = out_tx.send(buf);
     });
     let err_thread = std::thread::spawn(move || {
         use std::io::Read;
@@ -197,7 +396,7 @@ pub fn run_hidden_process_capture(
         if let Some(mut s) = stderr {
             let _ = s.read_to_end(&mut buf);
         }
-        buf
+        let _ = err_tx.send(buf);
     });
 
     let deadline = Instant::now() + Duration::from_millis(timeout_ms);
@@ -210,6 +409,10 @@ pub fn run_hidden_process_capture(
             }
             Ok(None) => {
                 if Instant::now() >= deadline {
+                    #[cfg(windows)]
+                    if let Some(ref j) = job_guard {
+                        j.terminate(124);
+                    }
                     let _ = child.kill();
                     let _ = child.wait();
                     exit_code = 124;
@@ -221,8 +424,32 @@ pub fn run_hidden_process_capture(
         }
     }
 
-    let mut combined = out_thread.join().unwrap_or_default();
-    let err_bytes = err_thread.join().unwrap_or_default();
+    #[cfg(windows)]
+    drop(job_guard);
+
+    let (out_bytes, err_bytes) = if exit_code == 124 {
+        // Never block indefinitely on `.join()` after timeout if a grandchild kept pipes open.
+        let out = out_rx
+            .recv_timeout(Duration::from_millis(150))
+            .unwrap_or_default();
+        let err = err_rx
+            .recv_timeout(Duration::from_millis(150))
+            .unwrap_or_default();
+        drop(out_thread);
+        drop(err_thread);
+        (out, err)
+    } else {
+        let _ = out_thread.join();
+        let _ = err_thread.join();
+        (
+            out_rx.try_recv().unwrap_or_default(),
+            err_rx.try_recv().unwrap_or_default(),
+        )
+    };
+
+    let stdout_utf8 = String::from_utf8_lossy(&out_bytes).into_owned();
+    let stderr_utf8 = String::from_utf8_lossy(&err_bytes).into_owned();
+    let mut combined = out_bytes;
     if !err_bytes.is_empty() {
         if !combined.is_empty() && !combined.ends_with(b"\n") {
             combined.push(b'\n');
@@ -232,6 +459,8 @@ pub fn run_hidden_process_capture(
     ProcessResult {
         exit_code,
         output_utf8: String::from_utf8_lossy(&combined).into_owned(),
+        stdout_utf8,
+        stderr_utf8,
     }
 }
 
@@ -1943,5 +2172,103 @@ pub fn restart_server_process() -> Result<(), &'static str> {
         Ok(())
     } else {
         Err("启动后台服务失败")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_dev_tree_finds_windows_or_unix_cli_from_target_dir() {
+        let root = std::env::temp_dir().join(format!("zg_dev_tree_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let start_dir = root.join("desktop-settings-rs").join("target").join("release");
+        std::fs::create_dir_all(&start_dir).unwrap();
+
+        #[cfg(windows)]
+        let cli_path = root
+            .join("windows")
+            .join("build-x64")
+            .join("Release")
+            .join(CLI_EXE_NAME);
+        #[cfg(not(windows))]
+        let cli_path = root.join("linux").join("build").join(CLI_EXE_NAME);
+
+        std::fs::create_dir_all(cli_path.parent().unwrap()).unwrap();
+        std::fs::write(&cli_path, b"stub").unwrap();
+
+        let found = resolve_dev_tree_executable(&start_dir, CLI_EXE_NAME);
+        assert_eq!(found, Some(cli_path));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn capture_separates_stdout_and_stderr_and_returns_promptly_on_timeout() {
+        #[cfg(windows)]
+        {
+            assert_eq!(
+                std::mem::size_of::<win_job::JobObjectExtendedLimitInformation>(),
+                if std::mem::size_of::<usize>() == 8 { 144 } else { 112 }
+            );
+            let res = run_hidden_process_capture(
+                Path::new("cmd.exe"),
+                &[
+                    "/C".to_string(),
+                    "echo stdout_payload_ok& echo warn {f01a9d53-3ff6-48d2-9f97-c8a7004be10c} 1>&2"
+                        .to_string(),
+                ],
+                5_000,
+                &[],
+            );
+            assert_eq!(res.exit_code, 0);
+            assert!(res.stdout_utf8.contains("stdout_payload_ok"));
+            assert!(!res.stdout_utf8.contains("f01a9d53"));
+            assert!(res.stderr_utf8.contains("f01a9d53"));
+            assert!(res.output_utf8.contains("stdout_payload_ok"));
+            assert!(res.output_utf8.contains("f01a9d53"));
+
+            let t0 = Instant::now();
+            let timeout_res = run_hidden_process_capture(
+                Path::new("cmd.exe"),
+                &[
+                    "/C".to_string(),
+                    "ping -n 10 127.0.0.1 >nul".to_string(),
+                ],
+                250,
+                &[],
+            );
+            assert_eq!(timeout_res.exit_code, 124);
+            assert!(
+                t0.elapsed() < Duration::from_secs(3),
+                "timeout should return promptly even with child processes"
+            );
+        }
+        #[cfg(not(windows))]
+        {
+            let res = run_hidden_process_capture(
+                Path::new("/bin/sh"),
+                &[
+                    "-c".to_string(),
+                    "printf '{\"ok\":true}\\n'; printf 'warn {guid}\\n' >&2".to_string(),
+                ],
+                5_000,
+                &[],
+            );
+            assert_eq!(res.exit_code, 0);
+            assert!(res.stdout_utf8.contains("{\"ok\":true}"));
+            assert!(!res.stdout_utf8.contains("{guid}"));
+            assert!(res.stderr_utf8.contains("{guid}"));
+
+            let t0 = Instant::now();
+            let timeout_res = run_hidden_process_capture(
+                Path::new("/bin/sh"),
+                &["-c".to_string(), "(sleep 10) & sleep 10".to_string()],
+                250,
+                &[],
+            );
+            assert_eq!(timeout_res.exit_code, 124);
+            assert!(t0.elapsed() < Duration::from_secs(3));
+        }
     }
 }

@@ -387,6 +387,14 @@ export component AppWindow inherits Window {
     in-out property <string> guess-status-text: "未下载 · 约 99 MB";
     in-out property <string> guess-error-text: "";
     in-out property <float> guess-progress-ratio: 0.0;
+    in-out property <string> guess-provider: "cpu";
+    in-out property <string> guess-provider-label: "CPU（默认）";
+    in-out property <bool> npu-detected: false;
+    in-out property <bool> npu-ready: false;
+    in-out property <bool> npu-probing: false;
+    in-out property <bool> npu-clearing: false;
+    in-out property <string> npu-status-title: "";
+    in-out property <string> guess-npu-compat-note: "";
 
     // ---- Sync props ----
     in-out property <string> sync-mode: "none";
@@ -437,7 +445,6 @@ export component AppWindow inherits Window {
     in-out property <bool> voice-enabled: true;
     in-out property <string> voice-engine-mode: "xasr_streaming";
     in-out property <string> voice-offline-engine-mode: "";
-    in-out property <string> voice-provider: "cpu";
     in-out property <string> voice-hold-key: "Alt_R";
     in-out property <string> voice-hold-key-display: "右 Alt";
     in-out property <bool> voice-hold-key-set: true;
@@ -635,6 +642,10 @@ export component AppWindow inherits Window {
     callback download-guess-model();
     callback pause-guess-download();
     callback delete-guess-model();
+    callback select-guess-provider(string);
+    callback refresh-npu-probe();
+    callback clear-npu-cache();
+    callback open-npu-ep-dir();
 
     // Sync
     callback select-sync-mode(string);
@@ -1443,6 +1454,14 @@ export component AppWindow inherits Window {
                             guess-status-text: root.guess-status-text;
                             guess-error-text: root.guess-error-text;
                             guess-progress-ratio: root.guess-progress-ratio;
+                            guess-provider: root.guess-provider;
+                            guess-provider-label: root.guess-provider-label;
+                            npu-detected: root.npu-detected;
+                            npu-ready: root.npu-ready;
+                            npu-probing: root.npu-probing;
+                            npu-clearing: root.npu-clearing;
+                            npu-status-title: root.npu-status-title;
+                            guess-npu-compat-note: root.guess-npu-compat-note;
                             fuzzy-enabled: root.fuzzy-enabled;
                             fuzzy-initial-row-0: root.fuzzy-initial-row-0;
                             fuzzy-initial-row-1: root.fuzzy-initial-row-1;
@@ -1493,6 +1512,10 @@ export component AppWindow inherits Window {
                             download-guess-model => { root.download-guess-model(); }
                             pause-guess-download => { root.pause-guess-download(); }
                             delete-guess-model => { root.delete-guess-model(); }
+                            select-guess-provider(p) => { root.select-guess-provider(p); }
+                            refresh-npu-probe => { root.refresh-npu-probe(); }
+                            clear-npu-cache => { root.clear-npu-cache(); }
+                            open-npu-ep-dir => { root.open-npu-ep-dir(); }
                             toggle-fuzzy-enabled => { root.toggle-fuzzy-enabled(); }
                             toggle-fuzzy-rule(id) => { root.toggle-fuzzy-rule(id); }
                             toggle-behavior(k) => { root.toggle-behavior(k); }
@@ -1794,7 +1817,6 @@ export component AppWindow inherits Window {
                             voice-enabled: root.voice-enabled;
                             voice-engine-mode: root.voice-engine-mode;
                             voice-offline-engine-mode: root.voice-offline-engine-mode;
-                            voice-provider: root.voice-provider;
                             voice-hold-key: root.voice-hold-key;
                             voice-hold-key-display: root.voice-hold-key-display;
                             voice-hold-key-set: root.voice-hold-key-set;

@@ -86,16 +86,23 @@ pub fn normalize_voice_offline_engine_mode(raw: &str) -> &'static str {
     }
 }
 
-pub fn normalize_voice_provider(raw: &str) -> &'static str {
+pub fn normalize_accelerator_provider(raw: &str) -> &'static str {
     match raw.trim().to_ascii_lowercase().as_str() {
         "cpu" => "cpu",
-        "directml" => "directml",
-        "cuda" => "cuda",
+        "auto" => "auto",
+        "npu" => "npu",
+        "vitisai" => "vitisai",
         "openvino" => "openvino",
         "qnn" => "qnn",
+        "directml" => "directml",
+        "cuda" => "cuda",
         "coreml" => "coreml",
         _ => "cpu",
     }
+}
+
+pub fn normalize_voice_provider(raw: &str) -> &'static str {
+    normalize_accelerator_provider(raw)
 }
 
 pub fn normalize_voice_online_format(raw: &str) -> &'static str {
@@ -223,6 +230,7 @@ pub struct CoreInputSettings {
     pub grammar_model_revision: i64,
     pub sentence_guess: bool,
     pub sentence_guess_model_revision: i64,
+    pub guess_provider: String,
     pub page_size: i32,
     pub candidate_limit: i32,
     pub typing_today_enabled: bool,
@@ -306,6 +314,7 @@ impl Default for CoreInputSettings {
             grammar_model_revision: 0,
             sentence_guess: false,
             sentence_guess_model_revision: 0,
+            guess_provider: "cpu".into(),
             page_size: 9,
             candidate_limit: 40,
             typing_today_enabled: true,
@@ -588,6 +597,7 @@ fn is_core_settings_key(key: &str) -> bool {
             | "grammar_model_revision"
             | "sentence_guess"
             | "sentence_guess_model_revision"
+            | "guess_provider"
             | "page_size"
             | "candidate_limit"
             | "typing_today_enabled"
@@ -834,6 +844,9 @@ pub fn parse_app_settings_content(content: &str) -> AppSettingsState {
             }
             "sentence_guess_model_revision" => {
                 state.core.sentence_guess_model_revision = value.parse().unwrap_or(0);
+            }
+            "guess_provider" => {
+                state.core.guess_provider = normalize_accelerator_provider(value).to_string();
             }
             "page_size" => state.core.page_size = clamp_page_size(value.parse().unwrap_or(0)),
             "candidate_limit" => {
@@ -1109,6 +1122,10 @@ pub fn serialize_app_settings(input: &AppSettingsState) -> String {
     out.push_str(&format!(
         "sentence_guess_model_revision={}\n",
         state.core.sentence_guess_model_revision
+    ));
+    out.push_str(&format!(
+        "guess_provider={}\n",
+        normalize_accelerator_provider(&state.core.guess_provider)
     ));
     out.push_str(&format!("page_size={}\n", state.core.page_size));
     out.push_str(&format!("candidate_limit={}\n", state.core.candidate_limit));
@@ -2326,5 +2343,45 @@ custom_plugin_flag=hello_world\n";
         assert!(!reparsed.core.full_pinyin_abbrev);
         assert!(reparsed.core.double_pinyin_abbrev);
         assert!(reparsed.extras.is_empty());
+    }
+
+    #[test]
+    fn accelerator_providers_normalize_and_roundtrip_all_variants() {
+        let def = AppSettingsState::default();
+        assert_eq!(def.core.voice_provider, "cpu");
+        assert_eq!(def.core.guess_provider, "cpu");
+        let ser_def = serialize_app_settings(&def);
+        assert!(ser_def.contains("guess_provider=cpu\n"));
+        assert!(ser_def.contains("voice_provider=cpu\n"));
+
+        for valid in [
+            "cpu", "auto", "npu", "vitisai", "openvino", "qnn", "directml", "cuda", "coreml",
+        ] {
+            let mixed = format!("  {}  ", valid.to_ascii_uppercase());
+            assert_eq!(normalize_accelerator_provider(&mixed), valid);
+            assert_eq!(normalize_voice_provider(&mixed), valid);
+
+            let mut st = AppSettingsState::default();
+            st.core.voice_provider = mixed.clone();
+            st.core.guess_provider = mixed;
+            let ser = serialize_app_settings(&st);
+            assert!(ser.contains(&format!("voice_provider={valid}\n")));
+            assert!(ser.contains(&format!("guess_provider={valid}\n")));
+
+            let parsed = parse_app_settings_content(&ser);
+            assert_eq!(parsed.core.voice_provider, valid);
+            assert_eq!(parsed.core.guess_provider, valid);
+            assert!(parsed.extras.is_empty());
+        }
+
+        for invalid in ["", "metal", "rocm", "vulkan", "invalid_ep"] {
+            assert_eq!(normalize_accelerator_provider(invalid), "cpu");
+            let parsed = parse_app_settings_content(&format!(
+                "voice_provider={invalid}\nguess_provider={invalid}\n"
+            ));
+            assert_eq!(parsed.core.voice_provider, "cpu");
+            assert_eq!(parsed.core.guess_provider, "cpu");
+            assert!(parsed.extras.is_empty());
+        }
     }
 }

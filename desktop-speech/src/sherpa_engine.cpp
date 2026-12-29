@@ -19,9 +19,12 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#else
+#include <dlfcn.h>
 #endif
 
 #include "core/han_variant.h"
+#include "core/npu_runtime.h"
 #include "core/paths.h"
 #include "core/sentence_guess_engine.h"
 #include "hotwords_loader.h"
@@ -119,12 +122,7 @@ std::string historyDictStamp(const std::string &baseHome) {
 }
 
 std::string normalizeProvider(const std::string &raw) {
-  if (raw.empty()) return "cpu";
-  std::string out = raw;
-  for (char &c : out) {
-    if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
-  }
-  return out;
+  return zg::normalizeAcceleratorProvider(raw);
 }
 
 int recommendedThreads(const std::string &flavor, int overrideThreads) {
@@ -132,7 +130,7 @@ int recommendedThreads(const std::string &flavor, int overrideThreads) {
   const unsigned int hw = std::max(1u, std::thread::hardware_concurrency());
   const int half = static_cast<int>(hw / 2u);
   if (flavor == "qwen3_asr") {
-    return std::clamp(half, 2, 6);
+    return std::clamp(half, 2, 4);
   }
   return std::clamp(half, 1, 4);
 }
@@ -261,6 +259,218 @@ struct SherpaEngine::Handles {
 std::string sherpaVersionString() {
   const char *v = SherpaOnnxGetVersionStr();
   return v ? std::string(v) : std::string{};
+}
+
+bool sherpaHasPluginEpV2() {
+  using HasPluginFn = int32_t (*)();
+#ifdef _WIN32
+  HMODULE mod = GetModuleHandleW(L"sherpa-onnx-c-api.dll");
+  if (!mod) return false;
+  auto fn = reinterpret_cast<HasPluginFn>(GetProcAddress(mod, "SherpaOnnxHasPluginEpV2"));
+  return fn != nullptr && fn() != 0;
+#else
+  auto fn = reinterpret_cast<HasPluginFn>(dlsym(RTLD_DEFAULT, "SherpaOnnxHasPluginEpV2"));
+  return fn != nullptr && fn() != 0;
+#endif
+}
+
+PendingCompilePollAction pollPendingSpeechNpuCompile(PendingCompileState &pending,
+                                                     SpeechProviderStatus &status) {
+  if (!pending.active()) return PendingCompilePollAction::kNone;
+  const zg::npu::CacheManifest m =
+      zg::npu::readCacheManifest(pending.cacheDir, pending.cacheKey);
+  if (m.status == zg::npu::CacheStatus::Missing) {
+    if (m.reason == "context_file_missing") {
+      pending.clear();
+      status.fallbackReason = "cache_failed";
+      return PendingCompilePollAction::kLatchedTerminal;
+    }
+    return PendingCompilePollAction::kNone;
+  }
+  if (m.status == zg::npu::CacheStatus::Ready &&
+      !m.contextModel.empty() &&
+      isFile(zg::utf8Path(m.contextModel))) {
+    pending.clear();
+    return PendingCompilePollAction::kReloadForNpu;
+  }
+  pending.clear();
+  if (m.status == zg::npu::CacheStatus::SlowerThanCpu) {
+    status.fallbackReason = "cache_slower_than_cpu";
+  } else {
+    status.fallbackReason = "cache_failed";
+  }
+  return PendingCompilePollAction::kLatchedTerminal;
+}
+
+SpeechExecutionPlan planSpeechProviderExecution(
+    const std::string &requestedProvider,
+    const std::string &cpuModelPath,
+    const std::string &npuModelPath,
+    bool pluginEpSupported,
+    const std::string &cpuSubmodelsCsv,
+    const std::string &cacheDirOverride,
+    const std::vector<zg::npu::EpPluginInfo> *pluginsOverride,
+    const std::string *driverVersionOverride,
+    bool supportsStaticNpuChunks) {
+  SpeechExecutionPlan plan;
+  plan.pluginEpSupported = pluginEpSupported;
+  plan.primaryModelPath =
+      (!cpuModelPath.empty() && isFile(zg::utf8Path(cpuModelPath))) ? cpuModelPath : npuModelPath;
+  const std::string req = normalizeProvider(requestedProvider);
+  if (req == "cpu") {
+    plan.activeProvider = "cpu";
+    plan.sherpaProviderArg = "cpu";
+    return plan;
+  }
+
+  if (req == "coreml") {
+#ifdef __APPLE__
+    plan.activeProvider = "coreml";
+    plan.sherpaProviderArg = "coreml";
+    return plan;
+#else
+    plan.activeProvider = "cpu";
+    plan.sherpaProviderArg = "cpu";
+    plan.fallbackReason = "ep_not_found";
+    return plan;
+#endif
+  }
+
+  if (req == "cuda") {
+    // CUDA is a built-in sherpa-onnx provider; session.cc checks GetAvailableProviders()
+    // and falls back safely to CPU if CUDA EP is unavailable.
+    plan.activeProvider = "cuda";
+    plan.sherpaProviderArg = "cuda";
+    return plan;
+  }
+
+  // Offline variable-frame models (Qwen3-ASR, SenseVoice, offline X-ASR) feed arbitrary frame
+  // lengths directly to ORT without a static-shape chunking/padding adapter, which fails on
+  // static-shape NPU models. Keep them on CPU with an explicit fallback reason.
+  if (!supportsStaticNpuChunks) {
+    plan.activeProvider = "cpu";
+    plan.sherpaProviderArg = "cpu";
+    plan.fallbackReason = "dynamic_frames_unsupported_on_npu";
+    return plan;
+  }
+
+  // Crash guard: NEVER pass raw "qnn" (or Plugin EP requests) to an unpatched sherpa-onnx DLL.
+  // Stock sherpa-onnx calls _Exit(-1) when provider="qnn" without SHERPA_ONNX_ENABLE_QNN.
+  if (!pluginEpSupported) {
+    plan.activeProvider = "cpu";
+    plan.sherpaProviderArg = "cpu";
+    plan.fallbackReason = (req == "qnn") ? "qnn_native_unavailable" : "sherpa_no_plugin_ep";
+    return plan;
+  }
+
+  const auto plugins = pluginsOverride ? *pluginsOverride : zg::npu::discoverEpPlugins();
+  const auto epOpt = plugins.empty() ? std::nullopt : zg::npu::selectEpPlugin(req, plugins);
+  if (!epOpt.has_value()) {
+    plan.activeProvider = "cpu";
+    plan.sherpaProviderArg = "cpu";
+    plan.fallbackReason = "ep_not_found";
+    return plan;
+  }
+
+  const std::string candidatePath =
+      (!npuModelPath.empty() && isFile(zg::utf8Path(npuModelPath))) ? npuModelPath : cpuModelPath;
+  if (candidatePath.empty() || !isFile(zg::utf8Path(candidatePath))) {
+    plan.activeProvider = "cpu";
+    plan.sherpaProviderArg = "cpu";
+    plan.fallbackReason = "missing_file";
+    return plan;
+  }
+
+  const zg::npu::ModelInspection insp = zg::npu::inspectOnnxModelForNpu(candidatePath);
+  if (!insp.valid) {
+    plan.activeProvider = "cpu";
+    plan.sherpaProviderArg = "cpu";
+    plan.fallbackReason = insp.reason.empty() ? "invalid_file" : insp.reason;
+    return plan;
+  }
+
+  const std::string cacheDir =
+      cacheDirOverride.empty() ? zg::npu::npuCacheDir() : cacheDirOverride;
+  std::vector<std::pair<std::string, std::string>> extraOpts;
+  if (!cpuSubmodelsCsv.empty()) {
+    extraOpts.emplace_back("cpu_submodels", cpuSubmodelsCsv);
+  }
+
+  // Case A: Model is already an ORT EPContext (.ctx.onnx) file.
+  if (insp.format == zg::npu::ModelFormat::OnnxPreCompiledContext) {
+    const std::string cfgPath = zg::npu::writeSherpaPluginEpConfig(
+        *epOpt, cacheDir, /*contextModelPath=*/"", /*enableContext=*/false, extraOpts);
+    if (cfgPath.empty()) {
+      plan.activeProvider = "cpu";
+      plan.sherpaProviderArg = "cpu";
+      plan.fallbackReason = "config_write_failed";
+      return plan;
+    }
+    plan.primaryModelPath = candidatePath;
+    plan.sherpaProviderArg = "plugin:" + cfgPath;
+    plan.activeProvider = epOpt->id;
+    plan.usingPreCompiledContext = true;
+    plan.fallbackReason.clear();
+    return plan;
+  }
+
+  // Case B: Incompatible graph (e.g., DynamicQuantizeLinear INT8 or unsupported dynamic shapes).
+  if (!insp.npuCompatible) {
+    plan.activeProvider = "cpu";
+    plan.sherpaProviderArg = "cpu";
+    plan.fallbackReason = insp.reason.empty() ? "model_dynamic_int8" : insp.reason;
+    return plan;
+  }
+
+  // Case C: NPU-compatible ONNX model (static QDQ INT8 or static Float) -> check verified cache.
+  const std::string driverVer = driverVersionOverride
+                                    ? *driverVersionOverride
+                                    : zg::npu::detectHardwareNpu().driverVersion;
+  const std::string cacheKey = zg::npu::computeModelCacheKey(candidatePath, *epOpt, driverVer);
+  const zg::npu::CacheManifest manifest = zg::npu::readCacheManifest(cacheDir, cacheKey);
+
+  if (manifest.status == zg::npu::CacheStatus::Ready &&
+      !manifest.contextModel.empty() &&
+      isFile(zg::utf8Path(manifest.contextModel))) {
+    const std::string cfgPath = zg::npu::writeSherpaPluginEpConfig(
+        *epOpt, cacheDir, /*contextModelPath=*/"", /*enableContext=*/false, extraOpts);
+    if (cfgPath.empty()) {
+      plan.activeProvider = "cpu";
+      plan.sherpaProviderArg = "cpu";
+      plan.fallbackReason = "config_write_failed";
+      return plan;
+    }
+    plan.primaryModelPath = manifest.contextModel;
+    plan.sherpaProviderArg = "plugin:" + cfgPath;
+    plan.activeProvider = epOpt->id;
+    plan.usingPreCompiledContext = true;
+    plan.fallbackReason.clear();
+    return plan;
+  }
+
+  if (manifest.status == zg::npu::CacheStatus::Failed) {
+    plan.activeProvider = "cpu";
+    plan.sherpaProviderArg = "cpu";
+    plan.fallbackReason = "cache_failed";
+    return plan;
+  }
+  if (manifest.status == zg::npu::CacheStatus::SlowerThanCpu) {
+    plan.activeProvider = "cpu";
+    plan.sherpaProviderArg = "cpu";
+    plan.fallbackReason = "cache_slower_than_cpu";
+    return plan;
+  }
+
+  // Missing cache: trigger isolated out-of-process compilation and stay on CPU for now.
+  plan.activeProvider = "cpu";
+  plan.sherpaProviderArg = "cpu";
+  plan.fallbackReason = "cache_compiling";
+  plan.shouldTriggerAsyncCompile = true;
+  plan.asyncCompileModelPath = candidatePath;
+  plan.asyncCompileEpId = epOpt->id;
+  plan.asyncCompileCacheDir = cacheDir;
+  plan.asyncCompileCacheKey = cacheKey;
+  return plan;
 }
 
 int64_t localVadSegmentStart(const float *audio,
@@ -425,22 +635,29 @@ bool isModelInstalled(const std::string &modelRootDir, const std::string &modeId
   const fs::path root = zg::utf8Path(modelRootDir);
   if (modeId == "xasr_streaming") {
     const fs::path d = root / kDirXasrStreaming;
-    return isFile(d / "encoder.int8.onnx") && isFile(d / "decoder.onnx") &&
+    return (isFile(d / "encoder.int8.onnx") || isFile(d / "encoder.npu.qdq.onnx")) &&
+           isFile(d / "decoder.onnx") &&
            isFile(d / "joiner.int8.onnx") && isFile(d / "tokens.txt");
   }
   if (modeId == "qwen3_asr") {
     const fs::path d = root / kDirQwen3Asr;
-    return isFile(d / "conv_frontend.onnx") && isFile(d / "encoder.int8.onnx") &&
-           isFile(d / "decoder.int8.onnx") && isDir(d / "tokenizer");
+    return (isFile(d / "conv_frontend.onnx") || isFile(d / "conv_frontend.npu.qdq.onnx")) &&
+           (isFile(d / "encoder.int8.onnx") || isFile(d / "encoder.npu.qdq.onnx")) &&
+           (isFile(d / "decoder.int8.onnx") || isFile(d / "decoder.npu.qdq.onnx")) &&
+           isDir(d / "tokenizer");
   }
   if (modeId == "xasr") {
     const fs::path d = root / kDirXasr;
-    return isFile(d / "encoder-epoch-99-avg-1.int8.onnx") && !findXasrDecoder(d).empty() &&
+    return (isFile(d / "encoder-epoch-99-avg-1.int8.onnx") ||
+            isFile(d / "encoder-epoch-99-avg-1.npu.qdq.onnx") ||
+            isFile(d / "encoder.npu.qdq.onnx")) &&
+           !findXasrDecoder(d).empty() &&
            isFile(d / "joiner-epoch-99-avg-1.int8.onnx") && isFile(d / "tokens.txt");
   }
   if (modeId == "sensevoice") {
     const fs::path d = root / kDirSenseVoice;
-    return isFile(d / "model.int8.onnx") && isFile(d / "tokens.txt");
+    return (isFile(d / "model.int8.onnx") || isFile(d / "model.npu.qdq.onnx")) &&
+           isFile(d / "tokens.txt");
   }
   return false;
 }
@@ -534,6 +751,53 @@ SherpaEngine::SherpaEngine(int64_t idleUnloadMs)
     : handles_(std::make_unique<Handles>()),
       idleUnloadMs_(idleUnloadMs) {
   lastActivityMs_.store(steadyNowMs(), std::memory_order_release);
+  providerStatus_.pluginEpSupported = sherpaHasPluginEpV2();
+}
+
+SpeechProviderStatus SherpaEngine::providerStatus() const {
+  PendingCompileState pendingCopy;
+  SpeechProviderStatus st;
+  {
+    std::lock_guard<std::mutex> lock(statusMutex_);
+    st = providerStatus_;
+    pendingCopy = pendingCompile_;
+  }
+  if (pendingCopy.active()) {
+    SpeechProviderStatus polled = st;
+    PendingCompileState nextPending = pendingCopy;
+    const auto action = pollPendingSpeechNpuCompile(nextPending, polled);
+    if (action == PendingCompilePollAction::kReloadForNpu) {
+      bool wakeWorker = false;
+      {
+        std::lock_guard<std::mutex> lock(statusMutex_);
+        if (pendingCompile_.cacheDir == pendingCopy.cacheDir &&
+            pendingCompile_.cacheKey == pendingCopy.cacheKey) {
+          pendingCompile_.clear();
+          pendingNpuReloadReady_.store(true, std::memory_order_release);
+          wakeWorker = true;
+        }
+        st = providerStatus_;
+      }
+      if (wakeWorker) {
+        queueCv_.notify_one();
+      }
+    } else if (action == PendingCompilePollAction::kLatchedTerminal) {
+      std::lock_guard<std::mutex> lock(statusMutex_);
+      if (pendingCompile_.cacheDir == pendingCopy.cacheDir &&
+          pendingCompile_.cacheKey == pendingCopy.cacheKey) {
+        pendingCompile_.clear();
+        pendingNpuReloadReady_.store(false, std::memory_order_release);
+        if (onlineProviderStatus_.fallbackReason == "cache_compiling") {
+          onlineProviderStatus_.fallbackReason = polled.fallbackReason;
+        }
+        if (providerStatus_.fallbackReason == "cache_compiling") {
+          providerStatus_.fallbackReason = polled.fallbackReason;
+        }
+      }
+      st = providerStatus_;
+    }
+  }
+  return st;
 }
 
 SherpaEngine::~SherpaEngine() {
@@ -709,6 +973,15 @@ void SherpaEngine::releaseAllModelsLocked() {
   onlineHotwords_.clear();
   offlineHotwordsSource_.clear();
   offlineHotwords_.clear();
+  {
+    std::lock_guard<std::mutex> lock(statusMutex_);
+    providerStatus_ = SpeechProviderStatus{};
+    providerStatus_.pluginEpSupported = sherpaHasPluginEpV2();
+    onlineProviderStatus_ = SpeechProviderStatus{};
+    offlineProviderStatus_ = SpeechProviderStatus{};
+    pendingCompile_.clear();
+    pendingNpuReloadReady_.store(false, std::memory_order_release);
+  }
 }
 
 void SherpaEngine::resetSessionStateLocked(int64_t /*newSid*/) {
@@ -723,9 +996,13 @@ OnlineRecognizerPtr createStreamingXasrWithFallback(const std::filesystem::path 
                                                     bool enableHotwords,
                                                     const std::string &provider,
                                                     int threads,
-                                                    bool &outNativeHotwords) {
+                                                    bool &outNativeHotwords,
+                                                    SpeechProviderStatus &outStatus,
+                                                    PendingCompileState &outPending) {
   outNativeHotwords = false;
-  const std::string encoder = zg::pathToUtf8(dir / "encoder.int8.onnx");
+  outPending.clear();
+  const std::string cpuEncoder = zg::pathToUtf8(dir / "encoder.int8.onnx");
+  const std::string npuEncoder = zg::pathToUtf8(dir / "encoder.npu.qdq.onnx");
   const std::string decoder = zg::pathToUtf8(dir / "decoder.onnx");
   const std::string joiner = zg::pathToUtf8(dir / "joiner.int8.onnx");
   const std::string tokens = zg::pathToUtf8(dir / "tokens.txt");
@@ -736,11 +1013,33 @@ OnlineRecognizerPtr createStreamingXasrWithFallback(const std::filesystem::path 
   const std::string modelingUnit = spacedCjk ? "bpe" : (!bpeVocab.empty() ? "bpe" : "cjkchar");
   const bool canUseNativeHw = enableHotwords && (!spacedCjk || !bpeVocab.empty());
 
-  auto tryCreate = [&](const std::string &prov, bool withHotwords) -> OnlineRecognizerPtr {
+  const SpeechExecutionPlan plan = planSpeechProviderExecution(
+      provider, cpuEncoder, npuEncoder, sherpaHasPluginEpV2(), "decoder,joiner",
+      /*cacheDirOverride=*/"", /*pluginsOverride=*/nullptr, /*driverVersionOverride=*/nullptr,
+      /*supportsStaticNpuChunks=*/true);
+  outStatus.requestedProvider = provider;
+  outStatus.activeProvider = plan.activeProvider;
+  outStatus.fallbackReason = plan.fallbackReason;
+  outStatus.primaryModelPath = plan.primaryModelPath;
+  outStatus.pluginEpSupported = plan.pluginEpSupported;
+  outStatus.usingPreCompiledContext = plan.usingPreCompiledContext;
+  if (plan.shouldTriggerAsyncCompile) {
+    if (zg::npu::launchAsyncCompileWorker(
+            plan.asyncCompileModelPath, plan.asyncCompileEpId, plan.asyncCompileCacheDir)) {
+      outPending.cacheDir = plan.asyncCompileCacheDir;
+      outPending.cacheKey = plan.asyncCompileCacheKey;
+    } else {
+      outStatus.fallbackReason = "compile_spawn_failed";
+    }
+  }
+
+  auto tryCreate = [&](const std::string &encPath, const std::string &prov,
+                       bool withHotwords) -> OnlineRecognizerPtr {
+    if (encPath.empty() || !isFile(zg::utf8Path(encPath))) return nullptr;
     SherpaOnnxOnlineRecognizerConfig cfg{};
     cfg.feat_config.sample_rate = kSherpaSampleRate;
     cfg.feat_config.feature_dim = 80;
-    cfg.model_config.transducer.encoder = encoder.c_str();
+    cfg.model_config.transducer.encoder = encPath.c_str();
     cfg.model_config.transducer.decoder = decoder.c_str();
     cfg.model_config.transducer.joiner = joiner.c_str();
     cfg.model_config.tokens = tokens.c_str();
@@ -764,9 +1063,10 @@ OnlineRecognizerPtr createStreamingXasrWithFallback(const std::filesystem::path 
     return OnlineRecognizerPtr(SherpaOnnxCreateOnlineRecognizer(&cfg));
   };
 
-  auto attemptProvider = [&](const std::string &prov) -> OnlineRecognizerPtr {
+  auto attemptProvider = [&](const std::string &encPath,
+                             const std::string &prov) -> OnlineRecognizerPtr {
     if (canUseNativeHw) {
-      if (auto r = tryCreate(prov, true)) {
+      if (auto r = tryCreate(encPath, prov, true)) {
         outNativeHotwords = true;
         return r;
       }
@@ -775,14 +1075,19 @@ OnlineRecognizerPtr createStreamingXasrWithFallback(const std::filesystem::path 
                    prov.c_str());
     }
     outNativeHotwords = false;
-    return tryCreate(prov, false);
+    return tryCreate(encPath, prov, false);
   };
 
-  if (auto r = attemptProvider(provider)) return r;
-  if (provider != "cpu") {
+  if (auto r = attemptProvider(plan.primaryModelPath, plan.sherpaProviderArg)) return r;
+  if (plan.sherpaProviderArg != "cpu" || plan.primaryModelPath != cpuEncoder) {
     std::fprintf(stderr, "[zg-speech] X-ASR streaming provider=%s failed, falling back to cpu\n",
-                 provider.c_str());
-    return attemptProvider("cpu");
+                 plan.activeProvider.c_str());
+    outStatus.activeProvider = "cpu";
+    outStatus.fallbackReason = "session_create_failed";
+    outStatus.primaryModelPath = isFile(zg::utf8Path(cpuEncoder)) ? cpuEncoder : npuEncoder;
+    outStatus.usingPreCompiledContext = false;
+    outPending.clear();
+    return attemptProvider(outStatus.primaryModelPath, "cpu");
   }
   return nullptr;
 }
@@ -790,9 +1095,14 @@ OnlineRecognizerPtr createStreamingXasrWithFallback(const std::filesystem::path 
 OfflineRecognizerPtr createOfflineXasrWithFallback(const std::filesystem::path &dir,
                                                    const std::string &provider,
                                                    int threads,
-                                                   bool &outNativeHotwords) {
+                                                   bool &outNativeHotwords,
+                                                   SpeechProviderStatus &outStatus) {
   outNativeHotwords = false;
-  const std::string encoder = zg::pathToUtf8(dir / "encoder-epoch-99-avg-1.int8.onnx");
+  const std::string cpuEncoder = zg::pathToUtf8(dir / "encoder-epoch-99-avg-1.int8.onnx");
+  const std::string npuEncoder =
+      isFile(dir / "encoder-epoch-99-avg-1.npu.qdq.onnx")
+          ? zg::pathToUtf8(dir / "encoder-epoch-99-avg-1.npu.qdq.onnx")
+          : zg::pathToUtf8(dir / "encoder.npu.qdq.onnx");
   const std::string decoder = findXasrDecoder(dir);
   const std::string joiner = zg::pathToUtf8(dir / "joiner-epoch-99-avg-1.int8.onnx");
   const std::string tokens = zg::pathToUtf8(dir / "tokens.txt");
@@ -803,11 +1113,24 @@ OfflineRecognizerPtr createOfflineXasrWithFallback(const std::filesystem::path &
   const std::string modelingUnit = spacedCjk ? "bpe" : (!bpeVocab.empty() ? "bpe" : "cjkchar");
   const bool canUseNativeHw = (!spacedCjk || !bpeVocab.empty());
 
-  auto tryCreate = [&](const std::string &prov, bool withBpe, bool beam) -> OfflineRecognizerPtr {
+  const SpeechExecutionPlan plan = planSpeechProviderExecution(
+      provider, cpuEncoder, npuEncoder, sherpaHasPluginEpV2(), "",
+      /*cacheDirOverride=*/"", /*pluginsOverride=*/nullptr, /*driverVersionOverride=*/nullptr,
+      /*supportsStaticNpuChunks=*/false);
+  outStatus.requestedProvider = provider;
+  outStatus.activeProvider = plan.activeProvider;
+  outStatus.fallbackReason = plan.fallbackReason;
+  outStatus.primaryModelPath = plan.primaryModelPath;
+  outStatus.pluginEpSupported = plan.pluginEpSupported;
+  outStatus.usingPreCompiledContext = plan.usingPreCompiledContext;
+
+  auto tryCreate = [&](const std::string &encPath, const std::string &prov,
+                       bool withBpe, bool beam) -> OfflineRecognizerPtr {
+    if (encPath.empty() || !isFile(zg::utf8Path(encPath))) return nullptr;
     SherpaOnnxOfflineRecognizerConfig cfg{};
     cfg.feat_config.sample_rate = kSherpaSampleRate;
     cfg.feat_config.feature_dim = 80;
-    cfg.model_config.transducer.encoder = encoder.c_str();
+    cfg.model_config.transducer.encoder = encPath.c_str();
     cfg.model_config.transducer.decoder = decoder.c_str();
     cfg.model_config.transducer.joiner = joiner.c_str();
     cfg.model_config.tokens = tokens.c_str();
@@ -830,9 +1153,10 @@ OfflineRecognizerPtr createOfflineXasrWithFallback(const std::filesystem::path &
     return OfflineRecognizerPtr(SherpaOnnxCreateOfflineRecognizer(&cfg));
   };
 
-  auto attemptProvider = [&](const std::string &prov) -> OfflineRecognizerPtr {
+  auto attemptProvider = [&](const std::string &encPath,
+                             const std::string &prov) -> OfflineRecognizerPtr {
     if (canUseNativeHw) {
-      if (auto r = tryCreate(prov, true, true)) {
+      if (auto r = tryCreate(encPath, prov, true, true)) {
         outNativeHotwords = true;
         return r;
       }
@@ -841,15 +1165,19 @@ OfflineRecognizerPtr createOfflineXasrWithFallback(const std::filesystem::path &
                    prov.c_str());
     }
     outNativeHotwords = false;
-    if (auto r = tryCreate(prov, false, true)) return r;
-    return tryCreate(prov, false, false);
+    if (auto r = tryCreate(encPath, prov, false, true)) return r;
+    return tryCreate(encPath, prov, false, false);
   };
 
-  if (auto r = attemptProvider(provider)) return r;
-  if (provider != "cpu") {
+  if (auto r = attemptProvider(plan.primaryModelPath, plan.sherpaProviderArg)) return r;
+  if (plan.sherpaProviderArg != "cpu" || plan.primaryModelPath != cpuEncoder) {
     std::fprintf(stderr, "[zg-speech] X-ASR offline provider=%s failed, falling back to cpu\n",
-                 provider.c_str());
-    return attemptProvider("cpu");
+                 plan.activeProvider.c_str());
+    outStatus.activeProvider = "cpu";
+    outStatus.fallbackReason = "session_create_failed";
+    outStatus.primaryModelPath = isFile(zg::utf8Path(cpuEncoder)) ? cpuEncoder : npuEncoder;
+    outStatus.usingPreCompiledContext = false;
+    return attemptProvider(outStatus.primaryModelPath, "cpu");
   }
   return nullptr;
 }
@@ -857,19 +1185,42 @@ OfflineRecognizerPtr createOfflineXasrWithFallback(const std::filesystem::path &
 OfflineRecognizerPtr createQwen3WithFallback(const std::filesystem::path &dir,
                                              const std::string &hotwordsCsv,
                                              const std::string &provider,
-                                             int threads) {
-  const std::string conv = zg::pathToUtf8(dir / "conv_frontend.onnx");
-  const std::string enc = zg::pathToUtf8(dir / "encoder.int8.onnx");
-  const std::string dec = zg::pathToUtf8(dir / "decoder.int8.onnx");
+                                             int threads,
+                                             SpeechProviderStatus &outStatus) {
+  const std::string cpuConv = zg::pathToUtf8(dir / "conv_frontend.onnx");
+  const std::string npuConv = zg::pathToUtf8(dir / "conv_frontend.npu.qdq.onnx");
+  const std::string cpuEnc = zg::pathToUtf8(dir / "encoder.int8.onnx");
+  const std::string npuEnc = zg::pathToUtf8(dir / "encoder.npu.qdq.onnx");
+  const std::string cpuDec = zg::pathToUtf8(dir / "decoder.int8.onnx");
+  const std::string npuDec = zg::pathToUtf8(dir / "decoder.npu.qdq.onnx");
   const std::string tok = zg::pathToUtf8(dir / "tokenizer");
 
-  auto tryCreate = [&](const std::string &prov) -> OfflineRecognizerPtr {
+  const bool hasPlugin = sherpaHasPluginEpV2();
+  const SpeechExecutionPlan plan = planSpeechProviderExecution(
+      provider, cpuEnc, npuEnc, hasPlugin, "",
+      /*cacheDirOverride=*/"", /*pluginsOverride=*/nullptr, /*driverVersionOverride=*/nullptr,
+      /*supportsStaticNpuChunks=*/false);
+
+  const std::string effConv = isFile(zg::utf8Path(cpuConv)) ? cpuConv : npuConv;
+  const std::string effEnc = plan.primaryModelPath;
+  const std::string effDec = isFile(zg::utf8Path(cpuDec)) ? cpuDec : npuDec;
+  const std::string effProv = plan.sherpaProviderArg;
+  outStatus.requestedProvider = provider;
+  outStatus.pluginEpSupported = hasPlugin;
+  outStatus.activeProvider = plan.activeProvider;
+  outStatus.fallbackReason = plan.fallbackReason;
+  outStatus.primaryModelPath = effEnc;
+  outStatus.usingPreCompiledContext = plan.usingPreCompiledContext;
+
+  auto tryCreate = [&](const std::string &convPath, const std::string &encPath,
+                       const std::string &decPath, const std::string &prov) -> OfflineRecognizerPtr {
+    if (convPath.empty() || encPath.empty() || decPath.empty()) return nullptr;
     SherpaOnnxOfflineRecognizerConfig cfg{};
     cfg.feat_config.sample_rate = kSherpaSampleRate;
     cfg.feat_config.feature_dim = 80;
-    cfg.model_config.qwen3_asr.conv_frontend = conv.c_str();
-    cfg.model_config.qwen3_asr.encoder = enc.c_str();
-    cfg.model_config.qwen3_asr.decoder = dec.c_str();
+    cfg.model_config.qwen3_asr.conv_frontend = convPath.c_str();
+    cfg.model_config.qwen3_asr.encoder = encPath.c_str();
+    cfg.model_config.qwen3_asr.decoder = decPath.c_str();
     cfg.model_config.qwen3_asr.tokenizer = tok.c_str();
     cfg.model_config.qwen3_asr.max_total_len = 512;
     cfg.model_config.qwen3_asr.max_new_tokens = 256;
@@ -885,11 +1236,17 @@ OfflineRecognizerPtr createQwen3WithFallback(const std::filesystem::path &dir,
     return OfflineRecognizerPtr(SherpaOnnxCreateOfflineRecognizer(&cfg));
   };
 
-  if (auto r = tryCreate(provider)) return r;
-  if (provider != "cpu") {
+  if (auto r = tryCreate(effConv, effEnc, effDec, effProv)) return r;
+  if (effProv != "cpu") {
     std::fprintf(stderr, "[zg-speech] Qwen3-ASR provider=%s failed, falling back to cpu\n",
-                 provider.c_str());
-    return tryCreate("cpu");
+                 outStatus.activeProvider.c_str());
+    outStatus.activeProvider = "cpu";
+    outStatus.fallbackReason = "session_create_failed";
+    outStatus.primaryModelPath = isFile(zg::utf8Path(cpuEnc)) ? cpuEnc : npuEnc;
+    outStatus.usingPreCompiledContext = false;
+    return tryCreate(isFile(zg::utf8Path(cpuConv)) ? cpuConv : npuConv,
+                     outStatus.primaryModelPath,
+                     isFile(zg::utf8Path(cpuDec)) ? cpuDec : npuDec, "cpu");
   }
   return nullptr;
 }
@@ -897,16 +1254,31 @@ OfflineRecognizerPtr createQwen3WithFallback(const std::filesystem::path &dir,
 OfflineRecognizerPtr createSenseVoiceWithFallback(const std::filesystem::path &dir,
                                                   const std::string &language,
                                                   const std::string &provider,
-                                                  int threads) {
-  const std::string model = zg::pathToUtf8(dir / "model.int8.onnx");
+                                                  int threads,
+                                                  SpeechProviderStatus &outStatus) {
+  const std::string cpuModel = zg::pathToUtf8(dir / "model.int8.onnx");
+  const std::string npuModel = zg::pathToUtf8(dir / "model.npu.qdq.onnx");
   const std::string tokens = zg::pathToUtf8(dir / "tokens.txt");
   const std::string lang = language.empty() ? std::string("auto") : language;
 
-  auto tryCreate = [&](const std::string &prov) -> OfflineRecognizerPtr {
+  const SpeechExecutionPlan plan = planSpeechProviderExecution(
+      provider, cpuModel, npuModel, sherpaHasPluginEpV2(), "",
+      /*cacheDirOverride=*/"", /*pluginsOverride=*/nullptr, /*driverVersionOverride=*/nullptr,
+      /*supportsStaticNpuChunks=*/false);
+  outStatus.requestedProvider = provider;
+  outStatus.activeProvider = plan.activeProvider;
+  outStatus.fallbackReason = plan.fallbackReason;
+  outStatus.primaryModelPath = plan.primaryModelPath;
+  outStatus.pluginEpSupported = plan.pluginEpSupported;
+  outStatus.usingPreCompiledContext = plan.usingPreCompiledContext;
+
+  auto tryCreate = [&](const std::string &modelPath,
+                       const std::string &prov) -> OfflineRecognizerPtr {
+    if (modelPath.empty() || !isFile(zg::utf8Path(modelPath))) return nullptr;
     SherpaOnnxOfflineRecognizerConfig cfg{};
     cfg.feat_config.sample_rate = kSherpaSampleRate;
     cfg.feat_config.feature_dim = 80;
-    cfg.model_config.sense_voice.model = model.c_str();
+    cfg.model_config.sense_voice.model = modelPath.c_str();
     cfg.model_config.sense_voice.language = lang.c_str();
     cfg.model_config.sense_voice.use_itn = 1;
     cfg.model_config.tokens = tokens.c_str();
@@ -916,11 +1288,15 @@ OfflineRecognizerPtr createSenseVoiceWithFallback(const std::filesystem::path &d
     return OfflineRecognizerPtr(SherpaOnnxCreateOfflineRecognizer(&cfg));
   };
 
-  if (auto r = tryCreate(provider)) return r;
-  if (provider != "cpu") {
+  if (auto r = tryCreate(plan.primaryModelPath, plan.sherpaProviderArg)) return r;
+  if (plan.sherpaProviderArg != "cpu" || plan.primaryModelPath != cpuModel) {
     std::fprintf(stderr, "[zg-speech] SenseVoice provider=%s failed, falling back to cpu\n",
-                 provider.c_str());
-    return tryCreate("cpu");
+                 plan.activeProvider.c_str());
+    outStatus.activeProvider = "cpu";
+    outStatus.fallbackReason = "session_create_failed";
+    outStatus.primaryModelPath = isFile(zg::utf8Path(cpuModel)) ? cpuModel : npuModel;
+    outStatus.usingPreCompiledContext = false;
+    return tryCreate(outStatus.primaryModelPath, "cpu");
   }
   return nullptr;
 }
@@ -964,6 +1340,30 @@ VadPtr loadVad(const std::string &vadPath, float maxSpeechDurationSec) {
 }
 
 }  // namespace
+
+void SherpaEngine::updateCombinedProviderStatusLocked(bool useOnline,
+                                                      bool useOffline,
+                                                      const std::string &requestedProvider,
+                                                      const std::string &resolvedMode) {
+  std::lock_guard<std::mutex> lock(statusMutex_);
+  SpeechProviderStatus effective = providerStatus_;
+  if (useOnline && useOffline) {
+    if (offlineProviderStatus_.activeProvider != "cpu" &&
+        onlineProviderStatus_.activeProvider == "cpu") {
+      effective = offlineProviderStatus_;
+    } else {
+      effective = onlineProviderStatus_;
+    }
+  } else if (useOnline) {
+    effective = onlineProviderStatus_;
+  } else if (useOffline) {
+    effective = offlineProviderStatus_;
+  }
+  effective.requestedProvider = requestedProvider;
+  effective.resolvedMode = resolvedMode;
+  effective.pluginEpSupported = sherpaHasPluginEpV2();
+  providerStatus_ = std::move(effective);
+}
 
 bool SherpaEngine::ensureLoadedLocked(const SpeechSessionOptions &opts,
                                       bool reuseLoaded,
@@ -1132,6 +1532,39 @@ bool SherpaEngine::ensureLoadedLocked(const SpeechSessionOptions &opts,
     }
   }
 
+  bool forceOnlineReloadForNpu = false;
+  if (layout.useOnline && handles_->online != nullptr) {
+    if (pendingNpuReloadReady_.exchange(false, std::memory_order_acq_rel)) {
+      forceOnlineReloadForNpu = true;
+      std::lock_guard<std::mutex> lock(statusMutex_);
+      pendingCompile_.clear();
+    } else {
+      PendingCompileState pendingCopy;
+      SpeechProviderStatus onlineCopy;
+      {
+        std::lock_guard<std::mutex> lock(statusMutex_);
+        pendingCopy = pendingCompile_;
+        onlineCopy = onlineProviderStatus_;
+      }
+      if (pendingCopy.active()) {
+        const auto action = pollPendingSpeechNpuCompile(pendingCopy, onlineCopy);
+        if (action == PendingCompilePollAction::kReloadForNpu) {
+          forceOnlineReloadForNpu = true;
+          std::lock_guard<std::mutex> lock(statusMutex_);
+          pendingCompile_.clear();
+        } else if (action == PendingCompilePollAction::kLatchedTerminal) {
+          {
+            std::lock_guard<std::mutex> lock(statusMutex_);
+            pendingCompile_.clear();
+            onlineProviderStatus_.fallbackReason = onlineCopy.fallbackReason;
+          }
+          updateCombinedProviderStatusLocked(
+              layout.useOnline, layout.useOffline, provider, layout.resolvedMode);
+        }
+      }
+    }
+  }
+
   const bool vadReady =
       !layout.useOffline ||
       (handles_->vad != nullptr && loadedVadMaxSpeechSec_ == desiredVadMaxSpeechSec);
@@ -1140,7 +1573,8 @@ bool SherpaEngine::ensureLoadedLocked(const SpeechSessionOptions &opts,
       (!layout.useOnline || handles_->online != nullptr) &&
       (!layout.useOffline || handles_->offline != nullptr);
 
-  if (loadedRoot_ == rootPath && loadedProvider_ == provider &&
+  if (!forceOnlineReloadForNpu &&
+      loadedRoot_ == rootPath && loadedProvider_ == provider &&
       loadedThreadsOverride_ == opts.threadsOverride &&
       desiredOnlineKey == loadedOnlineKey_ &&
       desiredOfflineKey == loadedOfflineKey_ &&
@@ -1175,18 +1609,36 @@ bool SherpaEngine::ensureLoadedLocked(const SpeechSessionOptions &opts,
     loadedVadMaxSpeechSec_ = desiredVadMaxSpeechSec;
   }
 
-  if (desiredOnlineKey != loadedOnlineKey_ || (layout.useOnline && !handles_->online)) {
+  SpeechProviderStatus onlineStatus;
+  SpeechProviderStatus offlineStatus;
+  bool updatedOnlineStatus = false;
+  bool updatedOfflineStatus = false;
+
+  if (forceOnlineReloadForNpu ||
+      desiredOnlineKey != loadedOnlineKey_ || (layout.useOnline && !handles_->online)) {
     handles_->online.reset();
     loadedOnlineNativeHotwords_ = false;
+    PendingCompileState nextPending;
     if (layout.useOnline) {
       handles_->online = createStreamingXasrWithFallback(
           root / kDirXasrStreaming, onlineEnableEndpoint, opts.hotwordsEnabled, provider,
           recommendedThreads("xasr_streaming", opts.threadsOverride),
-          loadedOnlineNativeHotwords_);
+          loadedOnlineNativeHotwords_, onlineStatus, nextPending);
+      updatedOnlineStatus = true;
       if (!handles_->online) {
         outError = "加载 X-ASR 流式模型失败";
         releaseAllModelsLocked();
         return false;
+      }
+    }
+    {
+      std::lock_guard<std::mutex> lock(statusMutex_);
+      pendingCompile_ = std::move(nextPending);
+      pendingNpuReloadReady_.store(false, std::memory_order_release);
+      if (updatedOnlineStatus) {
+        onlineProviderStatus_ = onlineStatus;
+      } else {
+        onlineProviderStatus_ = SpeechProviderStatus{};
       }
     }
     loadedOnlineKey_ = desiredOnlineKey;
@@ -1199,14 +1651,16 @@ bool SherpaEngine::ensureLoadedLocked(const SpeechSessionOptions &opts,
     if (layout.useOffline) {
       const int thr = recommendedThreads(layout.offlineFlavor, opts.threadsOverride);
       if (layout.offlineFlavor == "qwen3_asr") {
-        handles_->offline = createQwen3WithFallback(root / kDirQwen3Asr, qwenHotwordsCsv, provider, thr);
+        handles_->offline = createQwen3WithFallback(
+            root / kDirQwen3Asr, qwenHotwordsCsv, provider, thr, offlineStatus);
       } else if (layout.offlineFlavor == "xasr") {
         handles_->offline = createOfflineXasrWithFallback(
-            root / kDirXasr, provider, thr, loadedOfflineNativeHotwords_);
+            root / kDirXasr, provider, thr, loadedOfflineNativeHotwords_, offlineStatus);
       } else if (layout.offlineFlavor == "sensevoice") {
         handles_->offline = createSenseVoiceWithFallback(
-            root / kDirSenseVoice, senseVoiceLang, provider, thr);
+            root / kDirSenseVoice, senseVoiceLang, provider, thr, offlineStatus);
       }
+      updatedOfflineStatus = true;
       if (!handles_->offline) {
         outError = "加载离线语音模型失败：" + layout.offlineFlavor;
         releaseAllModelsLocked();
@@ -1214,8 +1668,19 @@ bool SherpaEngine::ensureLoadedLocked(const SpeechSessionOptions &opts,
       }
       loadedOfflineFlavor_ = layout.offlineFlavor;
     }
+    {
+      std::lock_guard<std::mutex> lock(statusMutex_);
+      if (updatedOfflineStatus) {
+        offlineProviderStatus_ = offlineStatus;
+      } else {
+        offlineProviderStatus_ = SpeechProviderStatus{};
+      }
+    }
     loadedOfflineKey_ = desiredOfflineKey;
   }
+
+  updateCombinedProviderStatusLocked(
+      layout.useOnline, layout.useOffline, provider, layout.resolvedMode);
 
   lastLoadedOpts_ = opts;
   loadedRoot_ = rootPath;
@@ -1289,10 +1754,18 @@ void SherpaEngine::refreshIdlePersonalDictsLocked(int64_t idleMs) {
     pendingQwenHotwordsReload_ = false;
     if (freshQwen != activeQwenHotwords_) {
       const int thr = recommendedThreads("qwen3_asr", loadedThreadsOverride_);
-      if (auto reloaded = createQwen3WithFallback(root / kDirQwen3Asr, freshQwen, loadedProvider_, thr)) {
+      SpeechProviderStatus reloadStatus;
+      if (auto reloaded = createQwen3WithFallback(
+              root / kDirQwen3Asr, freshQwen, loadedProvider_, thr, reloadStatus)) {
         handles_->offline = std::move(reloaded);
         activeQwenHotwords_ = freshQwen;
         loadedOfflineKey_ = "qwen3_asr:" + freshQwen;
+        {
+          std::lock_guard<std::mutex> lock(statusMutex_);
+          offlineProviderStatus_ = std::move(reloadStatus);
+        }
+        updateCombinedProviderStatusLocked(
+            handles_->online != nullptr, true, loadedProvider_, loadedResolvedMode_);
       }
     }
   }
@@ -1406,6 +1879,7 @@ void SherpaEngine::workerLoop() {
   std::string onlinePreviewRawPrefix;  // Unstripped punctuated prefix fed to AI polish on kFinish
   std::string lastDraftSent;
   int64_t lastIdleDictCheckMs = steadyNowMs();
+  int64_t lastPendingNpuPollMs = steadyNowMs();
 
   auto resetState = [&](int64_t newSid) {
     onlineStream.reset();
@@ -1639,7 +2113,10 @@ void SherpaEngine::workerLoop() {
     {
       std::unique_lock<std::mutex> lock(queueMutex_);
       queueCv_.wait_for(lock, std::chrono::milliseconds(500), [&]() {
-        return stopWorker_.load(std::memory_order_acquire) || !queue_.empty();
+        return stopWorker_.load(std::memory_order_acquire) || !queue_.empty() ||
+               (pendingNpuReloadReady_.load(std::memory_order_acquire) &&
+                activeSessionId_.load(std::memory_order_acquire) == -1 &&
+                currentSid == -1);
       });
       if (stopWorker_.load(std::memory_order_acquire)) break;
       if (!queue_.empty()) {
@@ -1659,10 +2136,57 @@ void SherpaEngine::workerLoop() {
           if (handles_->online || handles_->offline || handles_->vad || handles_->denoiser) {
             releaseAllModelsLocked();
           }
-        } else if (now - lastIdleDictCheckMs >= 20000) {
-          lastIdleDictCheckMs = now;
-          std::lock_guard<std::mutex> lock(engineMutex_);
-          refreshIdlePersonalDictsLocked(idle);
+        } else {
+          if (pendingNpuReloadReady_.load(std::memory_order_acquire) ||
+              (now - lastPendingNpuPollMs >= 2000)) {
+            lastPendingNpuPollMs = now;
+            bool shouldEnsureReload = pendingNpuReloadReady_.load(std::memory_order_acquire);
+            if (!shouldEnsureReload) {
+              PendingCompileState pendingCopy;
+              SpeechProviderStatus onlineCopy;
+              {
+                std::lock_guard<std::mutex> lock(statusMutex_);
+                pendingCopy = pendingCompile_;
+                onlineCopy = onlineProviderStatus_;
+              }
+              if (pendingCopy.active()) {
+                const auto action = pollPendingSpeechNpuCompile(pendingCopy, onlineCopy);
+                if (action == PendingCompilePollAction::kReloadForNpu) {
+                  shouldEnsureReload = true;
+                  std::lock_guard<std::mutex> lock(statusMutex_);
+                  pendingCompile_.clear();
+                  pendingNpuReloadReady_.store(true, std::memory_order_release);
+                } else if (action == PendingCompilePollAction::kLatchedTerminal) {
+                  std::lock_guard<std::mutex> lock(engineMutex_);
+                  {
+                    std::lock_guard<std::mutex> slock(statusMutex_);
+                    pendingCompile_.clear();
+                    pendingNpuReloadReady_.store(false, std::memory_order_release);
+                    onlineProviderStatus_.fallbackReason = onlineCopy.fallbackReason;
+                  }
+                  if (!loadedRoot_.empty()) {
+                    updateCombinedProviderStatusLocked(
+                        handles_->online != nullptr, handles_->offline != nullptr,
+                        loadedProvider_, loadedResolvedMode_);
+                  }
+                }
+              }
+            }
+            if (shouldEnsureReload) {
+              std::lock_guard<std::mutex> lock(engineMutex_);
+              if (!loadedRoot_.empty() && handles_->online != nullptr) {
+                std::string dummyMode;
+                std::string dummyErr;
+                (void)ensureLoadedLocked(lastLoadedOpts_, /*reuseLoaded=*/true, dummyMode, dummyErr);
+              }
+              pendingNpuReloadReady_.store(false, std::memory_order_release);
+            }
+          }
+          if (now - lastIdleDictCheckMs >= 20000) {
+            lastIdleDictCheckMs = now;
+            std::lock_guard<std::mutex> lock(engineMutex_);
+            refreshIdlePersonalDictsLocked(idle);
+          }
         }
       }
       continue;

@@ -157,7 +157,8 @@ ConfigDiff ConfigWatcher::reloadIfChanged(zg::Settings& currentSettings, bool fo
                         (loaded.grammarModelRevision != previous.grammarModelRevision);
   diff.sentenceGuessChanged =
       (loaded.sentenceGuess != previous.sentenceGuess) ||
-      (loaded.sentenceGuessModelRevision != previous.sentenceGuessModelRevision);
+      (loaded.sentenceGuessModelRevision != previous.sentenceGuessModelRevision) ||
+      (loaded.guessProvider != previous.guessProvider);
   diff.traditionalChanged = (loaded.traditional != previous.traditional);
   diff.emojiChanged = (loaded.emoji != previous.emoji);
   diff.fullShapeChanged = (loaded.fullShape != previous.fullShape);

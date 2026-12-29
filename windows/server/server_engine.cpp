@@ -607,6 +607,7 @@ bool ServerEngine::initialize(bool deferStartupWork) {
     return false;
   }
   configWatcher_.loadInitial(settings_);
+  guessWorker_.setProvider(settings_.guessProvider);
   const std::string intelDir = zg::userDataDir() + "/userdict";
   zg::ensureDir(intelDir);
   zg::AppModeMemory::instance().load(intelDir + "/app_modes.tsv");
@@ -818,6 +819,7 @@ void ServerEngine::maybeReloadSettings(bool forceContentCheck) {
     });
   }
   if (diff.sentenceGuessChanged) {
+    guessWorker_.setProvider(settings_.guessProvider);
     guessWorker_.requestUnload();
     sessions_.forEach([this](SessionState& s) { cancelSessionGuess(s); });
   }

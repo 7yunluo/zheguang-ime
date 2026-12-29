@@ -67,18 +67,39 @@ std::string guessRerankerConfigFilePath() {
 }
 
 std::pair<std::string, std::string> resolveActiveGuessCscPaths(
-    const std::string &modelsDir) {
+    const std::string &modelsDir, bool preferNpuModel) {
   const std::string dir = modelsDir.empty() ? guessModelsDir() : modelsDir;
   const auto base = utf8Path(dir);
-  const std::string qiModel = pathToUtf8(base / kGuessQidebertaModelFileName);
   const std::string qiVocab = pathToUtf8(base / kGuessQidebertaVocabFileName);
+  const std::string macVocab = pathToUtf8(base / kGuessVocabFileName);
+  const std::string qiNpuModel =
+      pathToUtf8(base / kGuessQidebertaNpuModelFileName);
+  const std::string macNpuModel = pathToUtf8(base / kGuessNpuModelFileName);
+  const std::string qiModel = pathToUtf8(base / kGuessQidebertaModelFileName);
+  const std::string macModel = pathToUtf8(base / kGuessModelFileName);
+
+  if (preferNpuModel) {
+    if (isValidOnnxFile(qiNpuModel) && isValidVocabFile(qiVocab)) {
+      return {qiNpuModel, qiVocab};
+    }
+    if (isValidOnnxFile(macNpuModel) && isValidVocabFile(macVocab)) {
+      return {macNpuModel, macVocab};
+    }
+  }
   if (isValidOnnxFile(qiModel) && isValidVocabFile(qiVocab)) {
     return {qiModel, qiVocab};
   }
-  const std::string macModel = pathToUtf8(base / kGuessModelFileName);
-  const std::string macVocab = pathToUtf8(base / kGuessVocabFileName);
   if (isValidOnnxFile(macModel) && isValidVocabFile(macVocab)) {
     return {macModel, macVocab};
+  }
+  // Fallback for NPU-only installs when preferNpuModel == false (still runs on CPU).
+  if (!preferNpuModel) {
+    if (isValidOnnxFile(qiNpuModel) && isValidVocabFile(qiVocab)) {
+      return {qiNpuModel, qiVocab};
+    }
+    if (isValidOnnxFile(macNpuModel) && isValidVocabFile(macVocab)) {
+      return {macNpuModel, macVocab};
+    }
   }
   return {{}, {}};
 }

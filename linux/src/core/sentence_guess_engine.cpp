@@ -14,7 +14,9 @@
 #include <vector>
 
 #include "core/han_variant.h"
+#include "core/npu_runtime.h"
 #include "core/paths.h"
+#include "core/settings.h"
 #include "core/text.h"
 
 #ifdef _WIN32
@@ -63,6 +65,35 @@ std::string fileStamp(const std::string &modelPath,
          std::to_string(vt.time_since_epoch().count());
 }
 
+std::string guessDirQuickStamp(const std::string &dir) {
+  static constexpr const char *kProbeFiles[] = {
+      kGuessQidebertaNpuModelFileName,
+      kGuessQidebertaModelFileName,
+      kGuessQidebertaVocabFileName,
+      kGuessNpuModelFileName,
+      kGuessModelFileName,
+      kGuessVocabFileName,
+  };
+  const auto root = utf8Path(dir);
+  std::string out;
+  out.reserve(256);
+  for (const char *name : kProbeFiles) {
+    std::error_code ec1, ec2;
+    const auto p = root / name;
+    const auto sz = std::filesystem::file_size(p, ec1);
+    const auto mt = std::filesystem::last_write_time(p, ec2);
+    if (!ec1 && !ec2) {
+      out += name;
+      out += '=';
+      out += std::to_string(sz);
+      out += ':';
+      out += std::to_string(mt.time_since_epoch().count());
+      out += ';';
+    }
+  }
+  return out;
+}
+
 bool icaseContains(const std::string &haystack, const std::string &needle) {
   auto it = std::search(
       haystack.begin(), haystack.end(), needle.begin(), needle.end(),
@@ -88,6 +119,21 @@ bool icaseEquals(const std::string &a, const std::string &b) {
 
 struct OnnxSentenceGuessRunner::Impl {
   std::string modelsDir;
+  std::string requestedProvider = "cpu";
+  std::string activeProvider = "cpu";
+  std::string fallbackReason;
+  std::string registeredEpName;
+  std::string asyncPendingCacheDir;
+  std::string asyncPendingCacheKey;
+  std::string cachedDir;
+  std::string cachedDirStamp;
+  bool cachedEpResolved = false;
+  std::optional<npu::EpPluginInfo> cachedEp;
+  std::string cachedModelPath;
+  std::string cachedVocabPath;
+  uint32_t maxOrtApiVersion = 0;
+  size_t staticBatchSize = 0;
+  size_t staticSeqLen = 0;
   BertVocab vocab;
   std::string loadedStamp;
   std::string inputIdsName = "input_ids";
@@ -158,6 +204,22 @@ struct OnnxSentenceGuessRunner::Impl {
       }
       dll = mod;
       api = resolved;
+      maxOrtApiVersion = ORT_API_VERSION;
+      if (const char *vs = base->GetVersionString()) {
+        const std::string verStr(vs);
+        const size_t dot1 = verStr.find('.');
+        if (dot1 != std::string::npos) {
+          const size_t dot2 = verStr.find('.', dot1 + 1);
+          const std::string minorStr =
+              dot2 == std::string::npos ? verStr.substr(dot1 + 1)
+                                        : verStr.substr(dot1 + 1, dot2 - dot1 - 1);
+          const unsigned long minor = std::strtoul(minorStr.c_str(), nullptr, 10);
+          if (minor >= ORT_API_VERSION && minor <= 64 &&
+              base->GetApi(static_cast<uint32_t>(minor)) != nullptr) {
+            maxOrtApiVersion = static_cast<uint32_t>(minor);
+          }
+        }
+      }
       return true;
     }
     return false;
@@ -193,6 +255,7 @@ struct OnnxSentenceGuessRunner::Impl {
       }
       dll = mod;
       api = resolved;
+      maxOrtApiVersion = ORT_API_VERSION;
       return true;
     }
     return false;
@@ -210,12 +273,26 @@ struct OnnxSentenceGuessRunner::Impl {
     kvCache.clear();
   }
 
-  void releaseSession() {
+  void clearDiscoveryCache() {
+    cachedDir.clear();
+    cachedDirStamp.clear();
+    cachedEpResolved = false;
+    cachedEp.reset();
+    cachedModelPath.clear();
+    cachedVocabPath.clear();
+  }
+
+  void releaseSession(bool resetDiscoveryCache = true) {
     releaseReranker();
     if (api) {
       if (session) {
         api->ReleaseSession(session);
         session = nullptr;
+      }
+      if (!registeredEpName.empty()) {
+        npu::unregisterPluginEpIfNeeded(api, maxOrtApiVersion, env,
+                                        registeredEpName);
+        registeredEpName.clear();
       }
       if (memInfo) {
         api->ReleaseMemoryInfo(memInfo);
@@ -224,6 +301,15 @@ struct OnnxSentenceGuessRunner::Impl {
     }
     vocab.clear();
     loadedStamp.clear();
+    activeProvider = "cpu";
+    fallbackReason.clear();
+    asyncPendingCacheDir.clear();
+    asyncPendingCacheKey.clear();
+    staticBatchSize = 0;
+    staticSeqLen = 0;
+    if (resetDiscoveryCache) {
+      clearDiscoveryCache();
+    }
   }
 
   bool ensureRuntime() {
@@ -933,7 +1019,26 @@ bool OnnxSentenceGuessRunner::compiledWithOrt() {
 }
 
 void OnnxSentenceGuessRunner::setModelsDir(const std::string &dir) {
-  impl_->modelsDir = dir;
+  if (impl_->modelsDir != dir) {
+    impl_->modelsDir = dir;
+    unload();
+  }
+}
+
+void OnnxSentenceGuessRunner::setProvider(const std::string &provider) {
+  const std::string norm = normalizeAcceleratorProvider(provider);
+  if (impl_->requestedProvider != norm) {
+    impl_->requestedProvider = norm;
+    unload();
+  }
+}
+
+std::string OnnxSentenceGuessRunner::activeProvider() const {
+  return impl_->activeProvider;
+}
+
+std::string OnnxSentenceGuessRunner::providerFallbackReason() const {
+  return impl_->fallbackReason;
 }
 
 bool OnnxSentenceGuessRunner::isLoaded() const {
@@ -946,11 +1051,43 @@ bool OnnxSentenceGuessRunner::isLoaded() const {
 
 void OnnxSentenceGuessRunner::unload() {
 #if ZG_HAS_ORT_C_API
-  impl_->releaseSession();
+  impl_->releaseSession(/*resetDiscoveryCache=*/true);
 #else
   impl_->vocab.clear();
   impl_->loadedStamp.clear();
+  impl_->cachedDir.clear();
+  impl_->cachedDirStamp.clear();
+  impl_->cachedEpResolved = false;
+  impl_->cachedEp.reset();
+  impl_->cachedModelPath.clear();
+  impl_->cachedVocabPath.clear();
 #endif
+}
+
+bool OnnxSentenceGuessRunner::trimEncodedInputForStaticSeq(
+    EncodedGuessInput &encoded, size_t staticSeqLen) {
+  if (staticSeqLen == 0 || encoded.inputIds.size() <= staticSeqLen) {
+    return true;
+  }
+  const size_t overflow = encoded.inputIds.size() - staticSeqLen;
+  const size_t availCtx =
+      encoded.candidateOffset > 1 ? (encoded.candidateOffset - 1) : 0;
+  if (overflow > availCtx) {
+    return false;
+  }
+  const auto drop = static_cast<std::ptrdiff_t>(overflow);
+  encoded.inputIds.erase(encoded.inputIds.begin() + 1,
+                         encoded.inputIds.begin() + 1 + drop);
+  if (encoded.attentionMask.size() >= 1 + overflow) {
+    encoded.attentionMask.erase(encoded.attentionMask.begin() + 1,
+                                encoded.attentionMask.begin() + 1 + drop);
+  }
+  if (encoded.tokenTypeIds.size() >= 1 + overflow) {
+    encoded.tokenTypeIds.erase(encoded.tokenTypeIds.begin() + 1,
+                               encoded.tokenTypeIds.begin() + 1 + drop);
+  }
+  encoded.candidateOffset -= overflow;
+  return encoded.inputIds.size() <= staticSeqLen;
 }
 
 bool OnnxSentenceGuessRunner::ensureLoaded() {
@@ -959,20 +1096,102 @@ bool OnnxSentenceGuessRunner::ensureLoaded() {
 #else
   const std::string dir =
       impl_->modelsDir.empty() ? guessModelsDir() : impl_->modelsDir;
-  const auto activeCsc = resolveActiveGuessCscPaths(dir);
-  const std::string &modelPath = activeCsc.first;
-  const std::string &vocabPath = activeCsc.second;
-  if (modelPath.empty() || vocabPath.empty()) {
-    impl_->releaseSession();
+  const bool wantNpu = (impl_->requestedProvider != "cpu");
+  const std::string quickStamp = guessDirQuickStamp(dir);
+
+  // Hot-path fast check FIRST: avoid discoverEpPlugins() (WinML/COM/registry/junction)
+  // and 21k-line vocab/ONNX header scans on every 200ms typing pause.
+  bool asyncNowReady = false;
+  if (impl_->session != nullptr && impl_->vocab.loaded() &&
+      dir == impl_->cachedDir && quickStamp == impl_->cachedDirStamp &&
+      !impl_->cachedModelPath.empty() && !impl_->cachedVocabPath.empty()) {
+    if (impl_->fallbackReason == "compiling_async" &&
+        !impl_->asyncPendingCacheKey.empty()) {
+      auto pollManifest = [&]() {
+        const auto m = npu::readCacheManifest(impl_->asyncPendingCacheDir,
+                                              impl_->asyncPendingCacheKey);
+        if (m.status == npu::CacheStatus::Ready) {
+          asyncNowReady = true;
+          return true;
+        }
+        if (m.status == npu::CacheStatus::Failed ||
+            m.status == npu::CacheStatus::SlowerThanCpu) {
+          impl_->fallbackReason =
+              m.reason.empty() ? npu::cacheStatusToString(m.status) : m.reason;
+          impl_->asyncPendingCacheDir.clear();
+          impl_->asyncPendingCacheKey.clear();
+          return true;
+        }
+        return false;
+      };
+      if (!pollManifest() &&
+          !npu::isAsyncCompileRunning(impl_->asyncPendingCacheDir,
+                                      impl_->asyncPendingCacheKey)) {
+        // Re-check manifest once after confirming child exit to close write-then-exit race.
+        if (!pollManifest()) {
+          if (!impl_->cachedEp.has_value() ||
+              !npu::launchAsyncCompileWorker(impl_->cachedModelPath,
+                                             impl_->cachedEp->id,
+                                             impl_->asyncPendingCacheDir,
+                                             impl_->asyncPendingCacheKey)) {
+            impl_->fallbackReason = "compile_worker_failed";
+            impl_->asyncPendingCacheDir.clear();
+            impl_->asyncPendingCacheKey.clear();
+          }
+        }
+      }
+    }
+    if (!asyncNowReady) {
+      const std::string stamp =
+          impl_->requestedProvider + "|" + impl_->cachedModelPath + "|" +
+          fileStamp(impl_->cachedModelPath, impl_->cachedVocabPath);
+      if (!stamp.empty() && stamp == impl_->loadedStamp) {
+        if (!impl_->modelsDir.empty()) impl_->ensureRerankerLoaded(dir);
+        return true;
+      }
+    }
+  }
+
+  // If model dir was already scanned and found empty, short-circuit until dir changes or unload().
+  if (impl_->cachedEpResolved && dir == impl_->cachedDir &&
+      quickStamp == impl_->cachedDirStamp &&
+      (impl_->cachedModelPath.empty() || impl_->cachedVocabPath.empty())) {
+    impl_->releaseSession(/*resetDiscoveryCache=*/false);
     return false;
   }
-  const std::string stamp = modelPath + "|" + fileStamp(modelPath, vocabPath);
-  if (impl_->session != nullptr && impl_->vocab.loaded() &&
+
+  if (!impl_->cachedEpResolved) {
+    impl_->cachedEp =
+        wantNpu ? npu::selectEpPlugin(impl_->requestedProvider) : std::nullopt;
+    impl_->cachedEpResolved = true;
+  }
+  const auto &epOpt = impl_->cachedEp;
+
+  if (dir != impl_->cachedDir || quickStamp != impl_->cachedDirStamp ||
+      impl_->cachedModelPath.empty() || impl_->cachedVocabPath.empty()) {
+    const auto activeCsc = resolveActiveGuessCscPaths(
+        dir, /*preferNpuModel=*/wantNpu && epOpt.has_value());
+    impl_->cachedDir = dir;
+    impl_->cachedDirStamp = quickStamp;
+    impl_->cachedModelPath = activeCsc.first;
+    impl_->cachedVocabPath = activeCsc.second;
+  }
+
+  const std::string modelPath = impl_->cachedModelPath;
+  const std::string vocabPath = impl_->cachedVocabPath;
+  if (modelPath.empty() || vocabPath.empty()) {
+    impl_->releaseSession(/*resetDiscoveryCache=*/false);
+    return false;
+  }
+
+  const std::string stamp = impl_->requestedProvider + "|" + modelPath + "|" +
+                            fileStamp(modelPath, vocabPath);
+  if (!asyncNowReady && impl_->session != nullptr && impl_->vocab.loaded() &&
       !stamp.empty() && stamp == impl_->loadedStamp) {
     if (!impl_->modelsDir.empty()) impl_->ensureRerankerLoaded(dir);
     return true;
   }
-  impl_->releaseSession();
+  impl_->releaseSession(/*resetDiscoveryCache=*/false);
   if (!impl_->ensureRuntime()) {
     return false;
   }
@@ -981,38 +1200,129 @@ bool OnnxSentenceGuessRunner::ensureLoaded() {
   }
 
   const OrtApi *api = impl_->api;
-  OrtSessionOptions *opts = nullptr;
-  OrtStatus *st = api->CreateSessionOptions(&opts);
-  if (st != nullptr || opts == nullptr) {
-    if (st) api->ReleaseStatus(st);
-    impl_->vocab.clear();
-    return false;
-  }
   auto checkFree = [&](OrtStatus *s) {
     if (s) api->ReleaseStatus(s);
   };
-  checkFree(api->SetIntraOpNumThreads(opts, 2));
-  checkFree(api->SetInterOpNumThreads(opts, 1));
-  checkFree(api->SetSessionGraphOptimizationLevel(opts, ORT_ENABLE_ALL));
-  checkFree(api->AddSessionConfigEntry(opts, "session.intra_op.allow_spinning", "0"));
-  checkFree(api->AddSessionConfigEntry(opts, "session.inter_op.allow_spinning", "0"));
 
-  const auto fsModel = utf8Path(modelPath);
+  auto createCpuSession = [&](const std::string &path) -> OrtSession * {
+    OrtSessionOptions *opts = nullptr;
+    OrtStatus *st = api->CreateSessionOptions(&opts);
+    if (st != nullptr || opts == nullptr) {
+      if (st) api->ReleaseStatus(st);
+      return nullptr;
+    }
+    checkFree(api->SetIntraOpNumThreads(opts, 2));
+    checkFree(api->SetInterOpNumThreads(opts, 1));
+    checkFree(api->SetSessionGraphOptimizationLevel(opts, ORT_ENABLE_ALL));
+    checkFree(api->AddSessionConfigEntry(opts, "session.intra_op.allow_spinning", "0"));
+    checkFree(api->AddSessionConfigEntry(opts, "session.inter_op.allow_spinning", "0"));
+    OrtSession *s = nullptr;
+    const auto fsPath = utf8Path(path);
+    st = api->CreateSession(impl_->env, fsPath.c_str(), opts, &s);
+    api->ReleaseSessionOptions(opts);
+    if (st != nullptr || s == nullptr) {
+      if (st) api->ReleaseStatus(st);
+      return nullptr;
+    }
+    return s;
+  };
+
   OrtSession *created = nullptr;
-  st = api->CreateSession(impl_->env, fsModel.c_str(), opts, &created);
-  api->ReleaseSessionOptions(opts);
-  if (st != nullptr || created == nullptr) {
-    if (st) api->ReleaseStatus(st);
+  impl_->activeProvider = "cpu";
+  impl_->fallbackReason = wantNpu ? "ep_not_available" : "configured_cpu";
+
+  auto cleanupFailedCreated = [&]() {
+    if (created != nullptr) {
+      api->ReleaseSession(created);
+      created = nullptr;
+    }
+    if (!impl_->registeredEpName.empty()) {
+      npu::unregisterPluginEpIfNeeded(api, impl_->maxOrtApiVersion, impl_->env,
+                                      impl_->registeredEpName);
+      impl_->registeredEpName.clear();
+    }
+    impl_->activeProvider = "cpu";
+    impl_->staticBatchSize = 0;
+    impl_->staticSeqLen = 0;
     impl_->vocab.clear();
-    return false;
+  };
+
+  if (wantNpu && epOpt.has_value()) {
+    const npu::ModelInspection insp = npu::inspectOnnxModelForNpu(modelPath);
+    if (!insp.npuCompatible) {
+      impl_->fallbackReason = insp.reason;
+    } else {
+      const npu::HardwareNpuInfo hw = npu::detectHardwareNpu();
+      const std::string cacheDir = npu::npuCacheDir();
+      const std::string cacheKey =
+          npu::computeModelCacheKey(modelPath, *epOpt, hw.driverVersion);
+      const npu::CacheManifest manifest =
+          npu::readCacheManifest(cacheDir, cacheKey);
+
+      if (manifest.status == npu::CacheStatus::Ready &&
+          !manifest.contextModel.empty()) {
+        OrtSessionOptions *opts = nullptr;
+        if (OrtStatus *st = api->CreateSessionOptions(&opts);
+            st == nullptr && opts != nullptr) {
+          checkFree(api->SetIntraOpNumThreads(opts, 2));
+          checkFree(api->SetInterOpNumThreads(opts, 1));
+          checkFree(api->AddSessionConfigEntry(opts, "session.intra_op.allow_spinning", "0"));
+          checkFree(api->AddSessionConfigEntry(opts, "session.inter_op.allow_spinning", "0"));
+          std::vector<std::pair<std::string, std::string>> epOpts;
+          const auto att = npu::attachPluginEpToSessionOptions(
+              api, impl_->maxOrtApiVersion, impl_->env, opts, *epOpt, epOpts);
+          if (att.attached) {
+            OrtStatus *cst = api->CreateSession(
+                impl_->env, utf8Path(manifest.contextModel).c_str(), opts, &created);
+            if (cst == nullptr && created != nullptr) {
+              impl_->activeProvider = epOpt->id;
+              impl_->fallbackReason = "ok";
+              impl_->registeredEpName = att.registrationName;
+            } else {
+              if (cst) api->ReleaseStatus(cst);
+              npu::unregisterPluginEpIfNeeded(api, impl_->maxOrtApiVersion,
+                                              impl_->env, att.registrationName);
+              impl_->fallbackReason = "ep_session_failed";
+            }
+          } else {
+            impl_->fallbackReason = att.error;
+          }
+          api->ReleaseSessionOptions(opts);
+        } else if (st != nullptr) {
+          api->ReleaseStatus(st);
+        }
+      } else if (manifest.status == npu::CacheStatus::Missing) {
+        // Never compile in-process inside IME server: kick off isolated worker and serve on CPU meanwhile.
+        if (npu::launchAsyncCompileWorker(modelPath, epOpt->id, cacheDir, cacheKey)) {
+          impl_->asyncPendingCacheDir = cacheDir;
+          impl_->asyncPendingCacheKey = cacheKey;
+          impl_->fallbackReason = "compiling_async";
+        } else {
+          impl_->asyncPendingCacheDir.clear();
+          impl_->asyncPendingCacheKey.clear();
+          impl_->fallbackReason = "compile_spawn_failed";
+        }
+      } else {
+        impl_->fallbackReason =
+            manifest.reason.empty() ? npu::cacheStatusToString(manifest.status)
+                                    : manifest.reason;
+      }
+    }
+  }
+
+  if (created == nullptr) {
+    created = createCpuSession(modelPath);
+    if (created == nullptr) {
+      cleanupFailedCreated();
+      return false;
+    }
   }
 
   OrtAllocator *allocator = nullptr;
-  st = api->GetAllocatorWithDefaultOptions(&allocator);
+  OrtStatus *st = api->GetAllocatorWithDefaultOptions(&allocator);
   if (st != nullptr || allocator == nullptr) {
     if (st) api->ReleaseStatus(st);
-    api->ReleaseSession(created);
-    impl_->vocab.clear();
+    cleanupFailedCreated();
     return false;
   }
 
@@ -1022,14 +1332,47 @@ bool OnnxSentenceGuessRunner::ensureLoaded() {
   checkFree(api->SessionGetOutputCount(created, &numOutputs));
 
   std::vector<std::string> inputNames;
+  size_t inputIdsIndex = 0;
   for (size_t i = 0; i < numInputs; ++i) {
     char *name = nullptr;
     OrtStatus *nst = api->SessionGetInputName(created, i, allocator, &name);
     if (nst == nullptr && name != nullptr) {
+      if (icaseEquals(name, "input_ids")) inputIdsIndex = i;
       inputNames.emplace_back(name);
       checkFree(api->AllocatorFree(allocator, name));
     } else if (nst != nullptr) {
       api->ReleaseStatus(nst);
+    }
+  }
+  // Detect static [batch, seq_len] input constraints (required for NPU static-QDQ models).
+  impl_->staticBatchSize = 0;
+  impl_->staticSeqLen = 0;
+  if (numInputs > 0) {
+    OrtTypeInfo *ti = nullptr;
+    if (OrtStatus *tst = api->SessionGetInputTypeInfo(created, inputIdsIndex, &ti);
+        tst == nullptr && ti != nullptr) {
+      const OrtTensorTypeAndShapeInfo *tti = nullptr;
+      if (OrtStatus *cst = api->CastTypeInfoToTensorInfo(ti, &tti);
+          cst == nullptr && tti != nullptr) {
+        size_t nd = 0;
+        if (OrtStatus *dst = api->GetDimensionsCount(tti, &nd);
+            dst == nullptr && nd == 2) {
+          int64_t dims[2] = {0, 0};
+          if (OrtStatus *gst = api->GetDimensions(tti, dims, 2); gst == nullptr) {
+            if (dims[0] > 0) impl_->staticBatchSize = static_cast<size_t>(dims[0]);
+            if (dims[1] > 0) impl_->staticSeqLen = static_cast<size_t>(dims[1]);
+          } else {
+            api->ReleaseStatus(gst);
+          }
+        } else if (dst != nullptr) {
+          api->ReleaseStatus(dst);
+        }
+      } else if (cst != nullptr) {
+        api->ReleaseStatus(cst);
+      }
+      api->ReleaseTypeInfo(ti);
+    } else if (tst != nullptr) {
+      api->ReleaseStatus(tst);
     }
   }
   std::vector<std::string> outputNames;
@@ -1044,8 +1387,7 @@ bool OnnxSentenceGuessRunner::ensureLoaded() {
     }
   }
   if (inputNames.empty() || outputNames.empty()) {
-    api->ReleaseSession(created);
-    impl_->vocab.clear();
+    cleanupFailedCreated();
     return false;
   }
 
@@ -1087,28 +1429,39 @@ std::string OnnxSentenceGuessRunner::run(const SentenceGuessRequest &request) {
   EncodedGuessInput encoded = encodeSentenceGuessInput(
       impl_->vocab, request.candidate, request.precedingContext,
       /*appendTrailingPeriod=*/true);
+  // If loaded model uses a static sequence length (e.g. NPU QDQ [1, 64]), drop
+  // overflow tokens right after [CLS] from the already-extracted trailing context
+  // and shift candidateOffset accordingly (works reliably even with multi-sentence context).
+  if (impl_->staticSeqLen > 0 && encoded.inputIds.size() > impl_->staticSeqLen) {
+    if (!trimEncodedInputForStaticSeq(encoded, impl_->staticSeqLen)) {
+      return {};
+    }
+  }
   const size_t seqLen = encoded.inputIds.size();
   const size_t candLen = encoded.simplifiedChars.size();
   if (seqLen < 4 || candLen == 0) return {};
 
   const OrtApi *api = impl_->api;
-  auto runForwardBatch = [&](std::vector<int64_t> &ids,
-                             std::vector<int64_t> &mask,
-                             std::vector<int64_t> &types,
-                             size_t batch,
-                             std::vector<float> &outBuf,
-                             size_t &outSeq,
-                             size_t &vocabDim) -> bool {
+  auto runSingleOrBatch = [&](const int64_t *idsData,
+                              const int64_t *maskData,
+                              const int64_t *typesData,
+                              size_t batch,
+                              size_t effectiveSeq,
+                              std::vector<float> &outBuf,
+                              size_t &outSeq,
+                              size_t &vocabDim) -> bool {
     const int64_t shape[2] = {static_cast<int64_t>(batch),
-                              static_cast<int64_t>(seqLen)};
+                              static_cast<int64_t>(effectiveSeq)};
     std::vector<const char *> inNames;
     std::vector<OrtValue *> inValues;
     auto addTensor = [&](const std::string &name,
-                         std::vector<int64_t> &vec) -> bool {
+                         const int64_t *dataPtr,
+                         size_t elemCount) -> bool {
       if (name.empty()) return true;
       OrtValue *val = nullptr;
       OrtStatus *st = api->CreateTensorWithDataAsOrtValue(
-          impl_->memInfo, vec.data(), vec.size() * sizeof(int64_t), shape, 2,
+          impl_->memInfo, const_cast<int64_t *>(dataPtr),
+          elemCount * sizeof(int64_t), shape, 2,
           ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64, &val);
       if (st != nullptr || val == nullptr) {
         if (st) api->ReleaseStatus(st);
@@ -1119,9 +1472,10 @@ std::string OnnxSentenceGuessRunner::run(const SentenceGuessRequest &request) {
       return true;
     };
 
-    const bool ok = addTensor(impl_->inputIdsName, ids) &&
-                    addTensor(impl_->attentionMaskName, mask) &&
-                    addTensor(impl_->tokenTypeIdsName, types);
+    const size_t totalElems = batch * effectiveSeq;
+    const bool ok = addTensor(impl_->inputIdsName, idsData, totalElems) &&
+                    addTensor(impl_->attentionMaskName, maskData, totalElems) &&
+                    addTensor(impl_->tokenTypeIdsName, typesData, totalElems);
 
     OrtValue *outVal = nullptr;
     bool extracted = false;
@@ -1173,6 +1527,69 @@ std::string OnnxSentenceGuessRunner::run(const SentenceGuessRequest &request) {
     if (outVal) api->ReleaseValue(outVal);
     for (OrtValue *v : inValues) api->ReleaseValue(v);
     return extracted;
+  };
+
+  auto runForwardBatch = [&](std::vector<int64_t> &ids,
+                             std::vector<int64_t> &mask,
+                             std::vector<int64_t> &types,
+                             size_t batch,
+                             std::vector<float> &outBuf,
+                             size_t &outSeq,
+                             size_t &vocabDim) -> bool {
+    const size_t targetSeq =
+        (impl_->staticSeqLen > 0) ? impl_->staticSeqLen : seqLen;
+    if (seqLen > targetSeq) return false;
+
+    std::vector<int64_t> paddedIds;
+    std::vector<int64_t> paddedMask;
+    std::vector<int64_t> paddedTypes;
+    const int64_t *idsPtr = ids.data();
+    const int64_t *maskPtr = mask.data();
+    const int64_t *typesPtr = types.data();
+    if (targetSeq != seqLen) {
+      paddedIds.assign(batch * targetSeq, 0);
+      paddedMask.assign(batch * targetSeq, 0);
+      paddedTypes.assign(batch * targetSeq, 0);
+      for (size_t b = 0; b < batch; ++b) {
+        for (size_t t = 0; t < seqLen; ++t) {
+          paddedIds[b * targetSeq + t] = ids[b * seqLen + t];
+          paddedMask[b * targetSeq + t] = mask[b * seqLen + t];
+          paddedTypes[b * targetSeq + t] = types[b * seqLen + t];
+        }
+      }
+      idsPtr = paddedIds.data();
+      maskPtr = paddedMask.data();
+      typesPtr = paddedTypes.data();
+    }
+
+    // Static batch=1 models (e.g. NPU QDQ) execute multi-item batches as sequential B=1 slices.
+    if (impl_->staticBatchSize == 1 && batch > 1) {
+      outBuf.clear();
+      outSeq = 0;
+      vocabDim = 0;
+      for (size_t b = 0; b < batch; ++b) {
+        std::vector<float> sliceOut;
+        size_t sSeq = 0;
+        size_t sVocab = 0;
+        if (!runSingleOrBatch(idsPtr + b * targetSeq, maskPtr + b * targetSeq,
+                              typesPtr + b * targetSeq, 1, targetSeq, sliceOut,
+                              sSeq, sVocab)) {
+          return false;
+        }
+        if (b == 0) {
+          outSeq = sSeq;
+          vocabDim = sVocab;
+          outBuf.reserve(batch * outSeq * vocabDim);
+        } else if (sSeq != outSeq || sVocab != vocabDim) {
+          return false;
+        }
+        outBuf.insert(outBuf.end(), sliceOut.begin(), sliceOut.end());
+      }
+      return !outBuf.empty();
+    }
+
+    return runSingleOrBatch(idsPtr, maskPtr, typesPtr, batch, targetSeq,
+                            outBuf, outSeq, vocabDim);
   };
 
   // Pass 1：带尾句号的标准前向（快速命中所有同音/近音高置信度错字，约 12~15ms）
@@ -1376,6 +1793,20 @@ void SentenceGuessWorker::setCustomInferForTest(CustomInferFn fn) {
   customInfer_ = std::move(fn);
 }
 
+void SentenceGuessWorker::setProvider(const std::string &provider) {
+  const std::string norm = normalizeAcceleratorProvider(provider);
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (requestedProvider_ == norm) return;
+  requestedProvider_ = norm;
+  providerDirty_ = true;
+  if (threadStarted_) {
+    cv_.notify_one();
+  } else {
+    runner_.setProvider(norm);
+    providerDirty_ = false;
+  }
+}
+
 void SentenceGuessWorker::ensureThreadStartedLocked() {
   if (threadStarted_ || stopping_) return;
   threadStarted_ = true;
@@ -1469,34 +1900,47 @@ void SentenceGuessWorker::workerLoop() {
     PendingTask task;
     CustomInferFn customInfer;
     bool doUnload = false;
+    bool applyProvider = false;
+    std::string newProvider;
     {
       std::unique_lock<std::mutex> lock(mutex_);
       cv_.wait(lock, [this]() {
-        return stopping_ || unloadRequested_ || pending_.has_value();
+        return stopping_ || unloadRequested_ || providerDirty_ || pending_.has_value();
       });
       if (stopping_) break;
+      if (providerDirty_) {
+        providerDirty_ = false;
+        applyProvider = true;
+        newProvider = requestedProvider_;
+      }
       if (unloadRequested_) {
         unloadRequested_ = false;
         doUnload = true;
-      } else if (pending_.has_value()) {
+      } else if (!applyProvider && pending_.has_value()) {
         const auto runAt = pending_->runAt;
         const uint64_t sid = pending_->sessionId;
         const uint64_t gen = pending_->generation;
         if (std::chrono::steady_clock::now() < runAt) {
           cv_.wait_until(lock, runAt, [this, sid, gen]() {
-            return stopping_ || unloadRequested_ || !pending_.has_value() ||
-                   pending_->sessionId != sid || pending_->generation != gen;
+            return stopping_ || unloadRequested_ || providerDirty_ ||
+                   !pending_.has_value() || pending_->sessionId != sid ||
+                   pending_->generation != gen;
           });
           continue;
         }
         task = std::move(*pending_);
         pending_.reset();
         customInfer = customInfer_;
-      } else {
+      } else if (!applyProvider) {
         continue;
       }
     }
 
+    if (applyProvider) {
+      runner_.setProvider(newProvider);
+      if (doUnload) runner_.unload();
+      continue;
+    }
     if (doUnload) {
       runner_.unload();
       continue;

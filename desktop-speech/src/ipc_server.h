@@ -31,8 +31,8 @@ struct IpcServerConfig {
 /**
  * Cross-platform JSON-lines IPC session handler shared by Named Pipe, Unix socket, and --stdio.
  *
- * Commands: ping, list_devices, warmup, set_idle_timeout, prewarm, start, stop, cancel, unload, shutdown.
- * Events:   pong, devices, ready, state, amplitude, partial, segment_final, final, cancelled, error.
+ * Commands: ping, status, list_devices, warmup, set_idle_timeout, prewarm, start, stop, cancel, unload, shutdown.
+ * Events:   pong, status, warmup, devices, ready, state, amplitude, partial, segment_final, final, cancelled, error.
  */
 class SpeechIpcSession {
  public:
@@ -70,6 +70,7 @@ class SpeechIpcSession {
  private:
   void emitEvent(const std::string &jsonObj);
   void emitState(int64_t sessionId, const char *state);
+  void handleStatus();
   void handleWarmup(const JsonValue &msg);
   void handleSetIdleTimeout(const JsonValue &msg);
   void handlePrewarm(const JsonValue &msg);

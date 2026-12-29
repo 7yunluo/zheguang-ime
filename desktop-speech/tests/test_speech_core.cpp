@@ -20,6 +20,7 @@
 #include "ipc_server.h"
 #include "json_util.h"
 #include "online_asr.h"
+#include "sherpa-onnx/c-api/c-api.h"
 #include "sherpa_engine.h"
 #include "speech_text_clean.h"
 #include "voice_corrector.h"
@@ -1450,6 +1451,389 @@ void testMultimodalVoiceUpgradesParity() {
   CHECK_EQ_STR("折光 -> 晢珖", learner.formatPromotedRulesText());
 }
 
+void appendPbVarint(std::string &out, uint64_t v) {
+  while (v >= 0x80u) {
+    out.push_back(static_cast<char>((v & 0x7Fu) | 0x80u));
+    v >>= 7;
+  }
+  out.push_back(static_cast<char>(v));
+}
+
+void appendPbLenField(std::string &out, uint32_t fieldNum, const std::string &payload) {
+  appendPbVarint(out, (static_cast<uint64_t>(fieldNum) << 3) | 2u);
+  appendPbVarint(out, payload.size());
+  out.append(payload);
+}
+
+void appendPbVarintField(std::string &out, uint32_t fieldNum, uint64_t v) {
+  appendPbVarint(out, (static_cast<uint64_t>(fieldNum) << 3) | 0u);
+  appendPbVarint(out, v);
+}
+
+std::string buildSyntheticOnnxBytes(const std::vector<std::string> &opTypes,
+                                    const std::vector<int64_t> &inputDims,
+                                    const std::string &dynamicDimParam = "") {
+  std::string graph;
+  for (const auto &op : opTypes) {
+    std::string node;
+    appendPbLenField(node, 4, op);
+    appendPbLenField(graph, 1, node);
+  }
+  std::string shape;
+  for (int64_t d : inputDims) {
+    std::string dim;
+    if (d > 0) {
+      appendPbVarintField(dim, 1, static_cast<uint64_t>(d));
+    } else {
+      appendPbLenField(dim, 2, dynamicDimParam.empty() ? "T" : dynamicDimParam);
+    }
+    appendPbLenField(shape, 1, dim);
+  }
+  std::string tensorType;
+  appendPbVarintField(tensorType, 1, 1);  // FLOAT
+  appendPbLenField(tensorType, 2, shape);
+  std::string typeProto;
+  appendPbLenField(typeProto, 1, tensorType);
+  std::string valInfo;
+  appendPbLenField(valInfo, 1, "x");
+  appendPbLenField(valInfo, 2, typeProto);
+  appendPbLenField(graph, 11, valInfo);
+
+  std::string opset;
+  appendPbVarintField(opset, 2, 17);
+
+  std::string model;
+  appendPbVarintField(model, 1, 9);  // ir_version = 9
+  appendPbLenField(model, 7, graph);
+  appendPbLenField(model, 8, opset);
+  return model;
+}
+
+void testSpeechProviderPlanningAndCrashGuards() {
+  using namespace zg::speech;
+
+  const auto tmpDir = makeTempDir("provider_plan");
+  const auto cacheDir = tmpDir / "cache";
+  std::filesystem::create_directories(cacheDir);
+  const std::string cacheDirStr = zg::pathToUtf8(cacheDir);
+
+  const std::string cpuDynPath = zg::pathToUtf8(tmpDir / "encoder.int8.onnx");
+  const std::string npuQdqPath = zg::pathToUtf8(tmpDir / "encoder.npu.qdq.onnx");
+  const std::string ctxPath = zg::pathToUtf8(tmpDir / "encoder.ctx.onnx");
+  const std::string mockEpDll = zg::pathToUtf8(tmpDir / "onnxruntime_vitisai_ep.dll");
+
+  zg::writeFile(cpuDynPath, buildSyntheticOnnxBytes({"DynamicQuantizeLinear", "MatMulInteger"}, {1, 61, 80}));
+  zg::writeFile(npuQdqPath, buildSyntheticOnnxBytes({"QuantizeLinear", "MatMul", "DequantizeLinear"}, {1, 61, 80}));
+  zg::writeFile(ctxPath, buildSyntheticOnnxBytes({"EPContext"}, {1, 61, 80}));
+  zg::writeFile(mockEpDll, "MZ_MOCK_EP_DLL");
+
+  zg::npu::EpPluginInfo mockVitis;
+  mockVitis.id = "vitisai";
+  mockVitis.epName = "VitisAIExecutionProvider";
+  mockVitis.deviceType = "npu";
+  mockVitis.vendor = "AMD";
+  mockVitis.source = "user_dir";
+  mockVitis.version = "2.1000.81.0";
+  mockVitis.libraryPath = mockEpDll;
+  mockVitis.resolvedLibraryPath = mockEpDll;
+  mockVitis.certified = true;
+  mockVitis.available = true;
+  const std::vector<zg::npu::EpPluginInfo> mockPlugins = {mockVitis};
+  const std::vector<zg::npu::EpPluginInfo> noPlugins;
+  const std::string mockDriver = "32.0.20102.4480";
+
+  // 1. Explicit CPU stays on CPU with empty fallback reason.
+  {
+    const auto p = planSpeechProviderExecution(
+        "cpu", cpuDynPath, npuQdqPath, true, "decoder,joiner", cacheDirStr, &mockPlugins, &mockDriver);
+    CHECK_EQ_STR("cpu", p.activeProvider);
+    CHECK_EQ_STR("cpu", p.sherpaProviderArg);
+    CHECK_EQ_STR("", p.fallbackReason);
+    CHECK_EQ_STR(cpuDynPath, p.primaryModelPath);
+  }
+
+  // 2. Crash guard: unpatched sherpa-onnx MUST NEVER pass "qnn" (prevents _Exit(-1)).
+  {
+    const auto pQnn = planSpeechProviderExecution(
+        "qnn", cpuDynPath, "", false, "decoder,joiner", cacheDirStr, &mockPlugins, &mockDriver);
+    CHECK_EQ_STR("cpu", pQnn.activeProvider);
+    CHECK_EQ_STR("cpu", pQnn.sherpaProviderArg);
+    CHECK_EQ_STR("qnn_native_unavailable", pQnn.fallbackReason);
+
+    const auto pAuto = planSpeechProviderExecution(
+        "auto", cpuDynPath, npuQdqPath, false, "decoder,joiner", cacheDirStr, &mockPlugins, &mockDriver);
+    CHECK_EQ_STR("cpu", pAuto.activeProvider);
+    CHECK_EQ_STR("cpu", pAuto.sherpaProviderArg);
+    CHECK_EQ_STR("sherpa_no_plugin_ep", pAuto.fallbackReason);
+  }
+
+  // 3. Patched sherpa-onnx + no EP plugins discovered -> graceful ep_not_found fallback.
+  {
+    const auto p = planSpeechProviderExecution(
+        "npu", cpuDynPath, npuQdqPath, true, "decoder,joiner", cacheDirStr, &noPlugins, &mockDriver);
+    CHECK_EQ_STR("cpu", p.activeProvider);
+    CHECK_EQ_STR("cpu", p.sherpaProviderArg);
+    CHECK_EQ_STR("ep_not_found", p.fallbackReason);
+  }
+
+  // 4. Patched sherpa-onnx + legacy DynamicQuantizeLinear INT8 model -> cleanly stays on CPU with model_dynamic_int8.
+  {
+    const auto p = planSpeechProviderExecution(
+        "auto", cpuDynPath, "", true, "decoder,joiner", cacheDirStr, &mockPlugins, &mockDriver);
+    CHECK_EQ_STR("cpu", p.activeProvider);
+    CHECK_EQ_STR("cpu", p.sherpaProviderArg);
+    CHECK_EQ_STR("model_dynamic_int8", p.fallbackReason);
+    CHECK(!p.shouldTriggerAsyncCompile);
+  }
+
+  // 5. Patched sherpa-onnx + Static QDQ model + missing cache -> stays on CPU and schedules isolated async compile.
+  {
+    const auto p = planSpeechProviderExecution(
+        "auto", cpuDynPath, npuQdqPath, true, "decoder,joiner", cacheDirStr, &mockPlugins, &mockDriver);
+    CHECK_EQ_STR("cpu", p.activeProvider);
+    CHECK_EQ_STR("cpu", p.sherpaProviderArg);
+    CHECK_EQ_STR("cache_compiling", p.fallbackReason);
+    CHECK(p.shouldTriggerAsyncCompile);
+    CHECK_EQ_STR(npuQdqPath, p.asyncCompileModelPath);
+    CHECK_EQ_STR("vitisai", p.asyncCompileEpId);
+    CHECK_EQ_STR(cacheDirStr, p.asyncCompileCacheDir);
+    CHECK_EQ_STR(zg::npu::computeModelCacheKey(npuQdqPath, mockVitis, mockDriver),
+                 p.asyncCompileCacheKey);
+  }
+
+  // 5b. P2 #13: Built-in "cuda" provider must pass through when pluginEpSupported is true OR false.
+  {
+    const auto pCudaPatched = planSpeechProviderExecution(
+        "cuda", cpuDynPath, npuQdqPath, true, "decoder,joiner", cacheDirStr, &noPlugins, &mockDriver);
+    CHECK_EQ_STR("cuda", pCudaPatched.activeProvider);
+    CHECK_EQ_STR("cuda", pCudaPatched.sherpaProviderArg);
+    CHECK_EQ_STR("", pCudaPatched.fallbackReason);
+
+    const auto pCudaStock = planSpeechProviderExecution(
+        "cuda", cpuDynPath, npuQdqPath, false, "decoder,joiner", cacheDirStr, &noPlugins, &mockDriver);
+    CHECK_EQ_STR("cuda", pCudaStock.activeProvider);
+    CHECK_EQ_STR("cuda", pCudaStock.sherpaProviderArg);
+    CHECK_EQ_STR("", pCudaStock.fallbackReason);
+  }
+
+  // 5c. P0 #1: Variable-frame offline models (supportsStaticNpuChunks == false) stay on CPU with
+  //     dynamic_frames_unsupported_on_npu for NPU/auto/vendor requests (and write zero .cfg files),
+  //     while CPU and CUDA keep working normally.
+  {
+    auto countCfgFiles = [&]() -> size_t {
+      size_t n = 0;
+      std::error_code ecCount;
+      for (const auto &entry : std::filesystem::directory_iterator(cacheDir, ecCount)) {
+        if (entry.path().extension() == ".cfg") ++n;
+      }
+      return n;
+    };
+    const size_t cfgBefore = countCfgFiles();
+    for (const char *req : {"auto", "npu", "vitisai", "openvino", "qnn", "directml"}) {
+      const auto pOff = planSpeechProviderExecution(
+          req, cpuDynPath, ctxPath, true, "", cacheDirStr, &mockPlugins, &mockDriver,
+          /*supportsStaticNpuChunks=*/false);
+      CHECK_EQ_STR("cpu", pOff.activeProvider);
+      CHECK_EQ_STR("cpu", pOff.sherpaProviderArg);
+      CHECK_EQ_STR("dynamic_frames_unsupported_on_npu", pOff.fallbackReason);
+      CHECK(!pOff.usingPreCompiledContext);
+      CHECK(!pOff.shouldTriggerAsyncCompile);
+      CHECK_EQ_STR(cpuDynPath, pOff.primaryModelPath);
+    }
+    CHECK(countCfgFiles() == cfgBefore);
+
+    const auto pOffCpu = planSpeechProviderExecution(
+        "cpu", cpuDynPath, ctxPath, true, "", cacheDirStr, &mockPlugins, &mockDriver,
+        /*supportsStaticNpuChunks=*/false);
+    CHECK_EQ_STR("cpu", pOffCpu.activeProvider);
+    CHECK_EQ_STR("", pOffCpu.fallbackReason);
+
+    const auto pOffCuda = planSpeechProviderExecution(
+        "cuda", cpuDynPath, ctxPath, true, "", cacheDirStr, &mockPlugins, &mockDriver,
+        /*supportsStaticNpuChunks=*/false);
+    CHECK_EQ_STR("cuda", pOffCuda.activeProvider);
+    CHECK_EQ_STR("cuda", pOffCuda.sherpaProviderArg);
+    CHECK_EQ_STR("", pOffCuda.fallbackReason);
+  }
+
+  // 5d. P1 #6: Pending async compile state polling & terminal latching.
+  {
+    const std::string pollKey = "poll_test_key_01";
+    PendingCompileState pending{cacheDirStr, pollKey};
+    SpeechProviderStatus status;
+    status.activeProvider = "cpu";
+    status.fallbackReason = "cache_compiling";
+
+    // Missing manifest -> keep polling.
+    CHECK(pollPendingSpeechNpuCompile(pending, status) == PendingCompilePollAction::kNone);
+    CHECK(pending.active());
+    CHECK_EQ_STR("cache_compiling", status.fallbackReason);
+
+    // Ready manifest with missing context file -> latch cache_failed & stop polling.
+    zg::npu::CacheManifest m;
+    m.cacheKey = pollKey;
+    m.epName = mockVitis.epName;
+    m.epVersion = mockVitis.version;
+    m.driverVersion = mockDriver;
+    m.sourceModel = npuQdqPath;
+    m.status = zg::npu::CacheStatus::Ready;
+    m.contextModel = zg::pathToUtf8(tmpDir / "does_not_exist.ctx.onnx");
+    CHECK(zg::npu::writeCacheManifest(cacheDirStr, m));
+    CHECK(pollPendingSpeechNpuCompile(pending, status) == PendingCompilePollAction::kLatchedTerminal);
+    CHECK(!pending.active());
+    CHECK_EQ_STR("cache_failed", status.fallbackReason);
+    // Once stopped, subsequent polls are no-ops.
+    CHECK(pollPendingSpeechNpuCompile(pending, status) == PendingCompilePollAction::kNone);
+
+    // Ready manifest with existing .ctx.onnx -> request NPU reload & clear pending.
+    pending = PendingCompileState{cacheDirStr, pollKey};
+    status.fallbackReason = "cache_compiling";
+    m.status = zg::npu::CacheStatus::Ready;
+    m.contextModel = ctxPath;
+    CHECK(zg::npu::writeCacheManifest(cacheDirStr, m));
+    CHECK(pollPendingSpeechNpuCompile(pending, status) == PendingCompilePollAction::kReloadForNpu);
+    CHECK(!pending.active());
+
+    // SlowerThanCpu manifest -> latch cache_slower_than_cpu & stop polling.
+    pending = PendingCompileState{cacheDirStr, pollKey};
+    status.fallbackReason = "cache_compiling";
+    m.status = zg::npu::CacheStatus::SlowerThanCpu;
+    CHECK(zg::npu::writeCacheManifest(cacheDirStr, m));
+    CHECK(pollPendingSpeechNpuCompile(pending, status) == PendingCompilePollAction::kLatchedTerminal);
+    CHECK(!pending.active());
+    CHECK_EQ_STR("cache_slower_than_cpu", status.fallbackReason);
+
+    // Failed manifest -> latch cache_failed & stop polling.
+    pending = PendingCompileState{cacheDirStr, pollKey};
+    status.fallbackReason = "cache_compiling";
+    m.status = zg::npu::CacheStatus::Failed;
+    CHECK(zg::npu::writeCacheManifest(cacheDirStr, m));
+    CHECK(pollPendingSpeechNpuCompile(pending, status) == PendingCompilePollAction::kLatchedTerminal);
+    CHECK(!pending.active());
+    CHECK_EQ_STR("cache_failed", status.fallbackReason);
+  }
+
+  // 6. Patched sherpa-onnx + Static QDQ model + Ready cache manifest -> routes to plugin:<cfg> with .ctx.onnx!
+  {
+    const std::string key = zg::npu::computeModelCacheKey(npuQdqPath, mockVitis, mockDriver);
+    zg::npu::CacheManifest m;
+    m.status = zg::npu::CacheStatus::Ready;
+    m.cacheKey = key;
+    m.epName = mockVitis.epName;
+    m.epVersion = mockVitis.version;
+    m.driverVersion = mockDriver;
+    m.sourceModel = npuQdqPath;
+    m.contextModel = ctxPath;
+    CHECK(zg::npu::writeCacheManifest(cacheDirStr, m));
+
+    const auto p = planSpeechProviderExecution(
+        "vitisai", cpuDynPath, npuQdqPath, true, "decoder,joiner", cacheDirStr, &mockPlugins, &mockDriver);
+    CHECK_EQ_STR("vitisai", p.activeProvider);
+    CHECK_EQ_STR("", p.fallbackReason);
+    CHECK(p.usingPreCompiledContext);
+    CHECK_EQ_STR(ctxPath, p.primaryModelPath);
+    CHECK(p.sherpaProviderArg.rfind("plugin:", 0) == 0);
+    const std::string cfgPath = p.sherpaProviderArg.substr(7);
+    const std::string cfgText = zg::readFile(cfgPath);
+    CHECK(cfgText.find("ep_name=VitisAIExecutionProvider") != std::string::npos);
+    CHECK(cfgText.find("device_type=npu") != std::string::npos);
+    CHECK(cfgText.find("opt.cpu_submodels=decoder,joiner") != std::string::npos);
+
+    // 7. SlowerThanCpu and Failed manifests fall back cleanly without recompiling.
+    m.status = zg::npu::CacheStatus::SlowerThanCpu;
+    CHECK(zg::npu::writeCacheManifest(cacheDirStr, m));
+    const auto pSlow = planSpeechProviderExecution(
+        "auto", cpuDynPath, npuQdqPath, true, "decoder,joiner", cacheDirStr, &mockPlugins, &mockDriver);
+    CHECK_EQ_STR("cpu", pSlow.activeProvider);
+    CHECK_EQ_STR("cache_slower_than_cpu", pSlow.fallbackReason);
+    CHECK(!pSlow.shouldTriggerAsyncCompile);
+
+    m.status = zg::npu::CacheStatus::Failed;
+    CHECK(zg::npu::writeCacheManifest(cacheDirStr, m));
+    const auto pFail = planSpeechProviderExecution(
+        "auto", cpuDynPath, npuQdqPath, true, "decoder,joiner", cacheDirStr, &mockPlugins, &mockDriver);
+    CHECK_EQ_STR("cpu", pFail.activeProvider);
+    CHECK_EQ_STR("cache_failed", pFail.fallbackReason);
+    CHECK(!pFail.shouldTriggerAsyncCompile);
+  }
+
+  // 8. Direct EPContext model activates Plugin EP v2 immediately.
+  {
+    const auto pCtx = planSpeechProviderExecution(
+        "npu", cpuDynPath, ctxPath, true, "", cacheDirStr, &mockPlugins, &mockDriver);
+    CHECK_EQ_STR("vitisai", pCtx.activeProvider);
+    CHECK(pCtx.usingPreCompiledContext);
+    CHECK_EQ_STR(ctxPath, pCtx.primaryModelPath);
+    CHECK(pCtx.sherpaProviderArg.rfind("plugin:", 0) == 0);
+  }
+
+  // 9. IPC ping & status commands expose active_provider, provider_fallback_reason, sherpa_plugin_ep_v2.
+  {
+    std::vector<std::string> emitted;
+    SpeechIpcSession ipc(zg::pathToUtf8(tmpDir), 300000,
+                         [&](const std::string &line) { emitted.push_back(line); });
+    CHECK(ipc.handleLine(R"({"cmd":"ping"})"));
+    CHECK(ipc.handleLine(R"({"cmd":"status"})"));
+    CHECK(emitted.size() == 2);
+    const auto pong = parseJson(emitted[0]);
+    CHECK(pong.has_value() && pong->find("sherpa_plugin_ep_v2") != nullptr);
+    const auto st = parseJson(emitted[1]);
+    CHECK(st.has_value());
+    CHECK_EQ_STR("status", st->find("event")->asString());
+    CHECK_EQ_STR("cpu", st->find("active_provider")->asString());
+    CHECK(st->find("provider_fallback_reason") != nullptr);
+    CHECK(st->find("sherpa_plugin_ep_v2") != nullptr);
+    ipc.shutdown();
+  }
+
+  // 10. P0 #2: Patched sherpa-onnx C API catches Ort::Exception across the /MT DLL boundary
+  //     and returns nullptr cleanly instead of terminating on corrupt models or invalid plugin cfg.
+  if (sherpaHasPluginEpV2()) {
+    const std::string corruptOnnx = zg::pathToUtf8(tmpDir / "corrupt_model.onnx");
+    const std::string dummyTokens = zg::pathToUtf8(tmpDir / "tokens.txt");
+    zg::writeFile(corruptOnnx, "NOT_VALID_ONNX_PROTOBUF_BYTES");
+    zg::writeFile(dummyTokens, "<blk> 0\n");
+
+    SherpaOnnxOfflineRecognizerConfig offCfg{};
+    offCfg.feat_config.sample_rate = kSherpaSampleRate;
+    offCfg.feat_config.feature_dim = 80;
+    offCfg.model_config.sense_voice.model = corruptOnnx.c_str();
+    offCfg.model_config.sense_voice.language = "auto";
+    offCfg.model_config.sense_voice.use_itn = 1;
+    offCfg.model_config.tokens = dummyTokens.c_str();
+    offCfg.model_config.num_threads = 1;
+    offCfg.model_config.provider = "cpu";
+    offCfg.decoding_method = "greedy_search";
+    const SherpaOnnxOfflineRecognizer *badOff = SherpaOnnxCreateOfflineRecognizer(&offCfg);
+    CHECK(badOff == nullptr);
+    if (badOff) SherpaOnnxDestroyOfflineRecognizer(badOff);
+
+    SherpaOnnxOnlineRecognizerConfig onCfg{};
+    onCfg.feat_config.sample_rate = kSherpaSampleRate;
+    onCfg.feat_config.feature_dim = 80;
+    onCfg.model_config.transducer.encoder = corruptOnnx.c_str();
+    onCfg.model_config.transducer.decoder = corruptOnnx.c_str();
+    onCfg.model_config.transducer.joiner = corruptOnnx.c_str();
+    onCfg.model_config.tokens = dummyTokens.c_str();
+    onCfg.model_config.num_threads = 1;
+    onCfg.model_config.provider = "cpu";
+    onCfg.model_config.model_type = "zipformer2";
+    onCfg.decoding_method = "greedy_search";
+    const SherpaOnnxOnlineRecognizer *badOn = SherpaOnnxCreateOnlineRecognizer(&onCfg);
+    CHECK(badOn == nullptr);
+    if (badOn) SherpaOnnxDestroyOnlineRecognizer(badOn);
+
+    const std::string missingPluginArg = "plugin:" + zg::pathToUtf8(tmpDir / "missing_ep.cfg");
+    onCfg.model_config.provider = missingPluginArg.c_str();
+    const SherpaOnnxOnlineRecognizer *badPlugin = SherpaOnnxCreateOnlineRecognizer(&onCfg);
+    CHECK(badPlugin == nullptr);
+    if (badPlugin) SherpaOnnxDestroyOnlineRecognizer(badPlugin);
+  }
+
+  std::error_code ec;
+  std::filesystem::remove_all(tmpDir, ec);
+}
+
 }  // namespace
 
 int main() {
@@ -1467,6 +1851,7 @@ int main() {
   testCrossBoundaryCorruptionRegressionsAndLmCorrector();
   testVoicePolishPolicyAndConfig();
   testMultimodalVoiceUpgradesParity();
+  testSpeechProviderPlanningAndCrashGuards();
 
   if (gFailures > 0) {
     std::fprintf(stderr, "FAILED: %d check(s) failed\n", gFailures);

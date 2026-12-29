@@ -268,8 +268,13 @@ bool SpeechIpcSession::handleLine(const std::string &line) {
     JsonObjectBuilder ob;
     ob.put("event", "pong")
         .put("version", kSpeechVersion)
-        .put("sherpa_version", sherpaVersionString());
+        .put("sherpa_version", sherpaVersionString())
+        .putBool("sherpa_plugin_ep_v2", sherpaHasPluginEpV2());
     emitEvent(ob.str());
+    return true;
+  }
+  if (cmd == "status") {
+    handleStatus();
     return true;
   }
   if (cmd == "list_devices") {
@@ -320,6 +325,26 @@ bool SpeechIpcSession::handleLine(const std::string &line) {
   return true;
 }
 
+void SpeechIpcSession::handleStatus() {
+  std::string stateCopy;
+  {
+    std::lock_guard<std::mutex> lock(stateMutex_);
+    stateCopy = stateName_;
+  }
+  const SpeechProviderStatus st = engine_.providerStatus();
+  JsonObjectBuilder ob;
+  ob.put("event", "status")
+      .put("state", stateCopy)
+      .put("mode", st.resolvedMode)
+      .put("requested_provider", st.requestedProvider)
+      .put("active_provider", st.activeProvider)
+      .put("provider_fallback_reason", st.fallbackReason)
+      .putBool("sherpa_plugin_ep_v2", st.pluginEpSupported)
+      .putBool("using_precompiled_context", st.usingPreCompiledContext)
+      .put("sherpa_version", sherpaVersionString());
+  emitEvent(ob.str());
+}
+
 void SpeechIpcSession::handleWarmup(const JsonValue &msg) {
   if (const auto *v = msg.find("idle_timeout_sec")) {
     const int64_t sec = v->asInt(0);
@@ -330,7 +355,23 @@ void SpeechIpcSession::handleWarmup(const JsonValue &msg) {
     return;
   }
   // Model-only background warmup: deliberately does NOT open the microphone.
-  engine_.warmup(opts, [](bool, const std::string &) {}, /*reuseLoaded=*/false);
+  engine_.warmup(
+      opts,
+      [this](bool ok, const std::string &modeOrErr) {
+        const SpeechProviderStatus st = engine_.providerStatus();
+        JsonObjectBuilder ob;
+        ob.put("event", "warmup")
+            .putBool("ok", ok)
+            .put("mode", ok ? modeOrErr : st.resolvedMode)
+            .put("requested_provider", st.requestedProvider)
+            .put("active_provider", st.activeProvider)
+            .put("provider_fallback_reason", st.fallbackReason)
+            .putBool("sherpa_plugin_ep_v2", st.pluginEpSupported)
+            .putBool("using_precompiled_context", st.usingPreCompiledContext);
+        if (!ok) ob.put("message", modeOrErr);
+        emitEvent(ob.str());
+      },
+      /*reuseLoaded=*/false);
 }
 
 void SpeechIpcSession::handleSetIdleTimeout(const JsonValue &msg) {
@@ -505,8 +546,15 @@ void SpeechIpcSession::handleStart(const JsonValue &msg) {
       }
     }
     if (!active) return;
+    const SpeechProviderStatus st = engine_.providerStatus();
     JsonObjectBuilder ob;
-    ob.put("event", "ready").put("session_id", readySid).put("mode", resolvedMode);
+    ob.put("event", "ready")
+        .put("session_id", readySid)
+        .put("mode", resolvedMode)
+        .put("active_provider", st.activeProvider)
+        .put("provider_fallback_reason", st.fallbackReason)
+        .putBool("sherpa_plugin_ep_v2", st.pluginEpSupported)
+        .putBool("using_precompiled_context", st.usingPreCompiledContext);
     emitEvent(ob.str());
     emitState(readySid, "listening");
   };

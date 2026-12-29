@@ -12,11 +12,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 pub const GUESS_MODEL_FILE_NAME: &str = "macbert4csc-int8.onnx";
+pub const GUESS_NPU_MODEL_FILE_NAME: &str = "macbert4csc-npu-qdq.onnx";
 pub const GUESS_MODEL_PART_FILE_NAME: &str = "macbert4csc-int8.onnx.part";
+pub const GUESS_NPU_MODEL_PART_FILE_NAME: &str = "macbert4csc-npu-qdq.onnx.part";
 pub const GUESS_VOCAB_FILE_NAME: &str = "vocab.txt";
 pub const GUESS_VOCAB_PART_FILE_NAME: &str = "vocab.txt.part";
 
 pub const GUESS_QIDEBERTA_MODEL_FILE_NAME: &str = "qideberta-csc-int8.onnx";
+pub const GUESS_QIDEBERTA_NPU_MODEL_FILE_NAME: &str = "qideberta-csc-npu-qdq.onnx";
+pub const GUESS_QIDEBERTA_NPU_MODEL_PART_FILE_NAME: &str = "qideberta-csc-npu-qdq.onnx.part";
 pub const GUESS_QIDEBERTA_VOCAB_FILE_NAME: &str = "qideberta-vocab.txt";
 
 pub const GUESS_RERANKER_MODEL_FILE_NAME: &str = "lm_step.ort";
@@ -280,22 +284,30 @@ pub fn is_valid_vocab_file(path: &Path) -> bool {
 }
 
 fn active_csc_installed_bytes(models_dir: &Path) -> Option<u64> {
-    let qi_model = models_dir.join(GUESS_QIDEBERTA_MODEL_FILE_NAME);
-    let qi_vocab = models_dir.join(GUESS_QIDEBERTA_VOCAB_FILE_NAME);
-    if is_valid_onnx_file(&qi_model, GUESS_MODEL_MIN_VALID_BYTES) && is_valid_vocab_file(&qi_vocab)
-    {
-        let m = fs::metadata(&qi_model).map(|x| x.len()).unwrap_or(0);
-        let v = fs::metadata(&qi_vocab).map(|x| x.len()).unwrap_or(0);
-        return Some(m.saturating_add(v));
-    }
-    let model_path = guess_model_file_path(models_dir);
-    let vocab_path = guess_vocab_file_path(models_dir);
-    if is_valid_onnx_file(&model_path, GUESS_MODEL_MIN_VALID_BYTES)
-        && is_valid_vocab_file(&vocab_path)
-    {
-        let m = fs::metadata(&model_path).map(|x| x.len()).unwrap_or(0);
-        let v = fs::metadata(&vocab_path).map(|x| x.len()).unwrap_or(0);
-        return Some(m.saturating_add(v));
+    // Match `linux/src/core/guess_model.cpp::resolveActiveGuessCscPaths` so standalone
+    // NPU static QDQ installs keep 「启用智能预测」 enabled in Settings.
+    let candidates = [
+        (
+            GUESS_QIDEBERTA_NPU_MODEL_FILE_NAME,
+            GUESS_QIDEBERTA_VOCAB_FILE_NAME,
+        ),
+        (
+            GUESS_QIDEBERTA_MODEL_FILE_NAME,
+            GUESS_QIDEBERTA_VOCAB_FILE_NAME,
+        ),
+        (GUESS_NPU_MODEL_FILE_NAME, GUESS_VOCAB_FILE_NAME),
+        (GUESS_MODEL_FILE_NAME, GUESS_VOCAB_FILE_NAME),
+    ];
+    for (model_name, vocab_name) in candidates {
+        let model_path = models_dir.join(model_name);
+        let vocab_path = models_dir.join(vocab_name);
+        if is_valid_onnx_file(&model_path, GUESS_MODEL_MIN_VALID_BYTES)
+            && is_valid_vocab_file(&vocab_path)
+        {
+            let m = fs::metadata(&model_path).map(|x| x.len()).unwrap_or(0);
+            let v = fs::metadata(&vocab_path).map(|x| x.len()).unwrap_or(0);
+            return Some(m.saturating_add(v));
+        }
     }
     None
 }
@@ -305,16 +317,29 @@ pub fn inspect_guess_status(models_dir: &Path) -> GuessDiskStatus {
         return GuessDiskStatus::Installed { bytes: csc_bytes };
     }
     let mut partial = 0u64;
-    let model_part = guess_model_part_path(models_dir);
-    if let Ok(meta) = fs::metadata(&model_part) {
-        if meta.is_file() {
-            partial = partial.saturating_add(meta.len());
+    for part_name in [
+        GUESS_MODEL_PART_FILE_NAME,
+        GUESS_NPU_MODEL_PART_FILE_NAME,
+        GUESS_QIDEBERTA_NPU_MODEL_PART_FILE_NAME,
+    ] {
+        let part_path = models_dir.join(part_name);
+        if let Ok(meta) = fs::metadata(&part_path) {
+            if meta.is_file() {
+                partial = partial.saturating_add(meta.len());
+            }
         }
     }
-    let model_path = guess_model_file_path(models_dir);
-    if is_valid_onnx_file(&model_path, GUESS_MODEL_MIN_VALID_BYTES) {
-        if let Ok(meta) = fs::metadata(&model_path) {
-            partial = partial.saturating_add(meta.len());
+    for model_name in [
+        GUESS_MODEL_FILE_NAME,
+        GUESS_NPU_MODEL_FILE_NAME,
+        GUESS_QIDEBERTA_MODEL_FILE_NAME,
+        GUESS_QIDEBERTA_NPU_MODEL_FILE_NAME,
+    ] {
+        let model_path = models_dir.join(model_name);
+        if is_valid_onnx_file(&model_path, GUESS_MODEL_MIN_VALID_BYTES) {
+            if let Ok(meta) = fs::metadata(&model_path) {
+                partial = partial.saturating_add(meta.len());
+            }
         }
     }
     if partial > 0 {
@@ -754,11 +779,13 @@ fn remove_file_with_retry(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Deletes all CSC & reranker model files and any `.part` caches.
+/// Deletes all CSC & reranker model files (including static NPU QDQ variants) and `.part` caches.
 /// Retries briefly so Windows `ZheGuangServer.exe` can release its ONNX Runtime sessions first.
 pub fn delete_guess_files_with_retry(models_dir: &Path) -> Result<(), String> {
     for part in [
         guess_model_part_path(models_dir),
+        models_dir.join(GUESS_NPU_MODEL_PART_FILE_NAME),
+        models_dir.join(GUESS_QIDEBERTA_NPU_MODEL_PART_FILE_NAME),
         guess_vocab_part_path(models_dir),
         guess_reranker_model_part_path(models_dir),
         guess_reranker_vocab_part_path(models_dir),
@@ -769,8 +796,10 @@ pub fn delete_guess_files_with_retry(models_dir: &Path) -> Result<(), String> {
         }
     }
     remove_file_with_retry(&guess_model_file_path(models_dir))?;
+    remove_file_with_retry(&models_dir.join(GUESS_NPU_MODEL_FILE_NAME))?;
     remove_file_with_retry(&guess_vocab_file_path(models_dir))?;
     remove_file_with_retry(&models_dir.join(GUESS_QIDEBERTA_MODEL_FILE_NAME))?;
+    remove_file_with_retry(&models_dir.join(GUESS_QIDEBERTA_NPU_MODEL_FILE_NAME))?;
     remove_file_with_retry(&models_dir.join(GUESS_QIDEBERTA_VOCAB_FILE_NAME))?;
     remove_file_with_retry(&guess_reranker_model_path(models_dir))?;
     remove_file_with_retry(&guess_reranker_vocab_path(models_dir))?;
@@ -877,6 +906,85 @@ mod tests {
             Some(103_079_215)
         );
         assert_eq!(parse_content_range_total("bytes 0-99/*"), None);
+    }
+
+    #[test]
+    fn standalone_npu_qdq_models_are_detected_and_deleted() {
+        let tmp = std::env::temp_dir().join(format!(
+            "zg_guess_npu_qdq_test_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+
+        let write_fake_onnx = |path: &Path| {
+            let mut f = File::create(path).unwrap();
+            let mut hdr = make_valid_onnx_prefix();
+            // Append field 7 (graph, wire_type=2, tag=0x3A) with payload spanning past 512-byte header.
+            hdr.extend_from_slice(&[0x3A, 0x80, 0x08]);
+            f.write_all(&hdr).unwrap();
+            f.set_len(GUESS_MODEL_MIN_VALID_BYTES).unwrap();
+        };
+        let write_bert_vocab = |path: &Path| {
+            let mut content = String::from("[PAD]\n[UNK]\n[CLS]\n[SEP]\n[MASK]\n");
+            for i in 5..GUESS_VOCAB_MIN_TOKENS {
+                content.push_str(&format!("tok_{i}\n"));
+            }
+            fs::write(path, content).unwrap();
+        };
+        let write_sp_vocab = |path: &Path| {
+            let mut content = String::from("<unk>\n<s>\n</s>\n<pad>\n<mask>\n");
+            for i in 5..GUESS_VOCAB_MIN_TOKENS {
+                content.push_str(&format!("tok_{i}\n"));
+            }
+            fs::write(path, content).unwrap();
+        };
+
+        // 1. Standalone macbert4csc-npu-qdq.onnx + vocab.txt
+        let mac_npu = tmp.join(GUESS_NPU_MODEL_FILE_NAME);
+        let mac_vocab = tmp.join(GUESS_VOCAB_FILE_NAME);
+        write_fake_onnx(&mac_npu);
+        assert!(matches!(
+            inspect_guess_status(&tmp),
+            GuessDiskStatus::Partial { .. }
+        ));
+        write_bert_vocab(&mac_vocab);
+        assert!(matches!(
+            inspect_guess_status(&tmp),
+            GuessDiskStatus::Installed { bytes } if bytes > GUESS_MODEL_MIN_VALID_BYTES
+        ));
+
+        // Deletion must also remove macbert4csc-npu-qdq.onnx
+        delete_guess_files_with_retry(&tmp).unwrap();
+        assert!(!mac_npu.exists());
+        assert!(!mac_vocab.exists());
+        assert_eq!(inspect_guess_status(&tmp), GuessDiskStatus::NotInstalled);
+
+        // 2. Standalone qideberta-csc-npu-qdq.onnx + qideberta-vocab.txt
+        let qi_npu = tmp.join(GUESS_QIDEBERTA_NPU_MODEL_FILE_NAME);
+        let qi_vocab = tmp.join(GUESS_QIDEBERTA_VOCAB_FILE_NAME);
+        write_fake_onnx(&qi_npu);
+        write_sp_vocab(&qi_vocab);
+        assert!(matches!(
+            inspect_guess_status(&tmp),
+            GuessDiskStatus::Installed { bytes } if bytes > GUESS_MODEL_MIN_VALID_BYTES
+        ));
+
+        delete_guess_files_with_retry(&tmp).unwrap();
+        assert!(!qi_npu.exists());
+        assert!(!qi_vocab.exists());
+        assert_eq!(inspect_guess_status(&tmp), GuessDiskStatus::NotInstalled);
+
+        // 3. Invalid HTML payload masquerading as macbert4csc-npu-qdq.onnx is rejected
+        {
+            let mut f = File::create(&mac_npu).unwrap();
+            f.write_all(b"<html>502 Bad Gateway</html>").unwrap();
+            f.set_len(GUESS_MODEL_MIN_VALID_BYTES).unwrap();
+        }
+        write_bert_vocab(&mac_vocab);
+        assert_eq!(inspect_guess_status(&tmp), GuessDiskStatus::NotInstalled);
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]

@@ -97,7 +97,7 @@ void printUsage() {
                "  zheguang-speech --test-online [--home <dir>] [--config-stdin]\n"
                "  zheguang-speech --test-polish [--home <dir>] [--config-stdin]\n"
                "  zheguang-speech --transcribe <wav_path> [--mode auto|xasr_streaming|qwen3_asr|two_pass|xasr|sensevoice]\n"
-               "                  [--offline-mode <m>] [--home <dir>] [--provider cpu] [--threads N]\n"
+               "                  [--offline-mode <m>] [--home <dir>] [--provider cpu|auto|npu|vitisai|openvino|qnn|directml|cuda|coreml] [--threads N]\n"
                "                  [--denoise|--no-denoise] [--no-hotwords] [--punctuation-mode auto|omit_trailing|omit_all|space]\n"
                "                  [--no-punct] [--traditional] [--polish|--no-polish] [--polish-preset <id>]\n");
 }
@@ -241,9 +241,14 @@ int cmdTranscribe(const std::string &wavPath,
   }
 
   const double rtf = audioDurationSec > 0.0 ? (elapsedSec / audioDurationSec) : 0.0;
+  const auto st = engine.providerStatus();
   std::fprintf(stdout, "%s\n", text.c_str());
-  std::fprintf(stdout, "mode=%s audio=%.3fs elapsed=%.3fs rtf=%.4f\n",
-               resolvedMode.c_str(), audioDurationSec, elapsedSec, rtf);
+  std::fprintf(stdout, "mode=%s provider=%s", resolvedMode.c_str(), st.activeProvider.c_str());
+  if (!st.fallbackReason.empty()) {
+    std::fprintf(stdout, " fallback=%s", st.fallbackReason.c_str());
+  }
+  std::fprintf(stdout, " audio=%.3fs elapsed=%.3fs rtf=%.4f\n",
+               audioDurationSec, elapsedSec, rtf);
   std::fflush(stdout);
   return 0;
 }

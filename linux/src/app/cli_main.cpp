@@ -26,6 +26,7 @@
 #include "core/fuzzy.h"
 #include "core/grammar_model.h"
 #include "core/han_variant.h"
+#include "core/npu_runtime.h"
 #include "core/paths.h"
 #include "core/pipeline.h"
 #include "core/punctuation.h"
@@ -256,6 +257,125 @@ int main(int argc, char **argv) {
     argv = utf8Argv.data();
   }
 #endif
+  // NPU 探测/编译/测速/清缓存子命令独立于 librime，直接快速执行。
+  if (argc >= 2) {
+    const std::string preCmd = argv[1];
+    if (preCmd == "npu-probe") {
+      bool asJson = false;
+      for (int i = 2; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--json") == 0) asJson = true;
+      }
+      const auto probe = zg::npu::probeDesktopAccelerators();
+      if (asJson) {
+        std::printf("%s", zg::npu::desktopAcceleratorProbeToJson(probe).c_str());
+      } else {
+        std::printf("platform       : %s\n", probe.platform.c_str());
+        std::printf("onnxruntime    : %s (API v%u)\n",
+                    probe.ortVersion.empty() ? "not found" : probe.ortVersion.c_str(),
+                    probe.ortApiVersion);
+        std::printf("npu            : %s (%s, driver=%s)\n",
+                    probe.npuDetected ? "detected" : "none",
+                    probe.npuName.empty() ? "-" : probe.npuName.c_str(),
+                    probe.driverVersion.empty() ? "-" : probe.driverVersion.c_str());
+        std::printf("ep_user_dir    : %s\n", probe.epUserDir.c_str());
+        std::printf("cache_dir      : %s\n", probe.cacheDir.c_str());
+        std::printf("providers (%zu):\n", probe.providers.size());
+        for (const auto &p : probe.providers) {
+          std::printf("  - %-12s %-30s [%s/%s] src=%s avail=%s cert=%s path=%s\n",
+                      p.id.c_str(), p.epName.c_str(), p.deviceType.c_str(),
+                      p.vendor.c_str(), p.source.c_str(),
+                      p.available ? "yes" : "no", p.certified ? "yes" : "no",
+                      (p.resolvedLibraryPath.empty() ? p.libraryPath : p.resolvedLibraryPath).c_str());
+        }
+        auto printSlot = [](const char *label, const zg::npu::ModelProbeEntry &m) {
+          std::printf("model.%-8s : %s format=%s npu_compat=%s active=%s cache=%s reason=%s\n",
+                      label, m.installed ? m.modelName.c_str() : "(not installed)",
+                      m.format.c_str(), m.npuCompatible ? "yes" : "no",
+                      m.activeProvider.c_str(), m.cacheStatus.c_str(),
+                      m.reason.c_str());
+        };
+        printSlot("reranker", probe.reranker);
+        printSlot("guess", probe.guess);
+        printSlot("speech", probe.speech);
+      }
+      return 0;
+    }
+    if (preCmd == "npu-compile") {
+      std::string modelPath;
+      std::string ep = "auto";
+      std::string cacheDir;
+      bool skipBench = false;
+      for (int i = 2; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--model") == 0 && i + 1 < argc) {
+          modelPath = argv[++i];
+        } else if (std::strcmp(argv[i], "--ep") == 0 && i + 1 < argc) {
+          ep = argv[++i];
+        } else if (std::strcmp(argv[i], "--cache-dir") == 0 && i + 1 < argc) {
+          cacheDir = argv[++i];
+        } else if (std::strcmp(argv[i], "--skip-bench") == 0) {
+          skipBench = true;
+        }
+      }
+      if (modelPath.empty()) {
+        std::fprintf(stderr,
+                     "用法: zheguang-cli npu-compile --model <path> [--ep auto|npu|vitisai|openvino|qnn] [--cache-dir <dir>] [--skip-bench]\n");
+        return 2;
+      }
+      const auto r = zg::npu::compileModelToEpContext(modelPath, ep, cacheDir, skipBench);
+      std::printf("status=%s ep=%s compile_ms=%.1f cpu_ms=%.2f npu_ms=%.2f max_abs_diff=%.6f context=%s reason=%s\n",
+                  zg::npu::cacheStatusToString(r.manifest.status).c_str(),
+                  r.manifest.epName.c_str(), r.manifest.compileMs,
+                  r.manifest.cpuMs, r.manifest.npuMs, r.manifest.maxAbsDiff,
+                  r.manifest.contextModel.c_str(),
+                  (r.error.empty() ? r.manifest.reason : r.error).c_str());
+      return r.ok ? 0 : 1;
+    }
+    if (preCmd == "npu-bench") {
+      std::string modelPath;
+      std::string ep = "cpu";
+      std::string cacheDir;
+      int iters = 20;
+      int warmup = 5;
+      for (int i = 2; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--model") == 0 && i + 1 < argc) {
+          modelPath = argv[++i];
+        } else if (std::strcmp(argv[i], "--ep") == 0 && i + 1 < argc) {
+          ep = argv[++i];
+        } else if (std::strcmp(argv[i], "--cache-dir") == 0 && i + 1 < argc) {
+          cacheDir = argv[++i];
+        } else if (std::strcmp(argv[i], "--iters") == 0 && i + 1 < argc) {
+          iters = std::atoi(argv[++i]);
+        } else if (std::strcmp(argv[i], "--warmup") == 0 && i + 1 < argc) {
+          warmup = std::atoi(argv[++i]);
+        }
+      }
+      if (modelPath.empty()) {
+        std::fprintf(stderr,
+                     "用法: zheguang-cli npu-bench --model <path> [--ep cpu|auto|npu|vitisai|...] [--iters 20] [--warmup 5] [--cache-dir <dir>]\n");
+        return 2;
+      }
+      const auto r = zg::npu::benchmarkModel(modelPath, ep, iters, warmup, cacheDir);
+      if (!r.ok) {
+        std::fprintf(stderr, "npu-bench failed: %s\n", r.error.c_str());
+        return 1;
+      }
+      std::printf("ep=%s create_ms=%.1f first_ms=%.2f median_ms=%.2f p95_ms=%.2f min_ms=%.2f\n",
+                  r.epUsed.c_str(), r.createMs, r.firstRunMs, r.medianMs, r.p95Ms, r.minMs);
+      return 0;
+    }
+    if (preCmd == "npu-clear-cache") {
+      std::string cacheDir;
+      for (int i = 2; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--cache-dir") == 0 && i + 1 < argc) {
+          cacheDir = argv[++i];
+        }
+      }
+      const bool ok = zg::npu::clearNpuCache(cacheDir);
+      std::printf("npu-clear-cache: %s\n", ok ? "ok" : "failed");
+      return ok ? 0 : 1;
+    }
+  }
+
   zg::ensureDir(zg::userDir());
   if (!zg::RimeEngine::instance().initialize(zg::sharedDir(), zg::userDir())) {
     std::fprintf(stderr, "librime 初始化失败：%s\n",
@@ -265,7 +385,7 @@ int main(int argc, char **argv) {
   zg::preparePipeline(zg::dataDir(), zg::sharedDir());
   if (argc < 2) {
     std::printf(
-        "用法: zheguang-cli <doctor|deploy|schemas|type|config|punct|option|stats>\n");
+        "用法: zheguang-cli <doctor|deploy|schemas|type|config|punct|option|stats|npu-probe|npu-compile|npu-bench|npu-clear-cache>\n");
     return 2;
   }
   const std::string command = argv[1];

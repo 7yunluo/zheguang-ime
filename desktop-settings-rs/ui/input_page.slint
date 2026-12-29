@@ -4,6 +4,54 @@
 import { Theme, FuzzyPillItem } from "theme.slint";
 import { SectionCard, NavIcon, M3SwitchRow, PillButton, M3Button, M3TextInput, Divider } from "widgets.slint";
 
+component SubtleActionLink inherits Rectangle {
+    in property <string> label;
+    in property <bool> enabled: true;
+    callback clicked();
+
+    height: 24px;
+    border-radius: 6px;
+    opacity: root.enabled ? 1.0 : 0.45;
+    background: !root.enabled
+        ? transparent
+        : (ta.pressed
+            ? Theme.on-surface.with-alpha(0.10)
+            : (ta.has-hover ? Theme.on-surface.with-alpha(0.06) : transparent));
+
+    animate background { duration: 100ms; }
+
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if (root.enabled) {
+            root.clicked();
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: 7px;
+        padding-right: 7px;
+        alignment: center;
+
+        Text {
+            text: root.label;
+            color: (root.enabled && (ta.has-hover || ta.pressed))
+                ? Theme.primary
+                : Theme.on-surface-variant;
+            font-size: 11.5px;
+            font-weight: 500;
+            vertical-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { root.clicked(); }
+    }
+}
+
 export component InputPage inherits VerticalLayout {
     in property <bool> is-windows: true;
     in property <bool> is-macos: false;
@@ -47,10 +95,29 @@ export component InputPage inherits VerticalLayout {
     in property <string> guess-status-text: "未下载 · 约 99 MB";
     in property <string> guess-error-text: "";
     in property <float> guess-progress-ratio: 0.0;
+    in property <string> guess-provider: "cpu";
+    in property <string> guess-provider-label: "CPU（默认）";
+    in property <bool> npu-detected: false;
+    in property <bool> npu-ready: false;
+    in property <bool> npu-probing: false;
+    in property <bool> npu-clearing: false;
+    in property <string> npu-status-title: "";
+    in property <string> guess-npu-compat-note: "";
+
+    property <bool> guess-prefer-npu: root.guess-provider == "auto"
+        || root.guess-provider == "npu"
+        || root.guess-provider == "vitisai"
+        || root.guess-provider == "openvino"
+        || root.guess-provider == "qnn";
+    property <bool> guess-custom-provider: root.guess-provider != "cpu" && !root.guess-prefer-npu;
     callback toggle-sentence-guess();
     callback download-guess-model();
     callback pause-guess-download();
     callback delete-guess-model();
+    callback select-guess-provider(string);
+    callback refresh-npu-probe();
+    callback clear-npu-cache();
+    callback open-npu-ep-dir();
 
     // 4. Fuzzy Pinyin (Initials 3x2 + Finals 5x1 = symmetric zero-gap grid)
     in property <bool> fuzzy-enabled: false;
@@ -623,6 +690,163 @@ export component InputPage inherits VerticalLayout {
                         width: parent.width * Math.max(0.0, Math.min(1.0, root.guess-progress-ratio));
                         border-radius: 3px;
                         background: Theme.primary;
+                    }
+                }
+            }
+
+            Divider {}
+
+            VerticalLayout {
+                spacing: 8px;
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: space-between;
+
+                    Text {
+                        text: "整句猜想推理加速";
+                        color: Theme.on-surface;
+                        font-size: 13px;
+                        font-weight: 500;
+                        vertical-alignment: center;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 6px;
+                        alignment: end;
+
+                        if root.guess-custom-provider: Rectangle {
+                            y: (parent.height - self.height) / 2;
+                            height: 20px;
+                            border-radius: 10px;
+                            background: Theme.secondary-container;
+
+                            HorizontalLayout {
+                                padding-left: 8px;
+                                padding-right: 8px;
+                                alignment: center;
+
+                                Text {
+                                    text: "自定义：" + root.guess-provider-label;
+                                    color: Theme.on-secondary-container;
+                                    font-size: 10.5px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            y: (parent.height - self.height) / 2;
+                            height: 22px;
+                            border-radius: 11px;
+                            background: root.npu-ready ? Theme.primary-container : Theme.surface-container-highest;
+
+                            HorizontalLayout {
+                                padding-left: 9px;
+                                padding-right: 9px;
+                                alignment: center;
+
+                                Text {
+                                    text: root.npu-clearing
+                                        ? "清理中…"
+                                        : (root.npu-probing
+                                            ? "检测中…"
+                                            : (root.npu-ready
+                                                ? "✓ NPU 可用"
+                                                : (root.npu-detected ? "缺少插件" : "仅 CPU")));
+                                    color: root.npu-ready ? Theme.on-primary-container : Theme.on-surface-variant;
+                                    font-size: 11px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+
+                    PillButton {
+                        horizontal-stretch: 1;
+                        min-height: 32px;
+                        label: "CPU（默认）";
+                        selected: root.guess-provider == "cpu";
+                        clicked => { root.select-guess-provider("cpu"); }
+                    }
+
+                    PillButton {
+                        horizontal-stretch: 1;
+                        min-height: 32px;
+                        label: "优先 NPU";
+                        selected: root.guess-prefer-npu;
+                        clicked => { root.select-guess-provider("auto"); }
+                    }
+                }
+
+                Rectangle {
+                    border-radius: 10px;
+                    background: root.npu-ready ? Theme.primary-container.with-alpha(0.38) : Theme.surface-container-highest;
+                    border-width: 1px;
+                    border-color: root.npu-ready ? Theme.primary.with-alpha(0.35) : Theme.outline-variant.with-alpha(0.45);
+
+                    VerticalLayout {
+                        padding-left: 12px;
+                        padding-right: 10px;
+                        padding-top: 8px;
+                        padding-bottom: 9px;
+                        spacing: 4px;
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: space-between;
+
+                            Text {
+                                horizontal-stretch: 1;
+                                min-height: 24px;
+                                text: root.npu-status-title != "" ? root.npu-status-title : "正在检测本机 NPU…";
+                                color: root.npu-ready ? Theme.primary : Theme.on-surface;
+                                font-size: 12px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                                wrap: word-wrap;
+                            }
+
+                            VerticalLayout {
+                                alignment: center;
+
+                                HorizontalLayout {
+                                    spacing: 2px;
+                                    alignment: end;
+
+                                    SubtleActionLink {
+                                        label: root.npu-probing ? "检测中…" : "重新检测";
+                                        enabled: !root.npu-probing && !root.npu-clearing;
+                                        clicked => { root.refresh-npu-probe(); }
+                                    }
+
+                                    if root.npu-ready || root.npu-clearing || root.guess-custom-provider: SubtleActionLink {
+                                        label: root.npu-clearing ? "清理中…" : "清理缓存";
+                                        enabled: !root.npu-probing && !root.npu-clearing;
+                                        clicked => { root.clear-npu-cache(); }
+                                    }
+
+                                    if root.npu-detected && !root.npu-ready && !root.npu-probing: SubtleActionLink {
+                                        label: "打开插件目录";
+                                        enabled: !root.npu-clearing;
+                                        clicked => { root.open-npu-ep-dir(); }
+                                    }
+                                }
+                            }
+                        }
+
+                        if root.guess-npu-compat-note != "": Text {
+                            text: root.guess-npu-compat-note;
+                            color: Theme.on-surface-variant;
+                            font-size: 11.5px;
+                            wrap: word-wrap;
+                        }
                     }
                 }
             }

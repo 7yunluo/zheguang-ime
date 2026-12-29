@@ -41,6 +41,11 @@ class OnnxSentenceGuessRunner {
   /** 指定自定义模型目录（默认使用 `guessModelsDir()`，单元测试可覆盖）。 */
   void setModelsDir(const std::string &dir);
 
+  /** 设置推理加速后端（cpu / auto / npu / vitisai / openvino / qnn 等）；变更时会在下次加载生效。 */
+  void setProvider(const std::string &provider);
+  std::string activeProvider() const;
+  std::string providerFallbackReason() const;
+
   // 由 preparePipeline 预热，普通候选和智能预测共用只读重排会话。
   static bool loadBundledReranker(const std::string &sharedDir);
   static bool isBundledRerankerLoaded();
@@ -78,6 +83,14 @@ class OnnxSentenceGuessRunner {
   /** 执行一次同步语义纠错 + 按键距离联合打分；无更优结果返回空串。 */
   std::string run(const SentenceGuessRequest &request);
 
+  /**
+   * 静态序列长度模型（如 NPU `[1, 64]`）适配：当 `encoded.inputIds.size() > staticSeqLen` 时，
+   * 直接从 `[CLS]` 后裁掉溢出数量的上文 token 并同步前移 `candidateOffset`。
+   * 若裁掉全部上文后仍超出 `staticSeqLen`，返回 false。
+   */
+  static bool trimEncodedInputForStaticSeq(EncodedGuessInput &encoded,
+                                           size_t staticSeqLen);
+
  private:
   struct Impl;
   static Impl &bundledReranker();
@@ -108,6 +121,9 @@ class SentenceGuessWorker {
 
   /** 注入自定义推理函数（单元测试用；置空恢复默认 ONNX Runner）。 */
   void setCustomInferForTest(CustomInferFn fn);
+
+  /** 设置整句猜想模型的推理加速后端（线程安全，变更后触发后台重载）。 */
+  void setProvider(const std::string &provider);
 
   /** 投递一次防抖猜测请求；同一会话的新请求会自动取代旧的未执行任务。 */
   void schedule(uint64_t sessionId, uint64_t generation,
@@ -148,6 +164,8 @@ class SentenceGuessWorker {
   bool threadStarted_ = false;
   bool stopping_ = false;
   bool unloadRequested_ = false;
+  bool providerDirty_ = false;
+  std::string requestedProvider_ = "cpu";
   std::optional<PendingTask> pending_;
   std::unordered_map<uint64_t, uint64_t> latestGen_;
   std::unordered_map<uint64_t, ReadyResult> ready_;

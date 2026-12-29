@@ -202,15 +202,6 @@ std::string normalizeVoiceOfflineEngineMode(const std::string &raw) {
   return {};
 }
 
-std::string normalizeVoiceProvider(const std::string &raw) {
-  const std::string lower = toLowerAscii(trim(raw));
-  if (lower == "cpu" || lower == "directml" || lower == "cuda" ||
-      lower == "openvino" || lower == "qnn" || lower == "coreml") {
-    return lower;
-  }
-  return "cpu";
-}
-
 std::string normalizeVoiceOnlineFormat(const std::string &raw) {
   const std::string lower = toLowerAscii(trim(raw));
   return lower == "json" ? "json" : "multipart";
@@ -225,6 +216,16 @@ bool voicePunctuationLegacyKeep(const std::string &mode) {
 bool isValidSwitchBehavior(const std::string &value) {
   return value == "clear" || value == "commit_raw" ||
          value == "commit_composing" || value == "commit_preview";
+}
+
+std::string normalizeAcceleratorProvider(const std::string &value) {
+  const std::string lower = toLowerAscii(trim(value));
+  if (lower == "cpu" || lower == "auto" || lower == "npu" ||
+      lower == "vitisai" || lower == "openvino" || lower == "qnn" ||
+      lower == "directml" || lower == "cuda" || lower == "coreml") {
+    return lower;
+  }
+  return "cpu";
 }
 
 std::string normalizeVoicePunctuationMode(const std::string &value) {
@@ -406,7 +407,9 @@ Settings Settings::load() {
     } else if (key == "voice_offline_engine_mode") {
       settings.voiceOfflineEngineMode = normalizeVoiceOfflineEngineMode(value);
     } else if (key == "voice_provider") {
-      settings.voiceProvider = normalizeVoiceProvider(value);
+      settings.voiceProvider = normalizeAcceleratorProvider(value);
+    } else if (key == "guess_provider") {
+      settings.guessProvider = normalizeAcceleratorProvider(value);
     } else if (key == "voice_hold_key") {
       settings.voiceHoldKey = normalizeVoiceHoldKey(value);
     } else if (key == "voice_hold_threshold_ms") {
@@ -558,6 +561,7 @@ bool Settings::save() const {
   data += "sentence_guess=" + boolText(sentenceGuess) + "\n";
   data += "sentence_guess_model_revision=" +
           std::to_string(sentenceGuessModelRevision) + "\n";
+  data += "guess_provider=" + normalizeAcceleratorProvider(guessProvider) + "\n";
   data += "page_size=" + std::to_string(pageSize) + "\n";
   data += "candidate_limit=" + std::to_string(candidateLimit) + "\n";
   data += "clipboard_history_enabled=" + boolText(clipboardHistoryEnabled) + "\n";
@@ -576,7 +580,7 @@ bool Settings::save() const {
     data += "voice_offline_engine_mode=" +
             normalizeVoiceOfflineEngineMode(voiceOfflineEngineMode) + "\n";
   }
-  data += "voice_provider=" + normalizeVoiceProvider(voiceProvider) + "\n";
+  data += "voice_provider=" + normalizeAcceleratorProvider(voiceProvider) + "\n";
   data += "voice_hold_key=" + normalizeVoiceHoldKey(voiceHoldKey) + "\n";
   const int clampedHoldMs =
       voiceHoldThresholdMs < 200 ? 200 : (voiceHoldThresholdMs > 600 ? 600 : voiceHoldThresholdMs);

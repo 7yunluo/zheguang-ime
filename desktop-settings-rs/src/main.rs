@@ -10,6 +10,7 @@ mod fuzzy;
 mod grammar_model;
 mod guess_model;
 mod model;
+mod npu;
 mod paths;
 mod platform;
 mod popup_preview;
@@ -45,13 +46,17 @@ use crate::model::{
     effective_device_name, first_meaningful_line, format_skin_seed_hex, has_fixed_cloud,
     is_cloud_logged_in, is_default_cli_placeholder, load_app_settings_from_file,
     load_phrases_from_file, load_sync_conf_from_file, load_sync_state_summary,
-    load_user_dict_summary, normalize_blocked_words, normalize_correction_strength,
-    normalize_grammar_model_id, normalize_switch_behavior, normalize_voice_engine_mode,
-    normalize_voice_offline_engine_mode, normalize_voice_online_format,
+    load_user_dict_summary, normalize_accelerator_provider, normalize_blocked_words,
+    normalize_correction_strength, normalize_grammar_model_id, normalize_switch_behavior,
+    normalize_voice_engine_mode, normalize_voice_offline_engine_mode, normalize_voice_online_format,
     normalize_voice_polish_preset, normalize_voice_punctuation_mode,
     prepare_sync_conf_for_sync_now, sanitize_device_name, save_app_settings_to_file,
     save_phrases_to_file, save_sync_conf_to_file, write_empty_quick_phrase_table,
     AppSettingsState, QuickPhraseItem, SyncConfState, DEFAULT_CLOUD_URL, DEFAULT_WEBDAV_PATH,
+};
+use crate::npu::{
+    clear_npu_cache, format_guess_compat_note, format_hardware_banner, open_ep_user_dir,
+    provider_display_name, run_npu_probe, NpuProbeOutcome,
 };
 use crate::paths::{
     clipboard_history_file_path, config_dir, default_hardware_device_name, grammar_models_dir,
@@ -300,6 +305,13 @@ struct AppState {
     guess_ui: GuessUiState,
     guess_busy: bool,
     guess_cancel: Arc<AtomicBool>,
+    npu_probe: NpuProbeOutcome,
+    npu_probing: bool,
+    npu_clearing: bool,
+    npu_reprobe_pending: bool,
+    npu_reprobe_toast: bool,
+    npu_probe_gen: u64,
+    npu_probed_once: bool,
     voice_models_disk: std::collections::HashMap<&'static str, VoiceModelDiskStatus>,
     voice_models_ui: std::collections::HashMap<&'static str, VoiceModelUiState>,
     voice_active_op_model: Option<&'static str>,
@@ -412,6 +424,13 @@ impl AppState {
             guess_ui: GuessUiState::Idle,
             guess_busy: false,
             guess_cancel: Arc::new(AtomicBool::new(false)),
+            npu_probe: NpuProbeOutcome::default(),
+            npu_probing: false,
+            npu_clearing: false,
+            npu_reprobe_pending: false,
+            npu_reprobe_toast: false,
+            npu_probe_gen: 0,
+            npu_probed_once: false,
             voice_models_disk,
             voice_models_ui,
             voice_active_op_model: None,
@@ -3459,7 +3478,6 @@ fn sync_voice_to_ui(ui: &AppWindow, state: &AppState) {
     ui.set_voice_offline_engine_mode(SharedString::from(normalize_voice_offline_engine_mode(
         &c.voice_offline_engine_mode,
     )));
-    ui.set_voice_provider(SharedString::from(&c.voice_provider));
 
     let hold_norm = normalize_voice_hold_key(&c.voice_hold_key);
     ui.set_voice_hold_key(SharedString::from(&hold_norm));
@@ -3847,6 +3865,93 @@ fn start_voice_model_delete(ui: &AppWindow, state_rc: &Rc<RefCell<AppState>>, mo
     });
 }
 
+fn sync_npu_to_ui(ui: &AppWindow, state: &AppState) {
+    let guess_prov = normalize_accelerator_provider(&state.settings.core.guess_provider);
+    let banner = format_hardware_banner(&state.npu_probe, state.npu_probing);
+    let guess_note = format_guess_compat_note(&state.npu_probe, guess_prov, state.npu_probing);
+    ui.set_guess_provider(SharedString::from(guess_prov));
+    ui.set_guess_provider_label(SharedString::from(provider_display_name(guess_prov)));
+    ui.set_npu_detected(banner.npu_detected);
+    ui.set_npu_ready(banner.npu_ready);
+    ui.set_npu_probing(state.npu_probing);
+    ui.set_npu_clearing(state.npu_clearing);
+    ui.set_npu_status_title(SharedString::from(banner.title));
+    ui.set_guess_npu_compat_note(SharedString::from(guess_note));
+}
+
+fn refresh_npu_probe_async(
+    ui: &AppWindow,
+    state_rc: &Rc<RefCell<AppState>>,
+    show_done_toast: bool,
+) {
+    let (probe_gen, probed_guess_provider) = {
+        let mut st = state_rc.borrow_mut();
+        if st.npu_probing || st.npu_clearing {
+            st.npu_reprobe_pending = true;
+            st.npu_reprobe_toast |= show_done_toast;
+            return;
+        }
+        st.npu_probing = true;
+        st.npu_reprobe_pending = false;
+        st.npu_reprobe_toast = false;
+        st.npu_probe_gen = st.npu_probe_gen.wrapping_add(1);
+        let probe_gen = st.npu_probe_gen;
+        let guess_prov =
+            normalize_accelerator_provider(&st.settings.core.guess_provider).to_string();
+        sync_npu_to_ui(ui, &st);
+        (probe_gen, guess_prov)
+    };
+    let weak = ui.as_weak();
+    std::thread::spawn(move || {
+        let mut outcome = run_npu_probe();
+        if outcome.probe_available
+            && outcome
+                .report
+                .models
+                .guess
+                .configured_provider
+                .trim()
+                .is_empty()
+        {
+            outcome.report.models.guess.configured_provider = probed_guess_provider;
+        }
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(win) = weak.upgrade() else { return };
+            UI_STATE.with(|cell| {
+                let Some(rc) = cell.borrow().clone() else {
+                    return;
+                };
+                let (reprobe_now, reprobe_toast) = {
+                    let mut st = rc.borrow_mut();
+                    if probe_gen != st.npu_probe_gen {
+                        // Discard stale older probe so it can never overwrite newer state.
+                        return;
+                    }
+                    st.npu_probe = outcome;
+                    st.npu_probing = false;
+                    st.npu_probed_once = true;
+                    let pending = st.npu_reprobe_pending && !st.npu_clearing;
+                    let pending_toast = st.npu_reprobe_toast;
+                    if pending {
+                        st.npu_reprobe_pending = false;
+                        st.npu_reprobe_toast = false;
+                    }
+                    sync_npu_to_ui(&win, &st);
+                    if show_done_toast && !pending {
+                        let banner = format_hardware_banner(&st.npu_probe, false);
+                        append_output(&win, &mut st, &format!("$ NPU 硬件探测完成：{}", banner.title));
+                        show_toast(&win, &mut st, &banner.title);
+                    }
+                    (pending, show_done_toast || pending_toast)
+                };
+                if reprobe_now {
+                    refresh_npu_probe_async(&win, &rc, reprobe_toast);
+                }
+            });
+        });
+    });
+}
+
 fn refresh_voice_mic_devices_async(ui: &AppWindow, _state_rc: &Rc<RefCell<AppState>>) {
     let weak = ui.as_weak();
     std::thread::spawn(move || {
@@ -4035,6 +4140,9 @@ fn sync_guess_to_ui(ui: &AppWindow, state: &AppState) {
     let installed = matches!(state.guess_disk, GuessDiskStatus::Installed { .. });
     let partial = matches!(state.guess_disk, GuessDiskStatus::Partial { .. });
     ui.set_sentence_guess_enabled(state.settings.core.sentence_guess && installed);
+    ui.set_guess_provider(SharedString::from(normalize_accelerator_provider(
+        &state.settings.core.guess_provider,
+    )));
     ui.set_guess_model_installed(installed);
     ui.set_guess_model_partial(partial);
 
@@ -4291,6 +4399,7 @@ fn start_guess_download(ui: &AppWindow, state_rc: &Rc<RefCell<AppState>>) {
                         true,
                         "已下载并启用智能预测",
                     );
+                    refresh_npu_probe_async(&win, &rc, false);
                 }
             });
         });
@@ -4327,24 +4436,31 @@ fn delete_guess_model_files(ui: &AppWindow, state_rc: &Rc<RefCell<AppState>>) {
                 let Some(rc) = cell.borrow().clone() else {
                     return;
                 };
-                let mut st = rc.borrow_mut();
-                st.guess_busy = false;
-                st.guess_disk = inspect_guess_status(&guess_models_dir());
-                match res {
-                    Ok(()) => {
-                        st.guess_ui = GuessUiState::Idle;
-                        append_output(&win, &mut st, "$ 已删除智能预测模型");
-                        show_toast(&win, &mut st, "已删除智能预测模型");
+                let mut deleted = false;
+                {
+                    let mut st = rc.borrow_mut();
+                    st.guess_busy = false;
+                    st.guess_disk = inspect_guess_status(&guess_models_dir());
+                    match res {
+                        Ok(()) => {
+                            deleted = true;
+                            st.guess_ui = GuessUiState::Idle;
+                            append_output(&win, &mut st, "$ 已删除智能预测模型");
+                            show_toast(&win, &mut st, "已删除智能预测模型");
+                        }
+                        Err(msg) => {
+                            append_output(&win, &mut st, &format!("$ 删除智能预测模型失败：{msg}"));
+                            st.guess_ui = GuessUiState::Failed {
+                                message: msg.clone(),
+                            };
+                            show_toast(&win, &mut st, "模型文件仍被占用，请稍后重试");
+                        }
                     }
-                    Err(msg) => {
-                        append_output(&win, &mut st, &format!("$ 删除智能预测模型失败：{msg}"));
-                        st.guess_ui = GuessUiState::Failed {
-                            message: msg.clone(),
-                        };
-                        show_toast(&win, &mut st, "模型文件仍被占用，请稍后重试");
-                    }
+                    sync_guess_to_ui(&win, &st);
                 }
-                sync_guess_to_ui(&win, &st);
+                if deleted {
+                    refresh_npu_probe_async(&win, &rc, false);
+                }
             });
         });
     });
@@ -5149,6 +5265,7 @@ fn main() -> Result<(), slint::PlatformError> {
         sync_grammar_to_ui(&ui, &st);
         sync_guess_to_ui(&ui, &st);
         sync_voice_to_ui(&ui, &st);
+        sync_npu_to_ui(&ui, &st);
     }
     if ui.get_active_tab() == 9 {
         refresh_voice_mic_devices_async(&ui, &state_rc);
@@ -5156,6 +5273,7 @@ fn main() -> Result<(), slint::PlatformError> {
     if ui.get_active_tab() == 1 {
         refresh_desktop_status(&ui);
     }
+    refresh_npu_probe_async(&ui, &state_rc, false);
     refresh_dict_summary(&ui, &mut state_rc.borrow_mut(), false);
     refresh_sync_status_label(&ui);
 
@@ -5359,10 +5477,16 @@ fn main() -> Result<(), slint::PlatformError> {
                 1 => {
                     refresh_desktop_status(&win);
                     refresh_grammar_status(&win, &st_rc);
+                    refresh_guess_status(&win, &st_rc);
+                    if !st_rc.borrow().npu_probed_once {
+                        refresh_npu_probe_async(&win, &st_rc, false);
+                    }
                 }
                 3 => refresh_dict_summary(&win, &mut st_rc.borrow_mut(), false),
                 5 => refresh_sync_status_label(&win),
-                9 => refresh_voice_mic_devices_async(&win, &st_rc),
+                9 => {
+                    refresh_voice_mic_devices_async(&win, &st_rc);
+                }
                 _ => {}
             }
         });
@@ -7837,7 +7961,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let st_rc = Rc::clone(&state_rc);
         ui.on_reset_defaults(move || {
             let Some(win) = weak.upgrade() else { return };
-            {
+            let guess_provider_changed = {
                 let mut st = st_rc.borrow_mut();
                 st.shortcut_capture = ShortcutCaptureTarget::None;
                 st.pending_solo_mod = None;
@@ -7885,12 +8009,19 @@ fn main() -> Result<(), slint::PlatformError> {
                 st.settings.core.voice_polish_custom_prompt = prev_core.voice_polish_custom_prompt;
                 st.settings.skin = skin;
                 st.settings.extras = extras;
+                let changed = normalize_accelerator_provider(&prev_core.guess_provider)
+                    != normalize_accelerator_provider(&st.settings.core.guess_provider);
                 sync_input_to_ui(&win, &st);
                 sync_guess_to_ui(&win, &st);
                 sync_voice_to_ui(&win, &st);
+                sync_npu_to_ui(&win, &st);
                 sync_stats_to_ui(&win, &st);
-            }
+                changed
+            };
             persist_input_settings(&win, &st_rc, true, "已恢复默认输入设置");
+            if guess_provider_changed {
+                refresh_npu_probe_async(&win, &st_rc, false);
+            }
         });
     }
     {
@@ -8879,6 +9010,100 @@ fn main() -> Result<(), slint::PlatformError> {
                 sync_voice_to_ui(&win, &st);
             }
             persist_input_settings(&win, &st_rc, false, "已更新精校后端模型");
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st_rc = Rc::clone(&state_rc);
+        ui.on_select_guess_provider(move |provider| {
+            let Some(win) = weak.upgrade() else { return };
+            let norm = normalize_accelerator_provider(provider.as_str()).to_string();
+            {
+                let mut st = st_rc.borrow_mut();
+                st.settings.core.guess_provider = norm.clone();
+                sync_guess_to_ui(&win, &st);
+                sync_npu_to_ui(&win, &st);
+            }
+            let toast = format!("已切换整句猜想推理加速：{}", provider_display_name(&norm));
+            persist_input_settings(&win, &st_rc, false, &toast);
+            refresh_npu_probe_async(&win, &st_rc, false);
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st_rc = Rc::clone(&state_rc);
+        ui.on_refresh_npu_probe(move || {
+            let Some(win) = weak.upgrade() else { return };
+            refresh_npu_probe_async(&win, &st_rc, true);
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st_rc = Rc::clone(&state_rc);
+        ui.on_clear_npu_cache(move || {
+            let Some(win) = weak.upgrade() else { return };
+            let report = {
+                let mut st = st_rc.borrow_mut();
+                if st.npu_clearing || st.npu_probing {
+                    return;
+                }
+                st.npu_clearing = true;
+                st.npu_probe_gen = st.npu_probe_gen.wrapping_add(1);
+                sync_npu_to_ui(&win, &st);
+                st.npu_probe.report.clone()
+            };
+            let weak_done = win.as_weak();
+            std::thread::spawn(move || {
+                let res = clear_npu_cache(&report);
+                let _ = slint::invoke_from_event_loop(move || {
+                    let Some(w) = weak_done.upgrade() else { return };
+                    UI_STATE.with(|cell| {
+                        let Some(rc) = cell.borrow().clone() else {
+                            return;
+                        };
+                        let (should_probe, reprobe_toast) = {
+                            let mut st = rc.borrow_mut();
+                            st.npu_clearing = false;
+                            match res {
+                                Ok(msg) => {
+                                    append_output(&w, &mut st, &format!("$ {msg}"));
+                                    show_toast(&w, &mut st, &msg);
+                                }
+                                Err(err) => {
+                                    append_output(&w, &mut st, &format!("$ 清理 NPU 缓存失败：{err}"));
+                                    show_toast(&w, &mut st, &err);
+                                }
+                            }
+                            let toast = st.npu_reprobe_toast;
+                            if st.npu_probing {
+                                st.npu_reprobe_pending = true;
+                                sync_npu_to_ui(&w, &st);
+                                (false, false)
+                            } else {
+                                st.npu_reprobe_pending = false;
+                                st.npu_reprobe_toast = false;
+                                sync_npu_to_ui(&w, &st);
+                                (true, toast)
+                            }
+                        };
+                        if should_probe {
+                            refresh_npu_probe_async(&w, &rc, reprobe_toast);
+                        }
+                    });
+                });
+            });
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st_rc = Rc::clone(&state_rc);
+        ui.on_open_npu_ep_dir(move || {
+            let Some(win) = weak.upgrade() else { return };
+            let mut st = st_rc.borrow_mut();
+            let dir = open_ep_user_dir(&st.npu_probe.report);
+            let msg = format!("已打开插件目录：{}", dir.display());
+            append_output(&win, &mut st, &format!("$ {msg}"));
+            show_toast(&win, &mut st, "已打开 NPU 插件目录");
         });
     }
     {

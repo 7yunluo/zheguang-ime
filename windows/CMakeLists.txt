@@ -109,7 +109,7 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 8 AND NOT ZG_TSF_ONLY)
   if(ZG_ONNXRUNTIME_INCLUDE_DIR)
     target_include_directories(zg_core PRIVATE "${ZG_ONNXRUNTIME_INCLUDE_DIR}")
   endif()
-  target_link_libraries(zg_core PUBLIC ZLIB::ZLIB shell32 ole32)
+  target_link_libraries(zg_core PUBLIC ZLIB::ZLIB shell32 ole32 advapi32)
   zg_apply_msvc_flags(zg_core)
 
   # Cross-platform out-of-process voice recognition core (zheguang-speech.exe + sherpa-onnx-c-api.dll)
@@ -337,6 +337,17 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 8 AND NOT ZG_TSF_ONLY)
     target_link_libraries(test_skin_tokens PRIVATE zg_skin_tokens)
     zg_apply_msvc_flags(test_skin_tokens)
     add_test(NAME test_skin_tokens COMMAND test_skin_tokens)
+
+    add_executable(test_npu_runtime
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_npu_runtime.cpp"
+    )
+    target_link_libraries(test_npu_runtime PRIVATE zg_core)
+    target_include_directories(test_npu_runtime PRIVATE
+      "${ZG_LINUX_DIR}/src"
+      "${ZG_LINUX_DIR}/src/core"
+    )
+    zg_apply_msvc_flags(test_npu_runtime)
+    add_test(NAME test_npu_runtime COMMAND test_npu_runtime)
 
     # M2 Test #16: IPC protocol & UTF-8 sanitizer
     add_executable(test_ipc_protocol
