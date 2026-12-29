@@ -94,10 +94,8 @@ internal class SentenceGuessInference(private val context: Context) {
             val loadedVocab = BertVocab.load(vocabFile) ?: return false
             val env = environment ?: OrtEnvironment.getEnvironment().also { environment = it }
             val created = OrtSession.SessionOptions().use { options ->
-                options.setCPUArenaAllocator(false)
-                options.setIntraOpNumThreads(INTRA_OP_THREADS)
-                options.addConfigEntry("session.intra_op.allow_spinning", "0")
-                options.addConfigEntry("session.inter_op.allow_spinning", "0")
+                configureCpuSessionOptions(options)
+                options.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
                 env.createSession(modelFile.absolutePath, options)
             }
             val inputs = created.inputNames
@@ -153,11 +151,8 @@ internal class SentenceGuessInference(private val context: Context) {
                 .use { it.readBytes() }
             if (!OrtHeaderValidator.isValid(bytes, bytes.size.toLong())) return false
             val created = OrtSession.SessionOptions().use { options ->
-                options.setCPUArenaAllocator(false)
-                options.setIntraOpNumThreads(INTRA_OP_THREADS)
+                configureCpuSessionOptions(options)
                 options.addConfigEntry("session.load_model_format", "ORT")
-                options.addConfigEntry("session.intra_op.allow_spinning", "0")
-                options.addConfigEntry("session.inter_op.allow_spinning", "0")
                 env.createSession(bytes, options)
             }
             rerankerSession = created
@@ -1114,12 +1109,43 @@ internal class SentenceGuessInference(private val context: Context) {
         loadedStamp = ""
     }
 
-    private companion object {
-        const val INTRA_OP_THREADS = 2
-        const val DICT_ASSET_PATH = "rime/zheguang_pinyin_26.dict.yaml"
-        const val KV_EVICT_STRIDE = dev.yunluo.zheguang.core.ModelContext.KV_CACHE_STRIDE
-        const val RIGHT_CONTEXT_WEIGHT = 0.65f
-        const val OOV_SCORE_MARGIN = 2.0f
-        const val OOV_SCORE_FLOOR = -12.0f
+    internal companion object {
+        internal const val CPU_ARENA_ALLOCATOR_ENABLED = true
+        internal const val INTER_OP_THREADS = 1
+        internal val CPU_SESSION_CONFIG_ENTRIES: Map<String, String> = linkedMapOf(
+            "session.intra_op.allow_spinning" to "1",
+            "session.force_spinning_stop" to "1",
+            "session.intra_op.spin_duration_us" to "500",
+            "session.inter_op.allow_spinning" to "0",
+        )
+
+        /** 按设备逻辑核心数动态计算算子内线程数（8-10 核手机 4 线程，小核机型 2-3 线程）。 */
+        internal fun resolveIntraOpThreads(
+            availableProcessors: Int = Runtime.getRuntime().availableProcessors(),
+        ): Int = (availableProcessors / 2).coerceIn(2, 4)
+
+        /**
+         * 配置端侧 CPU EP 会话参数（面向 ORT 1.28+ Arm KleidiAI SME2/i8mm 路径）：
+         * - 启用 CPU Arena（配合 `:inference` 5 分钟空闲自动释放与 `TRIM_MEMORY_BACKGROUND` 回收）；
+         * - 推理期间短时自旋（500us）并在 `Run()` 返回后强制停转，兼顾低延迟与空闲零耗电；
+         * - 不启用 `mlas.enable_gemm_fastmath_arm64_bfloat16`，避免 CSC 精度退化。
+         */
+        internal fun configureCpuSessionOptions(
+            options: OrtSession.SessionOptions,
+            threads: Int = resolveIntraOpThreads(),
+        ) {
+            options.setCPUArenaAllocator(CPU_ARENA_ALLOCATOR_ENABLED)
+            options.setIntraOpNumThreads(threads)
+            options.setInterOpNumThreads(INTER_OP_THREADS)
+            for ((key, value) in CPU_SESSION_CONFIG_ENTRIES) {
+                options.addConfigEntry(key, value)
+            }
+        }
+
+        private const val DICT_ASSET_PATH = "rime/zheguang_pinyin_26.dict.yaml"
+        private const val KV_EVICT_STRIDE = dev.yunluo.zheguang.core.ModelContext.KV_CACHE_STRIDE
+        private const val RIGHT_CONTEXT_WEIGHT = 0.65f
+        private const val OOV_SCORE_MARGIN = 2.0f
+        private const val OOV_SCORE_FLOOR = -12.0f
     }
 }
