@@ -60,9 +60,12 @@ class QuickPhrasesTest {
     }
 
     @Test
-    fun `label falls back to the first line of the text`() {
+    fun `label returns full title or full text when title is blank`() {
         assertEquals("打招呼", hello.label)
-        assertEquals("你好，我是七七。", QuickPhrase("", hello.text).label)
-        assertTrue(QuickPhrase("", "多行\n第二行").label == "多行")
+        val longTitle = "这是一个超过十个字而且不应该被截断的快捷短语名称"
+        assertEquals(longTitle, QuickPhrase(longTitle, "内容").label)
+        val longText = "这是一条没有设置名字的长快捷短语内容，应该完整显示不要截断。"
+        assertEquals(longText, QuickPhrase("", longText).label)
+        assertEquals("第一行\n第二行", QuickPhrase("   ", "第一行\n第二行").label)
     }
 }

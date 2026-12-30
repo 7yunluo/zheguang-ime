@@ -6,15 +6,9 @@ package dev.yunluo.zheguang.core
 /** 一条快捷短语：名称做列表标签，内容是要上屏的文字。 */
 data class QuickPhrase(val title: String, val text: String) {
 
-    /** 列表与面板上显示的名称，没填名称时取内容的第一行。 */
+    /** 列表与面板上显示的主文字：填了名称显示完整名称，没填名称时显示整条内容。 */
     val label: String
-        get() = title.ifBlank { text.lineSequence().firstOrNull()?.trim().orEmpty().take(LABEL_FALLBACK) }
-
-    private companion object {
-
-        /** 没填名称时最多借用内容开头几个字。 */
-        const val LABEL_FALLBACK = 10
-    }
+        get() = title.ifBlank { text }
 }
 
 /**

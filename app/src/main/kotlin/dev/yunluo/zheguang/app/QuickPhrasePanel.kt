@@ -87,13 +87,12 @@ class QuickPhrasePanelView(
             lastPickAt = now
             onPick(phrase)
         }
+        // 主文字不截断：有名称显示完整名称，无名称直接显示整条短语内容
         addView(
             TextView(context).apply {
                 text = phrase.label
                 font.applyTo(this, 14f)
                 setTextColor(theme.keyText)
-                maxLines = 1
-                ellipsize = android.text.TextUtils.TruncateAt.END
             },
             LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT),
         )

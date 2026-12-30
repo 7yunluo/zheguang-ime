@@ -272,12 +272,11 @@ private fun PhraseRow(
                 .padding(horizontal = 14.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.Center,
         ) {
+            // 主文字不截断：有名称显示完整名称，无名称直接显示整条短语内容
             Text(
                 text = phrase.label,
                 style = TextStyle(fontSize = 15.sp),
                 color = colors.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
             )
             // 有名称时把内容压成一行做预览
             if (phrase.title.isNotBlank()) {
