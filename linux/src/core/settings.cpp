@@ -330,6 +330,8 @@ Settings Settings::load() {
       settings.rareChars = toBool(value, settings.rareChars);
     } else if (key == "mixed_input") {
       settings.mixedInput = toBool(value, settings.mixedInput);
+    } else if (key == "quick_phrase_typing") {
+      settings.quickPhraseTyping = toBool(value, settings.quickPhraseTyping);
     } else if (key == "pangu_auto_space") {
       settings.panguAutoSpace = toBool(value, settings.panguAutoSpace);
     } else if (key == "full_pinyin_abbrev") {
@@ -555,6 +557,7 @@ bool Settings::save() const {
           normalizeCorrectionStrength(correctionStrength) + "\n";
   data += "rare_chars=" + boolText(rareChars) + "\n";
   data += "mixed_input=" + boolText(mixedInput) + "\n";
+  data += "quick_phrase_typing=" + boolText(quickPhraseTyping) + "\n";
   data += "pangu_auto_space=" + boolText(panguAutoSpace) + "\n";
   data += "full_pinyin_abbrev=" + boolText(fullPinyinAbbrev) + "\n";
   data += "double_pinyin_abbrev=" + boolText(doublePinyinAbbrev) + "\n";

@@ -110,6 +110,7 @@ std::string fileStamp(const std::string &path) {
 std::string manualDictStamp(const std::string &baseHome) {
   return fileStamp(baseHome + "/data/voice_correction_rules.txt") + "|" +
          fileStamp(baseHome + "/data/userdict/user_words.txt") + "|" +
+         fileStamp(zg::phrasesFilePath()) + "|" +
          fileStamp(baseHome + "/data/quick_phrases.txt");
 }
 

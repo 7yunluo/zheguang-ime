@@ -24,6 +24,7 @@
 #include "core/han_variant.h"
 #include "core/mixed.h"
 #include "core/paths.h"
+#include "core/quick_phrases.h"
 #include "core/rare_chars.h"
 #include "core/schema_kind.h"
 #include "core/sentence_guess_engine.h"
@@ -1687,6 +1688,7 @@ void preparePipeline(const std::string &dataDir, const std::string &sharedDir) {
   WordSet::instance().loadFromBuffer(dictData);
   CodeWeights::instance().loadFromBuffer(dictData);
   CharReadings::instance().loadFromDictBuffer(dictData);
+  loadQuickPhraseLexiconFromDictBuffer(dictData);
   // 用户词库（手动词 / 学习词 / 导入的用户词库）用于候选置顶
   const std::string userDict = homeDir() +
 #ifdef _WIN32
@@ -1794,12 +1796,93 @@ Candidates demoteWubiCandidates(Candidates items,
   return reordered;
 }
 
+Candidates stripRimeQuickPhraseCandidates(Candidates items,
+                                          const std::string &schemaId,
+                                          const std::string &code) {
+  if (items.empty() || code.empty()) {
+    return items;
+  }
+  const auto &hv = HanVariant::instance();
+  const bool hvLoaded = hv.loaded();
+  const auto &users = UserWords::instance();
+  auto &lookup = QuickPhraseLookup::instance();
+  Candidates kept;
+  kept.reserve(items.size());
+  for (auto &item : items) {
+    if (item.index >= 0 && item.comment.empty() &&
+        lookup.matchesTable(schemaId, code, item.text)) {
+      const std::string simp =
+          hvLoaded ? hv.toSimplified(item.text) : item.text;
+      if (!users.contains(item.text) && !users.contains(simp)) {
+        continue;
+      }
+    }
+    kept.push_back(std::move(item));
+  }
+  return kept;
+}
+
+Candidates withQuickPhrases(Candidates ordered,
+                            const std::vector<QuickPhraseEntry> &phrases) {
+  if (phrases.empty()) {
+    return ordered;
+  }
+  const auto &hv = HanVariant::instance();
+  const bool hvLoaded = hv.loaded();
+  std::set<std::string> shown;
+  Candidates out;
+  out.reserve(phrases.size() + ordered.size());
+  for (const auto &phrase : phrases) {
+    if (phrase.text.empty()) {
+      continue;
+    }
+    const std::string display =
+        phrase.display.empty() ? quickPhraseDisplay(phrase.text) : phrase.display;
+    if (display.empty()) {
+      continue;
+    }
+    shown.insert(display);
+    shown.insert(phrase.text);
+    if (hvLoaded) {
+      const std::string simp = hv.toSimplified(phrase.text);
+      if (!simp.empty()) {
+        shown.insert(simp);
+      }
+      const std::string trad = hv.toTraditional(phrase.text);
+      if (!trad.empty()) {
+        shown.insert(trad);
+      }
+    }
+    Candidate cand;
+    cand.text = display;
+    cand.commitText = phrase.text;
+    cand.index = -1;
+    cand.source = CandidateSource::QuickPhrase;
+    out.push_back(std::move(cand));
+  }
+  for (auto &item : ordered) {
+    if (shown.count(item.text) > 0) {
+      continue;
+    }
+    out.push_back(std::move(item));
+  }
+  return out;
+}
+
 }  // namespace
 
 Candidates assembleWubi(const Candidates &raw, const std::string &input,
                         const AssembleOptions &options) {
+  const std::string effectiveSchema =
+      options.schema.empty() ? std::string("zheguang_wubi86") : options.schema;
+  const std::string activeCode =
+      options.uncommittedInput.empty() ? input : options.uncommittedInput;
   EmojiSplit split = splitEmoji(raw);
   Candidates words = std::move(split.words);
+  if (options.stripRimeQuickPhrases) {
+    words = stripRimeQuickPhraseCandidates(std::move(words), effectiveSchema,
+                                           activeCode);
+  }
   if (!options.blocked.empty()) {
     words = filterBlocked(std::move(words), options.blocked,
                           [](const std::string &text) {
@@ -1807,6 +1890,9 @@ Candidates assembleWubi(const Candidates &raw, const std::string &input,
                           });
   }
   words = attachEmoji(std::move(words), split.emojiByWord);
+  if (options.quickPhraseTyping && !options.quickPhrases.empty()) {
+    words = withQuickPhrases(std::move(words), options.quickPhrases);
+  }
   if (!options.demoted.empty()) {
     words = demoteWubiCandidates(std::move(words), options.demoted,
                                  options.demotedApplied);
@@ -1902,8 +1988,18 @@ Candidates assemble(const Candidates &raw, const std::string &input,
   if (symbol.empty() && codeComplete(input, options.doublePinyin)) {
     symbol = SymbolNames::instance().forCandidates(raw);
   }
+  const std::string effectiveSchema =
+      !options.schema.empty()
+          ? options.schema
+          : (options.doublePinyin ? "zheguang_flypy" : "zheguang_pinyin");
+  const std::string activeCodeForStrip =
+      options.uncommittedInput.empty() ? input : options.uncommittedInput;
   EmojiSplit split = splitEmoji(raw);
   Candidates words = std::move(split.words);
+  if (options.stripRimeQuickPhrases) {
+    words = stripRimeQuickPhraseCandidates(std::move(words), effectiveSchema,
+                                           activeCodeForStrip);
+  }
   // 拉丁候选不参与长度裁剪与纠错，单独摘出来按输入摆位置
   Candidates latin;
   {
@@ -1937,10 +2033,6 @@ Candidates assemble(const Candidates &raw, const std::string &input,
       latin = std::move(rawLatin);
     }
   }
-  const std::string effectiveSchema =
-      !options.schema.empty()
-          ? options.schema
-          : (options.doublePinyin ? "zheguang_flypy" : "zheguang_pinyin");
   // 记录引擎未经长度裁剪的原首选：全拼下若原首选是整串组句（如 nihso -> 你还是哦），
   // 经 shapeByLength 挪走后露出来的残缺前缀词（你还是）不能算「原输入是现成词」，否则纠错会被误关
   const std::string rawTopWord =
@@ -2509,6 +2601,9 @@ Candidates assemble(const Candidates &raw, const std::string &input,
                  strictPinnedSet, learnedSet, quickPhraseSet,
                  options.rerankTraceOut);
   words = attachEmoji(std::move(words), split.emojiByWord);
+  if (options.quickPhraseTyping && !options.quickPhrases.empty()) {
+    words = withQuickPhrases(std::move(words), options.quickPhrases);
+  }
   if (!options.demoted.empty()) {
     words = demoteCandidates(std::move(words), options.demoted,
                              options.demotedApplied);

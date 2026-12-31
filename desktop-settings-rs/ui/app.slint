@@ -426,6 +426,8 @@ export component AppWindow inherits Window {
     in-out property <string> sync-status-text: "上次同步：还没同步";
 
     // ---- Phrases props ----
+    in-out property <bool> quick-phrase-typing: true;
+    in-out property <int> editing-phrase-index: -1;
     in-out property <string> draft-phrase-label: "";
     in-out property <string> draft-phrase-content: "";
     in-out property <[PhraseRowItem]> phrases;
@@ -669,9 +671,13 @@ export component AppWindow inherits Window {
     callback sync-now();
 
     // Phrases
+    callback toggle-quick-phrase-typing();
     callback add-phrase();
+    callback edit-phrase(int);
+    callback cancel-edit-phrase();
+    callback move-phrase-up(int);
+    callback move-phrase-down(int);
     callback remove-phrase(int);
-    callback apply-phrases();
 
     // Clipboard
     callback clipboard-query-changed(string);
@@ -1789,13 +1795,19 @@ export component AppWindow inherits Window {
                         }
 
                         if root.active-tab == 6: PhrasesPage {
+                            quick-phrase-typing: root.quick-phrase-typing;
+                            editing-index: root.editing-phrase-index;
                             draft-label <=> root.draft-phrase-label;
                             draft-content <=> root.draft-phrase-content;
                             phrases: root.phrases;
 
+                            toggle-quick-phrase-typing => { root.toggle-quick-phrase-typing(); }
                             add-phrase => { root.add-phrase(); }
+                            edit-phrase(i) => { root.edit-phrase(i); }
+                            cancel-edit-phrase => { root.cancel-edit-phrase(); }
+                            move-phrase-up(i) => { root.move-phrase-up(i); }
+                            move-phrase-down(i) => { root.move-phrase-down(i); }
                             remove-phrase(i) => { root.remove-phrase(i); }
-                            apply-phrases => { root.apply-phrases(); }
                         }
 
                         if root.active-tab == 7: OutputPage {

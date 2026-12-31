@@ -1340,3 +1340,50 @@ fn rime_bridge_import_from_rime_sanitizes_wubi_userdb_no_code_leak() {
     }
     assert!(!learned.iter().any(|e| e.word == "我" || e.word == "一"));
 }
+
+#[test]
+fn quick_phrase_cli_aligns_with_android_mixed_and_traditional_titles() {
+    let _guard = EnvHomeGuard::new("qp_android_align");
+    paths::ensure_layout().unwrap();
+    let qp_src = paths::config_dir().join("phrases.tsv");
+    fs::write(
+        &qp_src,
+        "公司\t晢珖輸入法工作室\n\
+         我的，QQ\t987654321\n\
+         公司 wifi\toffice-5g\n\
+         郵箱\tme@example.com\n\
+         \t无名称短语\n",
+    )
+    .unwrap();
+
+    let mut logs = Vec::new();
+    let rc = cli::quick_phrase(&[qp_src.to_string_lossy().into_owned()], &mut |l| {
+        logs.push(l.to_string())
+    })
+    .unwrap();
+    assert_eq!(rc, 0);
+
+    let qp_pinyin = fs::read_to_string(paths::user_dir().join("quick_phrase_pinyin.txt")).unwrap();
+    let qp_flypy = fs::read_to_string(paths::user_dir().join("quick_phrase_flypy.txt")).unwrap();
+
+    // Preserves verbatim Traditional content (not simplified) and encodes mixed/Traditional titles
+    assert!(qp_pinyin.contains("晢珖輸入法工作室\tgongsi\t100\n"));
+    assert!(qp_pinyin.contains("987654321\twodeqq\t100\n"));
+    assert!(qp_pinyin.contains("office-5g\tgongsiwifi\t100\n"));
+    assert!(qp_pinyin.contains("me@example.com\tyouxiang\t100\n"));
+    assert!(!qp_pinyin.contains("无名称短语"));
+
+    // Double pinyin encodes Han syllables via Xiaohe and keeps ASCII segments verbatim
+    assert!(qp_flypy.contains("晢珖輸入法工作室\tgssi\t100\n"));
+    assert!(qp_flypy.contains("987654321\twodeqq\t100\n"));
+    assert!(qp_flypy.contains("office-5g\tgssiwifi\t100\n"));
+    assert!(qp_flypy.contains("me@example.com\tyzxl\t100\n"));
+
+    // Empty phrases.tsv clears all quick_phrase_*.txt cleanly with exit code 0
+    fs::write(&qp_src, "").unwrap();
+    let rc_empty = cli::quick_phrase(&[qp_src.to_string_lossy().into_owned()], &mut |_| {}).unwrap();
+    assert_eq!(rc_empty, 0);
+    let qp_pinyin_after =
+        fs::read_to_string(paths::user_dir().join("quick_phrase_pinyin.txt")).unwrap();
+    assert!(!qp_pinyin_after.contains("me@example.com"));
+}

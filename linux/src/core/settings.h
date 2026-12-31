@@ -33,6 +33,7 @@ struct Settings {
   std::string correctionStrength = "careful";  // 纠错强度：never / careful / standard / eager
   bool rareChars = false;                  // 生僻字候选
   bool mixedInput = true;                  // 中英混输
+  bool quickPhraseTyping = true;           // 快捷短语：打名称拼音直接出内容（对齐安卓端 quick_phrase_typing）
   bool panguAutoSpace = false;             // 中英数字自动空格（盘古之白，默认关闭）
   bool fullPinyinAbbrev = true;            // 全拼简拼输入（默认开启）
   bool doublePinyinAbbrev = false;         // 双拼简拼输入（默认关闭）

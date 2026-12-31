@@ -46,6 +46,7 @@ use crate::model::{
     effective_device_name, first_meaningful_line, format_skin_seed_hex, has_fixed_cloud,
     is_cloud_logged_in, is_default_cli_placeholder, load_app_settings_from_file,
     load_phrases_from_file, load_sync_conf_from_file, load_sync_state_summary,
+    clean_phrase_content, clean_phrase_label,
     load_user_dict_summary, normalize_accelerator_provider, normalize_blocked_words,
     normalize_correction_strength, normalize_grammar_model_id, normalize_switch_behavior,
     normalize_voice_engine_mode, normalize_voice_offline_engine_mode, normalize_voice_online_format,
@@ -266,6 +267,7 @@ struct AppState {
     sync_busy: bool,
     sync_op_kind: String,
     phrases: Vec<QuickPhraseItem>,
+    editing_phrase_index: Option<usize>,
     clipboard_entries: Rc<clipboard::ClipboardHistory>,
     clipboard_first: Option<usize>,
     clipboard_date: String,
@@ -395,6 +397,7 @@ impl AppState {
             sync_busy: false,
             sync_op_kind: String::new(),
             phrases,
+            editing_phrase_index: None,
             clipboard_entries: Rc::default(),
             clipboard_first: None,
             clipboard_date: String::new(),
@@ -4572,21 +4575,80 @@ fn refresh_sync_status_label(ui: &AppWindow) {
 }
 
 fn sync_phrases_to_ui(ui: &AppWindow, state: &AppState) {
+    ui.set_quick_phrase_typing(state.settings.core.quick_phrase_typing);
+    ui.set_editing_phrase_index(
+        state
+            .editing_phrase_index
+            .map(|i| i as i32)
+            .unwrap_or(-1),
+    );
     let rows: Vec<PhraseRowItem> = state
         .phrases
         .iter()
-        .map(|p| {
-            let lbl = if p.label.is_empty() {
-                "(自动)"
-            } else {
-                p.label.as_str()
-            };
+        .enumerate()
+        .map(|(idx, p)| {
+            let has_title = !p.label.trim().is_empty();
+            let preview = p
+                .content
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
             PhraseRowItem {
-                display: SharedString::from(format!("{lbl}  →  {}", p.content)),
+                title: SharedString::from(p.label.as_str()),
+                preview: SharedString::from(preview),
+                has_title,
+                editing: state.editing_phrase_index == Some(idx),
             }
         })
         .collect();
     ui.set_phrases(ModelRc::new(VecModel::from(rows)));
+}
+
+fn persist_phrases_now(
+    ui: &AppWindow,
+    state_rc: &Rc<RefCell<AppState>>,
+    toast_msg: &str,
+) {
+    let (tsv_path, is_empty) = {
+        let mut st = state_rc.borrow_mut();
+        let tsv = phrases_file_path();
+        save_phrases_to_file(&tsv, &st.phrases);
+        let msg = format!(
+            "$ 已写入 {} ({} 条)",
+            tsv.to_string_lossy(),
+            st.phrases.len()
+        );
+        append_output(ui, &mut st, &msg);
+        show_toast(ui, &mut st, toast_msg);
+        (tsv, st.phrases.is_empty())
+    };
+
+    if is_empty {
+        for table_path in quick_phrase_table_paths() {
+            write_empty_quick_phrase_table(&table_path);
+        }
+        return;
+    }
+
+    // 拼音 / 双拼引擎直接热读 phrases.tsv 零延迟生效；
+    // 后台顺带刷新 quick_phrase_*.txt，保证五笔码表与语音热词同步更新。
+    if resolve_sibling_executable(SYNC_EXE_NAME).is_some() {
+        spawn_async_cli_or_sync(
+            ui,
+            state_rc,
+            SYNC_EXE_NAME,
+            vec![
+                "quick-phrase".into(),
+                tsv_path.to_string_lossy().into_owned(),
+            ],
+            "刷新快捷短语表",
+            false,
+            false,
+            false,
+            Vec::new(),
+            "apply_phrases_bg",
+        );
+    }
 }
 
 fn sync_clipboard_to_ui(ui: &AppWindow, state: &mut AppState) {
@@ -4871,6 +4933,10 @@ fn handle_async_done(ui: &AppWindow, state: &mut AppState, res: AsyncCommandOutp
         refresh_desktop_status(ui);
     }
 
+    if res.op_tag == "apply_phrases_bg" {
+        return;
+    }
+
     if res.op_tag == "apply_phrases" {
         show_toast(
             ui,
@@ -4973,6 +5039,9 @@ fn handle_async_done(ui: &AppWindow, state: &mut AppState, res: AsyncCommandOutp
             if res.exit_code == 0 {
                 reload_stats(state, &default_today());
                 sync_stats_to_ui(ui, state);
+                state.phrases = load_phrases_from_file(&phrases_file_path());
+                state.editing_phrase_index = None;
+                sync_phrases_to_ui(ui, state);
                 show_toast(ui, state, "同步完成");
             } else {
                 let detail = if msg_line.is_empty() {
@@ -5526,6 +5595,16 @@ fn main() -> Result<(), slint::PlatformError> {
                 } else if idx == 2 {
                     st.installed_skins = list_installed_skins(&skins_dir());
                     apply_theme_and_skin(&win, &st);
+                } else if idx == 6 {
+                    st.phrases = load_phrases_from_file(&phrases_file_path());
+                    if st
+                        .editing_phrase_index
+                        .map(|i| i >= st.phrases.len())
+                        .unwrap_or(false)
+                    {
+                        st.editing_phrase_index = None;
+                    }
+                    sync_phrases_to_ui(&win, &st);
                 } else if idx == 8 {
                     open_clipboard(&win, &mut st);
                 } else if idx == 9 {
@@ -8707,31 +8786,76 @@ fn main() -> Result<(), slint::PlatformError> {
     {
         let weak = ui.as_weak();
         let st_rc = Rc::clone(&state_rc);
-        ui.on_add_phrase(move || {
+        ui.on_toggle_quick_phrase_typing(move || {
             let Some(win) = weak.upgrade() else { return };
-            let label = win.get_draft_phrase_label().trim().to_string();
-            let content = win.get_draft_phrase_content().trim().to_string();
-            let mut st = st_rc.borrow_mut();
-            if content.is_empty() {
-                show_toast(&win, &mut st, "请先输入短语内容");
-                return;
-            }
-            st.phrases.push(QuickPhraseItem { label, content });
-            win.set_draft_phrase_label(SharedString::default());
-            win.set_draft_phrase_content(SharedString::default());
-            sync_phrases_to_ui(&win, &st);
-            show_toast(&win, &mut st, "已添加到列表，请点「应用短语」");
+            let enabled = {
+                let mut st = st_rc.borrow_mut();
+                st.settings.core.quick_phrase_typing = !st.settings.core.quick_phrase_typing;
+                let enabled = st.settings.core.quick_phrase_typing;
+                sync_phrases_to_ui(&win, &st);
+                enabled
+            };
+            persist_input_settings(
+                &win,
+                &st_rc,
+                false,
+                if enabled {
+                    "已开启输入名称出短语内容"
+                } else {
+                    "已关闭输入名称出短语内容"
+                },
+            );
         });
     }
     {
         let weak = ui.as_weak();
         let st_rc = Rc::clone(&state_rc);
-        ui.on_remove_phrase(move |idx| {
+        ui.on_add_phrase(move || {
+            let Some(win) = weak.upgrade() else { return };
+            let label = clean_phrase_label(&win.get_draft_phrase_label());
+            let content = clean_phrase_content(&win.get_draft_phrase_content());
+            if content.is_empty() {
+                let mut st = st_rc.borrow_mut();
+                show_toast(&win, &mut st, "请先输入短语内容");
+                return;
+            }
+            let was_edit = {
+                let mut st = st_rc.borrow_mut();
+                let editing = st.editing_phrase_index;
+                if let Some(i) = editing.filter(|&idx| idx < st.phrases.len()) {
+                    st.phrases[i] = QuickPhraseItem { label, content };
+                    st.editing_phrase_index = None;
+                } else {
+                    st.phrases.push(QuickPhraseItem { label, content });
+                    st.editing_phrase_index = None;
+                }
+                win.set_draft_phrase_label(SharedString::default());
+                win.set_draft_phrase_content(SharedString::default());
+                sync_phrases_to_ui(&win, &st);
+                editing.is_some()
+            };
+            persist_phrases_now(
+                &win,
+                &st_rc,
+                if was_edit {
+                    "短语已更新，立即生效"
+                } else {
+                    "短语已添加，立即生效"
+                },
+            );
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st_rc = Rc::clone(&state_rc);
+        ui.on_edit_phrase(move |idx| {
             let Some(win) = weak.upgrade() else { return };
             let mut st = st_rc.borrow_mut();
             let i = idx as usize;
-            if i < st.phrases.len() {
-                st.phrases.remove(i);
+            if let Some(item) = st.phrases.get(i).cloned() {
+                st.editing_phrase_index = Some(i);
+                win.set_draft_phrase_label(SharedString::from(item.label));
+                win.set_draft_phrase_content(SharedString::from(item.content));
                 sync_phrases_to_ui(&win, &st);
             }
         });
@@ -8739,82 +8863,94 @@ fn main() -> Result<(), slint::PlatformError> {
     {
         let weak = ui.as_weak();
         let st_rc = Rc::clone(&state_rc);
-        ui.on_apply_phrases(move || {
+        ui.on_cancel_edit_phrase(move || {
             let Some(win) = weak.upgrade() else { return };
-            let (tsv_path, is_empty) = {
+            let mut st = st_rc.borrow_mut();
+            st.editing_phrase_index = None;
+            win.set_draft_phrase_label(SharedString::default());
+            win.set_draft_phrase_content(SharedString::default());
+            sync_phrases_to_ui(&win, &st);
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st_rc = Rc::clone(&state_rc);
+        ui.on_move_phrase_up(move |idx| {
+            let Some(win) = weak.upgrade() else { return };
+            let moved = {
                 let mut st = st_rc.borrow_mut();
-                let draft_content = win.get_draft_phrase_content().trim().to_string();
-                if !draft_content.is_empty() {
-                    let draft_label = win.get_draft_phrase_label().trim().to_string();
-                    st.phrases.push(QuickPhraseItem {
-                        label: draft_label,
-                        content: draft_content,
-                    });
-                    win.set_draft_phrase_label(SharedString::default());
-                    win.set_draft_phrase_content(SharedString::default());
+                let i = idx as usize;
+                if i > 0 && i < st.phrases.len() {
+                    st.phrases.swap(i - 1, i);
+                    if st.editing_phrase_index == Some(i) {
+                        st.editing_phrase_index = Some(i - 1);
+                    } else if st.editing_phrase_index == Some(i - 1) {
+                        st.editing_phrase_index = Some(i);
+                    }
                     sync_phrases_to_ui(&win, &st);
+                    true
+                } else {
+                    false
                 }
-                let tsv = phrases_file_path();
-                save_phrases_to_file(&tsv, &st.phrases);
-                let msg = format!(
-                    "$ 已写入 {} ({} 条)",
-                    tsv.to_string_lossy(),
-                    st.phrases.len()
-                );
-                append_output(&win, &mut st, &msg);
-                (tsv, st.phrases.is_empty())
             };
-
-            if is_empty {
-                for table_path in quick_phrase_table_paths() {
-                    write_empty_quick_phrase_table(&table_path);
-                }
-                {
-                    let mut st = st_rc.borrow_mut();
-                    append_output(&win, &mut st, "$ 已清空 quick_phrase_*.txt");
-                    show_toast(&win, &mut st, "短语表已清空并应用");
-                }
-                if !is_server_process_running() {
-                    spawn_async_cli_or_sync(
-                        &win,
-                        &st_rc,
-                        CLI_EXE_NAME,
-                        vec!["deploy".into()],
-                        "部署 Rime",
-                        false,
-                        false,
-                        false,
-                        Vec::new(),
-                        "",
-                    );
-                }
-                return;
+            if moved {
+                persist_phrases_now(&win, &st_rc, "短语顺序已保存");
             }
-
-            if resolve_sibling_executable(SYNC_EXE_NAME).is_some() {
-                {
-                    let mut st = st_rc.borrow_mut();
-                    show_toast(&win, &mut st, "正在生成短语表并应用…");
-                }
-                spawn_async_cli_or_sync(
-                    &win,
-                    &st_rc,
-                    SYNC_EXE_NAME,
-                    vec![
-                        "quick-phrase".into(),
-                        tsv_path.to_string_lossy().into_owned(),
-                    ],
-                    "生成快捷短语表",
-                    true,
-                    false,
-                    false,
-                    Vec::new(),
-                    "apply_phrases",
-                );
-            } else {
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st_rc = Rc::clone(&state_rc);
+        ui.on_move_phrase_down(move |idx| {
+            let Some(win) = weak.upgrade() else { return };
+            let moved = {
                 let mut st = st_rc.borrow_mut();
-                append_output(&win, &mut st, &format!("! 找不到 {SYNC_EXE_NAME}"));
-                show_toast(&win, &mut st, &format!("找不到 {SYNC_EXE_NAME}"));
+                let i = idx as usize;
+                if i + 1 < st.phrases.len() {
+                    st.phrases.swap(i, i + 1);
+                    if st.editing_phrase_index == Some(i) {
+                        st.editing_phrase_index = Some(i + 1);
+                    } else if st.editing_phrase_index == Some(i + 1) {
+                        st.editing_phrase_index = Some(i);
+                    }
+                    sync_phrases_to_ui(&win, &st);
+                    true
+                } else {
+                    false
+                }
+            };
+            if moved {
+                persist_phrases_now(&win, &st_rc, "短语顺序已保存");
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st_rc = Rc::clone(&state_rc);
+        ui.on_remove_phrase(move |idx| {
+            let Some(win) = weak.upgrade() else { return };
+            let removed = {
+                let mut st = st_rc.borrow_mut();
+                let i = idx as usize;
+                if i < st.phrases.len() {
+                    st.phrases.remove(i);
+                    if let Some(ed) = st.editing_phrase_index {
+                        if ed == i {
+                            st.editing_phrase_index = None;
+                            win.set_draft_phrase_label(SharedString::default());
+                            win.set_draft_phrase_content(SharedString::default());
+                        } else if ed > i {
+                            st.editing_phrase_index = Some(ed - 1);
+                        }
+                    }
+                    sync_phrases_to_ui(&win, &st);
+                    true
+                } else {
+                    false
+                }
+            };
+            if removed {
+                persist_phrases_now(&win, &st_rc, "短语已删除，立即生效");
             }
         });
     }

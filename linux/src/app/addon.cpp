@@ -480,13 +480,12 @@ void clearPicked(ZheGuangState *state) {
 bool isQuickPhraseSelection(const zg::Candidate &candidate,
                             const std::string &activeCode,
                             const std::string &schema) {
-  if (candidate.index < 0 &&
-      candidate.source == zg::CandidateSource::QuickPhrase) {
+  if (candidate.source == zg::CandidateSource::QuickPhrase) {
     return true;
   }
   if (candidate.index >= 0 && candidate.comment.empty() &&
-      zg::QuickPhraseLookup::instance().matches(schema, activeCode,
-                                                candidate.text)) {
+      zg::QuickPhraseLookup::instance().matches(
+          schema, activeCode, candidate.effectiveCommitText())) {
     return true;
   }
   return false;
@@ -2312,6 +2311,10 @@ zg::AssembleOptions ZheGuangEngine::assembleOptions(const std::string &input) co
   options.mixed = zg::isPureWubiSchema(settings_.schema) ? false : settings_.mixedInput;
   options.mixedPinyinValid = wubiSchema_ ? false : readsAsPinyin(input);
   options.precedingContext = zg::WordPairs::instance().activeRecentContext();
+  options.quickPhraseTyping = settings_.quickPhraseTyping;
+  options.stripRimeQuickPhrases =
+      !settings_.quickPhraseTyping ||
+      zg::QuickPhraseLookup::instance().hasAuthoritativePhrasesFile();
   options.traditional = settings_.traditional;
   options.blocked.insert(settings_.blockedWords.begin(),
                          settings_.blockedWords.end());
@@ -2720,7 +2723,8 @@ void ZheGuangEngine::scheduleStateGuess(ZheGuangState *state,
     return;
   }
   const zg::Candidate &top = state->assembled.front();
-  if (!zg::shouldTriggerSentenceGuess(input, top.text, doublePinyinSchema_)) {
+  if (top.source == zg::CandidateSource::QuickPhrase ||
+      !zg::shouldTriggerSentenceGuess(input, top.text, doublePinyinSchema_)) {
     cancelStateGuess(state);
     return;
   }
@@ -3027,8 +3031,38 @@ std::string ZheGuangEngine::flushCommit(InputContext *ic, ZheGuangState *state,
 void ZheGuangEngine::update(InputContext *ic, ZheGuangState *state) {
   auto &panel = ic->inputPanel();
   if (!state->englishWord.empty()) {
-    state->assembled = zg::englishWordCandidates(
+    zg::Candidates enList = zg::englishWordCandidates(
         state->englishWord, std::max(settings_.candidateLimit, 40));
+    if (settings_.quickPhraseTyping) {
+      const std::string currentSchema =
+          state->session != 0 ? engine().currentSchema(state->session)
+                              : settings_.schema;
+      const auto matchedQp = zg::QuickPhraseLookup::instance().matchForInput(
+          currentSchema, state->englishWord);
+      if (!matchedQp.empty()) {
+        zg::Candidates merged;
+        merged.reserve(matchedQp.size() + enList.size());
+        std::set<std::string> seen;
+        for (const auto &qp : matchedQp) {
+          zg::Candidate cand;
+          cand.text =
+              qp.display.empty() ? zg::quickPhraseDisplay(qp.text) : qp.display;
+          cand.commitText = qp.text;
+          cand.index = -1;
+          cand.source = zg::CandidateSource::QuickPhrase;
+          seen.insert(cand.text);
+          seen.insert(qp.text);
+          merged.push_back(std::move(cand));
+        }
+        for (auto &item : enList) {
+          if (seen.count(item.text) == 0) {
+            merged.push_back(std::move(item));
+          }
+        }
+        enList = std::move(merged);
+      }
+    }
+    state->assembled = std::move(enList);
     state->spelledInput = state->englishWord;
     const zg::CandidateCursor clamped = zg::clampCandidateCursor(
         {state->page, state->highlighted},
@@ -3127,6 +3161,19 @@ void ZheGuangEngine::update(InputContext *ic, ZheGuangState *state) {
       options.schema = currentSchema;
       options.uncommittedInput = activeCode;
       options.fuzzyRules = fuzzyIds;
+      options.quickPhraseTyping = settings_.quickPhraseTyping;
+      options.stripRimeQuickPhrases =
+          !settings_.quickPhraseTyping ||
+          zg::QuickPhraseLookup::instance().hasAuthoritativePhrasesFile();
+      const bool canInjectQuickPhrase =
+          settings_.quickPhraseTyping &&
+          !zg::hasSelectedPreedit(snapshot.preedit) &&
+          state->pickedText.empty() && state->literals.empty();
+      options.quickPhrases =
+          canInjectQuickPhrase
+              ? zg::QuickPhraseLookup::instance().matchForInput(currentSchema,
+                                                                input)
+              : std::vector<zg::QuickPhraseEntry>{};
       options.priorityWords.clear();
       options.learnedCandidates.clear();
       if (!isWubi) {
@@ -3433,14 +3480,17 @@ void ZheGuangEngine::commitFirstCandidate(InputContext *ic,
                          : std::clamp(state->page * pageSize + state->highlighted,
                                       0,
                                       static_cast<int>(state->assembled.size()) - 1);
+    const bool isQp = !state->assembled.empty() &&
+                      state->assembled[static_cast<size_t>(slot)].source ==
+                          zg::CandidateSource::QuickPhrase;
     const std::string text =
         !state->assembled.empty()
-            ? state->assembled[static_cast<size_t>(slot)].text
+            ? state->assembled[static_cast<size_t>(slot)].effectiveCommitText()
             : state->englishWord;
     const std::string spaced = applyPanguAutoSpace(ic, state, text, true);
     insertText(ic, spaced);
-    recordCommit(ic, text, true);
-    if (!commitPrivate && zg::EnglishLearned::isPureEnglish(text)) {
+    recordCommit(ic, text, /*asWord=*/!isQp, /*countInStats=*/!isQp);
+    if (!commitPrivate && !isQp && zg::EnglishLearned::isPureEnglish(text)) {
       zg::EnglishLearned::instance().learn(text);
     }
     state->demote.onNonTopCommit();
@@ -3495,10 +3545,12 @@ void ZheGuangEngine::commitFirstCandidate(InputContext *ic,
   } else {
     consumedAll = true;
     // 注入的候选不在 rime 候选里：已选的字和攒下的原文都要跟着出去
-    const std::string full = injectedText(state->session, first.text, state->literals);
+    const std::string &commitStr = first.effectiveCommitText();
+    const std::string full =
+        injectedText(state->session, commitStr, state->literals);
     const std::string spaced = applyPanguAutoSpace(ic, state, full, true);
     insertText(ic, spaced);
-    recordCommit(ic, first.text, /*asWord=*/!isQuickPhrase,
+    recordCommit(ic, commitStr, /*asWord=*/!isQuickPhrase,
                  /*countInStats=*/!isQuickPhrase);
     const std::string litText = zg::literalsText(state->literals);
     if (!litText.empty()) {
@@ -3523,7 +3575,7 @@ void ZheGuangEngine::commitFirstCandidate(InputContext *ic,
     }
   }
   const bool hadPicked = !state->pickedText.empty();
-  if (!commitPrivate) {
+  if (!commitPrivate && !isQuickPhrase) {
     reviveBlocked(state->pickedText + first.text);
     if (!isWubi && consumedAll && !first.guessed && !splitWord) {
       if (hadPicked) {
@@ -3557,7 +3609,7 @@ void ZheGuangEngine::commitFirstCandidate(InputContext *ic,
       zg::EnglishLearned::instance().learn(first.text);
     }
   }
-  if (!commitPrivate && !isWubi && !splitWord && !first.text.empty()) {
+  if (!commitPrivate && !isWubi && !isQuickPhrase && !splitWord && !first.text.empty()) {
     if (const auto replaced = state->demote.takeLastReplaced();
         replaced.has_value() && replaced->word != first.text) {
       const std::string regCode =
@@ -3585,7 +3637,7 @@ void ZheGuangEngine::commitFirstCandidate(InputContext *ic,
     zg::AppWords::instance().flush(/*force=*/false);
   }
   state->directEnglish.reset();
-  if (!commitPrivate && slot == 0 && !splitWord && !first.text.empty()) {
+  if (!commitPrivate && !isQuickPhrase && slot == 0 && !splitWord && !first.text.empty()) {
     state->demote.onTopCommitWithMeta(first.text, state->spelledInput,
                                       commitCtx, trailing);
   } else {
@@ -3615,12 +3667,13 @@ bool ZheGuangEngine::selectSlot(InputContext *ic, ZheGuangState *state,
     return false;
   }
   if (!active->englishWord.empty()) {
-    const std::string text =
-        active->assembled[static_cast<size_t>(slot)].text;
+    const auto &chosen = active->assembled[static_cast<size_t>(slot)];
+    const bool isQp = chosen.source == zg::CandidateSource::QuickPhrase;
+    const std::string text = chosen.effectiveCommitText();
     const std::string spaced = applyPanguAutoSpace(ic, active, text, true);
     insertText(ic, spaced);
-    recordCommit(ic, text, true);
-    if (!slotPrivate && zg::EnglishLearned::isPureEnglish(text)) {
+    recordCommit(ic, text, /*asWord=*/!isQp, /*countInStats=*/!isQp);
+    if (!slotPrivate && !isQp && zg::EnglishLearned::isPureEnglish(text)) {
       zg::EnglishLearned::instance().learn(text);
     }
     active->demote.onNonTopCommit();
@@ -3670,11 +3723,12 @@ bool ZheGuangEngine::selectSlot(InputContext *ic, ZheGuangState *state,
     engine().selectCandidate(active->session, candidate.index);
   } else {
     // 注入的候选不在 rime 候选里：已选的字和攒下的原文都要跟着出去
+    const std::string &commitStr = candidate.effectiveCommitText();
     const std::string full =
-        injectedText(active->session, candidate.text, active->literals);
+        injectedText(active->session, commitStr, active->literals);
     const std::string spaced = applyPanguAutoSpace(ic, active, full, true);
     insertText(ic, spaced);
-    recordCommit(ic, candidate.text, /*asWord=*/!isQuickPhrase,
+    recordCommit(ic, commitStr, /*asWord=*/!isQuickPhrase,
                  /*countInStats=*/!isQuickPhrase);
     const std::string litText = zg::literalsText(active->literals);
     if (!litText.empty()) {
@@ -3688,7 +3742,7 @@ bool ZheGuangEngine::selectSlot(InputContext *ic, ZheGuangState *state,
   if (engine().input(active->session).empty()) {
     active->pickedQuickPhrases.clear();
     const bool hadPicked = !active->pickedText.empty();
-    if (!slotPrivate) {
+    if (!slotPrivate && !isQuickPhrase) {
       reviveBlocked(active->pickedText + candidate.text);
       if (!isWubi && !candidate.guessed) {
         if (hadPicked) {
@@ -3728,7 +3782,7 @@ bool ZheGuangEngine::selectSlot(InputContext *ic, ZheGuangState *state,
     } else if (hadPicked) {
       clearPicked(active);
     }
-    if (!slotPrivate && !isWubi && !splitWord && !candidate.text.empty()) {
+    if (!slotPrivate && !isWubi && !isQuickPhrase && !splitWord && !candidate.text.empty()) {
       if (const auto replaced = active->demote.takeLastReplaced();
           replaced.has_value() && replaced->word != candidate.text) {
         const std::string regCode =
@@ -3756,7 +3810,7 @@ bool ZheGuangEngine::selectSlot(InputContext *ic, ZheGuangState *state,
       zg::AppWords::instance().flush(/*force=*/false);
     }
     active->directEnglish.reset();
-    if (!slotPrivate && slot == 0 && !splitWord && !candidate.text.empty()) {
+    if (!slotPrivate && !isQuickPhrase && slot == 0 && !splitWord && !candidate.text.empty()) {
       active->demote.onTopCommitWithMeta(candidate.text, active->spelledInput,
                                          slotCtx, trailing);
     } else {

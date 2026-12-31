@@ -18,12 +18,14 @@ use crate::crypto;
 use crate::dict_importers;
 use crate::error::{Result, SyncError};
 use crate::fuzzy;
+use crate::han_variant;
 use crate::lock::SyncLock;
 use crate::paths;
 use crate::pinyin_lexicon;
 use crate::quick_phrases;
 use crate::rime_bridge;
-use crate::rime_tables::{self, ResolvedWord, RimeRow};
+use crate::rime_codes;
+use crate::rime_tables::{self, RimeRow};
 use crate::sync_service::SyncService;
 use crate::sync_shards;
 use crate::typing_stats::TypingStatsRepository;
@@ -315,6 +317,49 @@ pub fn fuzzy_cmd(args: &[String], out: &mut dyn FnMut(&str)) -> Result<i32> {
     }
 }
 
+/// 按安卓端 QuickPhraseTyping 口径把短语名称编成指定拼音/双拼方案的编码：
+/// - 跳过空白与标点；
+/// - 连续 ASCII 字母/数字原样转小写；
+/// - 连续汉字段先转简体再查词表拼音（双拼逐音节按方案编码，ASCII 段保留原样）。
+fn encode_quick_phrase_title(title: &str, scheme: Option<rime_codes::Scheme>) -> Option<String> {
+    let chars: Vec<char> = title.chars().collect();
+    let mut code = String::new();
+    let mut i = 0usize;
+    while i < chars.len() {
+        if !chars[i].is_alphanumeric() {
+            i += 1;
+            continue;
+        }
+        let ascii = chars[i].is_ascii_alphanumeric();
+        let mut end = i + 1;
+        while end < chars.len()
+            && chars[end].is_alphanumeric()
+            && chars[end].is_ascii_alphanumeric() == ascii
+        {
+            end += 1;
+        }
+        let part: String = chars[i..end].iter().collect();
+        if ascii {
+            code.push_str(&part.to_ascii_lowercase());
+        } else {
+            let simp = han_variant::to_simplified(&part);
+            let py = pinyin_lexicon::pinyin(&simp)?;
+            for syl in rime_codes::split_pinyin(&py) {
+                match scheme {
+                    None => code.push_str(&syl),
+                    Some(s) => code.push_str(&rime_codes::encode_syllable(&syl, s)),
+                }
+            }
+        }
+        i = end;
+    }
+    if code.is_empty() {
+        None
+    } else {
+        Some(code)
+    }
+}
+
 pub fn quick_phrase(args: &[String], out: &mut dyn FnMut(&str)) -> Result<i32> {
     let text = match args.first() {
         None => {
@@ -331,12 +376,31 @@ pub fn quick_phrase(args: &[String], out: &mut dyn FnMut(&str)) -> Result<i32> {
         }
     };
     let phrases = quick_phrases::decode(&text);
+    paths::ensure_dir(&paths::user_dir())?;
     if phrases.is_empty() {
-        out("没有读到短语（格式是每条一行，「名称<TAB>内容」）");
-        return Ok(1);
+        for target in rime_tables::TABLE_TARGETS {
+            let db_name =
+                rime_bridge::table_db_name(rime_bridge::QUICK_PHRASE_PREFIX, target.suffix);
+            let file = paths::user_dir().join(rime_bridge::table_file_name(
+                rime_bridge::QUICK_PHRASE_PREFIX,
+                target.suffix,
+            ));
+            paths::write_text(&file, &rime_tables::format_table(&db_name, &[]), false)?;
+        }
+        let wubi_db = rime_bridge::table_db_name(
+            rime_bridge::QUICK_PHRASE_PREFIX,
+            rime_tables::WUBI86_SUFFIX,
+        );
+        let wubi_file = paths::user_dir().join(rime_bridge::table_file_name(
+            rime_bridge::QUICK_PHRASE_PREFIX,
+            rime_tables::WUBI86_SUFFIX,
+        ));
+        paths::write_text(&wubi_file, &rime_tables::format_table(&wubi_db, &[]), false)?;
+        out("没有读到短语，已清空 quick_phrase_* 表");
+        return Ok(0);
     }
-    let mut words = Vec::new();
-    let mut raw_rows = Vec::new();
+    let mut rows_by_target: Vec<Vec<RimeRow>> =
+        vec![Vec::new(); rime_tables::TABLE_TARGETS.len()];
     let mut wubi_rows = Vec::new();
     let mut multiline = 0usize;
     let mut no_pinyin = 0usize;
@@ -345,66 +409,63 @@ pub fn quick_phrase(args: &[String], out: &mut dyn FnMut(&str)) -> Result<i32> {
             multiline += 1;
             continue;
         }
-        let Some(word) = rime_tables::clean_word(&phrase.text) else {
+        // Rime 表保留原始词面（不做繁转简），仅清理不可放进 TSV 列的制表符与回车
+        let word = phrase.text.replace(['\t', '\r', '\n'], " ");
+        let word = word.trim().to_string();
+        if word.is_empty() {
             continue;
-        };
-        let code_source = if phrase.title.trim().is_empty() {
-            word.as_str()
-        } else {
-            phrase.title.as_str()
-        };
-        let clean_code =
-            rime_tables::clean_word(code_source).unwrap_or_else(|| code_source.to_string());
-        if let Some(syls) = rime_tables::syllables_of(&clean_code, "") {
-            words.push(ResolvedWord {
-                word: word.clone(),
-                syllables: syls,
-                weight: QUICK_PHRASE_WEIGHT,
-            });
-        } else if !phrase.title.trim().is_empty()
-            && clean_code.chars().all(|c| c.is_ascii_alphabetic())
-        {
-            raw_rows.push(RimeRow {
-                word: word.clone(),
-                code: clean_code.to_ascii_lowercase(),
-                weight: QUICK_PHRASE_WEIGHT,
-            });
-        } else {
-            no_pinyin += 1;
+        }
+        let title_trimmed = phrase.title.trim();
+        if !title_trimmed.is_empty() {
+            let mut matched_any = false;
+            for (idx, target) in rime_tables::TABLE_TARGETS.iter().enumerate() {
+                if let Some(code) = encode_quick_phrase_title(title_trimmed, target.scheme) {
+                    rows_by_target[idx].push(RimeRow {
+                        word: word.clone(),
+                        code,
+                        weight: QUICK_PHRASE_WEIGHT,
+                    });
+                    matched_any = true;
+                }
+            }
+            if !matched_any {
+                no_pinyin += 1;
+            }
         }
 
-        if let Some(wubi_code) = wubi_codes::encode_phrase(&clean_code) {
+        let wubi_source = if title_trimmed.is_empty() {
+            word.as_str()
+        } else {
+            title_trimmed
+        };
+        let clean_wubi =
+            rime_tables::clean_word(wubi_source).unwrap_or_else(|| wubi_source.to_string());
+        if let Some(wubi_code) = wubi_codes::encode_phrase(&clean_wubi) {
             wubi_rows.push(RimeRow {
                 word,
                 code: wubi_code,
                 weight: QUICK_PHRASE_WEIGHT,
             });
-        } else if !phrase.title.trim().is_empty()
-            && clean_code.len() >= 2
-            && clean_code.chars().all(|c| c.is_ascii_alphabetic())
+        } else if !title_trimmed.is_empty()
+            && clean_wubi.len() >= 2
+            && clean_wubi.chars().all(|c| c.is_ascii_alphabetic())
         {
             wubi_rows.push(RimeRow {
                 word,
-                code: clean_code.to_ascii_lowercase(),
+                code: clean_wubi.to_ascii_lowercase(),
                 weight: QUICK_PHRASE_WEIGHT,
             });
         }
     }
-    if words.is_empty() && raw_rows.is_empty() && wubi_rows.is_empty() {
-        out("这些短语都推不出拼音，没有写表");
-        return Ok(1);
-    }
-    paths::ensure_dir(&paths::user_dir())?;
     let mut total_rows = 0usize;
-    for target in rime_tables::TABLE_TARGETS {
-        let mut rows = rime_tables::rows_for_target(&words, target.scheme);
-        rows.extend(raw_rows.iter().cloned());
+    for (idx, target) in rime_tables::TABLE_TARGETS.iter().enumerate() {
+        let rows = &rows_by_target[idx];
         let db_name = rime_bridge::table_db_name(rime_bridge::QUICK_PHRASE_PREFIX, target.suffix);
         let file = paths::user_dir().join(rime_bridge::table_file_name(
             rime_bridge::QUICK_PHRASE_PREFIX,
             target.suffix,
         ));
-        paths::write_text(&file, &rime_tables::format_table(&db_name, &rows), false)?;
+        paths::write_text(&file, &rime_tables::format_table(&db_name, rows), false)?;
         total_rows += rows.len();
     }
     let wubi_db = rime_bridge::table_db_name(
@@ -429,7 +490,7 @@ pub fn quick_phrase(args: &[String], out: &mut dyn FnMut(&str)) -> Result<i32> {
     ));
     if multiline > 0 {
         out(&format!(
-            "有 {} 条短语带换行，rime 表装不下，已跳过",
+            "有 {} 条多行短语已由输入法直接从 phrases.tsv 读取（rime 表跳过）",
             multiline
         ));
     }

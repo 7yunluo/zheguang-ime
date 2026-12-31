@@ -40,6 +40,8 @@ std::string systemDataDir();
 std::string configDir();
 /** 插件开关文件（settings.conf）。 */
 std::string settingsFilePath();
+/** 快捷短语文件（phrases.tsv）。 */
+std::string phrasesFilePath();
 /** 持久化本机设备 ID 文件：<home>/data/device_id.txt。 */
 std::string deviceIdFilePath();
 /** 每日输入统计目录：<home>/data/typing_stats。 */

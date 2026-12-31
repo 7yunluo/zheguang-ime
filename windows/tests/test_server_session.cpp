@@ -2264,6 +2264,170 @@ int runTests() {
     sendEnd(eng, 36, sWb);
   }
 
+  // 25. Android-aligned QuickPhraseTyping via config/phrases.tsv:
+  //     - Instant zero-deploy live reload (no Rime deploy needed)
+  //     - Pure ASCII email/URL & long pure-Han phrases MUST appear at slot #1
+  //       (never stripped by placeMixed or demoted by shapeByLength)
+  //     - Multiline & >24-char phrases show single-line preview (<=24+…) and commit full text
+  //     - Double Pinyin encodes Han title by active scheme while keeping ASCII verbatim
+  //     - Capital ASCII ("QQ") also matches quick phrases in Chinese mode
+  //     - Zero TypingStats / UserWords / EnglishLearned pollution
+  //     - quick_phrase_typing=false disables quick phrase injection immediately
+  {
+    ZG_CHECK(zg::writeFile(zg::settingsFilePath(),
+                           "schema=zheguang_pinyin\n"
+                           "fuzzy_enabled=false\n"
+                           "correction=false\n"
+                           "mixed_input=true\n"
+                           "quick_phrase_typing=true\n"
+                           "full_pinyin_abbrev=true\n"
+                           "double_pinyin_abbrev=false\n"
+                           "capital_english_compose=true\n"));
+    eng.onConfigFileChanged();
+
+    std::string thirtyOnes;
+    for (int i = 0; i < 30; ++i) thirtyOnes += "\xE4\xB8\x80";  // 一 * 30
+    std::string expectedTwentyFourOnes;
+    for (int i = 0; i < 24; ++i) expectedTwentyFourOnes += "\xE4\xB8\x80";
+    expectedTwentyFourOnes += "\xE2\x80\xA6";  // …
+
+    const std::string kStudio =
+        "\xE6\x99\xA2\xE7\x8F\x96\xE8\xBE\x93\xE5\x85\xA5\xE6\xB3\x95\xE5\xB7\xA5\xE4\xBD\x9C\xE5\xAE\xA4";  // 晢珖输入法工作室
+    const std::string kMultilineFull =
+        "\xE7\xAC\xAC\xE4\xB8\x80\xE8\xA1\x8C\n\xE7\xAC\xAC\xE4\xBA\x8C\xE8\xA1\x8C";  // 第一行\n第二行
+    const std::string kMultilinePreview =
+        "\xE7\xAC\xAC\xE4\xB8\x80\xE8\xA1\x8C \xE7\xAC\xAC\xE4\xBA\x8C\xE8\xA1\x8C";  // 第一行 第二行
+
+    // Write config/phrases.tsv directly WITHOUT any Rime deploy!
+    ZG_CHECK(zg::writeFile(
+        zg::phrasesFilePath(),
+        "\xE9\x82\xAE\xE7\xAE\xB1\ttest@example.com\n"                     // 邮箱 -> test@example.com
+        "yx\twork@example.com\n"                                           // yx -> work@example.com
+        "\xE5\x85\xAC\xE5\x8F\xB8\t" + kStudio + "\n"                      // 公司 -> 晢珖输入法工作室
+        "\xE5\xA4\x9A\xE8\xA1\x8C\t\xE7\xAC\xAC\xE4\xB8\x80\xE8\xA1\x8C\\n\xE7\xAC\xAC\xE4\xBA\x8C\xE8\xA1\x8C\n"  // 多行
+        "\xE9\x95\xBF\t" + thirtyOnes + "\n"                               // 长 -> 一*30
+        "qq\t123456789\n"                                                  // qq -> 123456789
+        "\xE6\x88\x91\xE7\x9A\x84QQ\t987654321\n"                          // 我的QQ -> 987654321
+        "\t\xE6\x97\xA0\xE5\x90\x8D\xE7\xA7\xB0\xE7\x9F\xAD\xE8\xAF\xAD\n"));  // 无名称短语
+
+    const zg::TypingStatsRepository statsRepo(zg::typingStatsDir());
+    const std::string today = zg::TypingStatsSession::defaultToday();
+    const uint64_t sBase = sendHello(eng, 37, 0, 0, "notepad.exe");
+    sendEnd(eng, 37, sBase);
+    const auto statsBefore = statsRepo.read(today);
+
+    const uint64_t sQp2 = sendHello(eng, 38, 0, 0, "notepad.exe");
+    sendFocus(eng, 38, sQp2, 1, "notepad.exe", kInputScopeNone);
+
+    // (a) Pure ASCII email with Han title ("youxiang") at slot #1
+    for (char c : std::string("youxiang")) sendKey(eng, 38, sQp2, c, c);
+    ZG_CHECK(popup->visible && !popup->lastState.candidates.empty());
+    ZG_CHECK(popup->lastState.candidates[0].text == "test@example.com");
+    auto rMail = sendKey(eng, 38, sQp2, ' ', VK_SPACE);
+    ZG_CHECK(rMail.eaten == 1 && rMail.commitTextUTF8 == "test@example.com");
+
+    // (b) Pure ASCII email with ASCII title ("yx") at slot #1 (overrides old quick_phrase_pinyin.txt!)
+    for (char c : std::string("yx")) sendKey(eng, 38, sQp2, c, c);
+    ZG_CHECK(popup->visible && !popup->lastState.candidates.empty());
+    ZG_CHECK(popup->lastState.candidates[0].text == "work@example.com");
+    auto rYx = sendKey(eng, 38, sQp2, '1', '1');
+    ZG_CHECK(rYx.eaten == 1 && rYx.commitTextUTF8 == "work@example.com");
+
+    // (c) 8-char pure Han phrase ("gongsi") at slot #1 (never demoted by shapeByLength!)
+    for (char c : std::string("gongsi")) sendKey(eng, 38, sQp2, c, c);
+    ZG_CHECK(popup->visible && !popup->lastState.candidates.empty());
+    ZG_CHECK(popup->lastState.candidates[0].text == kStudio);
+    auto rStudio = sendKey(eng, 38, sQp2, ' ', VK_SPACE);
+    ZG_CHECK(rStudio.eaten == 1 && rStudio.commitTextUTF8 == kStudio);
+
+    // (d) Multiline phrase ("duohang"): single-line preview in popup, full multiline commit!
+    for (char c : std::string("duohang")) sendKey(eng, 38, sQp2, c, c);
+    ZG_CHECK(popup->visible && !popup->lastState.candidates.empty());
+    ZG_CHECK(popup->lastState.candidates[0].text == kMultilinePreview);
+    auto rMulti = sendKey(eng, 38, sQp2, ' ', VK_SPACE);
+    ZG_CHECK(rMulti.eaten == 1 && rMulti.commitTextUTF8 == kMultilineFull);
+
+    // (e) Long >24-char phrase ("chang"): 24+… in popup, all 30 chars on commit!
+    for (char c : std::string("chang")) sendKey(eng, 38, sQp2, c, c);
+    ZG_CHECK(popup->visible && !popup->lastState.candidates.empty());
+    ZG_CHECK(popup->lastState.candidates[0].text == expectedTwentyFourOnes);
+    auto rLong = sendKey(eng, 38, sQp2, ' ', VK_SPACE);
+    ZG_CHECK(rLong.eaten == 1 && rLong.commitTextUTF8 == thirtyOnes);
+
+    // (f) Mixed Han+ASCII title ("wodeqq") & Shift-capital ASCII ("QQ")
+    for (char c : std::string("wodeqq")) sendKey(eng, 38, sQp2, c, c);
+    ZG_CHECK(popup->visible && !popup->lastState.candidates.empty());
+    ZG_CHECK(popup->lastState.candidates[0].text == "987654321");
+    auto rMix = sendKey(eng, 38, sQp2, ' ', VK_SPACE);
+    ZG_CHECK(rMix.eaten == 1 && rMix.commitTextUTF8 == "987654321");
+
+    sendKey(eng, 38, sQp2, 'Q', 'Q', kModShift);
+    sendKey(eng, 38, sQp2, 'Q', 'Q', kModShift);
+    ZG_CHECK(popup->visible && !popup->lastState.candidates.empty());
+    ZG_CHECK(popup->lastState.candidates[0].text == "123456789");
+    auto rCapQq = sendKey(eng, 38, sQp2, ' ', VK_SPACE);
+    ZG_CHECK(rCapQq.eaten == 1 && rCapQq.commitTextUTF8 == "123456789");
+
+    // (g) Zero TypingStats / UserWords / EnglishLearned pollution
+    sendEnd(eng, 38, sQp2);
+    const auto statsAfter = statsRepo.read(today);
+    ZG_CHECK(statsAfter.committed == statsBefore.committed);
+    ZG_CHECK(statsAfter.commits == statsBefore.commits);
+    ZG_CHECK(!zg::UserWords::instance().contains(kStudio));
+    ZG_CHECK(!zg::EnglishLearned::instance().contains("test@example.com"));
+
+    // (h) Xiaohe Double Pinyin ("gssi" -> 晢珖输入法工作室, "yzxl" -> test@example.com, "gongsi" does NOT match)
+    eng.switchInputModeFromMenu(/*asciiMode=*/false, "zheguang_flypy");
+    const uint64_t sQpDp = sendHello(eng, 39, 0, 0, "notepad.exe");
+    sendFocus(eng, 39, sQpDp, 1, "notepad.exe", kInputScopeNone);
+    for (char c : std::string("gssi")) sendKey(eng, 39, sQpDp, c, c);
+    ZG_CHECK(popup->visible && !popup->lastState.candidates.empty());
+    ZG_CHECK(popup->lastState.candidates[0].text == kStudio);
+    sendKey(eng, 39, sQpDp, 0, VK_ESCAPE);
+
+    for (char c : std::string("yzxl")) sendKey(eng, 39, sQpDp, c, c);
+    ZG_CHECK(popup->visible && !popup->lastState.candidates.empty());
+    ZG_CHECK(popup->lastState.candidates[0].text == "test@example.com");
+    sendKey(eng, 39, sQpDp, 0, VK_ESCAPE);
+
+    for (char c : std::string("gongsi")) sendKey(eng, 39, sQpDp, c, c);
+    ZG_CHECK(popup->visible && !popup->lastState.candidates.empty());
+    ZG_CHECK(popup->lastState.candidates[0].text != kStudio);
+    sendKey(eng, 39, sQpDp, 0, VK_ESCAPE);
+
+    // (i) Live hot-edit phrases.tsv (update yx, delete 公司) without deploy!
+    eng.switchInputModeFromMenu(/*asciiMode=*/false, "zheguang_pinyin");
+    ZG_CHECK(zg::writeFile(zg::phrasesFilePath(), "yx\tupdated@example.com\n"));
+    zg::QuickPhraseLookup::instance().reset();
+    for (char c : std::string("yx")) sendKey(eng, 39, sQpDp, c, c);
+    ZG_CHECK(popup->visible && !popup->lastState.candidates.empty());
+    ZG_CHECK(popup->lastState.candidates[0].text == "updated@example.com");
+    sendKey(eng, 39, sQpDp, 0, VK_ESCAPE);
+
+    for (char c : std::string("gongsi")) sendKey(eng, 39, sQpDp, c, c);
+    ZG_CHECK(popup->visible && !popup->lastState.candidates.empty());
+    ZG_CHECK(popup->lastState.candidates[0].text != kStudio);
+    sendKey(eng, 39, sQpDp, 0, VK_ESCAPE);
+
+    // (j) Turning off quick_phrase_typing=false disables quick phrase injection immediately
+    ZG_CHECK(zg::writeFile(zg::settingsFilePath(),
+                           "schema=zheguang_pinyin\n"
+                           "fuzzy_enabled=false\n"
+                           "correction=false\n"
+                           "mixed_input=true\n"
+                           "quick_phrase_typing=false\n"));
+    eng.onConfigFileChanged();
+    for (char c : std::string("yx")) sendKey(eng, 39, sQpDp, c, c);
+    ZG_CHECK(popup->visible);
+    for (const auto& c : popup->lastState.candidates) {
+      ZG_CHECK(c.text != "updated@example.com");
+    }
+    sendKey(eng, 39, sQpDp, 0, VK_ESCAPE);
+
+    sendEnd(eng, 39, sQpDp);
+    zg::removeFile(zg::phrasesFilePath());
+  }
+
   eng.shutdown();
   std::printf("test_server_session: all assertions passed\n");
   return 0;

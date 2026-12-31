@@ -8,6 +8,7 @@
 
 #include "punctuation.h"
 #include "quick_phrases.h"
+#include "text.h"
 
 namespace {
 
@@ -146,12 +147,101 @@ void testQuickPhrases() {
   expectEqual(zg::cleanQuickPhraseContent("  甲\r\n乙\r丙  "), "甲\n乙\n丙", "内容统一换行");
 }
 
+// 快捷短语快速输入编码与匹配（对齐安卓端 QuickPhraseTypingTest）。
+void testQuickPhraseTyping() {
+  zg::resetQuickPhraseLexiconForTest();
+  const std::string miniDict =
+      "---\nname: test\n...\n"
+      "公\tgong\t5000\n"
+      "司\tsi\t5000\n"
+      "邮\tyou\t4000\n"
+      "箱\txiang\t4000\n"
+      "我\two\t9000\n"
+      "的\tde\t9000\n"
+      "长\tchang\t4000\n"
+      "有\tyou\t5000\n"
+      "银\tyin\t3000\n"
+      "行\thang\t8000\n"
+      "行\txing\t7000\n"
+      "银行\tyin hang\t43000\n"
+      "北\tbei\t5000\n"
+      "京\tjing\t5000\n";
+  expectTrue(zg::loadQuickPhraseLexiconFromDictBuffer(miniDict), "加载测试拼音表");
+  expectEqual(zg::quickPhrasePinyinOfHan("行"), "xing", "单字默认读音覆盖");
+  expectEqual(zg::quickPhrasePinyinOfHan("银行"), "yin hang", "多音词级读音优先");
+
+  const std::vector<zg::QuickPhrase> phrases = {
+      {"公司", "晢珖输入法工作室"},
+      {"qq", "123456789"},
+      {"", "没有名字的短语"},
+      {"邮箱", "abc@example.com\n第二行"},
+      {"我的，QQ", "987654321"},
+      {"公司 wifi", "office-5g"},
+      {"北京", "海淀区"},
+      {"🙂", "表情名"},
+      {"有", "有的"},
+  };
+
+  // 全拼精准匹配（含分隔符、大小写、混排名称、跳过无名与不可读名称）
+  const auto fullEntries = zg::indexQuickPhrases(phrases, "zheguang_pinyin");
+  const auto mGongsi = zg::matchQuickPhrases(fullEntries, "gongsi");
+  expectTrue(mGongsi.size() == 1 && mGongsi[0].text == "晢珖输入法工作室", "全拼命中公司");
+  const auto mSep = zg::matchQuickPhrases(fullEntries, "gong'si");
+  expectTrue(mSep.size() == 1 && mSep[0].text == "晢珖输入法工作室", "全拼忽略音节分隔符");
+  expectTrue(zg::matchQuickPhrases(fullEntries, "gong").empty(), "只打一半不命中");
+  const auto mQq = zg::matchQuickPhrases(fullEntries, "QQ");
+  expectTrue(mQq.size() == 1 && mQq[0].text == "123456789", "英文名称不区分大小写");
+  const auto mMix = zg::matchQuickPhrases(fullEntries, "wodeqq");
+  expectTrue(mMix.size() == 1 && mMix[0].text == "987654321", "中英标点混排名称命中");
+  const auto mWifi = zg::matchQuickPhrases(fullEntries, "gongsiwifi");
+  expectTrue(mWifi.size() == 1 && mWifi[0].text == "office-5g", "中英空格混排名称命中");
+  expectTrue(zg::matchQuickPhrases(fullEntries, "meiyoumingzideduanyu").empty(), "无名称短语跳过");
+
+  // 多行短语：候选栏单行预览、上屏保留换行
+  const auto mMail = zg::matchQuickPhrases(fullEntries, "youxiang");
+  expectTrue(mMail.size() == 1, "全拼命中邮箱");
+  if (!mMail.empty()) {
+    expectEqual(mMail[0].display, "abc@example.com 第二行", "多行短语单行预览");
+    expectEqual(mMail[0].text, "abc@example.com\n第二行", "多行短语保留完整内容");
+  }
+
+  // 超长内容仅在候选栏截断至 24 字 + …
+  std::string forty;
+  for (int i = 0; i < 40; ++i) forty += "一";
+  const auto longEntries = zg::indexQuickPhrases({{"长", forty}}, "zheguang_pinyin");
+  expectTrue(longEntries.size() == 1, "超长短语编入索引");
+  if (!longEntries.empty()) {
+    expectTrue(zg::utf8Length(longEntries[0].display) == 25, "超长短语预览 25 字");
+    expectTrue(longEntries[0].display.size() >= 3 &&
+                   longEntries[0].display.substr(longEntries[0].display.size() - 3) == "…",
+               "超长短语末尾带省略号");
+    expectEqual(longEntries[0].text, forty, "超长短语上屏保持 40 字完整内容");
+  }
+
+  // 小鹤双拼与微软双拼（含分号韵母）
+  const auto xhEntries = zg::indexQuickPhrases(phrases, "zheguang_flypy");
+  const auto xhGs = zg::matchQuickPhrases(xhEntries, "gssi");
+  expectTrue(xhGs.size() == 1 && xhGs[0].text == "晢珖输入法工作室", "小鹤双拼命中公司");
+  expectTrue(zg::matchQuickPhrases(xhEntries, "gongsi").empty(), "双拼下打全拼不命中");
+  const auto xhWifi = zg::matchQuickPhrases(xhEntries, "gssiwifi");
+  expectTrue(xhWifi.size() == 1 && xhWifi[0].text == "office-5g", "小鹤双拼中英混排命中");
+  const auto xhMail = zg::matchQuickPhrases(xhEntries, "yzxl");
+  expectTrue(xhMail.size() == 1 && xhMail[0].text == "abc@example.com\n第二行", "小鹤双拼命中邮箱");
+
+  const auto msEntries = zg::indexQuickPhrases(phrases, "zheguang_microsoft");
+  const auto msBj = zg::matchQuickPhrases(msEntries, "bzj;");
+  expectTrue(msBj.size() == 1 && msBj[0].text == "海淀区", "微软双拼含分号韵母命中");
+
+  zg::resetQuickPhraseLexiconForTest();
+}
+
 }  // namespace
 
 int main() {
   testConvert();
   testPairs();
   testQuickPhrases();
+  testQuickPhraseTyping();
   std::printf("%d 项检查，%d 项失败\n", checks, failures);
   return failures == 0 ? 0 : 1;
 }

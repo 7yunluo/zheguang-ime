@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "core/candidate_gate.h"
+#include "core/quick_phrases.h"
 #include "core/shape.h"
 #include "core/types.h"
 
@@ -50,6 +51,9 @@ struct AssembleOptions {
   bool noPersonalized = false;       // 禁学习模式
   bool allowZeroContextNBest = true; // 无上文时放行 4+ 字多整句 N-best 重排
   bool enableSmartHelpers = true;    // 启用算式/日期/大写金额/单位/邮箱助手（槽位 #2/#3，永不抢占 #1）
+  bool quickPhraseTyping = true;     // 启用快捷短语打名称出内容（对齐安卓端 quick_phrase_typing）
+  bool stripRimeQuickPhrases = false;  // 剔除 Rime quick_phrase_*.txt 旧表候选（由 phrases.tsv 接管或关闭开关时）
+  std::vector<QuickPhraseEntry> quickPhrases;  // 命中当前整串编码的快捷短语，摆在候选最前（对齐安卓 BarCandidates.withPhrases）
   std::unordered_map<std::string, float> extraBoosts;  // 外部附加增益（与 Topic/Regret/AppWords 累加）
   int64_t nowEpochSec = 0;           // 可选时钟注入（0 表示系统时间，供单测固定日期/时间）
   std::string guessCandidate;        // 「猜你想打」产出的整句候选（摆在候选二号位）

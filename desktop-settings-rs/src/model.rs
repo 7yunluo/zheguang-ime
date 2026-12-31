@@ -218,6 +218,7 @@ pub struct CoreInputSettings {
     pub correction_strength: String,
     pub rare_chars: bool,
     pub mixed_input: bool,
+    pub quick_phrase_typing: bool,
     pub pangu_auto_space: bool,
     pub full_pinyin_abbrev: bool,
     pub double_pinyin_abbrev: bool,
@@ -310,6 +311,7 @@ impl Default for CoreInputSettings {
             correction_strength: "careful".into(),
             rare_chars: false,
             mixed_input: true,
+            quick_phrase_typing: true,
             pangu_auto_space: false,
             full_pinyin_abbrev: true,
             double_pinyin_abbrev: false,
@@ -612,6 +614,7 @@ fn is_core_settings_key(key: &str) -> bool {
             | "correction_strength"
             | "rare_chars"
             | "mixed_input"
+            | "quick_phrase_typing"
             | "pangu_auto_space"
             | "full_pinyin_abbrev"
             | "double_pinyin_abbrev"
@@ -830,6 +833,10 @@ pub fn parse_app_settings_content(content: &str) -> AppSettingsState {
             "rare_chars" => state.core.rare_chars = parse_bool_loose(value, state.core.rare_chars),
             "mixed_input" => {
                 state.core.mixed_input = parse_bool_loose(value, state.core.mixed_input)
+            }
+            "quick_phrase_typing" => {
+                state.core.quick_phrase_typing =
+                    parse_bool_loose(value, state.core.quick_phrase_typing)
             }
             "pangu_auto_space" => {
                 state.core.pangu_auto_space =
@@ -1147,6 +1154,10 @@ pub fn serialize_app_settings(input: &AppSettingsState) -> String {
     ));
     out.push_str(&format!("rare_chars={}\n", bool_str(state.core.rare_chars)));
     out.push_str(&format!("mixed_input={}\n", bool_str(state.core.mixed_input)));
+    out.push_str(&format!(
+        "quick_phrase_typing={}\n",
+        bool_str(state.core.quick_phrase_typing)
+    ));
     out.push_str(&format!(
         "pangu_auto_space={}\n",
         bool_str(state.core.pangu_auto_space)
@@ -1678,22 +1689,84 @@ pub fn save_sync_conf_to_file(path: &Path, cfg: &SyncConfState) -> bool {
     write_file_atomically(path, &serialize_sync_conf(cfg))
 }
 
+pub fn clean_phrase_label(value: &str) -> String {
+    value
+        .replace("\r\n", " ")
+        .replace(['\n', '\r', '\t'], " ")
+        .trim()
+        .to_string()
+}
+
+pub fn clean_phrase_content(value: &str) -> String {
+    value
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .trim()
+        .to_string()
+}
+
+fn escape_phrase_field(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn unescape_phrase_field(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut chars = value.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            match chars.next() {
+                Some('n') => out.push('\n'),
+                Some('t') => out.push('\t'),
+                Some('\\') => out.push('\\'),
+                Some(other) => out.push(other),
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 pub fn parse_phrases_tsv(content: &str) -> Vec<QuickPhraseItem> {
     let mut items = Vec::new();
+    if content.is_empty() {
+        return items;
+    }
     for raw_line in content.split('\n') {
         let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
-        if line.trim().is_empty() {
+        if line.is_empty() {
             continue;
         }
-        let Some((lhs, rhs)) = line.split_once('\t') else {
-            continue;
-        };
-        let label = lhs.trim().to_string();
-        let content = rhs.trim().to_string();
-        if content.is_empty() {
-            continue;
+        match line.split_once('\t') {
+            None => {
+                // 老格式单列：整行视作内容（对齐安卓 QuickPhrases.decode 与 desktop-sync-rs）
+                let text = unescape_phrase_field(line);
+                if !text.is_empty() {
+                    items.push(QuickPhraseItem {
+                        label: String::new(),
+                        content: text,
+                    });
+                }
+            }
+            Some((lhs, rhs)) => {
+                let label = unescape_phrase_field(lhs);
+                let content = unescape_phrase_field(rhs);
+                if content.is_empty() {
+                    continue;
+                }
+                items.push(QuickPhraseItem { label, content });
+            }
         }
-        items.push(QuickPhraseItem { label, content });
     }
     items
 }
@@ -1701,21 +1774,16 @@ pub fn parse_phrases_tsv(content: &str) -> Vec<QuickPhraseItem> {
 pub fn serialize_phrases_tsv(items: &[QuickPhraseItem]) -> String {
     let mut out = String::new();
     for item in items {
-        let content = item.content.trim();
+        let content = clean_phrase_content(&item.content);
         if content.is_empty() {
             continue;
         }
-        let label: String = item
-            .label
-            .trim()
-            .chars()
-            .map(|c| if matches!(c, '\t' | '\r' | '\n') { ' ' } else { c })
-            .collect();
-        let clean_content: String = content
-            .chars()
-            .map(|c| if matches!(c, '\t' | '\r' | '\n') { ' ' } else { c })
-            .collect();
-        out.push_str(&format!("{label}\t{clean_content}\n"));
+        let label = clean_phrase_label(&item.label);
+        out.push_str(&format!(
+            "{}\t{}\n",
+            escape_phrase_field(&label),
+            escape_phrase_field(&content)
+        ));
     }
     out
 }
@@ -2053,15 +2121,46 @@ custom_plugin_flag=hello_world\n";
         let items = vec![
             QuickPhraseItem { label: "yx".into(), content: "test@example.com".into() },
             QuickPhraseItem { label: "dz".into(), content: "北京市海淀区".into() },
+            QuickPhraseItem { label: "多行".into(), content: "第一行\r\n第二行\t带\\反斜杠".into() },
+            QuickPhraseItem { label: "".into(), content: "无名称短语".into() },
             QuickPhraseItem { label: "empty_content".into(), content: "   ".into() },
         ];
         let tsv = serialize_phrases_tsv(&items);
+        assert!(tsv.contains("多行\t第一行\\n第二行\\t带\\\\反斜杠\n"));
         let parsed = parse_phrases_tsv(&tsv);
-        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed.len(), 4);
         assert_eq!(parsed[0].label, "yx");
         assert_eq!(parsed[0].content, "test@example.com");
         assert_eq!(parsed[1].label, "dz");
         assert_eq!(parsed[1].content, "北京市海淀区");
+        assert_eq!(parsed[2].label, "多行");
+        assert_eq!(parsed[2].content, "第一行\n第二行\t带\\反斜杠");
+        assert_eq!(parsed[3].label, "");
+        assert_eq!(parsed[3].content, "无名称短语");
+
+        // Legacy 1-column line is treated as content with empty label
+        let legacy = parse_phrases_tsv("单列旧格式\\n第二行\n");
+        assert_eq!(legacy.len(), 1);
+        assert_eq!(legacy[0].label, "");
+        assert_eq!(legacy[0].content, "单列旧格式\n第二行");
+    }
+
+    #[test]
+    fn quick_phrase_typing_defaults_true_and_roundtrips() {
+        let def = AppSettingsState::default();
+        assert!(def.core.quick_phrase_typing);
+        let ser_def = serialize_app_settings(&def);
+        assert!(ser_def.contains("quick_phrase_typing=true\n"));
+        let reparsed_def = parse_app_settings_content(&ser_def);
+        assert!(reparsed_def.core.quick_phrase_typing);
+        assert!(reparsed_def.extras.is_empty());
+
+        let parsed_off = parse_app_settings_content("quick_phrase_typing=false\n");
+        assert!(!parsed_off.core.quick_phrase_typing);
+        assert!(parsed_off.extras.is_empty());
+        let ser_off = serialize_app_settings(&parsed_off);
+        assert!(ser_off.contains("quick_phrase_typing=false\n"));
+        assert!(!parse_app_settings_content(&ser_off).core.quick_phrase_typing);
     }
 
     #[test]

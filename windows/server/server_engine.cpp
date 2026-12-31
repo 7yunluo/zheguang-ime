@@ -169,13 +169,12 @@ void clearPicked(SessionState& s) {
 bool isQuickPhraseSelection(const zg::Candidate& candidate,
                             const std::string& activeCode,
                             const std::string& schema) {
-  if (candidate.index < 0 &&
-      candidate.source == zg::CandidateSource::QuickPhrase) {
+  if (candidate.source == zg::CandidateSource::QuickPhrase) {
     return true;
   }
   if (candidate.index >= 0 && candidate.comment.empty() &&
-      zg::QuickPhraseLookup::instance().matches(schema, activeCode,
-                                                candidate.text)) {
+      zg::QuickPhraseLookup::instance().matches(
+          schema, activeCode, candidate.effectiveCommitText())) {
     return true;
   }
   return false;
@@ -470,7 +469,8 @@ void ServerEngine::scheduleSessionGuess(SessionState& s, const std::string& inpu
     return;
   }
   const zg::Candidate& top = s.assembled.front();
-  if (!zg::shouldTriggerSentenceGuess(input, top.text, doublePinyinSchema_)) {
+  if (top.source == zg::CandidateSource::QuickPhrase ||
+      !zg::shouldTriggerSentenceGuess(input, top.text, doublePinyinSchema_)) {
     cancelSessionGuess(s);
     return;
   }
@@ -1270,6 +1270,10 @@ zg::AssembleOptions ServerEngine::assembleOptions(const std::string& input,
   options.privateInput = privateField;
   options.allowZeroContextNBest = true;
   options.enableSmartHelpers = true;
+  options.quickPhraseTyping = settings_.quickPhraseTyping;
+  options.stripRimeQuickPhrases =
+      !settings_.quickPhraseTyping ||
+      zg::QuickPhraseLookup::instance().hasAuthoritativePhrasesFile();
   options.traditional = settings_.traditional;
   options.blocked.insert(settings_.blockedWords.begin(), settings_.blockedWords.end());
   return options;
@@ -1359,8 +1363,35 @@ void ServerEngine::updateSessionAndPopup(SessionState& s, bool& outShowPopup,
   if (!s.englishWord.empty()) {
     const int pageSize = std::max(1, settings_.pageSize);
     if (!reuseAssembled || s.spelledInput != s.englishWord || s.assembled.empty()) {
-      s.assembled = zg::englishWordCandidates(
+      zg::Candidates enList = zg::englishWordCandidates(
           s.englishWord, std::max(settings_.candidateLimit, 40));
+      if (settings_.quickPhraseTyping) {
+        const std::string currentSchema = rime.currentSchema(s.rimeSession);
+        const auto matchedQp = zg::QuickPhraseLookup::instance().matchForInput(
+            currentSchema, s.englishWord);
+        if (!matchedQp.empty()) {
+          zg::Candidates merged;
+          merged.reserve(matchedQp.size() + enList.size());
+          std::set<std::string> seen;
+          for (const auto& qp : matchedQp) {
+            zg::Candidate cand;
+            cand.text = qp.display.empty() ? zg::quickPhraseDisplay(qp.text) : qp.display;
+            cand.commitText = qp.text;
+            cand.index = -1;
+            cand.source = zg::CandidateSource::QuickPhrase;
+            seen.insert(cand.text);
+            seen.insert(qp.text);
+            merged.push_back(std::move(cand));
+          }
+          for (auto& item : enList) {
+            if (seen.count(item.text) == 0) {
+              merged.push_back(std::move(item));
+            }
+          }
+          enList = std::move(merged);
+        }
+      }
+      s.assembled = std::move(enList);
       s.spelledInput = s.englishWord;
     }
     const zg::CandidateCursor clamped = zg::clampCandidateCursor(
@@ -1456,6 +1487,17 @@ void ServerEngine::updateSessionAndPopup(SessionState& s, bool& outShowPopup,
         const std::string activeCode = zg::appendedCode(snapshot.preedit, input);
         options.hasNativeCorrection = snapshot.hasNativeCorrection;
         options.uncommittedInput = activeCode;
+        options.quickPhraseTyping = settings_.quickPhraseTyping;
+        options.stripRimeQuickPhrases =
+            !settings_.quickPhraseTyping ||
+            zg::QuickPhraseLookup::instance().hasAuthoritativePhrasesFile();
+        const bool canInjectQuickPhrase =
+            settings_.quickPhraseTyping && !snapshotHasSelected(snapshot.preedit) &&
+            s.pickedText.empty() && s.literals.empty();
+        options.quickPhrases =
+            canInjectQuickPhrase
+                ? zg::QuickPhraseLookup::instance().matchForInput(currentSchema, input)
+                : std::vector<zg::QuickPhraseEntry>{};
         options.priorityWords.clear();
         options.learnedCandidates.clear();
         if (!isWubi) {
@@ -1736,11 +1778,15 @@ std::string ServerEngine::commitFirstCandidate(SessionState& s) {
                          ? 0
                          : std::clamp(s.page * pageSize + s.highlighted, 0,
                                       static_cast<int>(s.assembled.size()) - 1);
+    const bool isQp = !s.assembled.empty() &&
+                      s.assembled[static_cast<size_t>(slot)].source ==
+                          zg::CandidateSource::QuickPhrase;
     const std::string out =
-        !s.assembled.empty() ? s.assembled[static_cast<size_t>(slot)].text
-                             : s.englishWord;
-    recordCommitForSession(&s, out, true);
-    if (!privateField && zg::EnglishLearned::isPureEnglish(out)) {
+        !s.assembled.empty()
+            ? s.assembled[static_cast<size_t>(slot)].effectiveCommitText()
+            : s.englishWord;
+    recordCommitForSession(&s, out, /*asWord=*/!isQp, /*countInStats=*/!isQp);
+    if (!privateField && !isQp && zg::EnglishLearned::isPureEnglish(out)) {
       zg::EnglishLearned::instance().learn(out);
     }
     const std::string finalOut =
@@ -1811,8 +1857,9 @@ std::string ServerEngine::commitFirstCandidate(SessionState& s) {
     }
   } else {
     consumedAll = true;
-    out = injectedText(s.rimeSession, first.text, s.literals);
-    recordCommitForSession(&s, first.text, /*asWord=*/!isQuickPhrase,
+    const std::string& commitStr = first.effectiveCommitText();
+    out = injectedText(s.rimeSession, commitStr, s.literals);
+    recordCommitForSession(&s, commitStr, /*asWord=*/!isQuickPhrase,
                            /*countInStats=*/!isQuickPhrase);
     const std::string litText = zg::literalsText(s.literals);
     if (!litText.empty()) {
@@ -1823,10 +1870,10 @@ std::string ServerEngine::commitFirstCandidate(SessionState& s) {
     rime.clearComposition(s.rimeSession);
   }
   const bool hadPicked = !s.pickedText.empty();
-  if (!privateField) {
+  if (!privateField && !isQuickPhrase) {
     reviveBlocked(s.pickedText + first.text);
   }
-  if (!privateField && !isWubi && consumedAll && !first.guessed && !splitWord) {
+  if (!privateField && !isWubi && !isQuickPhrase && consumedAll && !first.guessed && !splitWord) {
     if (hadPicked) {
       if (!selectedPinyin.empty()) {
         std::string composed = hv.toSimplified(s.pickedText + first.text);
@@ -1848,11 +1895,11 @@ std::string ServerEngine::commitFirstCandidate(SessionState& s) {
       zg::UserWords::instance().learn(learnFirst, s.spelledInput, currentSchema, slot == 0);
     }
   }
-  if (!privateField && !zg::isPureWubiSchema(currentSchema) && !splitWord && !hadPicked &&
+  if (!privateField && !isQuickPhrase && !zg::isPureWubiSchema(currentSchema) && !splitWord && !hadPicked &&
       zg::EnglishLearned::isPureEnglish(first.text)) {
     zg::EnglishLearned::instance().learn(first.text);
   }
-  if (!privateField && !isWubi && consumedAll && !splitWord && !first.text.empty()) {
+  if (!privateField && !isWubi && !isQuickPhrase && consumedAll && !splitWord && !first.text.empty()) {
     if (const auto replaced = s.demote.takeLastReplaced();
         replaced.has_value() && replaced->word != first.text) {
       const std::string regCode =
@@ -1882,7 +1929,7 @@ std::string ServerEngine::commitFirstCandidate(SessionState& s) {
     }
   }
   s.directEnglish.reset();
-  if (slot == 0 && !splitWord && !first.text.empty()) {
+  if (!isQuickPhrase && slot == 0 && !splitWord && !first.text.empty()) {
     s.demote.onTopCommitWithMeta(first.text, s.spelledInput, commitCtx, trailing);
   } else {
     s.demote.onNonTopCommit();
@@ -1913,9 +1960,11 @@ bool ServerEngine::selectSlot(SessionState& s, int slot, std::string& outCommitt
   const bool privateField =
       zg::AppSceneClassifier::isPrivateScope(toCoreScopeFlags(s.inputScopeFlags));
   if (!s.englishWord.empty()) {
-    const std::string rawWord = s.assembled[static_cast<size_t>(slot)].text;
-    recordCommitForSession(&s, rawWord, true);
-    if (!privateField && zg::EnglishLearned::isPureEnglish(rawWord)) {
+    const auto& chosen = s.assembled[static_cast<size_t>(slot)];
+    const bool isQp = chosen.source == zg::CandidateSource::QuickPhrase;
+    const std::string rawWord = chosen.effectiveCommitText();
+    recordCommitForSession(&s, rawWord, /*asWord=*/!isQp, /*countInStats=*/!isQp);
+    if (!privateField && !isQp && zg::EnglishLearned::isPureEnglish(rawWord)) {
       zg::EnglishLearned::instance().learn(rawWord);
     }
     outCommitted =
@@ -1972,8 +2021,9 @@ bool ServerEngine::selectSlot(SessionState& s, int slot, std::string& outCommitt
       s.pickedQuickPhrases.push_back(candidate.text);
     }
   } else {
-    outCommitted = injectedText(s.rimeSession, candidate.text, s.literals);
-    recordCommitForSession(&s, candidate.text, /*asWord=*/!isQuickPhrase,
+    const std::string& commitStr = candidate.effectiveCommitText();
+    outCommitted = injectedText(s.rimeSession, commitStr, s.literals);
+    recordCommitForSession(&s, commitStr, /*asWord=*/!isQuickPhrase,
                            /*countInStats=*/!isQuickPhrase);
     const std::string litText = zg::literalsText(s.literals);
     if (!litText.empty()) {
@@ -1986,10 +2036,10 @@ bool ServerEngine::selectSlot(SessionState& s, int slot, std::string& outCommitt
 
   if (rime.input(s.rimeSession).empty()) {
     const bool hadPicked = !s.pickedText.empty();
-    if (!privateField) {
+    if (!privateField && !isQuickPhrase) {
       reviveBlocked(s.pickedText + candidate.text);
     }
-    if (!privateField && !isWubi && !candidate.guessed) {
+    if (!privateField && !isWubi && !isQuickPhrase && !candidate.guessed) {
       if (hadPicked) {
         if (!selectedPinyin.empty()) {
           std::string composed = hv.toSimplified(s.pickedText + candidate.text);
@@ -2014,11 +2064,11 @@ bool ServerEngine::selectSlot(SessionState& s, int slot, std::string& outCommitt
     } else if (hadPicked) {
       clearPicked(s);
     }
-    if (!privateField && !zg::isPureWubiSchema(currentSchema) && !splitWord && !hadPicked &&
+    if (!privateField && !isQuickPhrase && !zg::isPureWubiSchema(currentSchema) && !splitWord && !hadPicked &&
         zg::EnglishLearned::isPureEnglish(candidate.text)) {
       zg::EnglishLearned::instance().learn(candidate.text);
     }
-    if (!privateField && !isWubi && !splitWord && !candidate.text.empty()) {
+    if (!privateField && !isWubi && !isQuickPhrase && !splitWord && !candidate.text.empty()) {
       if (const auto replaced = s.demote.takeLastReplaced();
           replaced.has_value() && replaced->word != candidate.text) {
         const std::string regCode =
@@ -2048,7 +2098,7 @@ bool ServerEngine::selectSlot(SessionState& s, int slot, std::string& outCommitt
       }
     }
     s.directEnglish.reset();
-    if (slot == 0 && !splitWord && !candidate.text.empty()) {
+    if (!isQuickPhrase && slot == 0 && !splitWord && !candidate.text.empty()) {
       s.demote.onTopCommitWithMeta(candidate.text, s.spelledInput, slotCtx, trailing);
     } else {
       s.demote.onNonTopCommit();

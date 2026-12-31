@@ -1,28 +1,100 @@
 // SPDX-FileCopyrightText: 2026 7yunluo
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import { ScrollView } from "std-widgets.slint";
 import { Theme, PhraseRowItem } from "theme.slint";
-import { SectionCard, M3Button, M3TextInput, Divider } from "widgets.slint";
+import { SectionCard, M3Button, M3SwitchRow, M3TextInput, Divider } from "widgets.slint";
+
+component PhraseTextArea inherits Rectangle {
+    in-out property <string> text;
+    in property <string> label: "";
+    in property <string> placeholder: "";
+    in property <length> area-height: 92px;
+
+    height: root.area-height;
+    border-radius: 10px;
+    background: Theme.surface-container-highest;
+    border-width: input.has-focus ? 1.8px : 1px;
+    border-color: input.has-focus ? Theme.primary : Theme.outline-variant;
+    clip: true;
+
+    animate border-color { duration: 110ms; }
+
+    ScrollView {
+        width: 100%;
+        height: 100%;
+        content-width: self.visible-width;
+
+        VerticalLayout {
+            padding: 10px;
+            alignment: start;
+
+            input := TextInput {
+                text <=> root.text;
+                color: Theme.on-surface;
+                font-size: 13.5px;
+                single-line: false;
+                wrap: word-wrap;
+                selection-background-color: Theme.primary-container;
+                selection-foreground-color: Theme.on-primary-container;
+
+                accessible-role: text-input;
+                accessible-label: root.label;
+                accessible-value <=> self.text;
+                accessible-action-set-value(val) => {
+                    self.text = val;
+                }
+            }
+        }
+    }
+
+    if root.text == "" && root.placeholder != "": Text {
+        x: 10px;
+        y: 10px;
+        width: parent.width - 20px;
+        text: root.placeholder;
+        color: Theme.outline;
+        font-size: 13px;
+        wrap: word-wrap;
+    }
+}
 
 export component PhrasesPage inherits VerticalLayout {
+    in property <bool> quick-phrase-typing: true;
+    in property <int> editing-index: -1;
     in-out property <string> draft-label: "";
     in-out property <string> draft-content: "";
     in property <[PhraseRowItem]> phrases;
 
+    callback toggle-quick-phrase-typing();
     callback add-phrase();
+    callback edit-phrase(int);
+    callback cancel-edit-phrase();
+    callback move-phrase-up(int);
+    callback move-phrase-down(int);
     callback remove-phrase(int);
-    callback apply-phrases();
 
     spacing: 18px;
 
     SectionCard {
-        title: "添加短语";
+        title: "打名字出内容";
+
+        M3SwitchRow {
+            title: "输入名称出短语内容";
+            subtitle: "打出名称的拼音，内容直接排进候选栏最前面；名称填汉字或英文字母";
+            checked: root.quick-phrase-typing;
+            toggled => { root.toggle-quick-phrase-typing(); }
+        }
+    }
+
+    SectionCard {
+        title: root.editing-index >= 0 ? "编辑快捷短语" : "添加快捷短语";
 
         HorizontalLayout {
             spacing: 10px;
             Text {
-                width: 112px;
-                text: "名称 (缩写拼音)";
+                width: 92px;
+                text: "名称";
                 color: Theme.on-surface-variant;
                 font-size: 13px;
                 vertical-alignment: center;
@@ -30,45 +102,68 @@ export component PhrasesPage inherits VerticalLayout {
             M3TextInput {
                 horizontal-stretch: 1;
                 label: "名称";
-                placeholder: "例如 yx（留空则自动生成）";
+                placeholder: "例如 邮箱、公司 或 yx（填汉字或英文字母，可留空）";
                 text <=> root.draft-label;
             }
         }
 
         HorizontalLayout {
             spacing: 10px;
+            alignment: stretch;
+
             Text {
-                width: 112px;
-                text: "内容 (上屏文本)";
+                width: 92px;
+                text: "内容";
                 color: Theme.on-surface-variant;
                 font-size: 13px;
-                vertical-alignment: center;
+                vertical-alignment: top;
             }
-            M3TextInput {
+            PhraseTextArea {
                 horizontal-stretch: 1;
                 label: "内容";
-                placeholder: "例如 test@example.com";
+                placeholder: "要上屏的文字，可以换行（例如 test@example.com）";
                 text <=> root.draft-content;
-                accepted => { root.add-phrase(); }
             }
         }
 
         HorizontalLayout {
-            alignment: end;
-            M3Button {
-                label: "添加";
-                variant: "primary";
-                min-width: 96px;
-                clicked => { root.add-phrase(); }
+            spacing: 10px;
+            alignment: space-between;
+
+            Text {
+                horizontal-stretch: 1;
+                text: "修改会自动保存并立即在输入法中生效，支持多行文本与云端同步";
+                color: Theme.on-surface-variant;
+                font-size: 12px;
+                vertical-alignment: center;
+                wrap: word-wrap;
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+
+                if root.editing-index >= 0: M3Button {
+                    label: "取消";
+                    variant: "outline";
+                    min-width: 72px;
+                    clicked => { root.cancel-edit-phrase(); }
+                }
+
+                M3Button {
+                    label: root.editing-index >= 0 ? "保存修改" : "添加";
+                    variant: "primary";
+                    min-width: 96px;
+                    clicked => { root.add-phrase(); }
+                }
             }
         }
     }
 
     SectionCard {
-        title: "已保存的短语";
+        title: "快捷短语";
 
         if root.phrases.length == 0: Text {
-            text: "暂无快捷短语。在上方填写「名称」和「内容」后点「添加」。";
+            text: "还没有短语，在上方填写名称与内容后点「添加」。";
             color: Theme.on-surface-variant;
             font-size: 12.5px;
             wrap: word-wrap;
@@ -83,49 +178,69 @@ export component PhrasesPage inherits VerticalLayout {
                 if idx > 0: Divider {}
 
                 HorizontalLayout {
-                    spacing: 10px;
+                    spacing: 8px;
                     alignment: space-between;
 
-                    Text {
+                    VerticalLayout {
                         horizontal-stretch: 1;
-                        text: item.display;
-                        color: Theme.on-surface;
-                        font-size: 13.5px;
-                        vertical-alignment: center;
-                        wrap: word-wrap;
+                        spacing: 2px;
+                        alignment: center;
+
+                        Text {
+                            text: item.has-title ? item.title : item.preview;
+                            color: item.editing ? Theme.primary : Theme.on-surface;
+                            font-size: 13.5px;
+                            font-weight: item.has-title ? 600 : 400;
+                            wrap: word-wrap;
+                        }
+
+                        if item.has-title: Text {
+                            text: item.preview;
+                            color: Theme.on-surface-variant;
+                            font-size: 12px;
+                            overflow: elide;
+                        }
                     }
 
-                    M3Button {
-                        label: "删除";
-                        variant: "destructive";
-                        min-width: 72px;
-                        min-height: 30px;
-                        clicked => { root.remove-phrase(idx); }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        alignment: end;
+
+                        M3Button {
+                            label: "↑";
+                            variant: "secondary";
+                            min-width: 34px;
+                            min-height: 30px;
+                            enabled: idx > 0;
+                            clicked => { root.move-phrase-up(idx); }
+                        }
+
+                        M3Button {
+                            label: "↓";
+                            variant: "secondary";
+                            min-width: 34px;
+                            min-height: 30px;
+                            enabled: idx + 1 < root.phrases.length;
+                            clicked => { root.move-phrase-down(idx); }
+                        }
+
+                        M3Button {
+                            label: "编辑";
+                            variant: item.editing ? "primary" : "outline";
+                            min-width: 60px;
+                            min-height: 30px;
+                            clicked => { root.edit-phrase(idx); }
+                        }
+
+                        M3Button {
+                            label: "删除";
+                            variant: "destructive";
+                            min-width: 60px;
+                            min-height: 30px;
+                            clicked => { root.remove-phrase(idx); }
+                        }
                     }
                 }
-            }
-        }
-    }
-
-    SectionCard {
-        HorizontalLayout {
-            spacing: 12px;
-            alignment: space-between;
-
-            Text {
-                horizontal-stretch: 1;
-                text: "写入 phrases.tsv 并生成 quick_phrase.txt 供输入法使用";
-                color: Theme.on-surface-variant;
-                font-size: 12.5px;
-                vertical-alignment: center;
-                wrap: word-wrap;
-            }
-
-            M3Button {
-                label: "应用短语";
-                variant: "primary";
-                min-width: 128px;
-                clicked => { root.apply-phrases(); }
             }
         }
     }

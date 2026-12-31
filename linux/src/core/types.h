@@ -171,6 +171,12 @@ struct Candidate {
   bool userPinned = false;
   bool userLearned = false;
   bool completion = false;
+  /** 实际要上屏的完整文本（为空时等同于 text；快捷短语用它区分 24 字单行预览与多行/长文本原文）。 */
+  std::string commitText;
+
+  const std::string &effectiveCommitText() const {
+    return commitText.empty() ? text : commitText;
+  }
 };
 
 using Candidates = std::vector<Candidate>;

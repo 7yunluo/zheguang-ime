@@ -540,6 +540,9 @@ std::vector<CollectedUserWord> collectUserDictEntries(const std::string &homeDir
 
   // 2. Quick phrases (priority = 2, explicitly user-authored).
   const size_t qpStart = result.size();
+  readQuickPhraseFile(
+      homeDir.empty() ? zg::utf8Path(zg::phrasesFilePath()) : (home / "config" / "phrases.tsv"),
+      &recentMap, nowSec, result);
   readQuickPhraseFile(home / "data" / "quick_phrases.txt", &recentMap, nowSec, result);
   const fs::path userDir = home / "user";
   if (fs::is_directory(userDir, ec)) {

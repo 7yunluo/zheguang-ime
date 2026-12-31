@@ -361,6 +361,8 @@ std::string configDir() {
 
 std::string settingsFilePath() { return configDir() + kSep + "settings.conf"; }
 
+std::string phrasesFilePath() { return configDir() + kSep + "phrases.tsv"; }
+
 std::string deviceIdFilePath() { return userDataDir() + kSep + "device_id.txt"; }
 
 std::string typingStatsDir() {
