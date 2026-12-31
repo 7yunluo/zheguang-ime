@@ -825,7 +825,15 @@ internal object SyncController {
                 }
                 return "本机有新输入，稍后自动重试"
             }
-            ZgSettings.setSyncLastLocalHash(context, plan.mergedHash)
+            // 手机端暂未接入个人智能分片，合并清单里会透传保留远端哈希；这里记下不含智能分片的本地指纹。
+            val savedLocalHash = plan.mergedManifest.copy(
+                pairsZhHash = SyncShards.EMPTY_HASH,
+                enLearnedHash = SyncShards.EMPTY_HASH,
+                recentHash = SyncShards.EMPTY_HASH,
+                blockedHash = SyncShards.EMPTY_HASH,
+                quickPhrasesHash = SyncShards.EMPTY_HASH,
+            ).fingerprint()
+            ZgSettings.setSyncLastLocalHash(context, savedLocalHash)
         } else {
             ZgSettings.setSyncLastLocalHash(context, localHash)
         }

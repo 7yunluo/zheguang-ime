@@ -901,10 +901,13 @@ object SyncShards {
         loadBaseStatsShard: (shardId: String) -> List<TypingStats>? = { null },
         loadLocalStatsShard: (month: String) -> List<TypingStats> = { emptyList() },
         fetchRemoteStatsShard: (shardId: String) -> List<TypingStats>? = { null },
-        loadBaseIntelShard: (shardId: String) -> String? = { null },
-        loadLocalIntelShard: (shardId: String) -> String = { "" },
-        fetchRemoteIntelShard: (shardId: String) -> String? = { null },
+        loadBaseIntelShard: ((shardId: String) -> String?)? = null,
+        loadLocalIntelShard: ((shardId: String) -> String)? = null,
+        fetchRemoteIntelShard: ((shardId: String) -> String?)? = null,
     ): ReconcilePlan {
+        // 未传入远端个人智能分片读取回调时，视为当前端尚未接入 v2.1 智能分片：
+        // 仅透传保留远端哈希，不拉取、不上传、不删除，避免报错或误删桌面端数据。
+        val intelSyncEnabled = fetchRemoteIntelShard != null
         val shardsToUpload = LinkedHashMap<String, List<UserWordEntry>>()
         val statsShardsToUpload = LinkedHashMap<String, List<TypingStats>>()
         val intelShardsToUpload = LinkedHashMap<String, String>()
@@ -924,7 +927,9 @@ object SyncShards {
         fun readLocalStatsShard(month: String): List<TypingStats> =
             localStatsShardsRead.getOrPut(statsShardId(month)) { loadLocalStatsShard(month) }
         fun readLocalIntelShard(shardId: String): String =
-            localIntelShardsRead.getOrPut(shardId) { canonicalIntelText(shardId, loadLocalIntelShard(shardId)) }
+            localIntelShardsRead.getOrPut(shardId) {
+                canonicalIntelText(shardId, loadLocalIntelShard?.invoke(shardId).orEmpty())
+            }
         var downloaded = 0
         var uploaded = 0
         var skipped = 0
@@ -981,15 +986,17 @@ object SyncShards {
                         skipped++
                     }
                 }
-                for (shardId in INTEL_SHARD_IDS) {
-                    val lHash = localManifest.intelHash(shardId)
-                    if (lHash != EMPTY_HASH) {
-                        val text = readLocalIntelShard(shardId)
-                        intelShardsToUpload[shardId] = text
-                        if (baseManifest?.intelHash(shardId) != lHash) {
-                            baseIntelShardsToSave[shardId] = text
+                if (intelSyncEnabled) {
+                    for (shardId in INTEL_SHARD_IDS) {
+                        val lHash = localManifest.intelHash(shardId)
+                        if (lHash != EMPTY_HASH) {
+                            val text = readLocalIntelShard(shardId)
+                            intelShardsToUpload[shardId] = text
+                            if (baseManifest?.intelHash(shardId) != lHash) {
+                                baseIntelShardsToSave[shardId] = text
+                            }
+                            uploaded++
                         }
-                        uploaded++
                     }
                 }
             }
@@ -1429,6 +1436,9 @@ object SyncShards {
             lHash: String,
             rHash: String,
         ): String {
+            if (!intelSyncEnabled) {
+                return rHash
+            }
             if ((bHash ?: EMPTY_HASH) == EMPTY_HASH && lHash == EMPTY_HASH && rHash == EMPTY_HASH) {
                 return EMPTY_HASH
             }
@@ -1510,7 +1520,7 @@ object SyncShards {
             val loadedBase = if (!remoteTrusted || bHash == null || bHash == EMPTY_HASH) {
                 null
             } else {
-                loadBaseIntelShard(shardId)
+                loadBaseIntelShard?.invoke(shardId)
             }
             val missingBaseFile = bHash != null && bHash != EMPTY_HASH && loadedBase == null
             val bText = loadedBase.orEmpty()

@@ -2,6 +2,7 @@ package dev.yunluo.zheguang.core
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
@@ -342,5 +343,82 @@ class SyncShardsTest {
         )
         assertEquals(listOf(RecentWordEntry("晢珖", 1_700_001_000L)), plan.localDelta.newRecent)
         assertEquals(setOf(SyncShards.EN_LEARNED_SHARD_ID), plan.intelShardsToUpload.keys)
+    }
+
+    @Test
+    fun `未接入个人智能分片时透传保留远端哈希不报错不误删`() {
+        val pairsHash = SyncShards.wordPairsHash(listOf(WordPairEntry("我们", "一起", 4)))
+        val enHash = SyncShards.englishLearnedHash(listOf(EnglishLearnedEntry("GitHub", 3)))
+        val recentHash = SyncShards.recentWordsHash(listOf(RecentWordEntry("晢珖", 1_700_000_500L)))
+        val blockedHash = SyncShards.blockedWordsHash(listOf("错别字"))
+        val phrasesHash = SyncShards.quickPhrasesHash(listOf(QuickPhrase("yx", "hello@example.com")))
+        val baseEntries = listOf(entry("晢珖", "zhe guang", 2))
+        val baseEntriesHash = SyncShards.entriesHash(baseEntries)
+        val localBaseEntries = listOf(entry("晢珖", "zhe guang", 3))
+        val localBaseHash = SyncShards.entriesHash(localBaseEntries)
+
+        val remoteM = SyncManifest(
+            baseHash = baseEntriesHash,
+            pairsZhHash = pairsHash,
+            enLearnedHash = enHash,
+            recentHash = recentHash,
+            blockedHash = blockedHash,
+            quickPhrasesHash = phrasesHash,
+        )
+
+        // 1. 首次同步（无基线，本机无智能分片回调）：不报错、不上传、不删远端、保留全部远端智能分片哈希
+        val localUnchanged = SyncManifest(baseHash = baseEntriesHash)
+        val planNoChange = SyncShards.reconcile(
+            baseManifest = null,
+            localManifest = localUnchanged,
+            remoteAuto = SyncShards.AutoReadResult.Sharded(remoteM),
+            loadBaseShard = { null },
+            loadLocalShard = { baseEntries },
+            fetchRemoteShard = { fail("未变更词库分片不应下载") },
+        )
+        assertFalse(planNoChange.needManifestUpload)
+        assertTrue(planNoChange.intelShardsToUpload.isEmpty())
+        assertTrue(planNoChange.remoteShardsToDelete.isEmpty())
+        assertFalse(planNoChange.localDelta.hasChanges)
+        assertEquals(pairsHash, planNoChange.mergedManifest.pairsZhHash)
+        assertEquals(enHash, planNoChange.mergedManifest.enLearnedHash)
+        assertEquals(recentHash, planNoChange.mergedManifest.recentHash)
+        assertEquals(blockedHash, planNoChange.mergedManifest.blockedHash)
+        assertEquals(phrasesHash, planNoChange.mergedManifest.quickPhrasesHash)
+
+        // 2. 已有基线（bHash == rHash 且 lHash == EMPTY_HASH）且普通词库有本地更新：
+        //    不应误删远端智能分片，上传的新清单必须继续保留远端智能分片哈希
+        val localChanged = SyncManifest(baseHash = localBaseHash)
+        val planLocalChange = SyncShards.reconcile(
+            baseManifest = remoteM,
+            localManifest = localChanged,
+            remoteAuto = SyncShards.AutoReadResult.Sharded(remoteM),
+            loadBaseShard = { baseEntries },
+            loadLocalShard = { localBaseEntries },
+            fetchRemoteShard = { fail("仅本地变更时不应下载") },
+        )
+        assertTrue(planLocalChange.needManifestUpload)
+        assertTrue(planLocalChange.intelShardsToUpload.isEmpty())
+        assertTrue(planLocalChange.remoteShardsToDelete.isEmpty())
+        assertTrue(planLocalChange.baseShardsToDelete.isEmpty())
+        assertEquals(pairsHash, planLocalChange.mergedManifest.pairsZhHash)
+        assertEquals(enHash, planLocalChange.mergedManifest.enLearnedHash)
+        assertEquals(recentHash, planLocalChange.mergedManifest.recentHash)
+        assertEquals(blockedHash, planLocalChange.mergedManifest.blockedHash)
+        assertEquals(phrasesHash, planLocalChange.mergedManifest.quickPhrasesHash)
+
+        // 3. 已接入智能分片（显式传入 fetchRemoteIntelShard）但远端文件确实缺失时，仍应抛出异常
+        val err = assertFailsWith<SyncBundleException> {
+            SyncShards.reconcile(
+                baseManifest = null,
+                localManifest = localUnchanged,
+                remoteAuto = SyncShards.AutoReadResult.Sharded(remoteM),
+                loadBaseShard = { null },
+                loadLocalShard = { baseEntries },
+                fetchRemoteShard = { fail("未变更词库分片不应下载") },
+                fetchRemoteIntelShard = { null },
+            )
+        }
+        assertTrue(err.message.orEmpty().contains("远端缺少个人智能分片"))
     }
 }

@@ -1387,3 +1387,41 @@ fn quick_phrase_cli_aligns_with_android_mixed_and_traditional_titles() {
         fs::read_to_string(paths::user_dir().join("quick_phrase_pinyin.txt")).unwrap();
     assert!(!qp_pinyin_after.contains("me@example.com"));
 }
+
+#[test]
+fn reconcile_without_intel_preserves_remote_intel_hashes() {
+    use crate::personal_intel::WordPairEntry;
+
+    let pairs_hash =
+        personal_intel::word_pairs_hash(&[WordPairEntry::new("我们", "一起", 4)]);
+    let base_entries = vec![UserWordEntry::new("晢珖", "zhe guang", 2)];
+    let base_hash = sync_shards::canonical_entries_hash(&base_entries);
+
+    let mut remote_m = SyncManifest::default();
+    remote_m.base_hash = base_hash.clone();
+    remote_m.pairs_zh_hash = pairs_hash.clone();
+
+    let mut local_m = SyncManifest::default();
+    local_m.base_hash = base_hash;
+
+    let plan = sync_shards::reconcile(
+        Some(&remote_m),
+        &local_m,
+        Some(&AutoReadResult::Sharded(remote_m.clone())),
+        SyncMeta::default(),
+        None,
+        |_| None,
+        |_| base_entries.clone(),
+        |_| panic!("should not fetch unchanged shard"),
+        |_| None,
+        |_| Vec::new(),
+        |_| panic!("should not fetch unchanged stats shard"),
+    )
+    .unwrap();
+
+    assert!(!plan.need_manifest_upload);
+    assert!(plan.intel_shards_to_upload.is_empty());
+    assert!(plan.remote_shards_to_delete.is_empty());
+    assert!(plan.base_shards_to_delete.is_empty());
+    assert_eq!(plan.merged_manifest.pairs_zh_hash, pairs_hash);
+}

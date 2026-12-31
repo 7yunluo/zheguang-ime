@@ -1469,12 +1469,13 @@ where
     F5: FnMut(&str) -> Vec<TypingStats>,
     F6: FnMut(&str) -> Result<Option<Vec<TypingStats>>>,
 {
-    reconcile_with_intel(
+    reconcile_inner(
         base_manifest,
         local_manifest,
         remote_auto,
         meta,
         existing_remote_shard_ids,
+        false,
         load_base_shard,
         load_local_shard,
         fetch_remote_shard,
@@ -1494,6 +1495,54 @@ pub fn reconcile_with_intel<F1, F2, F3, F4, F5, F6, F7, F8, F9>(
     remote_auto: Option<&AutoReadResult>,
     meta: SyncMeta,
     existing_remote_shard_ids: Option<&HashSet<String>>,
+    load_base_shard: F1,
+    load_local_shard: F2,
+    fetch_remote_shard: F3,
+    load_base_stats_shard: F4,
+    load_local_stats_shard: F5,
+    fetch_remote_stats_shard: F6,
+    load_base_intel_shard: F7,
+    load_local_intel_shard: F8,
+    fetch_remote_intel_shard: F9,
+) -> Result<ReconcilePlan>
+where
+    F1: FnMut(&str) -> Option<Vec<UserWordEntry>>,
+    F2: FnMut(&str) -> Vec<UserWordEntry>,
+    F3: FnMut(&str) -> Result<Option<Vec<UserWordEntry>>>,
+    F4: FnMut(&str) -> Option<Vec<TypingStats>>,
+    F5: FnMut(&str) -> Vec<TypingStats>,
+    F6: FnMut(&str) -> Result<Option<Vec<TypingStats>>>,
+    F7: FnMut(&str) -> Option<String>,
+    F8: FnMut(&str) -> String,
+    F9: FnMut(&str) -> Result<Option<String>>,
+{
+    reconcile_inner(
+        base_manifest,
+        local_manifest,
+        remote_auto,
+        meta,
+        existing_remote_shard_ids,
+        true,
+        load_base_shard,
+        load_local_shard,
+        fetch_remote_shard,
+        load_base_stats_shard,
+        load_local_stats_shard,
+        fetch_remote_stats_shard,
+        load_base_intel_shard,
+        load_local_intel_shard,
+        fetch_remote_intel_shard,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn reconcile_inner<F1, F2, F3, F4, F5, F6, F7, F8, F9>(
+    base_manifest: Option<&SyncManifest>,
+    local_manifest: &SyncManifest,
+    remote_auto: Option<&AutoReadResult>,
+    meta: SyncMeta,
+    existing_remote_shard_ids: Option<&HashSet<String>>,
+    intel_sync_enabled: bool,
     mut load_base_shard: F1,
     mut load_local_shard: F2,
     mut fetch_remote_shard: F3,
@@ -1587,15 +1636,17 @@ where
                     acc.skipped += 1;
                 }
             }
-            for &shard_id in INTEL_SHARD_IDS {
-                let l_hash = local_manifest.intel_hash(shard_id);
-                if l_hash != EMPTY_HASH {
-                    let text = acc.read_local_intel(shard_id, &mut load_local_intel_shard);
-                    if base_manifest.map(|m| m.intel_hash(shard_id)) != Some(l_hash) {
-                        acc.push_base_intel_save(shard_id, text.clone());
+            if intel_sync_enabled {
+                for &shard_id in INTEL_SHARD_IDS {
+                    let l_hash = local_manifest.intel_hash(shard_id);
+                    if l_hash != EMPTY_HASH {
+                        let text = acc.read_local_intel(shard_id, &mut load_local_intel_shard);
+                        if base_manifest.map(|m| m.intel_hash(shard_id)) != Some(l_hash) {
+                            acc.push_base_intel_save(shard_id, text.clone());
+                        }
+                        acc.push_intel_upload(shard_id, text);
+                        acc.uploaded += 1;
                     }
-                    acc.push_intel_upload(shard_id, text);
-                    acc.uploaded += 1;
                 }
             }
         }
@@ -1986,17 +2037,22 @@ where
         quick_phrases_hash: EMPTY_HASH.to_string(),
     };
     for &shard_id in INTEL_SHARD_IDS {
-        let m_hash = acc.reconcile_intel_shard(
-            shard_id,
-            base_manifest.map(|m| m.intel_hash(shard_id)),
-            local_manifest.intel_hash(shard_id),
-            remote_manifest.intel_hash(shard_id),
-            remote_is_legacy,
-            existing_remote_shard_ids,
-            &mut load_base_intel_shard,
-            &mut load_local_intel_shard,
-            &mut fetch_remote_intel_shard,
-        )?;
+        let r_hash = remote_manifest.intel_hash(shard_id);
+        let m_hash = if !intel_sync_enabled {
+            r_hash.to_string()
+        } else {
+            acc.reconcile_intel_shard(
+                shard_id,
+                base_manifest.map(|m| m.intel_hash(shard_id)),
+                local_manifest.intel_hash(shard_id),
+                r_hash,
+                remote_is_legacy,
+                existing_remote_shard_ids,
+                &mut load_base_intel_shard,
+                &mut load_local_intel_shard,
+                &mut fetch_remote_intel_shard,
+            )?
+        };
         merged_manifest.set_intel_hash(shard_id, m_hash);
     }
     let merged_hash = merged_manifest.fingerprint();
