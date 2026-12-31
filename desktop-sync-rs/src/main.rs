@@ -31,6 +31,7 @@ mod typing_stats;
 mod user_dict_repo;
 mod user_words;
 mod webdav_client;
+mod wubi_codes;
 
 use std::env;
 use std::process::ExitCode;

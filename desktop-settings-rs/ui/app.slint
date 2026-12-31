@@ -189,6 +189,14 @@ export component AppWindow inherits Window {
 
     // ---- Input & Appearance props ----
     in-out property <string> current-schema: "zheguang_pinyin";
+    in-out property <string> last-wubi-schema: "zheguang_wubi86";
+    in-out property <bool> wubi-auto-select: true;
+    in-out property <string> wubi-auto-clear: "max_length";
+    in-out property <bool> wubi-code-hint: true;
+    in-out property <bool> wubi-user-dict: false;
+    in-out property <bool> wubi-auto-encode: true;
+    in-out property <bool> wubi-single-char-first: false;
+    in-out property <bool> wubi-semicolon-select: false;
     in-out property <bool> linux-skin-enabled: false;
     in-out property <string> linux-skin-status-text: "";
     in-out property <string> skin-mode: "system";
@@ -548,6 +556,8 @@ export component AppWindow inherits Window {
 
     // Input
     callback select-schema(string);
+    callback toggle-wubi-option(string);
+    callback select-wubi-auto-clear(string);
     callback toggle-linux-skin-enabled();
     callback select-skin-mode(string);
     callback toggle-follow-accent();
@@ -1432,6 +1442,14 @@ export component AppWindow inherits Window {
                             is-macos: root.is-macos;
                             has-native-popup-skin: root.has-native-popup-skin;
                             current-schema: root.current-schema;
+                            last-wubi-schema: root.last-wubi-schema;
+                            wubi-auto-select: root.wubi-auto-select;
+                            wubi-auto-clear: root.wubi-auto-clear;
+                            wubi-code-hint: root.wubi-code-hint;
+                            wubi-user-dict: root.wubi-user-dict;
+                            wubi-auto-encode: root.wubi-auto-encode;
+                            wubi-single-char-first: root.wubi-single-char-first;
+                            wubi-semicolon-select: root.wubi-semicolon-select;
                             grammar-active-id: root.grammar-active-id;
                             grammar-wanxiang-installed: root.grammar-wanxiang-installed;
                             grammar-wanxiang-partial: root.grammar-wanxiang-partial;
@@ -1501,6 +1519,8 @@ export component AppWindow inherits Window {
                             update-auto-check: root.update-auto-check;
 
                             select-schema(id) => { root.select-schema(id); }
+                            toggle-wubi-option(k) => { root.toggle-wubi-option(k); }
+                            select-wubi-auto-clear(m) => { root.select-wubi-auto-clear(m); }
                             select-grammar-model(id) => { root.select-grammar-model(id); }
                             download-grammar-model => { root.download-grammar-model(); }
                             pause-grammar-download => { root.pause-grammar-download(); }

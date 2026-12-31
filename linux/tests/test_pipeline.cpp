@@ -17,6 +17,7 @@
 #include "core/han_variant.h"
 #include "core/pipeline.h"
 #include "core/sentence_guess_engine.h"
+#include "core/sentence_guess_scorer.h"
 #include "core/session_topic_cache.h"
 #include "core/text.h"
 #include "core/wordset.h"
@@ -455,6 +456,112 @@ void testRealRerankerModel() {
     check("右文 文件 助推 打开 胜出",
           sRightFile.size() == 2 && sRightFile[0] > sRightFile[1]);
   }
+
+  // 8) 真实 lm_step.ort + 词典端到端整句精修与正反问噪声沉降校验
+  {
+    const std::string dictPath =
+        std::string(ZG_TEST_DIR) +
+        "/../../engine-rime/src/main/assets/rime/zheguang_pinyin_26.dict.yaml";
+    const std::string dictBuf = zg::readTextFile(dictPath);
+    if (!dictBuf.empty()) {
+      zg::WordSet::instance().loadFromBuffer(dictBuf);
+      zg::CharReadings::instance().loadFromDictBuffer(dictBuf);
+    }
+    check("真实词典与读音表已加载",
+          zg::WordSet::instance().loaded() && zg::CharReadings::instance().loaded());
+
+    auto makeOpts = [](const std::string &ctx = {}, bool dp = false) {
+      zg::AssembleOptions opts;
+      opts.editorContext = ctx;
+      opts.doublePinyin = dp;
+      opts.schema = dp ? "zheguang_flypy" : "zheguang_pinyin";
+      opts.correction = false;
+      opts.enableSmartHelpers = false;
+      opts.allowZeroContextNBest = true;
+      return opts;
+    };
+
+    // 8a) 4 字词边界孤字救援：这些候选完全不同顺 -> 这些候选完全不通顺（真实模型）
+    {
+      zg::Candidates raw = {
+          {"这些候选完全不同顺", "zhe xie hou xuan wan quan bu tong shun", 0},
+          {"这些候选完全不通顺", "zhe xie hou xuan wan quan bu tong shun", 1},
+          {"这些候选完全不同瞬", "zhe xie hou xuan wan quan bu tong shun", 2},
+          {"这些", "zhe xie", 3},
+      };
+      const auto out = zg::assemble(
+          raw, "zhexiehouxuanwanquanbutongshun", makeOpts(), {});
+      check("真实模型：这些候选完全不同顺 精修为 这些候选完全不通顺",
+            !out.empty() && out.front().text == "这些候选完全不通顺",
+            joinTexts(out));
+    }
+
+    // 8b) 负对照：这些候选完全不同意 保持不动
+    {
+      zg::Candidates raw = {
+          {"这些候选完全不同意", "zhe xie hou xuan wan quan bu tong yi", 0},
+          {"这些", "zhe xie", 1},
+      };
+      const auto out = zg::assemble(
+          raw, "zhexiehouxuanwanquanbutongyi", makeOpts(), {});
+      check("真实模型：合法句 这些候选完全不同意 保持首位不变",
+            !out.empty() && out.front().text == "这些候选完全不同意",
+            joinTexts(out));
+    }
+
+    // 8c) 非空上文正反问保护与噪声沉降：ctx=到底 qubuquxiao -> 取不取消，去不去小 沉降到前缀后
+    {
+      zg::Candidates raw = {
+          {"去不去小", "qu bu qu xiao", 0},
+          {"去不去笑", "qu bu qu xiao", 1},
+          {"去不去", "qu bu qu", 2},
+          {"去", "qu", 3},
+      };
+      const auto out = zg::assemble(raw, "qubuquxiao", makeOpts("到底"), {});
+      check("真实模型：ctx=到底 qubuquxiao 首位 取不取消 且 去不去小 沉降到前缀后",
+            out.size() >= 2 && out[0].text == "取不取消" && out[1].text == "去不去",
+            joinTexts(out));
+    }
+
+    // 8d) 非空上文异字 X部+AB：ctx=这个 mmbummfw -> 免不免费，面部免费 / 棉布免费 沉降到前缀后
+    {
+      zg::Candidates raw = {
+          {"面部免费", "mian bu mian fei", 0},
+          {"棉布免费", "mian bu mian fei", 1},
+          {"面部", "mian bu", 2},
+          {"棉布", "mian bu", 3},
+      };
+      const auto out = zg::assemble(raw, "mmbummfw", makeOpts("这个", true), {});
+      check("真实模型：ctx=这个 mmbummfw 首位 免不免费 且 面部免费/棉布免费 沉降到前缀后",
+            out.size() >= 2 && out[0].text == "免不免费" && out[1].text == "面部",
+            joinTexts(out));
+    }
+
+    // 8e) 负对照：ctx=这个 内部内容 保持不动
+    {
+      zg::Candidates raw = {
+          {"内部内容", "nei bu nei rong", 0},
+          {"内部", "nei bu", 1},
+      };
+      const auto out = zg::assemble(raw, "neibuneirong", makeOpts("这个"), {});
+      check("真实模型：ctx=这个 内部内容 保持首位不变",
+            !out.empty() && out.front().text == "内部内容",
+            joinTexts(out));
+    }
+
+    // 8f) A不A得B 首尾字不一致：你自己做不作的完 -> 你自己做不做得完
+    {
+      zg::Candidates raw = {
+          {"你自己做不作的完", "ni zi ji zuo bu zuo de wan", 0},
+          {"你自己", "ni zi ji", 1},
+      };
+      const auto out = zg::assemble(
+          raw, "nizijizuobuzuodewan", makeOpts(), {});
+      check("真实模型：A不A得B 首尾字不一致 你自己做不作的完 -> 你自己做不做得完",
+            !out.empty() && out.front().text == "你自己做不做得完",
+            joinTexts(out));
+    }
+  }
 }
 
 void testUpgradedDesktopCoreIntelligence() {
@@ -854,6 +961,275 @@ void testSlot1MuscleMemoryAndBoostGates() {
   }
 }
 
+void testLongSentenceAndGarbageDemotion() {
+  auto makeEv = [](const std::string &text, const std::string &spelling, int idx,
+                   zg::CandidateSource src, bool covers, bool trusted,
+                   uint64_t weight, bool corrected = false) {
+    zg::CandidateEvidence ev;
+    ev.text = text;
+    ev.spelling = spelling;
+    ev.originalIndex = idx;
+    ev.source = src;
+    ev.coversWholeInput = covers;
+    ev.corrected = corrected;
+    ev.trustedDictionaryHit = trusted;
+    ev.dictionaryWeight = weight;
+    zg::Candidate c;
+    c.text = text;
+    c.comment = spelling;
+    c.index = idx;
+    c.corrected = corrected;
+    c.source = src;
+    c.coversWholeInput = covers;
+    c.trustedDictionaryHit = trusted;
+    c.dictionaryWeight = weight;
+    return std::make_pair(c, ev);
+  };
+  auto build = [](std::vector<std::pair<zg::Candidate, zg::CandidateEvidence>> items,
+                  zg::Candidates &cs, zg::CandidateEvidenceList &es) {
+    cs.clear();
+    es.clear();
+    for (auto &p : items) {
+      cs.push_back(std::move(p.first));
+      es.push_back(std::move(p.second));
+    }
+  };
+
+  // 1) 不通顺整句碎片沉降到前缀词之后，保留合理备选（想喝人贴贴）并排好无上文次选位
+  {
+    zg::Candidates cs;
+    zg::CandidateEvidenceList es;
+    build({
+        makeEv("想和人贴贴", "xiang'he'ren'tie'tie", 0, zg::CandidateSource::RimeLattice, true, false, 0),
+        makeEv("祥和人贴贴", "xiang'he'ren'tie'tie", 1, zg::CandidateSource::RimeLattice, true, false, 0),
+        makeEv("想喝人贴贴", "xiang'he'ren'tie'tie", 2, zg::CandidateSource::RimeLattice, true, false, 0),
+        makeEv("相合人贴贴", "xiang'he'ren'tie'tie", 3, zg::CandidateSource::RimeLattice, true, false, 0),
+        makeEv("想和", "xiang'he", 4, zg::CandidateSource::RimeDictionary, false, true, 1123),
+        makeEv("祥和", "xiang'he", 5, zg::CandidateSource::RimeDictionary, false, true, 1013),
+    }, cs, es);
+    const auto tr = zg::rerankCandidatesWithGate(
+        cs, es, "", "xiang'he'ren'tie'tie", zg::RerankMode::CoordinatedV2,
+        [](const std::string &, const std::vector<std::string> &) {
+          return std::vector<float>{-3.6f, -5.2f, -3.85f, -4.9f};
+        },
+        {}, nullptr, nullptr, false, true, true);
+    check("不通顺碎片沉降到前缀之后且合理次选升至第 2 位",
+          joinTexts(cs) == "想和人贴贴|想喝人贴贴|想和|祥和|相合人贴贴|祥和人贴贴",
+          joinTexts(cs));
+    check("沉降后 trace 结果非 kept", tr.modelResult == "reordered");
+  }
+
+  // 2) 长句小幅差异（15 字 gap=4.35, avgGap=0.29）保留在第 2 位不被误沉降
+  {
+    zg::Candidates cs;
+    zg::CandidateEvidenceList es;
+    build({
+        makeEv("帮我浮现一下这个界面闪退的问题", "bang'wo'fu'xian'yi'xia'zhe'ge'jie'mian'shan'tui'de'wen'ti", 0, zg::CandidateSource::RimeLattice, true, false, 0),
+        makeEv("帮我复现一下这个界面闪退的问题", "bang'wo'fu'xian'yi'xia'zhe'ge'jie'mian'shan'tui'de'wen'ti", 1, zg::CandidateSource::RimeLattice, true, false, 0),
+        makeEv("帮我", "bang'wo", 2, zg::CandidateSource::RimeDictionary, false, true, 5000),
+    }, cs, es);
+    zg::rerankCandidatesWithGate(
+        cs, es, "", "bang'wo'fu'xian'yi'xia'zhe'ge'jie'mian'shan'tui'de'wen'ti",
+        zg::RerankMode::CoordinatedV2,
+        [](const std::string &, const std::vector<std::string> &) {
+          return std::vector<float>{-3.77f, -4.06f};
+        },
+        {}, nullptr, nullptr, false, true, true);
+    check("长句小幅差异（复现）保住第 2 位",
+          cs.size() == 3 && cs[1].text == "帮我复现一下这个界面闪退的问题",
+          joinTexts(cs));
+  }
+
+  // 3) 4+ 字无纠错完整整句：拦截低字均增幅误纠（连接处 +0.42）并放行高字均增幅真实错字（谢谢你的帮助 +1.92）
+  {
+    zg::Candidates cs;
+    zg::CandidateEvidenceList es;
+    build({
+        makeEv("数据库连接池偶尔会出现卡顿", "shu'ju'ku'lian'jie'chi'ou'er'hui'chu'xian'ka'dun", 0, zg::CandidateSource::RimeLattice, true, false, 0),
+        makeEv("数据库连接处偶尔会出现卡顿", "shu'ju'ku'lian'jie'chu'ou'er'hui'chu'xian'ka'dun", 1, zg::CandidateSource::RimeCorrected, true, false, 0, true),
+        makeEv("数据库", "shu'ju'ku", 2, zg::CandidateSource::RimeDictionary, false, true, 5000),
+    }, cs, es);
+    zg::rerankCandidatesWithGate(
+        cs, es, "", "shu'ju'ku'lian'jie'chi'ou'er'hui'chu'xian'ka'dun",
+        zg::RerankMode::CoordinatedV2,
+        [](const std::string &, const std::vector<std::string> &) {
+          return std::vector<float>{-4.14f, -3.72f};
+        },
+        {}, nullptr, nullptr, false, true, true);
+    check("4+ 字干净整句拦截轻微纠错并把误纠沉降到前缀后",
+          cs.size() == 3 && cs[0].text == "数据库连接池偶尔会出现卡顿" &&
+              cs[1].text == "数据库",
+          joinTexts(cs));
+  }
+  {
+    zg::Candidates cs;
+    zg::CandidateEvidenceList es;
+    build({
+        makeEv("谢谢你的帮足", "xie'xie'ni'de'bang'zu", 0, zg::CandidateSource::RimeLattice, true, false, 0),
+        makeEv("谢谢你的帮助", "xie'xie'ni'de'bang'zhu", 1, zg::CandidateSource::RimeCorrected, true, false, 0, true),
+        makeEv("谢谢你", "xie'xie'ni", 2, zg::CandidateSource::RimeDictionary, false, true, 5000),
+    }, cs, es);
+    zg::rerankCandidatesWithGate(
+        cs, es, "", "xie'xie'ni'de'bang'zu",
+        zg::RerankMode::CoordinatedV2,
+        [](const std::string &, const std::vector<std::string> &) {
+          return std::vector<float>{-4.53f, -2.61f};
+        },
+        {}, nullptr, nullptr, false, true, true);
+    check("4+ 字真实错字高字均增幅放行晋升首位",
+          !cs.empty() && cs[0].text == "谢谢你的帮助", joinTexts(cs));
+  }
+
+  // 4) 保护合法 A不AB 首位免遭非词典纠错劫持（凑不凑单 vs 都不错但）与零上下文倒挂（开不开始 vs 开不开是）
+  {
+    zg::Candidates cs;
+    zg::CandidateEvidenceList es;
+    build({
+        makeEv("凑不凑单", "cou'bu'cou'dan", 0, zg::CandidateSource::RimeLattice, true, false, 0),
+        makeEv("都不错但", "dou'bu'cuo'dan", 1, zg::CandidateSource::RimeCorrected, true, false, 0, true),
+        makeEv("凑", "cou", 2, zg::CandidateSource::RimeDictionary, false, true, 1000),
+    }, cs, es);
+    zg::rerankCandidatesWithGate(
+        cs, es, "", "cou'bu'cou'dan", zg::RerankMode::CoordinatedV2,
+        [](const std::string &, const std::vector<std::string> &) {
+          return std::vector<float>{-6.16f, -4.40f};
+        },
+        {}, nullptr, nullptr, false, true, true);
+    check("精确 A不AB 首位拦截非词典纠错劫持并把误纠沉降到前缀后",
+          cs.size() == 3 && cs[0].text == "凑不凑单" && cs[1].text == "凑",
+          joinTexts(cs));
+  }
+  {
+    zg::Candidates cs;
+    zg::CandidateEvidenceList es;
+    build({
+        makeEv("开不开始", "kai'bu'kai'shi", 0, zg::CandidateSource::RimeLattice, true, false, 0),
+        makeEv("开不开是", "kai'bu'kai'shi", 1, zg::CandidateSource::RimeLattice, true, false, 0),
+        makeEv("开不开", "kai'bu'kai", 2, zg::CandidateSource::RimeDictionary, false, true, 1000),
+    }, cs, es);
+    zg::rerankCandidatesWithGate(
+        cs, es, "", "kai'bu'kai'shi", zg::RerankMode::CoordinatedV2,
+        [](const std::string &, const std::vector<std::string> &) {
+          return std::vector<float>{-5.28f, -4.89f};
+        },
+        {}, nullptr, nullptr, false, true, true);
+    check("有效 A不AB 首位不被零上下文 N-best 翻回 开不开是",
+          !cs.empty() && cs[0].text == "开不开始", joinTexts(cs));
+  }
+  {
+    zg::Candidates cs;
+    zg::CandidateEvidenceList es;
+    build({
+        makeEv("一会把文件发我一下", "yi'hui'ba'wen'jian'fa'wo'yi'xia", 0, zg::CandidateSource::RimeLattice, true, false, 0),
+        makeEv("一会吧文件发我一下", "yi'hui'ba'wen'jian'fa'wo'yi'xia", 1, zg::CandidateSource::RimeLattice, true, false, 0),
+        makeEv("一会", "yi'hui", 2, zg::CandidateSource::RimeDictionary, false, true, 5000),
+    }, cs, es);
+    zg::rerankCandidatesWithGate(
+        cs, es, "", "yi'hui'ba'wen'jian'fa'wo'yi'xia", zg::RerankMode::CoordinatedV2,
+        [](const std::string &, const std::vector<std::string> &) {
+          return std::vector<float>{-4.20f, -4.75f};
+        },
+        {}, nullptr, nullptr, false, true, true);
+    check("长句单字不通顺噪声（一会吧...）被沉降到前缀词后",
+          cs.size() == 3 && cs[0].text == "一会把文件发我一下" && cs[1].text == "一会",
+          joinTexts(cs));
+  }
+
+  // 5) 非空上文下保护有效正反问首位，并把 X部+AB / 残尾 A不A+孤字 / A不A的B 噪声沉降到前缀后
+  {
+    zg::Candidates cs;
+    zg::CandidateEvidenceList es;
+    build({
+        makeEv("取不取消", "qu'bu'qu'xiao", 0, zg::CandidateSource::RimeLattice, true, false, 0),
+        makeEv("去不去小", "qu'bu'qu'xiao", 1, zg::CandidateSource::RimeLattice, true, false, 0),
+        makeEv("去不去笑", "qu'bu'qu'xiao", 2, zg::CandidateSource::RimeLattice, true, false, 0),
+        makeEv("去不去", "qu'bu'qu", 3, zg::CandidateSource::RimeDictionary, false, true, 383),
+    }, cs, es);
+    zg::rerankCandidatesWithGate(
+        cs, es, "到底", "qu'bu'qu'xiao", zg::RerankMode::CoordinatedV2,
+        [](const std::string &, const std::vector<std::string> &) {
+          return std::vector<float>{-3.884f, -3.648f, -4.487f};
+        },
+        {}, nullptr, nullptr, false, true, true);
+    check("非空上文保护 取不取消 首位并沉降 去不去小 / 去不去笑",
+          cs.size() == 4 && cs[0].text == "取不取消" && cs[1].text == "去不去",
+          joinTexts(cs));
+  }
+  {
+    zg::Candidates cs;
+    zg::CandidateEvidenceList es;
+    build({
+        makeEv("免不免费", "mian'bu'mian'fei", 0, zg::CandidateSource::RimeLattice, true, false, 0),
+        makeEv("面部免费", "mian'bu'mian'fei", 1, zg::CandidateSource::RimeLattice, true, false, 0),
+        makeEv("棉布免费", "mian'bu'mian'fei", 2, zg::CandidateSource::RimeLattice, true, false, 0),
+        makeEv("面部", "mian'bu", 3, zg::CandidateSource::RimeDictionary, false, true, 2430),
+    }, cs, es);
+    zg::rerankCandidatesWithGate(
+        cs, es, "这个", "mian'bu'mian'fei", zg::RerankMode::CoordinatedV2,
+        [](const std::string &, const std::vector<std::string> &) {
+          return std::vector<float>{-5.820f, -5.172f, -6.686f};
+        },
+        {}, nullptr, nullptr, false, true, true);
+    check("非空上文保护 免不免费 首位并沉降 面部免费 / 棉布免费",
+          cs.size() == 4 && cs[0].text == "免不免费" && cs[1].text == "面部",
+          joinTexts(cs));
+  }
+  {
+    zg::Candidates cs;
+    zg::CandidateEvidenceList es;
+    build({
+        makeEv("退不退货", "tui'bu'tui'huo", 0, zg::CandidateSource::RimeLattice, true, false, 0),
+        makeEv("退步退货", "tui'bu'tui'huo", 1, zg::CandidateSource::RimeLattice, true, false, 0),
+        makeEv("腿部", "tui'bu", 2, zg::CandidateSource::RimeDictionary, false, true, 1000),
+    }, cs, es);
+    zg::rerankCandidatesWithGate(
+        cs, es, "这个", "tui'bu'tui'huo", zg::RerankMode::CoordinatedV2,
+        [](const std::string &, const std::vector<std::string> &) {
+          return std::vector<float>{-6.066f, -6.573f};
+        },
+        {}, nullptr, nullptr, false, true, true);
+    check("非空上文 退步退货 被沉降到前缀后",
+          cs.size() == 3 && cs[0].text == "退不退货" && cs[1].text == "腿部",
+          joinTexts(cs));
+  }
+  // 合法例外：同为合法正反问的长句备选 / 强显式退格纠偏 仍可正常翻转首位
+  {
+    zg::Candidates cs;
+    zg::CandidateEvidenceList es;
+    build({
+        makeEv("我不知道他参不参与", "wo'bu'zhi'dao'ta'can'bu'can'yu", 0, zg::CandidateSource::RimeLattice, true, false, 0),
+        makeEv("我不知道她参不参与", "wo'bu'zhi'dao'ta'can'bu'can'yu", 1, zg::CandidateSource::RimeLattice, true, false, 0),
+        makeEv("我不知道", "wo'bu'zhi'dao", 2, zg::CandidateSource::RimeDictionary, false, true, 5000),
+    }, cs, es);
+    zg::rerankCandidatesWithGate(
+        cs, es, "小红说", "wo'bu'zhi'dao'ta'can'bu'can'yu", zg::RerankMode::CoordinatedV2,
+        [](const std::string &, const std::vector<std::string> &) {
+          return std::vector<float>{-4.5f, -3.5f};
+        },
+        {}, nullptr, nullptr, false, true, true);
+    check("含同一合法正反问的长句备选允许按上下文翻转首位",
+          !cs.empty() && cs[0].text == "我不知道她参不参与", joinTexts(cs));
+  }
+  {
+    zg::Candidates cs;
+    zg::CandidateEvidenceList es;
+    build({
+        makeEv("免不免费", "mian'bu'mian'fei", 0, zg::CandidateSource::RimeLattice, true, false, 0),
+        makeEv("面部免费", "mian'bu'mian'fei", 1, zg::CandidateSource::RimeLattice, true, false, 0),
+        makeEv("面部", "mian'bu", 2, zg::CandidateSource::RimeDictionary, false, true, 2430),
+    }, cs, es);
+    zg::rerankCandidatesWithGate(
+        cs, es, "这个", "mian'bu'mian'fei", zg::RerankMode::CoordinatedV2,
+        [](const std::string &, const std::vector<std::string> &) {
+          return std::vector<float>{-5.820f, -5.172f};
+        },
+        {}, nullptr, nullptr, false, true, true, {},
+        {{"面部免费", 2.2f}, {"免不免费", -2.2f}});
+    check("强显式退格纠偏允许翻转正反问首位",
+          !cs.empty() && cs[0].text == "面部免费", joinTexts(cs));
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -867,6 +1243,7 @@ int main() {
   testCoordinatedV2Rules();
   testUpgradedDesktopCoreIntelligence();
   testSlot1MuscleMemoryAndBoostGates();
+  testLongSentenceAndGarbageDemotion();
   testRealRerankerModel();
 
   if (g_failures == 0) {

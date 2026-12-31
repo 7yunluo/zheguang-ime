@@ -223,7 +223,9 @@ object CandidateReranker {
         allowZeroContextRerank: Boolean = false,
         allowLatticeOverTrusted: Boolean = false,
         allowAbbreviation: Boolean = false,
+        allowCompletions: Boolean = true,
         extraBoosts: Map<String, Float> = emptyMap(),
+        explicitRegretBoosts: Map<String, Float> = emptyMap(),
         score: (String, List<String>) -> FloatArray?,
     ): List<String> = rankWithEvidence(
         evidences = evidences,
@@ -243,7 +245,9 @@ object CandidateReranker {
         allowZeroContextRerank = allowZeroContextRerank,
         allowLatticeOverTrusted = allowLatticeOverTrusted,
         allowAbbreviation = allowAbbreviation,
+        allowCompletions = allowCompletions,
         extraBoosts = extraBoosts,
+        explicitRegretBoosts = explicitRegretBoosts,
         score = score,
     ).words
 
@@ -266,7 +270,9 @@ object CandidateReranker {
         allowZeroContextRerank: Boolean = false,
         allowLatticeOverTrusted: Boolean = false,
         allowAbbreviation: Boolean = false,
+        allowCompletions: Boolean = true,
         extraBoosts: Map<String, Float> = emptyMap(),
+        explicitRegretBoosts: Map<String, Float> = emptyMap(),
         score: (String, List<String>) -> FloatArray?,
     ): RerankResult {
         val totalStartNs = System.nanoTime()
@@ -337,7 +343,7 @@ object CandidateReranker {
                 if (slots.size == limit) break
             }
             val anyPinned = evidences.any { it.userPinned }
-            val allowComp = dictionary != null && context.isNotEmpty() && !anyPinned &&
+            val allowComp = allowCompletions && dictionary != null && context.isNotEmpty() && !anyPinned &&
                 length in 2..6 && slots.size < limit
             if (allowComp) {
                 val syllables = normalizedReading.split(PreeditText.SEPARATOR)
@@ -480,8 +486,8 @@ object CandidateReranker {
             texts.add(HanVariant.toSimplified(evidences[idx].text))
         }
         var addedCompletions = 0
-        if (decision.allowCompletions && dictionary != null && length in 2..6 && slots.size < MAX_POOL &&
-            normalizedReading.isNotEmpty()
+        if (allowCompletions && decision.allowCompletions && dictionary != null && length in 2..6 &&
+            slots.size < MAX_POOL && normalizedReading.isNotEmpty()
         ) {
             val syllables = normalizedReading.split(PreeditText.SEPARATOR)
             if (syllables.size == length && syllables.none { it.isEmpty() }) {
@@ -566,7 +572,9 @@ object CandidateReranker {
             }
         }
 
-        val zeroContextNBest = allowZeroContextRerank && context.isEmpty() && length >= 4
+        val zeroContextNBest = allowZeroContextRerank && context.isEmpty() && length >= 4 && !trustedTop
+        val topIsPolar = !evidences[slots[0]].corrected && evidences[slots[0]].coversWholeInput &&
+            length >= 4 && findPolarSpan(HanVariant.toSimplified(evidences[slots[0]].text), dictionary) >= 0
         val order = IntArray(slots.size) { it }
         val startPos = if (decision.lockTopSlot) 1 else 0
         val maxPos = if (context.isEmpty() && !zeroContextNBest) 1 else minOf(3, slots.size - 1)
@@ -574,9 +582,10 @@ object CandidateReranker {
         for (pos in startPos until maxPos) {
             val topEv = evidences[slots[order[pos]]]
             val topExtra = extraBoostOf(extraBoosts, topEv.text)
+            val topRegret = extraBoostOf(explicitRegretBoosts, topEv.text)
             var best = pos
             var lead = when {
-                zeroContextNBest -> ZERO_CONTEXT_NBEST_LEAD
+                zeroContextNBest -> if (pos == 0) (if (length >= 5) 0.85f else ZERO_CONTEXT_NBEST_LEAD) else 0.45f
                 context.isEmpty() -> if (tiered) 1.8f else 1.6f
                 tiered && pos == 0 && trustedTop && context.length == 1 -> 1.05f
                 else -> 0.65f
@@ -584,28 +593,59 @@ object CandidateReranker {
             val penalty = if (pos == 0 && context.isNotEmpty()) 0.25f else 0.35f
             for (i in pos + 1 until slots.size) {
                 val candEv = evidences[slots[order[i]]]
+                val regretDelta = extraBoostOf(explicitRegretBoosts, candEv.text) - topRegret
                 val isScoredEditChallenge = tiered && decision.crossReadingEnabled &&
                     (candEv.corrected || candEv.source == CandidateSource.KEYBOARD_LATTICE) &&
                     candEv.editCost > 0f
-                // 规则 5：无显式 editCost 的纠错候选在存在可信精确命中时禁止抢首位；携带 editCost 时按严格门槛竞争
-                if (pos == 0 && candEv.corrected && decision.hasTrustedExactHit && !isScoredEditChallenge) continue
+                val scoreDiff = scores[order[i]] - scores[order[pos]]
+                // 规则 5：无显式 editCost 的纠错候选在存在可信精确命中时禁止抢首位；
+                // 且 4+ 字无纠错完整整句只有在整句纠错带来显著字均困惑度降幅（>= 0.48 nat/字）时才放行，
+                // 严防「连接处 / 买一份 / 三十分钟」误劫持，同时保留真实长句错字（如「谢谢你的帮助 / 我一会儿发给你」）
+                if (pos == 0 && candEv.corrected) {
+                    if (decision.hasTrustedExactHit && !isScoredEditChallenge) continue
+                    if (!topEv.corrected && topEv.coversWholeInput && length >= 4 &&
+                        !candEv.trustedDictionaryHit && !isScoredEditChallenge &&
+                        (topIsPolar || scoreDiff < 0.48f)
+                    ) {
+                        continue
+                    }
+                }
+                // 保护经结构精修/精确命中成形的 A不AB / A没AB / A不A得B 首位（无论有无左上下文），
+                // 避免书面 LM 把合法正反问翻回非词典碰撞碎片（如 去不去小 / 面部免费 / 西部希望 / 开不开是），
+                // 同时放行同为合法正反问的备选（含同一正反问的长句）、可信词典词、用户词与强显式退格纠偏。
+                if (pos == 0 && topIsPolar &&
+                    !candEv.trustedDictionaryHit && !candEv.userLearned &&
+                    !candEv.userPinned && regretDelta < 1.5f
+                ) {
+                    val candSimp = HanVariant.toSimplified(candEv.text)
+                    if (findPolarSpan(candSimp, dictionary) < 0) {
+                        continue
+                    }
+                }
                 // 保护用户学习词：非学习候选不得把已前移到次选位的学习词或词典外自造首选顶下去
-                if (topEv.userLearned && !candEv.userLearned && (pos > 0 || !topEv.trustedDictionaryHit)) continue
+                if (topEv.userLearned && !candEv.userLearned && regretDelta < 1.5f &&
+                    (pos > 0 || !topEv.trustedDictionaryHit)
+                ) {
+                    continue
+                }
                 // v2 分级保护：可信词典首位默认不被非可信组句抢占，除非满足 3+ 字高置信多词 RIME_LATTICE 或显式 editCost 挑战条件
                 val isLatticeOverTrusted = tiered && pos == 0 && trustedTop && !candEv.trustedDictionaryHit &&
                     decision.allowLatticeChallenge && candEv.source == CandidateSource.RIME_LATTICE && !candEv.corrected
                 if (tiered && pos == 0 && trustedTop && !candEv.trustedDictionaryHit &&
-                    !isLatticeOverTrusted && !isScoredEditChallenge
+                    !isLatticeOverTrusted && !isScoredEditChallenge && regretDelta < 1.5f
                 ) {
                     continue
                 }
                 val distance = if (pos == 0 && length == 1) minOf(i, 4) else i - pos
-                val scoreDiff = scores[order[i]] - scores[order[pos]]
                 val candExtra = extraBoostOf(extraBoosts, candEv.text)
                 val editDelta = (candEv.editCost - topEv.editCost) * EDIT_COST_PENALTY
                 val fuzzyDelta = (if (candEv.fuzzyMatched) FUZZY_MATCH_PENALTY else 0f) -
                     (if (topEv.fuzzyMatched) FUZZY_MATCH_PENALTY else 0f)
-                var gain = scoreDiff * length + (candExtra - topExtra) - penalty * distance - editDelta - fuzzyDelta
+                var gain = scoreDiff * length + (candExtra - topExtra) + regretDelta -
+                    penalty * distance - editDelta - fuzzyDelta
+                if (candEv.corrected && !topEv.corrected && candEv.editCost <= 0f) {
+                    gain -= if (pos == 0 && topEv.coversWholeInput && length >= 4) 2.0f else 0.85f
+                }
                 if (tiered && pos == 0 && trustedTop && candEv.trustedDictionaryHit) {
                     if (topEv.dictionaryWeight > 0L && candEv.dictionaryWeight > 0L) {
                         val logRatio = kotlin.math.ln(
@@ -638,21 +678,206 @@ object CandidateReranker {
             for (i in best downTo pos + 1) order[i] = order[i - 1]
             order[pos] = winner
             changed = true
-            if (pos == 0) break
+            if (pos == 0 && !zeroContextNBest) break
         }
-        if (!changed) {
-            return unchanged(eligibleCount = slots.size, modelCalled = true, modelResult = "kept", modelNs = modelNs)
+        val baseResult = if (!changed) {
+            unchanged(eligibleCount = slots.size, modelCalled = true, modelResult = "kept", modelNs = modelNs)
+        } else {
+            buildSwappedResult(
+                evidences = evidences,
+                slots = slots,
+                order = order,
+                contextChars = context.length,
+                trustedTop = trustedTop,
+                pinnedTop = pinnedTop,
+                beforeSources = beforeSources,
+                modelNs = modelNs,
+                totalStartNs = totalStartNs,
+            )
         }
-        return buildSwappedResult(
-            evidences = evidences,
+        return demoteImplausibleSentences(
+            base = baseResult,
+            origEvidences = evidences,
             slots = slots,
-            order = order,
-            contextChars = context.length,
-            trustedTop = trustedTop,
-            pinnedTop = pinnedTop,
-            beforeSources = beforeSources,
-            modelNs = modelNs,
+            scores = scores,
+            tiered = tiered,
+            length = length,
+            dictionary = dictionary,
             totalStartNs = totalStartNs,
+        )
+    }
+
+    private fun isBuCollisionTail(ch: Char): Boolean =
+        ch == '部' || ch == '步' || ch == '补' || ch == '布' || ch == '捕' || ch == '埠'
+
+    private fun isValidPolarAt(text: String, i: Int, dictionary: SentenceLexicon?): Boolean {
+        if (i + 3 >= text.length || text[i] != text[i + 2]) return false
+        if (text[i + 1] == '不' && i + 4 < text.length && text[i + 3] == '得') {
+            return dictionary == null || dictionary.weightOf(text[i + 4].toString()) >= 500L
+        }
+        if ((text[i + 1] == '不' || text[i + 1] == '没') && text[i + 3] != '的') {
+            return dictionary == null || dictionary.weightOf(text.substring(i + 2, i + 4)) >= 200L
+        }
+        return false
+    }
+
+    private fun findPolarSpan(text: String, dictionary: SentenceLexicon?): Int {
+        if (text.length < 4) return -1
+        for (i in 0 until text.length - 3) {
+            if (isValidPolarAt(text, i, dictionary)) return i
+        }
+        return -1
+    }
+
+    private fun isPolarNoiseSibling(
+        topSimp: String,
+        topPolarStart: Int,
+        candSimp: String,
+        dictionary: SentenceLexicon?,
+    ): Boolean {
+        if (topPolarStart < 0 || candSimp.length != topSimp.length) return false
+        if (topPolarStart + 3 >= candSimp.length || isValidPolarAt(candSimp, topPolarStart, dictionary)) {
+            return false
+        }
+        val topMid = topSimp[topPolarStart + 1]
+        val candMid = candSimp[topPolarStart + 1]
+        if (topMid == '不' && isBuCollisionTail(candMid)) {
+            return true
+        }
+        if (candMid == topMid) {
+            val mismatchHead = candSimp[topPolarStart] != candSimp[topPolarStart + 2]
+            val wrongDe = topMid == '不' && topPolarStart + 4 < topSimp.length &&
+                topSimp[topPolarStart + 3] == '得' && candSimp[topPolarStart + 3] == '的'
+            return dictionary != null || mismatchHead || wrongDe
+        }
+        return false
+    }
+
+    /**
+     * 清除候选栏前排不通顺的整句噪声（与桌面端 `candidate_gate.cpp` 对齐）：
+     * 在 4+ 字整句且存在更短前缀词时，把明显不通顺的非词典组句碎片（如「想喝认贴贴 / 餐补参与 / 祥和人贴贴」）、
+     * 合法正反问首位后的碰撞/残尾碎片（如「面部免费 / 西部希望 / 退步退货 / 开不开是 / 去不去小」）
+     * 及干净整句后的低置信纠错异音碎片沉降到前 8 个前缀词之后，立刻露出可点选的前缀词。
+     */
+    private fun demoteImplausibleSentences(
+        base: RerankResult,
+        origEvidences: List<CandidateEvidence>,
+        slots: List<Int>,
+        scores: FloatArray,
+        tiered: Boolean,
+        length: Int,
+        dictionary: SentenceLexicon?,
+        totalStartNs: Long,
+    ): RerankResult {
+        val outEvs = base.evidences
+        if (!tiered || length < 4 || slots.size < 2) {
+            return base
+        }
+        // 按原槽位文本映射得分，防止 buildSwappedResult 移动表情后导致下标偏移
+        val scoreByText = HashMap<String, Float>(slots.size * 2)
+        for (k in slots.indices) {
+            scoreByText.putIfAbsent(origEvidences[slots[k]].text, scores[k])
+        }
+        val activeSlots = ArrayList<Int>(slots.size)
+        for (i in outEvs.indices) {
+            if (activeSlots.size >= slots.size) break
+            val t = outEvs[i].text
+            if (CandidateOrder.isEmoji(t)) continue
+            if (t in scoreByText) activeSlots.add(i)
+        }
+        if (activeSlots.size < 2) return base
+        val blockEnd = activeSlots.last()
+        if (blockEnd + 1 >= outEvs.size) return base
+        var hasShorterPrefix = false
+        for (i in blockEnd + 1 until outEvs.size) {
+            if (!outEvs[i].coversWholeInput && !CandidateOrder.isEmoji(outEvs[i].text)) {
+                hasShorterPrefix = true
+                break
+            }
+        }
+        if (!hasShorterPrefix) return base
+
+        val topEv = outEvs[activeSlots[0]]
+        val topSimp = HanVariant.toSimplified(topEv.text)
+        val finalTopPolarStart = if (!topEv.corrected && topEv.coversWholeInput && topSimp.length >= 4) {
+            findPolarSpan(topSimp, dictionary)
+        } else {
+            -1
+        }
+        val finalTopIsPolar = finalTopPolarStart >= 0
+        val topScore = scoreByText[topEv.text] ?: return base
+        val topTotal = topScore * topEv.text.length
+        val demoteMask = BooleanArray(outEvs.size)
+        var anyDemoted = false
+        for (k in 1 until activeSlots.size) {
+            val idx = activeSlots[k]
+            val ev = outEvs[idx]
+            if (ev.trustedDictionaryHit || ev.userPinned || ev.userLearned ||
+                ev.source == CandidateSource.QUICK_PHRASE ||
+                ev.source == CandidateSource.ASSOCIATION_COMPLETION
+            ) {
+                continue
+            }
+            val candLen = ev.text.length
+            if (candLen == 0) continue
+            val candScore = scoreByText[ev.text] ?: continue
+            val candTotal = candScore * candLen
+            val gap = topTotal - candTotal
+            val avgGap = gap / candLen
+            val implausible = (gap >= 3.5f && avgGap >= 0.45f) ||
+                (gap >= 3.2f && avgGap >= 0.75f) ||
+                gap >= 8.5f
+            val noisyCorr = !topEv.corrected && ev.corrected &&
+                (finalTopIsPolar || gap >= -2.5f || (-gap / candLen) < 0.48f)
+            val polarNoise = finalTopIsPolar && !ev.corrected &&
+                isPolarNoiseSibling(topSimp, finalTopPolarStart, HanVariant.toSimplified(ev.text), dictionary)
+            if (implausible || noisyCorr || polarNoise) {
+                demoteMask[idx] = true
+                if (idx + 1 < outEvs.size && CandidateOrder.isEmoji(outEvs[idx + 1].text)) {
+                    demoteMask[idx + 1] = true
+                }
+                anyDemoted = true
+            }
+        }
+        if (!anyDemoted) return base
+
+        val kept = ArrayList<CandidateEvidence>(outEvs.size)
+        val demoted = ArrayList<CandidateEvidence>(slots.size)
+        var prefixesAfterBlock = 0
+        var inserted = false
+        for (i in outEvs.indices) {
+            if (demoteMask[i]) {
+                demoted.add(outEvs[i])
+                continue
+            }
+            if (!inserted && i > blockEnd &&
+                !outEvs[i].coversWholeInput && !CandidateOrder.isEmoji(outEvs[i].text)
+            ) {
+                prefixesAfterBlock++
+            }
+            kept.add(outEvs[i])
+            if (!inserted && prefixesAfterBlock >= 8) {
+                val nextIsEmoji = i + 1 < outEvs.size && !demoteMask[i + 1] &&
+                    CandidateOrder.isEmoji(outEvs[i + 1].text)
+                if (!nextIsEmoji) {
+                    kept.addAll(demoted)
+                    demoted.clear()
+                    inserted = true
+                }
+            }
+        }
+        if (!inserted && demoted.isNotEmpty()) {
+            kept.addAll(demoted)
+        }
+        val nextResult = if (base.trace.modelResult == "kept") "reordered" else base.trace.modelResult
+        return RerankResult(
+            words = kept.map { it.text },
+            evidences = kept,
+            trace = base.trace.copy(
+                modelResult = nextResult,
+                afterSources = countSources(kept),
+                totalMs = (System.nanoTime() - totalStartNs) / 1_000_000.0,
+            ),
         )
     }
 

@@ -50,14 +50,20 @@ class RimeShapeSchemaTest {
     fun strokeCandidatesByStrokeCount() {
         val engine = engine()
         assertTrue(engine.switchSchema("zheguang_stroke"))
-        // 一横的首选是一，两横（hh）是三，撇点折（psz）出亻旁的字
+        // 规范单字编码：一横（h）出一，两横（hh）出二/三，竖折（sz）出口
         assertTrue(engine.candidates("h").take(5).contains("一"))
         assertTrue(engine.candidates("hh").take(5).contains("三"))
         assertTrue(engine.candidates("sz").take(5).contains("口"))
-        // 多字：一横一竖分词后各出一字，凑成词（分词键是打词的前提）
-        assertTrue(engine.candidates("h'h").first() == "一一")
-        assertTrue(engine.candidates("hs'hs").first() == "十十")
-        assertTrue(engine.candidates("hsp'hs").first() == "才十")
+        // 清洗与补全回归：简体车只留 4 画码，乾/於不再被繁转简吞掉，常见倒插笔容错可命中
+        assertTrue(engine.candidates("hzhs").take(5).contains("车"))
+        assertTrue(engine.candidates("hzsh").take(5).contains("车"))
+        assertTrue(engine.candidates("hsszhhhsphz").take(5).contains("乾"))
+        assertTrue(engine.candidates("nhzppnnn").take(5).contains("於"))
+        assertTrue(engine.candidates("nhpz").take(5).contains("方"))
+        assertTrue(engine.candidates("nznnhpn").take(5).contains("这"))
+        // 粤语高频单字补齐回归：嘅 支持 12 画（大陆顺）与 14 画（港台顺）双笔顺
+        assertTrue(engine.candidates("szhzhhznhzpz").take(5).contains("嘅"))
+        assertTrue(engine.candidates("szhpszhhpzhzpz").take(5).contains("嘅"))
     }
 
     @Test

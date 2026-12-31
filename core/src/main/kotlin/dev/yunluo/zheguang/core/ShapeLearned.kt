@@ -50,6 +50,20 @@ object ShapeLearned {
         return true
     }
 
+    /** 撤销一次「这个码选中了这个词」（用于 5 秒内退格回滚误选）；减至 0 时移除条目。 */
+    fun decrement(table: MutableMap<String, MutableMap<String, Int>>, code: String, word: String): Boolean {
+        if (code.isEmpty() || word.isEmpty()) return false
+        val words = table[code] ?: return false
+        val cur = words[word] ?: return false
+        if (cur <= 1) {
+            words.remove(word)
+            if (words.isEmpty()) table.remove(code)
+        } else {
+            words[word] = cur - 1
+        }
+        return true
+    }
+
     /** 删掉一个词（长按删词时用），返回有没有动过表。 */
     fun forget(table: MutableMap<String, MutableMap<String, Int>>, word: String): Boolean {
         var changed = false

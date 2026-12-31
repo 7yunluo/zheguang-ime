@@ -478,9 +478,8 @@ object KeyboardLayouts {
     }
 
     /**
-     * 笔画键盘：与九键同一套排布，中间九格换成五个笔画、通配符与常用标点。
-     *
-     * 通配符 `*` 由引擎展开成具体笔画后再取候选（rime 侧不认它）。
+     * 笔画键盘：与九键同一套排布，左列为快捷标点条，中间九格为五笔画、通配、分词与冒号分号，
+     * 右列为退格、重输与数字 `0`。
      */
     fun stroke(
         showToolbar: Boolean = true,
@@ -504,7 +503,13 @@ object KeyboardLayouts {
             )
         }
         fun strokeKey(label: String, code: Char, digit: Char): KeySpec = onDigit(
-            KeySpec(KeyAction.TEXT, label, code.toString(), weight = T9_WEIGHT),
+            KeySpec(
+                KeyAction.TEXT,
+                label,
+                code.toString(),
+                weight = T9_WEIGHT,
+                icon = StrokeKeys.iconOf(code),
+            ),
             digit,
         )
         val keys = StrokeKeys.keys
@@ -515,7 +520,7 @@ object KeyboardLayouts {
             strokeKey(keys[3].first, keys[3].second, '4'),
             strokeKey(keys[4].first, keys[4].second, '5'),
             onDigit(
-                KeySpec(KeyAction.TEXT, "*", StrokeKeys.WILDCARD.toString(), weight = T9_WEIGHT),
+                KeySpec(KeyAction.TEXT, "通配", StrokeKeys.WILDCARD.toString(), weight = T9_WEIGHT),
                 '6',
             ),
             onDigit(KeySpec(KeyAction.SEPARATOR, "分词", weight = T9_WEIGHT), '7'),

@@ -846,6 +846,10 @@ bool OnnxSentenceGuessRunner::loadBundledReranker(const std::string &sharedDir) 
   auto dir = sharedDir + "/rerank";
   if (!resolveGuessRerankerPaths(dir).valid()) dir = systemSharedDir() + "/rerank";
   if (runner.ensureRuntime()) runner.ensureRerankerLoaded(dir);
+  if (runner.rerankerSession != nullptr && runner.rerankerVocab.loaded()) {
+    // 预热空上下文 BOS KV-Cache（P=0），避免首轮动态量化批次污染 BOS 隐状态导致跨次评分漂移
+    (void)runner.scoreRerankerBatch("", {"的"});
+  }
   return runner.rerankerSession != nullptr;
 #else
   (void)sharedDir;

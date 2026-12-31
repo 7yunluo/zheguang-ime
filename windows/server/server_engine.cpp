@@ -28,6 +28,7 @@
 #include "core/pipeline.h"
 #include "core/punctuation.h"
 #include "core/quick_phrases.h"
+#include "core/schema_kind.h"
 #include "core/session_topic_cache.h"
 #include "core/shortcut.h"
 #include "core/smart_helpers.h"
@@ -311,12 +312,33 @@ bool needsStartupDeploy(const std::string& sharedDir,
   const std::filesystem::path buildDir = uRoot / "build";
 
   const std::string schema = targetSchema.empty() ? std::string("zheguang_pinyin") : targetSchema;
-  const std::filesystem::path requiredBuildFiles[] = {
+  std::vector<std::filesystem::path> requiredBuildFiles = {
       buildDir / "default.yaml",
       buildDir / "zheguang_pinyin_26.table.bin",
-      buildDir / zg::utf8Path(schema + ".prism.bin"),
       buildDir / zg::utf8Path(schema + ".schema.yaml"),
   };
+  uint64_t wubiDictTime = 0;
+  const bool hasWubiDict = fileWriteTime64(sRoot / "zheguang_wubi86.dict.yaml", wubiDictTime);
+  if (zg::isWubiSchema(schema)) {
+    requiredBuildFiles.push_back(buildDir / "zheguang_pinyin.prism.bin");
+    requiredBuildFiles.push_back(buildDir / "zheguang_wubi86.table.bin");
+    requiredBuildFiles.push_back(buildDir / "zheguang_wubi86.reverse.bin");
+    requiredBuildFiles.push_back(buildDir / "zheguang_wubi86.prism.bin");
+  } else {
+    requiredBuildFiles.push_back(buildDir / zg::utf8Path(schema + ".prism.bin"));
+    if (hasWubiDict) {
+      requiredBuildFiles.push_back(buildDir / "zheguang_wubi86.table.bin");
+      requiredBuildFiles.push_back(buildDir / "zheguang_wubi86.reverse.bin");
+      requiredBuildFiles.push_back(buildDir / "zheguang_wubi86.prism.bin");
+      uint64_t dummy = 0;
+      if (fileWriteTime64(sRoot / "zheguang_wubi86.schema.yaml", dummy)) {
+        requiredBuildFiles.push_back(buildDir / "zheguang_wubi86.schema.yaml");
+      }
+      if (fileWriteTime64(sRoot / "zheguang_wubi86_pinyin.schema.yaml", dummy)) {
+        requiredBuildFiles.push_back(buildDir / "zheguang_wubi86_pinyin.schema.yaml");
+      }
+    }
+  }
   uint64_t oldestBuild = ~0ull;
   for (const auto& p : requiredBuildFiles) {
     uint64_t t = 0;
@@ -344,6 +366,9 @@ bool needsStartupDeploy(const std::string& sharedDir,
       "zheguang_flypy.schema.yaml",
       "zheguang_ziranma.schema.yaml",
       "zheguang_microsoft.schema.yaml",
+      "zheguang_wubi86.dict.yaml",
+      "zheguang_wubi86.schema.yaml",
+      "zheguang_wubi86_pinyin.schema.yaml",
   };
   for (const char* name : kSharedInputs) {
     uint64_t t = 0;
@@ -358,14 +383,17 @@ bool needsStartupDeploy(const std::string& sharedDir,
       "custom_phrase_flypy.txt",
       "custom_phrase_ziranma.txt",
       "custom_phrase_microsoft.txt",
+      "custom_phrase_wubi86.txt",
       "zheguang_synced_pinyin.txt",
       "zheguang_synced_flypy.txt",
       "zheguang_synced_ziranma.txt",
       "zheguang_synced_microsoft.txt",
+      "zheguang_synced_wubi86.txt",
       "quick_phrase_pinyin.txt",
       "quick_phrase_flypy.txt",
       "quick_phrase_ziranma.txt",
       "quick_phrase_microsoft.txt",
+      "quick_phrase_wubi86.txt",
       "mixed_en.txt",
       "mixed_pinyin.txt",
       "mixed_flypy.txt",
@@ -375,6 +403,8 @@ bool needsStartupDeploy(const std::string& sharedDir,
       "zheguang_flypy.custom.yaml",
       "zheguang_ziranma.custom.yaml",
       "zheguang_microsoft.custom.yaml",
+      "zheguang_wubi86.custom.yaml",
+      "zheguang_wubi86_pinyin.custom.yaml",
   };
   for (const char* name : kUserInputs) {
     uint64_t t = 0;
@@ -434,8 +464,8 @@ void ServerEngine::cancelSessionGuess(SessionState& s) {
 
 void ServerEngine::scheduleSessionGuess(SessionState& s, const std::string& input,
                                         const std::string& schema, bool traditional) {
-  if (!settings_.sentenceGuess || input.empty() || !s.englishWord.empty() ||
-      s.assembled.empty()) {
+  if (!settings_.sentenceGuess || wubiSchema_ || zg::isWubiSchema(schema) ||
+      input.empty() || !s.englishWord.empty() || s.assembled.empty()) {
     cancelSessionGuess(s);
     return;
   }
@@ -468,7 +498,7 @@ void ServerEngine::scheduleSessionGuess(SessionState& s, const std::string& inpu
 }
 
 void ServerEngine::onGuessReady() {
-  if (!initialized_ || !settings_.sentenceGuess) {
+  if (!initialized_ || !settings_.sentenceGuess || wubiSchema_) {
     return;
   }
   SessionState* s = sessions_.find(activeSessionId_);
@@ -579,10 +609,9 @@ int64_t ServerEngine::steadyNowMs() {
       .count();
 }
 
-void ServerEngine::updateDoublePinyinFlag() {
-  doublePinyinSchema_ = (settings_.schema == "zheguang_flypy" ||
-                         settings_.schema == "zheguang_ziranma" ||
-                         settings_.schema == "zheguang_microsoft");
+void ServerEngine::updateSchemaFlags() {
+  doublePinyinSchema_ = zg::isDoublePinyinSchema(settings_.schema);
+  wubiSchema_ = zg::isWubiSchema(settings_.schema);
 }
 
 zg::SchemaPatchResult ServerEngine::applySchemaPatchesOnDisk() const {
@@ -595,7 +624,14 @@ zg::SchemaPatchResult ServerEngine::applySchemaPatchesOnDisk() const {
   zg::SchemaAbbrevOptions abbrev;
   abbrev.fullPinyinAbbrev = settings_.fullPinyinAbbrev;
   abbrev.doublePinyinAbbrev = settings_.doublePinyinAbbrev;
-  return zg::writeSchemaPatches(zg::sharedDir(), uDir, effectiveIds, activeGrammar, abbrev);
+  zg::SchemaPatchResult res =
+      zg::writeSchemaPatches(zg::sharedDir(), uDir, effectiveIds, activeGrammar, abbrev);
+  const zg::SchemaPatchResult wubiRes =
+      zg::writeWubiSchemaPatches(zg::sharedDir(), uDir, settings_);
+  res.written += wubiRes.written;
+  res.anyDeleted = res.anyDeleted || wubiRes.anyDeleted;
+  res.anyChanged = res.anyChanged || wubiRes.anyChanged;
+  return res;
 }
 
 bool ServerEngine::initialize(bool deferStartupWork) {
@@ -612,7 +648,7 @@ bool ServerEngine::initialize(bool deferStartupWork) {
   zg::ensureDir(intelDir);
   zg::AppModeMemory::instance().load(intelDir + "/app_modes.tsv");
   traditionalAtomic_.store(settings_.traditional, std::memory_order_relaxed);
-  updateDoublePinyinFlag();
+  updateSchemaFlags();
   publishTrayMenuState();
 
   const zg::SchemaPatchResult patchRes = applySchemaPatchesOnDisk();
@@ -761,9 +797,9 @@ void ServerEngine::maybeReloadSettings(bool forceContentCheck) {
       repo.renameDevice(prevDevice, nextDevice, zg::persistentDeviceId());
     }
   }
-  updateDoublePinyinFlag();
+  updateSchemaFlags();
 
-  if (diff.fuzzyChanged || diff.grammarChanged || abbrevChanged) {
+  if (diff.fuzzyChanged || diff.grammarChanged || abbrevChanged || diff.wubiPatchChanged) {
     probeCache_.clear();
     const zg::SchemaPatchResult patchRes = applySchemaPatchesOnDisk();
     const bool fullCheck =
@@ -813,7 +849,7 @@ void ServerEngine::maybeReloadSettings(bool forceContentCheck) {
           zg::RimeEngine::instance().input(s.rimeSession).empty() &&
           s.literals.empty()) {
         zg::RimeEngine::instance().applyCorrectionProperties(
-            s.rimeSession, settings_, doublePinyinSchema_);
+            s.rimeSession, settings_, doublePinyinSchema_, /*probe=*/wubiSchema_);
         s.appliedConfigGen = configGeneration_;
       }
     });
@@ -923,7 +959,8 @@ void ServerEngine::applySchema(SessionState& s, bool resetAscii) {
   rime.setOption(s.rimeSession, "traditional", targetTrad);
   rime.setOption(s.rimeSession, "emoji", settings_.emoji);
   rime.setOption(s.rimeSession, "full_shape", settings_.fullShape);
-  rime.applyCorrectionProperties(s.rimeSession, settings_, doublePinyinSchema_);
+  rime.applyCorrectionProperties(s.rimeSession, settings_, doublePinyinSchema_,
+                                 /*probe=*/wubiSchema_);
   s.savedAsciiMode = targetAscii;
   s.savedTraditional = targetTrad;
   s.literals.clear();
@@ -1215,8 +1252,8 @@ zg::AssembleOptions ServerEngine::assembleOptions(const std::string& input,
   options.omission = settings_.omission;
   options.correctionStrength = settings_.correctionStrength;
   options.rareChars = settings_.rareChars;
-  options.mixed = settings_.mixedInput;
-  options.mixedPinyinValid = readsAsPinyin(input);
+  options.mixed = zg::isPureWubiSchema(settings_.schema) ? false : settings_.mixedInput;
+  options.mixedPinyinValid = wubiSchema_ ? false : readsAsPinyin(input);
   const uint32_t coreScope =
       (s != nullptr) ? toCoreScopeFlags(s->inputScopeFlags) : zg::kScopeNone;
   const bool privateField = zg::AppSceneClassifier::isPrivateScope(coreScope);
@@ -1265,6 +1302,10 @@ std::string ServerEngine::composingDisplay(const SessionState& s,
   const bool selected = snapshotHasSelected(snapshotPreedit);
   if (selectedOut != nullptr) {
     *selectedOut = selected;
+  }
+  if (wubiSchema_) {
+    const std::string formatted = zg::formatWubiPreedit(snapshotPreedit, input);
+    return zg::insertLiterals(formatted, s.literals);
   }
   const bool latinPreedit =
       !selected && settings_.mixedInput && !readsAsPinyin(input) &&
@@ -1362,10 +1403,15 @@ void ServerEngine::updateSessionAndPopup(SessionState& s, bool& outShowPopup,
 
   if (!input.empty()) {
     const int pageSize = std::max(1, settings_.pageSize);
-    const int expected = zg::expectedSyllables(input, doublePinyinSchema_);
+    const std::string currentSchema = rime.currentSchema(s.rimeSession);
+    const bool isWubi = zg::isWubiSchema(currentSchema);
     const int candidateFloor = std::max(1, settings_.candidateLimit);
     const int baseLimit =
-        (expected == 1) ? std::max(candidateFloor, 200) : candidateFloor;
+        isWubi
+            ? std::max(candidateFloor, 60)
+            : ((zg::expectedSyllables(input, doublePinyinSchema_) == 1)
+                   ? std::max(candidateFloor, 200)
+                   : candidateFloor);
     if (s.spelledInput != input || s.fetchLimit < baseLimit) {
       s.fetchLimit = baseLimit;
     }
@@ -1384,12 +1430,12 @@ void ServerEngine::updateSessionAndPopup(SessionState& s, bool& outShowPopup,
       bool firstLoop = true;
       const std::set<std::string> fuzzyIds =
           settings_.fuzzyEnabled ? settings_.fuzzyRules : std::set<std::string>{};
-      const std::string currentSchema = rime.currentSchema(s.rimeSession);
       zg::AssembleOptions options = assembleOptions(input, &s);
       options.schema = currentSchema;
       options.fuzzyRules = fuzzyIds;
       options.demoted = s.demote.activeDemoted();
-      if (settings_.sentenceGuess && s.guessInput == input && !s.guessCandidate.empty()) {
+      if (!isWubi && settings_.sentenceGuess && s.guessInput == input &&
+          !s.guessCandidate.empty()) {
         options.guessCandidate = s.guessCandidate;
       }
       bool demotedApplied = false;
@@ -1410,22 +1456,24 @@ void ServerEngine::updateSessionAndPopup(SessionState& s, bool& outShowPopup,
         const std::string activeCode = zg::appendedCode(snapshot.preedit, input);
         options.hasNativeCorrection = snapshot.hasNativeCorrection;
         options.uncommittedInput = activeCode;
-        const auto priorityEntries =
-            zg::UserWords::instance().priorityEntriesFor(activeCode, currentSchema, fuzzyIds);
         options.priorityWords.clear();
         options.learnedCandidates.clear();
-        for (const auto& entry : priorityEntries) {
-          std::string word = traditional ? zg::HanVariant::instance().toTraditional(entry.word)
-                                         : zg::HanVariant::instance().toSimplified(entry.word);
-          if (entry.manual) {
-            options.priorityWords.push_back(std::move(word));
-          } else {
-            options.learnedCandidates.push_back(
-                {std::move(word), entry.count, entry.recentAt,
-                 entry.personalScore, entry.exactMatch});
+        if (!isWubi) {
+          const auto priorityEntries =
+              zg::UserWords::instance().priorityEntriesFor(activeCode, currentSchema, fuzzyIds);
+          for (const auto& entry : priorityEntries) {
+            std::string word = traditional ? zg::HanVariant::instance().toTraditional(entry.word)
+                                           : zg::HanVariant::instance().toSimplified(entry.word);
+            if (entry.manual) {
+              options.priorityWords.push_back(std::move(word));
+            } else {
+              options.learnedCandidates.push_back(
+                  {std::move(word), entry.count, entry.recentAt,
+                   entry.personalScore, entry.exactMatch});
+            }
           }
         }
-        if (settings_.mixedInput) {
+        if (settings_.mixedInput && !zg::isPureWubiSchema(currentSchema)) {
           options.learnedEnglish = zg::EnglishLearned::instance().candidates(
               zg::asciiLetters(activeCode));
         } else {
@@ -1446,21 +1494,30 @@ void ServerEngine::updateSessionAndPopup(SessionState& s, bool& outShowPopup,
         if (!hitLimit || static_cast<int>(s.assembled.size()) >= needed) {
           break;
         }
-        const int activeExpected = zg::expectedSyllables(activeCode, doublePinyinSchema_);
-        const bool hasSingle = std::any_of(
-            s.assembled.begin(), s.assembled.end(),
-            [](const zg::Candidate& item) {
-              return zg::utf8Length(item.text) == 1 && zg::hanCount(item.text) == 1;
-            });
-        if (!grew && (activeExpected <= 1 || hasSingle || s.fetchLimit >= 4096)) {
+        if (!grew && (isWubi || s.fetchLimit >= 4096)) {
           break;
+        }
+        if (!grew) {
+          const int activeExpected = zg::expectedSyllables(activeCode, doublePinyinSchema_);
+          const bool hasSingle = std::any_of(
+              s.assembled.begin(), s.assembled.end(),
+              [](const zg::Candidate& item) {
+                return zg::utf8Length(item.text) == 1 && zg::hanCount(item.text) == 1;
+              });
+          if (activeExpected <= 1 || hasSingle) {
+            break;
+          }
         }
         s.fetchLimit *= 2;
       }
 
       s.demote.setApplied(demotedApplied);
       s.spelledInput = input;
-      scheduleSessionGuess(s, input, currentSchema, traditional);
+      if (isWubi) {
+        cancelSessionGuess(s);
+      } else {
+        scheduleSessionGuess(s, input, currentSchema, traditional);
+      }
     }
     const zg::CandidateCursor clamped = zg::clampCandidateCursor(
         {s.page, s.highlighted}, static_cast<int>(s.assembled.size()), pageSize);
@@ -1493,7 +1550,12 @@ void ServerEngine::updateSessionAndPopup(SessionState& s, bool& outShowPopup,
       ps.hasNextPage = (s.page + 1) * pageSize < total;
       ps.asciiMode = asciiMode;
       ps.traditional = traditional;
-      ps.showPinyin = settings_.showPinyin;
+      const bool showWubiComment =
+          isWubi && (zg::startsWith(input, "z") ||
+                     zg::isWubiPinyinSchema(currentSchema) ||
+                     settings_.wubiCodeHint);
+      const bool showComments = isWubi ? showWubiComment : settings_.showPinyin;
+      ps.showPinyin = showComments;
 
       const int begin = s.page * pageSize;
       const int end = std::min(total, begin + pageSize);
@@ -1502,7 +1564,7 @@ void ServerEngine::updateSessionAndPopup(SessionState& s, bool& outShowPopup,
         PopupCandidateView pv;
         pv.text = c.text;
         pv.guessed = c.guessed;
-        if (settings_.showPinyin && !c.guessed) {
+        if (showComments && !c.guessed) {
           pv.comment = c.comment;
         }
         pv.rare = c.rare;
@@ -1570,7 +1632,7 @@ std::string ServerEngine::flushCommit(SessionState& s, bool countInStats) {
     return {};
   }
   const std::string out =
-      zg::splitByLiterals(committed, code, s.literals, doublePinyinSchema_);
+      zg::splitByLiterals(committed, code, s.literals, doublePinyinSchema_, wubiSchema_);
   if (!countInStats) {
     recordCommitForSession(&s, committed, /*asWord=*/false, /*countInStats=*/false);
   } else if (!s.pickedQuickPhrases.empty()) {
@@ -1711,6 +1773,7 @@ std::string ServerEngine::commitFirstCandidate(SessionState& s) {
   const zg::Candidate first = s.assembled[static_cast<size_t>(slot)];
   s.spelledInput = rime.input(s.rimeSession);
   const std::string currentSchema = rime.currentSchema(s.rimeSession);
+  const bool isWubi = zg::isWubiSchema(currentSchema);
   const std::set<std::string> fuzzyIds =
       settings_.fuzzyEnabled ? settings_.fuzzyRules : std::set<std::string>{};
   const auto& hv = zg::HanVariant::instance();
@@ -1719,10 +1782,13 @@ std::string ServerEngine::commitFirstCandidate(SessionState& s) {
       zg::appendedCode(rime.snapshot(s.rimeSession, 0).preedit, s.spelledInput);
   const bool isQuickPhrase =
       isQuickPhraseSelection(first, activeCode, currentSchema);
-  std::string selectedPinyin = pinyinOfComment(first.comment);
-  if (selectedPinyin.empty() && isHanWord(learnFirst)) {
-    selectedPinyin = zg::UserWords::instance().pinyinFor(
-        learnFirst, activeCode, currentSchema, fuzzyIds);
+  std::string selectedPinyin;
+  if (!isWubi) {
+    selectedPinyin = pinyinOfComment(first.comment);
+    if (selectedPinyin.empty() && isHanWord(learnFirst)) {
+      selectedPinyin = zg::UserWords::instance().pinyinFor(
+          learnFirst, activeCode, currentSchema, fuzzyIds);
+    }
   }
   bool splitWord = false;
   const std::string trailing =
@@ -1760,7 +1826,7 @@ std::string ServerEngine::commitFirstCandidate(SessionState& s) {
   if (!privateField) {
     reviveBlocked(s.pickedText + first.text);
   }
-  if (!privateField && consumedAll && !first.guessed && !splitWord) {
+  if (!privateField && !isWubi && consumedAll && !first.guessed && !splitWord) {
     if (hadPicked) {
       if (!selectedPinyin.empty()) {
         std::string composed = hv.toSimplified(s.pickedText + first.text);
@@ -1782,11 +1848,11 @@ std::string ServerEngine::commitFirstCandidate(SessionState& s) {
       zg::UserWords::instance().learn(learnFirst, s.spelledInput, currentSchema, slot == 0);
     }
   }
-  if (!privateField && !splitWord && !hadPicked &&
+  if (!privateField && !zg::isPureWubiSchema(currentSchema) && !splitWord && !hadPicked &&
       zg::EnglishLearned::isPureEnglish(first.text)) {
     zg::EnglishLearned::instance().learn(first.text);
   }
-  if (!privateField && consumedAll && !splitWord && !first.text.empty()) {
+  if (!privateField && !isWubi && consumedAll && !splitWord && !first.text.empty()) {
     if (const auto replaced = s.demote.takeLastReplaced();
         replaced.has_value() && replaced->word != first.text) {
       const std::string regCode =
@@ -1878,21 +1944,25 @@ bool ServerEngine::selectSlot(SessionState& s, int slot, std::string& outCommitt
   cancelSessionGuess(s);
   const auto& hv = zg::HanVariant::instance();
   const std::string learnCandidate = hv.toSimplified(candidate.text);
-  std::string selectedPinyin = pinyinOfComment(candidate.comment);
   s.spelledInput = rime.input(s.rimeSession);
   bool splitWord = false;
   const std::string trailing =
       tailLiteralsOf(s.spelledInput, s.literals, &splitWord);
   const std::string currentSchema = rime.currentSchema(s.rimeSession);
+  const bool isWubi = zg::isWubiSchema(currentSchema);
   const std::string activeCode =
       zg::appendedCode(rime.snapshot(s.rimeSession, 0).preedit, s.spelledInput);
   const bool isQuickPhrase =
       isQuickPhraseSelection(candidate, activeCode, currentSchema);
-  if (selectedPinyin.empty() && isHanWord(learnCandidate)) {
-    const std::set<std::string> fuzzyIds =
-        settings_.fuzzyEnabled ? settings_.fuzzyRules : std::set<std::string>{};
-    selectedPinyin = zg::UserWords::instance().pinyinFor(
-        learnCandidate, activeCode, currentSchema, fuzzyIds);
+  std::string selectedPinyin;
+  if (!isWubi) {
+    selectedPinyin = pinyinOfComment(candidate.comment);
+    if (selectedPinyin.empty() && isHanWord(learnCandidate)) {
+      const std::set<std::string> fuzzyIds =
+          settings_.fuzzyEnabled ? settings_.fuzzyRules : std::set<std::string>{};
+      selectedPinyin = zg::UserWords::instance().pinyinFor(
+          learnCandidate, activeCode, currentSchema, fuzzyIds);
+    }
   }
 
   if (candidate.index >= 0) {
@@ -1919,7 +1989,7 @@ bool ServerEngine::selectSlot(SessionState& s, int slot, std::string& outCommitt
     if (!privateField) {
       reviveBlocked(s.pickedText + candidate.text);
     }
-    if (!privateField && !candidate.guessed) {
+    if (!privateField && !isWubi && !candidate.guessed) {
       if (hadPicked) {
         if (!selectedPinyin.empty()) {
           std::string composed = hv.toSimplified(s.pickedText + candidate.text);
@@ -1944,11 +2014,11 @@ bool ServerEngine::selectSlot(SessionState& s, int slot, std::string& outCommitt
     } else if (hadPicked) {
       clearPicked(s);
     }
-    if (!privateField && !splitWord && !hadPicked &&
+    if (!privateField && !zg::isPureWubiSchema(currentSchema) && !splitWord && !hadPicked &&
         zg::EnglishLearned::isPureEnglish(candidate.text)) {
       zg::EnglishLearned::instance().learn(candidate.text);
     }
-    if (!privateField && !splitWord && !candidate.text.empty()) {
+    if (!privateField && !isWubi && !splitWord && !candidate.text.empty()) {
       if (const auto replaced = s.demote.takeLastReplaced();
           replaced.has_value() && replaced->word != candidate.text) {
         const std::string regCode =
@@ -1992,7 +2062,7 @@ bool ServerEngine::selectSlot(SessionState& s, int slot, std::string& outCommitt
     s.pickedQuickPhrases.clear();
     popup_->hide();
   } else {
-    if (isHanWord(learnCandidate) && !selectedPinyin.empty()) {
+    if (!isWubi && isHanWord(learnCandidate) && !selectedPinyin.empty()) {
       appendPicked(s, candidate.text, selectedPinyin);
       if (!privateField && zg::utf8Length(learnCandidate) == 1) {
         zg::UserWords::instance().learnPinyin(learnCandidate, selectedPinyin, slot == 0, true);
@@ -2447,6 +2517,7 @@ void ServerEngine::warmRimeSession(int64_t session) {
   rime.processKey(session, 'n', 0);
   rime.processKey(session, 'i', 0);
   (void)rime.snapshot(session, 10);
+  (void)rime.commit(session);
   rime.clearComposition(session);
 }
 
@@ -2767,12 +2838,14 @@ void ServerEngine::switchInputModeFromMenu(bool asciiMode, const std::string& sc
     settings_.schema = schema;
     schemaChanged = true;
     updates.emplace_back("schema", schema);
-    if (schema == "zheguang_flypy" || schema == "zheguang_ziranma" ||
-        schema == "zheguang_microsoft") {
+    if (zg::isDoublePinyinSchema(schema)) {
       settings_.lastDoubleSchema = schema;
       updates.emplace_back("last_double_schema", schema);
+    } else if (zg::isWubiSchema(schema)) {
+      settings_.lastWubiSchema = schema;
+      updates.emplace_back("last_wubi_schema", schema);
     }
-    updateDoublePinyinFlag();
+    updateSchemaFlags();
     ++configGeneration_;
     destroyProbeSession();
     if (!deployRunning_.load()) {
@@ -3743,7 +3816,12 @@ std::vector<uint8_t> ServerEngine::handleRequest(uint64_t connectionId,
       probe.ctrl = tk.ctrl;
       probe.alt = tk.alt;
       probe.super = tk.super;
+      probe.clearOnEmptySpace = wubiSchema_;
       probe.semicolonInCode = (settings_.schema == "zheguang_microsoft");
+      probe.apostropheInCode = !zg::isPureWubiSchema(settings_.schema);
+      probe.semicolonSelectSecond = wubiSchema_ && settings_.wubiSemicolonSelect;
+      probe.apostropheSelectThird = wubiSchema_ && settings_.wubiSemicolonSelect;
+      probe.pageCandidateCount = std::min(pageSize, std::max(0, total - s->page * pageSize));
 
       const zg::KeyDecision decision = zg::decideKey(probe);
 
@@ -4009,6 +4087,20 @@ std::vector<uint8_t> ServerEngine::handleRequest(uint64_t connectionId,
           }
           const int mask = tk.shift ? 1 : 0;
           if (rime.processKey(s->rimeSession, static_cast<int>(tk.sym), mask)) {
+            const std::string editorBeforeCommit = s->editorContextBefore;
+            const std::string editorAfterCommit = s->editorContextAfter;
+            const std::string autoCommitted = flushCommit(*s);
+            if (!autoCommitted.empty()) {
+              cancelSessionGuess(*s);
+              clearPicked(*s);
+              const std::string finalOut =
+                  applyPanguAutoSpace(*s, editorBeforeCommit, autoCommitted, editorAfterCommit);
+              setEditorContextAfterFinalCommit(*s, editorBeforeCommit, finalOut);
+              s->smartPunct.onTextCommitted(finalOut);
+              s->directEnglish.reset();
+              s->demote.onNonTopCommit();
+              resp.commitTextUTF8 = finalOut;
+            }
             s->page = 0;
             s->highlighted = 0;
             bool showPopup = false;

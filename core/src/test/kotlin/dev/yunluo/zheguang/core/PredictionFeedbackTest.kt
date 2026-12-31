@@ -103,4 +103,26 @@ class PredictionFeedbackTest {
         )
         assertTrue(kept.multiplier("上文", "词1", now) > 1.0)
     }
+
+    @Test
+    fun `clickedWords 与 decrementClick 和 clear 闭环生效`() {
+        val now = 1_700_000_000L
+        val feedback = PredictionFeedback.empty()
+        feedback.recordShown("中", listOf("国", "文", "午"), nowSec = now)
+        repeat(3) { feedback.recordClick("中", "文", nowSec = now) }
+        feedback.recordClick("中", "午", nowSec = now)
+
+        val clicked = feedback.clickedWords("中", limit = 5, nowSec = now)
+        assertEquals(listOf("文", "午"), clicked.map { it.first })
+
+        // 撤销一次误点「午」后从点击列表移除
+        assertTrue(feedback.decrementClick("中", "午", nowSec = now))
+        assertEquals(listOf("文"), feedback.clickedWords("中", limit = 5, nowSec = now).map { it.first })
+
+        // 重启序列化往返保留点击记录，clear 后彻底清空
+        val restored = PredictionFeedback.parse(feedback.toText(now), nowSec = now)
+        assertEquals(listOf("文"), restored.clickedWords("中", limit = 5, nowSec = now).map { it.first })
+        restored.clear()
+        assertTrue(restored.isEmpty())
+    }
 }

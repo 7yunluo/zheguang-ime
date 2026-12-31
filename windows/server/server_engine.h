@@ -229,7 +229,7 @@ class ServerEngine final : public IPopupActions, public IVoiceBallActions {
   void showVoiceErrorNotice(const std::string& message);
 
   static int64_t steadyNowMs();
-  void updateDoublePinyinFlag();
+  void updateSchemaFlags();
   bool hasFocusedSession() const;
 
   std::unique_ptr<IPopupPresenter> popup_;
@@ -243,6 +243,7 @@ class ServerEngine final : public IPopupActions, public IVoiceBallActions {
 
   bool initialized_ = false;
   bool doublePinyinSchema_ = false;
+  bool wubiSchema_ = false;
   bool menuAsciiMode_ = false;
   bool lastPublishedImeActive_ = false;
   uint64_t activeSessionId_ = 0;

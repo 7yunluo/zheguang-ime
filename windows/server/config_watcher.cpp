@@ -155,6 +155,12 @@ ConfigDiff ConfigWatcher::reloadIfChanged(zg::Settings& currentSettings, bool fo
   diff.fuzzyChanged = (effectiveFuzzy(loaded) != effectiveFuzzy(previous));
   diff.grammarChanged = (loaded.grammarModel != previous.grammarModel) ||
                         (loaded.grammarModelRevision != previous.grammarModelRevision);
+  diff.wubiPatchChanged =
+      (loaded.wubiAutoSelect != previous.wubiAutoSelect) ||
+      (loaded.wubiAutoClear != previous.wubiAutoClear) ||
+      (loaded.wubiUserDict != previous.wubiUserDict) ||
+      (loaded.wubiAutoEncode != previous.wubiAutoEncode) ||
+      (loaded.wubiSingleCharFirst != previous.wubiSingleCharFirst);
   diff.sentenceGuessChanged =
       (loaded.sentenceGuess != previous.sentenceGuess) ||
       (loaded.sentenceGuessModelRevision != previous.sentenceGuessModelRevision) ||

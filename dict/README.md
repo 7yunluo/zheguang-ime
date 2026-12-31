@@ -473,28 +473,31 @@ LICENSE        rime-ice 的 GPL-3.0 全文
 
 ## 字形码表（笔画 / 仓颉）
 
-`dict/build_shape_dicts.py` 生成 `engine-rime/src/main/assets/rime/` 下的两张字形码表：
+`dict/build_stroke_dict.py` 与 `dict/build_shape_dicts.py` 生成笔画与仓颉码表：
 
 ```
-zheguang_stroke.dict.yaml    字<TAB>hspnz 编码<TAB>权重     24,757 条 / 515 KB
-zheguang_cangjie.dict.yaml   字<TAB>仓颉码<TAB>权重         17,928 条 / 224 KB
+engine/src/main/resources/stroke_dict.tsv.gz             字<TAB>码<TAB>真字频<TAB>层级<TAB>标记  43,865 条 / 269 KB
+engine-rime/src/main/assets/rime/zheguang_stroke.dict.yaml  字<TAB>hspnz 编码<TAB>权重          15,655 条 / 305 KB
+engine-rime/src/main/assets/rime/zheguang_cangjie.dict.yaml 字<TAB>仓颉码<TAB>权重              17,928 条 / 224 KB
 ```
 
 ```bash
-python3 dict/build_shape_dicts.py            # 两张都生成
-python3 dict/build_shape_dicts.py --stroke   # 只生成笔画
+python3 dict/build_stroke_dict.py            # 生成原生笔画主资源 + Rime 笔画码表
+python3 dict/build_shape_dicts.py            # 两张都生成（笔画委托给 build_stroke_dict.py）
+python3 dict/build_shape_dicts.py --cangjie  # 只生成仓颉
 ```
 
 - 笔画码表来自 **rime/rime-stroke**（LGPL-3.0）固定 rev
   `1e8fff9b9494ddec23b0cbc526bcfd8171a6fd48` 的 `stroke.dict.yaml`；仓颉码表来自
   **Jackchows/Cangjie5**（MIT）固定 rev `c9b64e77951cba48bdfa5de8eaedd1a908666b9b` 的 `Cangjie5.txt`。
-  脚本按名字缓存到 `/tmp/zg-shape/`，首次运行要联网。
-- 上游笔画表不带权重（按 essay.txt 排序，我们不带 essay），所以两张表都按雾凇 8105 字频
-  （`/tmp/rime-ice/cn_dicts/8105.dict.yaml`，可用 `--source` 指定本地副本）重排，
-  同字多条读音的权重相加。
-- 只留 8105 与基本区扩展 A（`U+3400–4DBF`，统一给最低权重）的字；部首、笔画符号、兼容汉字
-  与增补平面一律丢掉（本机字体画不出，且会撞到别的码位）。
-- 两张表的字面统一过一遍 `han_t2s.tsv.gz` 转成简体，与其它词库一致；繁体输出由方案里的
+- 笔画权重直接从本仓 `zheguang_pinyin_26.dict.yaml` 聚合计算**现代融合真字频**（单字成词 45% + 词内出现 55%），
+  保留每字原生笔顺（不再对繁体字码做繁转简合并串码），并系统补充高频倒插笔、偏旁与先写 `辶` 容错码；
+  `stroke_dict.tsv.gz` 实现 **100% BMP 汉字零漏删覆盖（20,992 / 20,992）** 并严格分三层：
+  `0`=Top-3500、`1`=其余现代通用 BMP（含 16 个高频粤语/港澳台日常单字及大陆/港台双笔顺，如 `嘅` 12/14 画）+ `〇`、
+  `2`=全量剩余 BMP 兜底（常用繁体=10 > 有拼音读音 BMP=3 > 其余 BMP=2）+ Ext-B~G + Ext-A(=1)；
+  文件已按 `StrokeEngine` 索引序预排序以命中零排序快路径。
+  Rime 侧 `zheguang_stroke.dict.yaml` 保留 Tier-0/1 现代 BMP 汉字（含高频粤语日常单字，剔除 Ext-A 与冷门 Tier-2）。
+- 仓颉按雾凇 8105 字频重排，字面过一遍 `han_t2s.tsv.gz` 转成简体；繁体输出由方案里的
   `simplifier@traditional` 负责。
 - 注音**没有码表**：直接复用 `zheguang_pinyin_26`，靠 `speller/algebra` 把拼音音节改写成
   注音再落到大千键位。

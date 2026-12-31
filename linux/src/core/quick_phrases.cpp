@@ -9,6 +9,7 @@
 
 #include "core/han_variant.h"
 #include "core/paths.h"
+#include "core/schema_kind.h"
 #include "core/text.h"
 
 namespace zg {
@@ -188,19 +189,6 @@ std::string stripQuickPhraseParts(
 
 namespace {
 
-std::string schemaSuffixOf(const std::string &schemaId) {
-  if (schemaId == "zheguang_flypy") {
-    return "flypy";
-  }
-  if (schemaId == "zheguang_ziranma") {
-    return "ziranma";
-  }
-  if (schemaId == "zheguang_microsoft") {
-    return "microsoft";
-  }
-  return "pinyin";
-}
-
 std::string normalizeQuickPhraseCode(const std::string &raw) {
   std::string out;
   out.reserve(raw.size());
@@ -313,7 +301,7 @@ bool QuickPhraseLookup::matches(const std::string &schemaId,
   if (normCode.empty() || cleanText.empty()) {
     return false;
   }
-  const std::string suffix = schemaSuffixOf(schemaId);
+  const std::string suffix = schemaTableSuffix(schemaId);
   const std::string path = userDir() + "/quick_phrase_" + suffix + ".txt";
 
   std::lock_guard<std::mutex> lock(mutex_);

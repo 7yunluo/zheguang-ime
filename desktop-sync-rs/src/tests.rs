@@ -4,7 +4,9 @@
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::Path;
+use std::sync::{Mutex, MutexGuard};
 
+use crate::cli;
 use crate::clipboard_sync::{
     self, SyncClipboardEntry, SyncClipboardState, SyncClipboardTombstone,
 };
@@ -25,8 +27,10 @@ use crate::typing_stats::{
     self, DeviceKey, DeviceTypingStats, KeyPair, TouchPoint, TypingStats, TypingStatsRepository,
     Utf16Key,
 };
+use crate::user_dict_repo::UserDictRepository;
 use crate::user_words::{self, UserWordEntry};
 use crate::webdav_client;
+use crate::wubi_codes;
 
 #[test]
 fn crypto_roundtrip_and_aad_check() {
@@ -1014,4 +1018,325 @@ fn sync_v21_reconcile_with_intel_and_repo_roundtrip() {
     );
 
     let _ = fs::remove_dir_all(&tmp);
+}
+
+static ENV_LOCK: Mutex<()> = Mutex::new(());
+
+struct EnvHomeGuard<'a> {
+    _lock: MutexGuard<'a, ()>,
+    prev: Option<std::ffi::OsString>,
+    root: std::path::PathBuf,
+}
+
+impl<'a> EnvHomeGuard<'a> {
+    fn new(tag: &str) -> Self {
+        let lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = std::env::var_os("ZHEGUANG_HOME");
+        let root = std::env::temp_dir().join(format!(
+            "zg_wubi_sync_{}_{}_{}",
+            tag,
+            std::process::id(),
+            sync_shards::now_millis()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        std::env::set_var("ZHEGUANG_HOME", &root);
+        Self {
+            _lock: lock,
+            prev,
+            root,
+        }
+    }
+}
+
+impl Drop for EnvHomeGuard<'_> {
+    fn drop(&mut self) {
+        match &self.prev {
+            Some(v) => std::env::set_var("ZHEGUANG_HOME", v),
+            None => std::env::remove_var("ZHEGUANG_HOME"),
+        }
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+fn push_varint(buf: &mut Vec<u8>, mut v: usize) {
+    loop {
+        let byte = (v & 0x7f) as u8;
+        v >>= 7;
+        if v == 0 {
+            buf.push(byte);
+            break;
+        }
+        buf.push(byte | 0x80);
+    }
+}
+
+fn build_leveldb_log(records: &[(&str, &str)]) -> Vec<u8> {
+    let mut payload = Vec::new();
+    payload.extend_from_slice(&1u64.to_le_bytes());
+    payload.extend_from_slice(&(records.len() as u32).to_le_bytes());
+    for (k, v) in records {
+        payload.push(1u8); // kTypeValue
+        push_varint(&mut payload, k.len());
+        payload.extend_from_slice(k.as_bytes());
+        push_varint(&mut payload, v.len());
+        payload.extend_from_slice(v.as_bytes());
+    }
+    let mut log = Vec::with_capacity(7 + payload.len());
+    log.extend_from_slice(&0u32.to_le_bytes());
+    log.extend_from_slice(&(payload.len() as u16).to_le_bytes());
+    log.push(1u8); // kFullType
+    log.extend_from_slice(&payload);
+    log
+}
+
+#[test]
+fn wubi_codes_encode_phrase_rules() {
+    // 2-char phrase: c0[..2] + c1[..2]
+    assert_eq!(wubi_codes::encode_phrase("中国").as_deref(), Some("khlg"));
+    assert_eq!(wubi_codes::encode_phrase("我们").as_deref(), Some("trwu"));
+
+    // 3-char phrase: c0[..1] + c1[..1] + c2[..2]
+    assert_eq!(wubi_codes::encode_phrase("计算机").as_deref(), Some("ytsm"));
+
+    // 4-char phrase: c0[..1] + c1[..1] + c2[..1] + c3[..1]
+    assert_eq!(
+        wubi_codes::encode_phrase("人工智能").as_deref(),
+        Some("watc")
+    );
+
+    // 5+-char phrase: c0[..1] + c1[..1] + c2[..1] + clast[..1]
+    assert_eq!(
+        wubi_codes::encode_phrase("中华人民共和国").as_deref(),
+        Some("kwwl")
+    );
+    let long_code = wubi_codes::encode_phrase("五笔字型输入法").unwrap();
+    assert_eq!(long_code.len(), 4);
+    assert!(long_code.bytes().all(|b| (b'a'..=b'y').contains(&b)));
+    assert_eq!(
+        long_code,
+        format!(
+            "{}{}{}{}",
+            &wubi_codes::char_code('五').unwrap()[..1],
+            &wubi_codes::char_code('笔').unwrap()[..1],
+            &wubi_codes::char_code('字').unwrap()[..1],
+            &wubi_codes::char_code('法').unwrap()[..1],
+        )
+    );
+
+    // Single characters MUST NEVER be encoded (preserve 1st/2nd/3rd-level short codes)
+    for single in ["一", "工", "我", "的", "中", "国"] {
+        assert_eq!(
+            wubi_codes::encode_phrase(single),
+            None,
+            "single char {} must not be encoded",
+            single
+        );
+    }
+
+    // Empty, ASCII, mixed Han+ASCII, punctuation, whitespace MUST return None
+    for invalid in ["", "hello", "a", "ggtt", "中文a", "VSCode中文", "你好！", "中国 "] {
+        assert_eq!(
+            wubi_codes::encode_phrase(invalid),
+            None,
+            "non-pure-Han input {:?} must return None",
+            invalid
+        );
+    }
+}
+
+#[test]
+fn rime_bridge_exported_table_files_includes_wubi86() {
+    let files = rime_bridge::exported_table_files();
+    assert_eq!(files.len(), (rime_tables::TABLE_TARGETS.len() + 1) * 2);
+    for suffix in ["pinyin", "flypy", "ziranma", "microsoft", "wubi86"] {
+        assert!(files.contains(&format!("custom_phrase_{}.txt", suffix)));
+        assert!(files.contains(&format!("zheguang_synced_{}.txt", suffix)));
+    }
+}
+
+#[test]
+fn rime_bridge_export_and_quick_phrase_wubi86_without_single_chars() {
+    let _guard = EnvHomeGuard::new("export");
+    paths::ensure_layout().unwrap();
+    let repo = UserDictRepository::new(paths::user_dict_root());
+
+    // Manual base includes a manual single char ("我") plus multi-char phrases and a polyphonic phrase.
+    repo.save_base(&[
+        UserWordEntry::new("我", "wo", 10),
+        UserWordEntry::new("一", "yi", 20),
+        UserWordEntry::new("中国", "zhong guo", 8),
+        UserWordEntry::new("计算机", "ji suan ji", 4),
+        UserWordEntry::new("银行", "yin hang", 5),
+        UserWordEntry::new("银行", "yin xing", 2),
+        UserWordEntry::new("VSCode", "vscode", 3),
+    ])
+    .unwrap();
+    repo.save_learned_entries(&[
+        UserWordEntry::new("的", "de", 50),
+        UserWordEntry::new("人工智能", "ren gong zhi neng", 6),
+        UserWordEntry::new("中华人民共和国", "zhong hua ren min gong he guo", 3),
+    ])
+    .unwrap();
+
+    // Write quick phrases covering: multi-char Han label, 2-char ASCII label,
+    // 1-char ASCII label (must skip in Wubi), 1-char Han label (must skip in Wubi),
+    // empty-title multi-char Han content fallback, and multiline (must skip).
+    let qp_src = paths::config_dir().join("phrases.tsv");
+    fs::write(
+        &qp_src,
+        "常用邮箱\tme@example.com\n\
+         yx\twork@example.com\n\
+         a\tsingle-ascii-conflict\n\
+         我\tsingle-han-conflict\n\
+         \t人工智能\n\
+         ml\tline1\\nline2\n",
+    )
+    .unwrap();
+
+    let mut logs = Vec::new();
+    let rc = cli::quick_phrase(
+        &[qp_src.to_string_lossy().into_owned()],
+        &mut |line| logs.push(line.to_string()),
+    )
+    .unwrap();
+    assert_eq!(rc, 0);
+
+    let qp_wubi = fs::read_to_string(paths::user_dir().join("quick_phrase_wubi86.txt")).unwrap();
+    assert!(qp_wubi.contains("#@db_name\tquick_phrase_wubi86\n"));
+    let expected_mail_code = wubi_codes::encode_phrase("常用邮箱").unwrap();
+    assert!(qp_wubi.contains(&format!("me@example.com\t{}\t100\n", expected_mail_code)));
+    assert!(qp_wubi.contains("work@example.com\tyx\t100\n"));
+    assert!(qp_wubi.contains("人工智能\twatc\t100\n"));
+    assert!(!qp_wubi.contains("single-ascii-conflict"));
+    assert!(!qp_wubi.contains("single-han-conflict"));
+    assert!(!qp_wubi.contains("line1"));
+
+    let mut export_logs = Vec::new();
+    let total = rime_bridge::export(&repo, &mut |line| export_logs.push(line.to_string())).unwrap();
+    assert!(total > 0);
+
+    let custom_wubi =
+        fs::read_to_string(paths::user_dir().join("custom_phrase_wubi86.txt")).unwrap();
+    let synced_wubi =
+        fs::read_to_string(paths::user_dir().join("zheguang_synced_wubi86.txt")).unwrap();
+    let synced_pinyin =
+        fs::read_to_string(paths::user_dir().join("zheguang_synced_pinyin.txt")).unwrap();
+
+    assert!(custom_wubi.contains("#@db_name\tcustom_phrase_wubi86\n"));
+    assert!(synced_wubi.contains("#@db_name\tzheguang_synced_wubi86\n"));
+
+    // Multi-char phrases present with Wubi86 codes in BOTH Wubi tables
+    for expected in [
+        "中国\tkhlg\t8\n",
+        "计算机\tytsm\t4\n",
+        "人工智能\twatc\t6\n",
+        "中华人民共和国\tkwwl\t3\n",
+    ] {
+        assert!(custom_wubi.contains(expected), "missing {} in custom_phrase_wubi86", expected);
+        assert!(synced_wubi.contains(expected), "missing {} in zheguang_synced_wubi86", expected);
+    }
+
+    // Quick phrases merged into custom_phrase_wubi86.txt (just like pinyin)
+    assert!(custom_wubi.contains("work@example.com\tyx\t100\n"));
+    assert!(custom_wubi.contains(&format!("me@example.com\t{}\t100\n", expected_mail_code)));
+
+    // Polyphonic word deduplicated to a single Wubi row with max weight (5)
+    let bank_code = wubi_codes::encode_phrase("银行").unwrap();
+    let bank_lines: Vec<&str> = synced_wubi
+        .lines()
+        .filter(|l| l.starts_with("银行\t"))
+        .collect();
+    assert_eq!(bank_lines, vec![format!("银行\t{}\t5", bank_code)]);
+
+    // ZERO single chars and ZERO ASCII-only words in BOTH Wubi tables
+    for (label, content) in [
+        ("custom_phrase_wubi86.txt", &custom_wubi),
+        ("zheguang_synced_wubi86.txt", &synced_wubi),
+    ] {
+        for line in content.lines().filter(|l| !l.trim().is_empty() && !l.starts_with('#')) {
+            let word = line.split('\t').next().unwrap();
+            assert!(
+                word.chars().count() >= 2,
+                "single-char entry {:?} leaked into {}",
+                line,
+                label
+            );
+            assert_ne!(word, "VSCode", "ASCII word leaked into {}", label);
+        }
+    }
+
+    // Existing pinyin behavior intact: manual single char "我" still exported to zheguang_synced_pinyin.txt
+    assert!(synced_pinyin.contains("我\two\t10\n"));
+    assert!(synced_pinyin.contains("中国\tzhongguo\t8\n"));
+}
+
+#[test]
+fn rime_bridge_import_from_rime_sanitizes_wubi_userdb_no_code_leak() {
+    let _guard = EnvHomeGuard::new("import");
+    paths::ensure_layout().unwrap();
+    let repo = UserDictRepository::new(paths::user_dict_root());
+
+    // 1. Mock Wubi86 userdb with raw Wubi codes, single chars, mixed ASCII, duplicate codes,
+    //    and a non-lexicon rare phrase.
+    let wubi_dir = paths::user_dir().join("zheguang_wubi86_user.userdb");
+    fs::create_dir_all(&wubi_dir).unwrap();
+    let rare_unresolvable = "\u{2A6A5}\u{2A6A5}"; // 𪚥𪚥 (Ext-B, not in pinyin_lexicon)
+    assert_eq!(pinyin_lexicon::pinyin(rare_unresolvable), None);
+    let wubi_log = build_leveldb_log(&[
+        ("/db_name", "zheguang_wubi86_user"),
+        ("ggtt \t五笔", "c=6 d=1.0 t=100"),
+        ("watc \t人工智能", "c=4 d=1.0 t=101"),
+        ("khlg \t中国", "c=3 d=1.0 t=102"),
+        ("khl \t中国", "c=9 d=1.0 t=103"),
+        ("trnt \t我", "c=20 d=1.0 t=104"),
+        ("ggll \t一", "c=50 d=1.0 t=105"),
+        ("iyyy \t测试A", "c=5 d=1.0 t=106"),
+        (&format!("xxxx \t{}", rare_unresolvable), "c=2 d=1.0 t=107"),
+    ]);
+    fs::write(wubi_dir.join("000001.log"), wubi_log).unwrap();
+
+    // 2. Mock Pinyin userdb to confirm existing pinyin import behavior stays 100% intact.
+    let pinyin_dir = paths::user_dir().join("zheguang_user.userdb");
+    fs::create_dir_all(&pinyin_dir).unwrap();
+    let pinyin_log = build_leveldb_log(&[
+        ("/db_name", "zheguang_user"),
+        ("zhe guang \t晢珖", "c=7 d=1.0 t=200"),
+    ]);
+    fs::write(pinyin_dir.join("000001.log"), pinyin_log).unwrap();
+
+    let mut logs = Vec::new();
+    let added =
+        rime_bridge::import_from_rime(&repo, &mut |line| logs.push(line.to_string())).unwrap();
+    assert_eq!(added, 4);
+
+    let learned = repo.learned_entries();
+    assert!(learned.contains(&UserWordEntry::new("五笔", "wu bi", 6)));
+    assert!(learned.contains(&UserWordEntry::new("人工智能", "ren gong zhi neng", 4)));
+    assert!(learned.contains(&UserWordEntry::new("中国", "zhong guo", 9)));
+    assert!(learned.contains(&UserWordEntry::new("晢珖", "zhe guang", 7)));
+    assert_eq!(learned.len(), 4);
+
+    // Verify raw learned.txt on disk has ZERO leaked Wubi codes and ZERO Wubi single chars!
+    let learned_text = fs::read_to_string(paths::user_dict_root().join("learned.txt")).unwrap();
+    for forbidden in [
+        "ggtt",
+        "watc",
+        "khlg",
+        "khl",
+        "trnt",
+        "ggll",
+        "iyyy",
+        "xxxx",
+        "测试A",
+        rare_unresolvable,
+    ] {
+        assert!(
+            !learned_text.contains(forbidden),
+            "forbidden token {:?} leaked into learned.txt:\n{}",
+            forbidden,
+            learned_text
+        );
+    }
+    assert!(!learned.iter().any(|e| e.word == "我" || e.word == "一"));
 }

@@ -50,7 +50,12 @@ struct KeyInput {
   bool composing = false;     // 引擎里有没有组字（含攒下的原文）
   bool asciiMode = false;     // 英文模式
   bool hasCandidates = true;  // 当前有没有候选（决定空格干什么）
+  bool clearOnEmptySpace = false;  // 组字中无候选按空格清空编码而非原文上屏（五笔）
   bool semicolonInCode = false;  // 当前方案把分号当编码键（微软双拼的 -ing）
+  bool apostropheInCode = true;  // 当前方案把撇号当编码/分音节键（纯五笔为 false）
+  bool semicolonSelectSecond = false;   // 组字中按 ; 选当前页第 2 候选（五笔选重）
+  bool apostropheSelectThird = false;   // 组字中按 ' 选当前页第 3 候选（五笔选重）
+  int pageCandidateCount = -1;          // 当前页候选条数（<0 表示未知/沿用旧行为）
   bool hasPrevPage = false;
   bool hasNextPage = false;
   bool verticalCandidates = false;  // 候选列表是否为垂直排布

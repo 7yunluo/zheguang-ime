@@ -49,10 +49,11 @@ use crate::model::{
     load_user_dict_summary, normalize_accelerator_provider, normalize_blocked_words,
     normalize_correction_strength, normalize_grammar_model_id, normalize_switch_behavior,
     normalize_voice_engine_mode, normalize_voice_offline_engine_mode, normalize_voice_online_format,
-    normalize_voice_polish_preset, normalize_voice_punctuation_mode,
+    normalize_voice_polish_preset, normalize_voice_punctuation_mode, normalize_wubi_auto_clear,
     prepare_sync_conf_for_sync_now, sanitize_device_name, save_app_settings_to_file,
     save_phrases_to_file, save_sync_conf_to_file, write_empty_quick_phrase_table,
-    AppSettingsState, QuickPhraseItem, SyncConfState, DEFAULT_CLOUD_URL, DEFAULT_WEBDAV_PATH,
+    AppSettingsState, CoreInputSettings, QuickPhraseItem, SyncConfState, DEFAULT_CLOUD_URL,
+    DEFAULT_WEBDAV_PATH,
 };
 use crate::npu::{
     clear_npu_cache, format_guess_compat_note, format_hardware_banner, open_ep_user_dir,
@@ -254,6 +255,11 @@ struct AppState {
     last_applied_fuzzy_enabled: bool,
     last_applied_full_pinyin_abbrev: bool,
     last_applied_double_pinyin_abbrev: bool,
+    last_applied_wubi_auto_select: bool,
+    last_applied_wubi_auto_clear: String,
+    last_applied_wubi_user_dict: bool,
+    last_applied_wubi_auto_encode: bool,
+    last_applied_wubi_single_char_first: bool,
     sync_conf: SyncConfState,
     cloud_logged_in: bool,
     cloud_auth_error: String,
@@ -345,6 +351,11 @@ impl AppState {
         let last_applied_fuzzy_enabled = settings.core.fuzzy_enabled;
         let last_applied_full_pinyin_abbrev = settings.core.full_pinyin_abbrev;
         let last_applied_double_pinyin_abbrev = settings.core.double_pinyin_abbrev;
+        let last_applied_wubi_auto_select = settings.core.wubi_auto_select;
+        let last_applied_wubi_auto_clear = settings.core.wubi_auto_clear.clone();
+        let last_applied_wubi_user_dict = settings.core.wubi_user_dict;
+        let last_applied_wubi_auto_encode = settings.core.wubi_auto_encode;
+        let last_applied_wubi_single_char_first = settings.core.wubi_single_char_first;
         let sync_conf = load_sync_conf_from_file(&sync_config_file_path());
         let cloud_logged_in = is_cloud_logged_in(&sync_conf);
         let phrases = load_phrases_from_file(&phrases_file_path());
@@ -373,6 +384,11 @@ impl AppState {
             last_applied_fuzzy_enabled,
             last_applied_full_pinyin_abbrev,
             last_applied_double_pinyin_abbrev,
+            last_applied_wubi_auto_select,
+            last_applied_wubi_auto_clear,
+            last_applied_wubi_user_dict,
+            last_applied_wubi_auto_encode,
+            last_applied_wubi_single_char_first,
             sync_conf,
             cloud_logged_in,
             cloud_auth_error: String::new(),
@@ -2463,6 +2479,22 @@ fn sync_stats_to_ui(ui: &AppWindow, state: &AppState) {
 fn sync_input_to_ui(ui: &AppWindow, state: &AppState) {
     let c = &state.settings.core;
     ui.set_current_schema(SharedString::from(&c.schema));
+    ui.set_last_wubi_schema(SharedString::from(
+        if CoreInputSettings::is_wubi_schema(&c.last_wubi_schema) {
+            c.last_wubi_schema.as_str()
+        } else {
+            "zheguang_wubi86"
+        },
+    ));
+    ui.set_wubi_auto_select(c.wubi_auto_select);
+    ui.set_wubi_auto_clear(SharedString::from(normalize_wubi_auto_clear(
+        &c.wubi_auto_clear,
+    )));
+    ui.set_wubi_code_hint(c.wubi_code_hint);
+    ui.set_wubi_user_dict(c.wubi_user_dict);
+    ui.set_wubi_auto_encode(c.wubi_auto_encode);
+    ui.set_wubi_single_char_first(c.wubi_single_char_first);
+    ui.set_wubi_semicolon_select(c.wubi_semicolon_select);
     ui.set_skin_mode(SharedString::from(&state.settings.skin.mode));
     ui.set_skin_follow_accent(state.settings.skin.follow_accent);
     ui.set_skin_first_pill_only(state.settings.skin.first_pill_only);
@@ -4965,6 +4997,13 @@ fn persist_input_settings(
     st.settings.core.page_size = clamp_page_size(st.settings.core.page_size);
     st.settings.core.candidate_limit = clamp_candidate_limit(st.settings.core.candidate_limit);
     st.settings.core.blocked_words = normalize_blocked_words(&st.settings.core.blocked_words);
+    st.settings.core.wubi_auto_clear =
+        normalize_wubi_auto_clear(&st.settings.core.wubi_auto_clear).to_string();
+    if CoreInputSettings::is_wubi_schema(&st.settings.core.schema) {
+        st.settings.core.last_wubi_schema = st.settings.core.schema.clone();
+    } else if !CoreInputSettings::is_wubi_schema(&st.settings.core.last_wubi_schema) {
+        st.settings.core.last_wubi_schema = "zheguang_wubi86".into();
+    }
 
     if USES_FCITX5_SKIN {
         let resolved_nf = {
@@ -5011,11 +5050,21 @@ fn persist_input_settings(
     let schema_patch_changed = st.settings.core.fuzzy_rules != st.last_applied_fuzzy
         || st.settings.core.fuzzy_enabled != st.last_applied_fuzzy_enabled
         || st.settings.core.full_pinyin_abbrev != st.last_applied_full_pinyin_abbrev
-        || st.settings.core.double_pinyin_abbrev != st.last_applied_double_pinyin_abbrev;
+        || st.settings.core.double_pinyin_abbrev != st.last_applied_double_pinyin_abbrev
+        || st.settings.core.wubi_auto_select != st.last_applied_wubi_auto_select
+        || st.settings.core.wubi_auto_clear != st.last_applied_wubi_auto_clear
+        || st.settings.core.wubi_user_dict != st.last_applied_wubi_user_dict
+        || st.settings.core.wubi_auto_encode != st.last_applied_wubi_auto_encode
+        || st.settings.core.wubi_single_char_first != st.last_applied_wubi_single_char_first;
     st.last_applied_fuzzy = st.settings.core.fuzzy_rules.clone();
     st.last_applied_fuzzy_enabled = st.settings.core.fuzzy_enabled;
     st.last_applied_full_pinyin_abbrev = st.settings.core.full_pinyin_abbrev;
     st.last_applied_double_pinyin_abbrev = st.settings.core.double_pinyin_abbrev;
+    st.last_applied_wubi_auto_select = st.settings.core.wubi_auto_select;
+    st.last_applied_wubi_auto_clear = st.settings.core.wubi_auto_clear.clone();
+    st.last_applied_wubi_user_dict = st.settings.core.wubi_user_dict;
+    st.last_applied_wubi_auto_encode = st.settings.core.wubi_auto_encode;
+    st.last_applied_wubi_single_char_first = st.settings.core.wubi_single_char_first;
 
     show_toast(ui, &mut st, &effective_toast);
 
@@ -5024,7 +5073,7 @@ fn persist_input_settings(
         && !is_server_process_running()
         && resolve_sibling_executable(CLI_EXE_NAME).is_some()
     {
-        // Debounce rapid clicks across multiple fuzzy pills so only one zheguang-cli config + deploy runs.
+        // Debounce rapid clicks across multiple fuzzy/wubi patch controls so only one zheguang-cli config + deploy runs.
         let weak = ui.as_weak();
         let st_rc_clone = Rc::clone(state_rc);
         st.fuzzy_deploy_timer
@@ -5039,6 +5088,17 @@ fn persist_input_settings(
                         format!("fuzzy_rules={csv}"),
                         format!("full_pinyin_abbrev={}", s.settings.core.full_pinyin_abbrev),
                         format!("double_pinyin_abbrev={}", s.settings.core.double_pinyin_abbrev),
+                        format!("wubi_auto_select={}", s.settings.core.wubi_auto_select),
+                        format!(
+                            "wubi_auto_clear={}",
+                            normalize_wubi_auto_clear(&s.settings.core.wubi_auto_clear)
+                        ),
+                        format!("wubi_user_dict={}", s.settings.core.wubi_user_dict),
+                        format!("wubi_auto_encode={}", s.settings.core.wubi_auto_encode),
+                        format!(
+                            "wubi_single_char_first={}",
+                            s.settings.core.wubi_single_char_first
+                        ),
                     ]
                 };
                 spawn_async_cli_or_sync(
@@ -5920,10 +5980,82 @@ fn main() -> Result<(), slint::PlatformError> {
             let Some(win) = weak.upgrade() else { return };
             {
                 let mut st = st_rc.borrow_mut();
-                st.settings.core.schema = id.to_string();
+                let schema = id.to_string();
+                if matches!(
+                    schema.as_str(),
+                    "zheguang_pinyin"
+                        | "zheguang_flypy"
+                        | "zheguang_ziranma"
+                        | "zheguang_microsoft"
+                        | "zheguang_wubi86"
+                        | "zheguang_wubi86_pinyin"
+                ) {
+                    if CoreInputSettings::is_double_pinyin_schema(&schema) {
+                        st.settings.core.last_double_schema = schema.clone();
+                    }
+                    if CoreInputSettings::is_wubi_schema(&schema) {
+                        st.settings.core.last_wubi_schema = schema.clone();
+                    }
+                    st.settings.core.schema = schema;
+                }
                 sync_input_to_ui(&win, &st);
             }
             persist_input_settings(&win, &st_rc, false, "已切换输入方案");
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st_rc = Rc::clone(&state_rc);
+        ui.on_toggle_wubi_option(move |key| {
+            let Some(win) = weak.upgrade() else { return };
+            let (needs_patch_deploy, toast) = {
+                let mut st = st_rc.borrow_mut();
+                let c = &mut st.settings.core;
+                let res = match key.as_str() {
+                    "wubi_auto_select" => {
+                        c.wubi_auto_select = !c.wubi_auto_select;
+                        (true, "已更新四码唯一自动上屏")
+                    }
+                    "wubi_code_hint" => {
+                        c.wubi_code_hint = !c.wubi_code_hint;
+                        (false, "已更新编码与反查提示")
+                    }
+                    "wubi_user_dict" => {
+                        c.wubi_user_dict = !c.wubi_user_dict;
+                        (true, "已更新动态调频")
+                    }
+                    "wubi_auto_encode" => {
+                        c.wubi_auto_encode = !c.wubi_auto_encode;
+                        (true, "已更新连续打字自动造词")
+                    }
+                    "wubi_single_char_first" => {
+                        c.wubi_single_char_first = !c.wubi_single_char_first;
+                        (true, "已更新单字优先")
+                    }
+                    "wubi_semicolon_select" => {
+                        c.wubi_semicolon_select = !c.wubi_semicolon_select;
+                        (false, "已更新分号 / 引号选重")
+                    }
+                    _ => (false, "已保存设置"),
+                };
+                sync_input_to_ui(&win, &st);
+                res
+            };
+            persist_input_settings(&win, &st_rc, needs_patch_deploy, toast);
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st_rc = Rc::clone(&state_rc);
+        ui.on_select_wubi_auto_clear(move |mode| {
+            let Some(win) = weak.upgrade() else { return };
+            {
+                let mut st = st_rc.borrow_mut();
+                st.settings.core.wubi_auto_clear =
+                    normalize_wubi_auto_clear(mode.as_str()).to_string();
+                sync_input_to_ui(&win, &st);
+            }
+            persist_input_settings(&win, &st_rc, true, "已更新空码清屏策略");
         });
     }
     {

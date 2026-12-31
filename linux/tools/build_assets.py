@@ -2,10 +2,11 @@
 # SPDX-FileCopyrightText: 2026 7yunluo
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""从 Android 侧 rime 资产生成 Linux 桌面用的配置包。
+"""从 rime 资产生成桌面端（Linux / Windows / macOS）用的 Rime 配置包。
 
-差异只在方案层面：桌面版只保留四个拼音方案，去掉联想（predictor / predict.db），
-把菜单页压到 9 条（fcitx5 会把一整页候选全画出来），方案名换成「晢珖」。
+差异只在方案层面：拼音侧保留四个拼音方案，去掉联想（predictor / predict.db），
+把菜单页压到 9 条（fcitx5 会把一整页候选全画出来），方案名换成「晢珖」；
+同时从 engine-rime/src/main/assets/rime-wubi/ 复制桌面端五笔 86 方案与码表。
 中英混输的表按方案各写一份，由插件部署前铺进 rime 用户目录。
 """
 
@@ -18,15 +19,28 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 SRC = REPO / "engine-rime" / "src" / "main" / "assets" / "rime"
+WUBI_SRC = REPO / "engine-rime" / "src" / "main" / "assets" / "rime-wubi"
 
 DOUBLE_PINYIN = {"zheguang_flypy", "zheguang_ziranma", "zheguang_microsoft"}
 
-SCHEMAS = {
+PINYIN_SCHEMAS = {
     "zheguang_pinyin": "晢珖拼音",
     "zheguang_flypy": "晢珖小鹤双拼",
     "zheguang_ziranma": "晢珖自然码双拼",
     "zheguang_microsoft": "晢珖微软双拼",
 }
+SCHEMAS = PINYIN_SCHEMAS
+
+WUBI_SCHEMAS = {
+    "zheguang_wubi86": "晢珖五笔86",
+    "zheguang_wubi86_pinyin": "晢珖五笔86·拼音",
+}
+
+WUBI_ASSETS = [
+    "zheguang_wubi86.dict.yaml",
+    "zheguang_wubi86.LICENSE.txt",
+    "zheguang_wubi86.NOTICE.md",
+]
 
 KEEP = [
     "default.yaml",
@@ -225,7 +239,7 @@ def main() -> int:
             shutil.copytree(source, out / directory, copy_function=shutil.copy)
 
     schema_list = []
-    for schema_id, name in SCHEMAS.items():
+    for schema_id, name in PINYIN_SCHEMAS.items():
         source = SRC / f"{schema_id}.schema.yaml"
         mixed_dict = schema_id.removeprefix("zheguang_")
         text = rewrite_schema(
@@ -239,6 +253,29 @@ def main() -> int:
             text.replace("\r\n", "\n").encode("utf-8")
         )
         schema_list.append(f"  - schema: {schema_id}")
+
+    if WUBI_SRC.is_dir():
+        for item in WUBI_ASSETS:
+            source = WUBI_SRC / item
+            if source.is_file():
+                (out / item).write_bytes(
+                    source.read_text(encoding="utf-8")
+                    .replace("\r\n", "\n")
+                    .encode("utf-8")
+                )
+        for schema_id, name in WUBI_SCHEMAS.items():
+            source = WUBI_SRC / f"{schema_id}.schema.yaml"
+            if not source.is_file():
+                continue
+            text = source.read_text(encoding="utf-8")
+            text = re.sub(
+                r"^(\s*)name: .*$", rf"\1name: {name}", text, count=1, flags=re.M
+            )
+            text = re.sub(r"^(\s*page_size:) \d+$", r"\1 9", text, flags=re.M)
+            (out / f"{schema_id}.schema.yaml").write_bytes(
+                text.replace("\r\n", "\n").encode("utf-8")
+            )
+            schema_list.append(f"  - schema: {schema_id}")
 
     # 中英切换由插件自己处理，rime 的 ascii_composer 不要抢 Shift
     (out / "default.custom.yaml").write_bytes(

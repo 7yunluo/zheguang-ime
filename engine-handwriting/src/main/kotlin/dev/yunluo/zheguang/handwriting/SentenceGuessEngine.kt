@@ -113,6 +113,8 @@ object SentenceGuessEngine {
     @Volatile
     private var rankingReady = false
 
+    fun isRankingReady(): Boolean = rankingReady && remote != null
+
     @Volatile
     private var lastRankWarmupAt = 0L
 
@@ -173,20 +175,30 @@ object SentenceGuessEngine {
     }
 
     /** 候选栏与展开面板共用同一批结果；可选传入 [rightContext] 启用句中双向填词重排。 */
-    fun rank(context: String, words: List<String>, rightContext: String = ""): FloatArray? {
+    fun rank(
+        context: String,
+        words: List<String>,
+        rightContext: String = "",
+        budgetMs: Long = RANK_BUDGET_MS,
+    ): FloatArray? {
         lastRanking?.let {
             if (it.context == context && it.rightContext == rightContext && it.words == words) {
                 lastRankMetrics = RankCallMetrics(words.size, context.length, cacheHit = true, status = "cache_hit", latencyMs = 0L)
                 return it.scores
             }
         }
-        val scores = scoreBatch(context, words, rightContext)
+        val scores = scoreBatch(context, words, rightContext, budgetMs)
         if (scores != null) lastRanking = Ranking(context, rightContext, words, scores)
         return scores
     }
 
     /** 联想在后台调用，复用同一推理会话，避免覆盖组字候选栏的缓存。 */
-    fun scoreBatch(context: String, words: List<String>, rightContext: String = ""): FloatArray? {
+    fun scoreBatch(
+        context: String,
+        words: List<String>,
+        rightContext: String = "",
+        budgetMs: Long = RANK_BUDGET_MS,
+    ): FloatArray? {
         val started = SystemClock.elapsedRealtime()
         val target = remote
         if (target == null || !rankingReady) {
@@ -209,7 +221,7 @@ object SentenceGuessEngine {
             }
         }
         val result = try {
-            pending.get(RANK_BUDGET_MS, TimeUnit.MILLISECONDS)
+            pending.get(budgetMs.coerceAtLeast(1L), TimeUnit.MILLISECONDS)
         } catch (_: java.util.concurrent.TimeoutException) {
             lastRankMetrics = RankCallMetrics(words.size, context.length, cacheHit = false, status = "timeout", latencyMs = SystemClock.elapsedRealtime() - started)
             return null

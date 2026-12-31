@@ -560,6 +560,16 @@ LRESULT CALLBACK ServerWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             app->engine->switchInputModeFromMenu(/*asciiMode=*/false, "zheguang_microsoft");
           }
           return 0;
+        case zg::server::TrayIcon::kCmdModeWubi86:
+          if (app && app->engine) {
+            app->engine->switchInputModeFromMenu(/*asciiMode=*/false, "zheguang_wubi86");
+          }
+          return 0;
+        case zg::server::TrayIcon::kCmdModeWubi86Pinyin:
+          if (app && app->engine) {
+            app->engine->switchInputModeFromMenu(/*asciiMode=*/false, "zheguang_wubi86_pinyin");
+          }
+          return 0;
         case zg::server::TrayIcon::kCmdTogglePunct:
           if (app && app->engine) {
             app->engine->toggleChinesePunctFromMenu();

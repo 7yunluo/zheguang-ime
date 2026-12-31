@@ -97,4 +97,17 @@ class ChineseAssociationTest {
         association.decrement(null, "提交", "PR", nowSec = nowMs / 1000L)
         kotlin.test.assertTrue(association.candidates("提交").isEmpty())
     }
+
+    @Test
+    fun `支持中文单字叠词个人记忆且可跨重启恢复`() {
+        val association = ChineseAssociation.empty()
+        association.record("谢", "谢")
+        association.record("看", "看")
+        assertEquals(listOf("谢"), association.candidates("谢"))
+        assertEquals(listOf("看"), association.candidates("看"))
+
+        val restored = ChineseAssociation.parse(association.toText())
+        assertEquals(listOf("谢"), restored.candidates("谢"))
+        assertEquals(listOf("看"), restored.candidates("看"))
+    }
 }

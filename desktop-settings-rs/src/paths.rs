@@ -115,6 +115,7 @@ pub fn quick_phrase_table_paths() -> Vec<PathBuf> {
         dir.join("quick_phrase_flypy.txt"),
         dir.join("quick_phrase_ziranma.txt"),
         dir.join("quick_phrase_microsoft.txt"),
+        dir.join("quick_phrase_wubi86.txt"),
     ]
 }
 

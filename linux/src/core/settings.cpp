@@ -28,6 +28,7 @@
 #include "core/fuzzy.h"
 #include "core/grammar_model.h"
 #include "core/paths.h"
+#include "core/schema_kind.h"
 #include "core/shortcut.h"
 #include "core/text.h"
 
@@ -246,6 +247,14 @@ std::string normalizeVoicePolishPreset(const std::string &value) {
   return "cleanup";
 }
 
+std::string normalizeWubiAutoClear(const std::string &value) {
+  const std::string lower = toLowerAscii(trim(value));
+  if (lower == "max_length" || lower == "auto" || lower == "manual") {
+    return lower;
+  }
+  return "max_length";
+}
+
 std::string normalizeCorrectionStrength(const std::string &value) {
   const std::string lower = toLowerAscii(trim(value));
   if (lower == "never" || lower == "careful" || lower == "standard" ||
@@ -276,15 +285,35 @@ Settings Settings::load() {
     const std::string value = trim(text.substr(eq + 1));
     if (key == "schema") {
       settings.schema = value;
-      if (value == "zheguang_flypy" || value == "zheguang_ziranma" ||
-          value == "zheguang_microsoft") {
+      if (isDoublePinyinSchema(value)) {
         settings.lastDoubleSchema = value;
+      } else if (isWubiSchema(value)) {
+        settings.lastWubiSchema = value;
       }
     } else if (key == "last_double_schema") {
-      if (value == "zheguang_flypy" || value == "zheguang_ziranma" ||
-          value == "zheguang_microsoft") {
+      if (isDoublePinyinSchema(value)) {
         settings.lastDoubleSchema = value;
       }
+    } else if (key == "last_wubi_schema") {
+      if (isWubiSchema(value)) {
+        settings.lastWubiSchema = value;
+      }
+    } else if (key == "wubi_auto_select") {
+      settings.wubiAutoSelect = toBool(value, settings.wubiAutoSelect);
+    } else if (key == "wubi_auto_clear") {
+      settings.wubiAutoClear = normalizeWubiAutoClear(value);
+    } else if (key == "wubi_code_hint") {
+      settings.wubiCodeHint = toBool(value, settings.wubiCodeHint);
+    } else if (key == "wubi_user_dict") {
+      settings.wubiUserDict = toBool(value, settings.wubiUserDict);
+    } else if (key == "wubi_auto_encode") {
+      settings.wubiAutoEncode = toBool(value, settings.wubiAutoEncode);
+    } else if (key == "wubi_single_char_first") {
+      settings.wubiSingleCharFirst =
+          toBool(value, settings.wubiSingleCharFirst);
+    } else if (key == "wubi_semicolon_select") {
+      settings.wubiSemicolonSelect =
+          toBool(value, settings.wubiSemicolonSelect);
     } else if (key == "correction") {
       settings.correction = toBool(value, settings.correction);
     } else if (key == "correction_neighbor") {
@@ -506,6 +535,17 @@ bool Settings::save() const {
   std::string data;
   data += "schema=" + schema + "\n";
   data += "last_double_schema=" + lastDoubleSchema + "\n";
+  data += "last_wubi_schema=" +
+          (isWubiSchema(lastWubiSchema) ? lastWubiSchema
+                                        : std::string("zheguang_wubi86")) +
+          "\n";
+  data += "wubi_auto_select=" + boolText(wubiAutoSelect) + "\n";
+  data += "wubi_auto_clear=" + normalizeWubiAutoClear(wubiAutoClear) + "\n";
+  data += "wubi_code_hint=" + boolText(wubiCodeHint) + "\n";
+  data += "wubi_user_dict=" + boolText(wubiUserDict) + "\n";
+  data += "wubi_auto_encode=" + boolText(wubiAutoEncode) + "\n";
+  data += "wubi_single_char_first=" + boolText(wubiSingleCharFirst) + "\n";
+  data += "wubi_semicolon_select=" + boolText(wubiSemicolonSelect) + "\n";
   data += "correction=" + boolText(correction) + "\n";
   data += "correction_neighbor=" + boolText(neighbor) + "\n";
   data += "correction_transposition=" + boolText(transposition) + "\n";

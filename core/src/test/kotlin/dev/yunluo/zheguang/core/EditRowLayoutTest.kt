@@ -258,4 +258,21 @@ class EditRowLayoutTest {
         assertEquals(KeyAction.SEND, rightmost.spec.action)
         assertTrue(abs(leftmost.width - rightmost.width) < 1f, "左右最外两颗宽度不一致")
     }
+
+    @Test
+    fun `笔画底行跟随九键编辑区顺序与宽度调节`() {
+        val customized = EditRow.withRatio(
+            EditRow.swap(EditRow.default(EditRowPreset.NINE), 0, 3),
+            EditRowPreset.NINE.spaceSlot,
+            0.40f,
+        )
+        val nineRow = KeyboardLayouts.nineKey(showToolbar = false, editRow = customized).rows.last()
+        val strokeRow = KeyboardLayouts.stroke(showToolbar = false, editRow = customized).rows.last()
+        assertEquals(nineRow.map { it.action }, strokeRow.map { it.action })
+        assertEquals(nineRow.map { it.weight }, strokeRow.map { it.weight })
+        assertEquals(
+            listOf(KeyAction.LANGUAGE, KeyAction.NUMPAD, KeyAction.SPACE, KeyAction.SYMBOLS, KeyAction.SEND),
+            strokeRow.map { it.action },
+        )
+    }
 }

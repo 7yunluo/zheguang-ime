@@ -59,6 +59,8 @@ class TrayIcon {
   static constexpr UINT kCmdClipboard = 1015;
   static constexpr UINT kCmdToggleVoiceMode = 1016;
   static constexpr UINT kCmdVoiceSettings = 1017;
+  static constexpr UINT kCmdModeWubi86 = 1018;
+  static constexpr UINT kCmdModeWubi86Pinyin = 1019;
 
   TrayIcon() = default;
   ~TrayIcon();

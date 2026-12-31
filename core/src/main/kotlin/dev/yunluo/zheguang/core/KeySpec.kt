@@ -13,7 +13,22 @@ enum class KeyIcon {
 
     /** 应用自己的封面图标，工具条最左边那颗用。 */
     APP,
+
+    /** 笔画键盘五画矢量键帽图标（横、竖、撇、点、折 ㇜）。 */
+    STROKE_H,
+    STROKE_S,
+    STROKE_P,
+    STROKE_N,
+    STROKE_Z,
 }
+
+/** 是否为五笔画矢量键帽图标。 */
+val KeyIcon.isStroke: Boolean
+    get() = this == KeyIcon.STROKE_H ||
+        this == KeyIcon.STROKE_S ||
+        this == KeyIcon.STROKE_P ||
+        this == KeyIcon.STROKE_N ||
+        this == KeyIcon.STROKE_Z
 
 /** 按键动作类型。 */
 enum class KeyAction {

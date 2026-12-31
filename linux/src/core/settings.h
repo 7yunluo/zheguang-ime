@@ -17,6 +17,14 @@ namespace zg {
 struct Settings {
   std::string schema = "zheguang_pinyin";  // 当前方案
   std::string lastDoubleSchema = "zheguang_flypy";  // 最近一次选过的双拼方案
+  std::string lastWubiSchema = "zheguang_wubi86";   // 最近一次选过的五笔方案
+  bool wubiAutoSelect = true;                       // 五笔：四码唯一自动上屏（仅纯五笔）
+  std::string wubiAutoClear = "max_length";         // 五笔：空码清屏策略（max_length / auto / manual）
+  bool wubiCodeHint = true;                         // 五笔：候选后显示编码与反查提示
+  bool wubiUserDict = false;                        // 五笔：动态调频（默认关闭，保持固定词序）
+  bool wubiAutoEncode = true;                       // 五笔：连续打字自动造词（需动态调频）
+  bool wubiSingleCharFirst = false;                 // 五笔：重码时单字优先
+  bool wubiSemicolonSelect = false;                 // 五笔：组字时 ; 选第 2 候选、' 选第 3 候选
   bool correction = true;                  // 智能纠错（总开关）
   bool neighbor = true;                    // 纠错：邻键
   bool transposition = true;               // 纠错：顺序
@@ -112,6 +120,9 @@ struct Settings {
 
 /** 切换输入法时的行为取值是否合法。 */
 bool isValidSwitchBehavior(const std::string &value);
+
+/** 规范化五笔空码清屏策略（max_length / auto / manual，其余回落 max_length）。 */
+std::string normalizeWubiAutoClear(const std::string &value);
 
 /** 规范化纠错强度（never / careful / standard / eager，其余回落 careful）。 */
 std::string normalizeCorrectionStrength(const std::string &value);

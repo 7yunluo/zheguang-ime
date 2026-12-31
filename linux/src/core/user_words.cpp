@@ -19,6 +19,7 @@
 #include "core/fuzzy.h"
 #include "core/han_variant.h"
 #include "core/paths.h"
+#include "core/schema_kind.h"
 #include "core/shape.h"
 #include "core/syllable.h"
 #include "core/text.h"
@@ -113,8 +114,7 @@ int64_t nowMs() {
 
 /** 双拼方案 id（全拼以外的那三个）。 */
 bool isDoubleSchema(const std::string &schemaId) {
-  return schemaId == "zheguang_flypy" || schemaId == "zheguang_ziranma" ||
-         schemaId == "zheguang_microsoft";
+  return isDoublePinyinSchema(schemaId);
 }
 
 /** 拼音按分隔符切成音节；词库里存的就是「音节 音节」。 */
@@ -559,7 +559,7 @@ void UserWords::load(const std::string &dir) {
 }
 
 void UserWords::prepareIndex(const std::string &schemaId) {
-  if (!loaded_ || schemaId.empty()) {
+  if (!loaded_ || schemaId.empty() || isWubiSchema(schemaId)) {
     return;
   }
   if (!indexReady_ || indexedSchema_ != schemaId) {
@@ -721,6 +721,9 @@ void UserWords::upsert(const std::string &word, const std::string &pinyin,
 bool UserWords::learn(const std::string &word, const std::string &code,
                       const std::string &schemaId, bool wasFirstSlot,
                       bool persist) {
+  if (isWubiSchema(schemaId)) {
+    return false;
+  }
   const size_t charLen = utf8Length(word);
   if (charLen == 0 || hanCount(word) != static_cast<int>(charLen)) {
     return false;
@@ -1070,7 +1073,7 @@ std::string UserWords::pinyinFor(const std::string &word,
                                  const std::string &input,
                                  const std::string &schemaId,
                                  const std::set<std::string> &fuzzyIds) {
-  if (word.empty() || !loaded_ || schemaId.empty()) {
+  if (word.empty() || !loaded_ || schemaId.empty() || isWubiSchema(schemaId)) {
     return {};
   }
   reloadIfChanged();
@@ -1124,6 +1127,9 @@ double UserWords::personalScoreOf(int count, int64_t lastUsedSec,
 std::vector<UserWords::PriorityCandidate> UserWords::priorityEntriesFor(
     const std::string &input, const std::string &schemaId,
     const std::set<std::string> &fuzzyIds) {
+  if (isWubiSchema(schemaId)) {
+    return {};
+  }
   reloadIfChanged();
   return priorityEntriesForNoReload(input, schemaId, fuzzyIds);
 }
@@ -1131,6 +1137,9 @@ std::vector<UserWords::PriorityCandidate> UserWords::priorityEntriesFor(
 std::vector<std::string> UserWords::priorityFor(
     const std::string &input, const std::string &schemaId,
     const std::set<std::string> &fuzzyIds) {
+  if (isWubiSchema(schemaId)) {
+    return {};
+  }
   reloadIfChanged();
   return priorityForNoReload(input, schemaId, fuzzyIds);
 }
@@ -1138,7 +1147,7 @@ std::vector<std::string> UserWords::priorityFor(
 std::vector<UserWords::PriorityCandidate> UserWords::priorityEntriesForNoReload(
     const std::string &input, const std::string &schemaId,
     const std::set<std::string> &fuzzyIds, bool forComposition) {
-  if (!loaded_ || schemaId.empty()) {
+  if (!loaded_ || schemaId.empty() || isWubiSchema(schemaId)) {
     return {};
   }
   if (!indexReady_ || indexedSchema_ != schemaId) {
@@ -1327,6 +1336,9 @@ std::vector<std::string> UserWords::sentenceWordsFor(
     const std::string &input, const std::string &schemaId,
     const std::set<std::string> &fuzzyIds, const Candidates &raw,
     const std::function<Candidates(const std::string &)> &probe) {
+  if (isWubiSchema(schemaId)) {
+    return {};
+  }
   reloadIfChanged();
   if (!loaded_ || schemaId.empty()) {
     return {};

@@ -58,6 +58,15 @@ pub fn normalize_switch_behavior(raw: &str) -> &'static str {
     }
 }
 
+pub fn normalize_wubi_auto_clear(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "max_length" => "max_length",
+        "auto" => "auto",
+        "manual" => "manual",
+        _ => "max_length",
+    }
+}
+
 pub fn normalize_grammar_model_id(raw: &str) -> &'static str {
     match raw.trim() {
         "wanxiang_lts" => "wanxiang_lts",
@@ -193,6 +202,14 @@ pub fn is_default_cli_placeholder(path: &str) -> bool {
 pub struct CoreInputSettings {
     pub schema: String,
     pub last_double_schema: String,
+    pub last_wubi_schema: String,
+    pub wubi_auto_select: bool,
+    pub wubi_auto_clear: String,
+    pub wubi_code_hint: bool,
+    pub wubi_user_dict: bool,
+    pub wubi_auto_encode: bool,
+    pub wubi_single_char_first: bool,
+    pub wubi_semicolon_select: bool,
     pub correction: bool,
     pub neighbor: bool,
     pub transposition: bool,
@@ -277,6 +294,14 @@ impl Default for CoreInputSettings {
         Self {
             schema: "zheguang_pinyin".into(),
             last_double_schema: "zheguang_flypy".into(),
+            last_wubi_schema: "zheguang_wubi86".into(),
+            wubi_auto_select: true,
+            wubi_auto_clear: "max_length".into(),
+            wubi_code_hint: true,
+            wubi_user_dict: false,
+            wubi_auto_encode: true,
+            wubi_single_char_first: false,
+            wubi_semicolon_select: false,
             correction: true,
             neighbor: true,
             transposition: true,
@@ -364,6 +389,18 @@ impl CoreInputSettings {
             schema,
             "zheguang_flypy" | "zheguang_ziranma" | "zheguang_microsoft"
         )
+    }
+
+    pub fn is_wubi_schema(schema: &str) -> bool {
+        Self::is_pure_wubi_schema(schema) || Self::is_wubi_pinyin_schema(schema)
+    }
+
+    pub fn is_pure_wubi_schema(schema: &str) -> bool {
+        schema == "zheguang_wubi86"
+    }
+
+    pub fn is_wubi_pinyin_schema(schema: &str) -> bool {
+        schema == "zheguang_wubi86_pinyin"
     }
 
     pub fn active_pinyin_abbrev(&self) -> bool {
@@ -559,6 +596,14 @@ fn is_core_settings_key(key: &str) -> bool {
         key,
         "schema"
             | "last_double_schema"
+            | "last_wubi_schema"
+            | "wubi_auto_select"
+            | "wubi_auto_clear"
+            | "wubi_code_hint"
+            | "wubi_user_dict"
+            | "wubi_auto_encode"
+            | "wubi_single_char_first"
+            | "wubi_semicolon_select"
             | "correction"
             | "correction_neighbor"
             | "correction_transposition"
@@ -722,23 +767,50 @@ pub fn parse_app_settings_content(content: &str) -> AppSettingsState {
                         | "zheguang_flypy"
                         | "zheguang_ziranma"
                         | "zheguang_microsoft"
+                        | "zheguang_wubi86"
+                        | "zheguang_wubi86_pinyin"
                 ) {
                     state.core.schema = value.to_string();
                 }
-                if matches!(
-                    value,
-                    "zheguang_flypy" | "zheguang_ziranma" | "zheguang_microsoft"
-                ) {
+                if CoreInputSettings::is_double_pinyin_schema(value) {
                     state.core.last_double_schema = value.to_string();
+                }
+                if CoreInputSettings::is_wubi_schema(value) {
+                    state.core.last_wubi_schema = value.to_string();
                 }
             }
             "last_double_schema" => {
-                if matches!(
-                    value,
-                    "zheguang_flypy" | "zheguang_ziranma" | "zheguang_microsoft"
-                ) {
+                if CoreInputSettings::is_double_pinyin_schema(value) {
                     state.core.last_double_schema = value.to_string();
                 }
+            }
+            "last_wubi_schema" => {
+                if CoreInputSettings::is_wubi_schema(value) {
+                    state.core.last_wubi_schema = value.to_string();
+                }
+            }
+            "wubi_auto_select" => {
+                state.core.wubi_auto_select = parse_bool_loose(value, state.core.wubi_auto_select)
+            }
+            "wubi_auto_clear" => {
+                state.core.wubi_auto_clear = normalize_wubi_auto_clear(value).to_string();
+            }
+            "wubi_code_hint" => {
+                state.core.wubi_code_hint = parse_bool_loose(value, state.core.wubi_code_hint)
+            }
+            "wubi_user_dict" => {
+                state.core.wubi_user_dict = parse_bool_loose(value, state.core.wubi_user_dict)
+            }
+            "wubi_auto_encode" => {
+                state.core.wubi_auto_encode = parse_bool_loose(value, state.core.wubi_auto_encode)
+            }
+            "wubi_single_char_first" => {
+                state.core.wubi_single_char_first =
+                    parse_bool_loose(value, state.core.wubi_single_char_first)
+            }
+            "wubi_semicolon_select" => {
+                state.core.wubi_semicolon_select =
+                    parse_bool_loose(value, state.core.wubi_semicolon_select)
             }
             "correction" => state.core.correction = parse_bool_loose(value, state.core.correction),
             "correction_neighbor" => {
@@ -1002,6 +1074,12 @@ pub fn parse_app_settings_content(content: &str) -> AppSettingsState {
             state.core.voice_punctuation_mode = if keep { "auto" } else { "space" }.to_string();
         }
     }
+    if CoreInputSettings::is_double_pinyin_schema(&state.core.schema) {
+        state.core.last_double_schema = state.core.schema.clone();
+    }
+    if CoreInputSettings::is_wubi_schema(&state.core.schema) {
+        state.core.last_wubi_schema = state.core.schema.clone();
+    }
     state
 }
 
@@ -1013,16 +1091,48 @@ pub fn serialize_app_settings(input: &AppSettingsState) -> String {
         clamp_clipboard_history_limit(state.core.clipboard_history_limit);
     state.core.blocked_words = normalize_blocked_words(&state.core.blocked_words);
     state.core.fuzzy_rules = normalize_fuzzy_ids(&state.core.fuzzy_rules);
-    if matches!(
-        state.core.schema.as_str(),
-        "zheguang_flypy" | "zheguang_ziranma" | "zheguang_microsoft"
-    ) {
+    if CoreInputSettings::is_double_pinyin_schema(&state.core.schema) {
         state.core.last_double_schema = state.core.schema.clone();
     }
+    if CoreInputSettings::is_wubi_schema(&state.core.schema) {
+        state.core.last_wubi_schema = state.core.schema.clone();
+    } else if !CoreInputSettings::is_wubi_schema(&state.core.last_wubi_schema) {
+        state.core.last_wubi_schema = "zheguang_wubi86".into();
+    }
+    state.core.wubi_auto_clear = normalize_wubi_auto_clear(&state.core.wubi_auto_clear).to_string();
 
     let mut out = String::new();
     out.push_str(&format!("schema={}\n", state.core.schema));
     out.push_str(&format!("last_double_schema={}\n", state.core.last_double_schema));
+    out.push_str(&format!("last_wubi_schema={}\n", state.core.last_wubi_schema));
+    out.push_str(&format!(
+        "wubi_auto_select={}\n",
+        bool_str(state.core.wubi_auto_select)
+    ));
+    out.push_str(&format!(
+        "wubi_auto_clear={}\n",
+        state.core.wubi_auto_clear
+    ));
+    out.push_str(&format!(
+        "wubi_code_hint={}\n",
+        bool_str(state.core.wubi_code_hint)
+    ));
+    out.push_str(&format!(
+        "wubi_user_dict={}\n",
+        bool_str(state.core.wubi_user_dict)
+    ));
+    out.push_str(&format!(
+        "wubi_auto_encode={}\n",
+        bool_str(state.core.wubi_auto_encode)
+    ));
+    out.push_str(&format!(
+        "wubi_single_char_first={}\n",
+        bool_str(state.core.wubi_single_char_first)
+    ));
+    out.push_str(&format!(
+        "wubi_semicolon_select={}\n",
+        bool_str(state.core.wubi_semicolon_select)
+    ));
     out.push_str(&format!("correction={}\n", bool_str(state.core.correction)));
     out.push_str(&format!("correction_neighbor={}\n", bool_str(state.core.neighbor)));
     out.push_str(&format!(
@@ -2383,5 +2493,109 @@ custom_plugin_flag=hello_world\n";
             assert_eq!(parsed.core.guess_provider, "cpu");
             assert!(parsed.extras.is_empty());
         }
+    }
+
+    #[test]
+    fn wubi_schema_classification_and_defaults() {
+        assert!(!CoreInputSettings::is_wubi_schema("zheguang_pinyin"));
+        assert!(!CoreInputSettings::is_wubi_schema("zheguang_flypy"));
+        assert!(!CoreInputSettings::is_wubi_schema("zheguang_ziranma"));
+        assert!(!CoreInputSettings::is_wubi_schema("zheguang_microsoft"));
+        assert!(CoreInputSettings::is_wubi_schema("zheguang_wubi86"));
+        assert!(CoreInputSettings::is_wubi_schema("zheguang_wubi86_pinyin"));
+
+        assert!(CoreInputSettings::is_pure_wubi_schema("zheguang_wubi86"));
+        assert!(!CoreInputSettings::is_pure_wubi_schema("zheguang_wubi86_pinyin"));
+        assert!(!CoreInputSettings::is_pure_wubi_schema("zheguang_pinyin"));
+
+        assert!(CoreInputSettings::is_wubi_pinyin_schema("zheguang_wubi86_pinyin"));
+        assert!(!CoreInputSettings::is_wubi_pinyin_schema("zheguang_wubi86"));
+        assert!(!CoreInputSettings::is_wubi_pinyin_schema("zheguang_flypy"));
+
+        assert!(!CoreInputSettings::is_double_pinyin_schema("zheguang_wubi86"));
+        assert!(!CoreInputSettings::is_double_pinyin_schema("zheguang_wubi86_pinyin"));
+
+        let def = AppSettingsState::default();
+        assert_eq!(def.core.last_wubi_schema, "zheguang_wubi86");
+        assert!(def.core.wubi_auto_select);
+        assert_eq!(def.core.wubi_auto_clear, "max_length");
+        assert!(def.core.wubi_code_hint);
+        assert!(!def.core.wubi_user_dict);
+        assert!(def.core.wubi_auto_encode);
+        assert!(!def.core.wubi_single_char_first);
+        assert!(!def.core.wubi_semicolon_select);
+    }
+
+    #[test]
+    fn wubi_settings_parse_normalize_and_roundtrip() {
+        assert_eq!(normalize_wubi_auto_clear("max_length"), "max_length");
+        assert_eq!(normalize_wubi_auto_clear(" AUTO "), "auto");
+        assert_eq!(normalize_wubi_auto_clear("Manual"), "manual");
+        assert_eq!(normalize_wubi_auto_clear("bogus"), "max_length");
+
+        let raw = "\
+schema=zheguang_wubi86_pinyin\n\
+wubi_auto_select=false\n\
+wubi_auto_clear=AUTO\n\
+wubi_code_hint=false\n\
+wubi_user_dict=true\n\
+wubi_auto_encode=false\n\
+wubi_single_char_first=true\n\
+wubi_semicolon_select=true\n";
+
+        let parsed = parse_app_settings_content(raw);
+        assert_eq!(parsed.core.schema, "zheguang_wubi86_pinyin");
+        assert_eq!(parsed.core.last_wubi_schema, "zheguang_wubi86_pinyin");
+        assert!(!parsed.core.wubi_auto_select);
+        assert_eq!(parsed.core.wubi_auto_clear, "auto");
+        assert!(!parsed.core.wubi_code_hint);
+        assert!(parsed.core.wubi_user_dict);
+        assert!(!parsed.core.wubi_auto_encode);
+        assert!(parsed.core.wubi_single_char_first);
+        assert!(parsed.core.wubi_semicolon_select);
+        assert!(parsed.extras.is_empty());
+
+        let serialized = serialize_app_settings(&parsed);
+        assert!(serialized.contains("schema=zheguang_wubi86_pinyin\n"));
+        assert!(serialized.contains("last_wubi_schema=zheguang_wubi86_pinyin\n"));
+        assert!(serialized.contains("wubi_auto_select=false\n"));
+        assert!(serialized.contains("wubi_auto_clear=auto\n"));
+        assert!(serialized.contains("wubi_code_hint=false\n"));
+        assert!(serialized.contains("wubi_user_dict=true\n"));
+        assert!(serialized.contains("wubi_auto_encode=false\n"));
+        assert!(serialized.contains("wubi_single_char_first=true\n"));
+        assert!(serialized.contains("wubi_semicolon_select=true\n"));
+
+        let reparsed = parse_app_settings_content(&serialized);
+        assert_eq!(reparsed, parsed);
+
+        // Switching back to pinyin preserves last_wubi_schema
+        let switched = parse_app_settings_content(
+            "schema=zheguang_pinyin\nlast_wubi_schema=zheguang_wubi86_pinyin\nwubi_auto_clear=manual\n",
+        );
+        assert_eq!(switched.core.schema, "zheguang_pinyin");
+        assert_eq!(switched.core.last_wubi_schema, "zheguang_wubi86_pinyin");
+        assert_eq!(switched.core.wubi_auto_clear, "manual");
+        assert!(switched.extras.is_empty());
+
+        // Invalid values fall back cleanly to defaults and never leak to extras
+        let invalid = parse_app_settings_content(
+            "schema=unknown_schema\nlast_wubi_schema=zheguang_pinyin\nwubi_auto_clear=nope\nwubi_auto_select=maybe\n",
+        );
+        assert_eq!(invalid.core.schema, "zheguang_pinyin");
+        assert_eq!(invalid.core.last_wubi_schema, "zheguang_wubi86");
+        assert_eq!(invalid.core.wubi_auto_clear, "max_length");
+        assert!(invalid.core.wubi_auto_select);
+        assert!(invalid.extras.is_empty());
+
+        // Setting schema to pure wubi overrides stale last_wubi_schema both on parse and serialize
+        let pure = parse_app_settings_content(
+            "schema=zheguang_wubi86\nlast_wubi_schema=zheguang_wubi86_pinyin\n",
+        );
+        assert_eq!(pure.core.schema, "zheguang_wubi86");
+        assert_eq!(pure.core.last_wubi_schema, "zheguang_wubi86");
+        let pure_ser = serialize_app_settings(&pure);
+        assert!(pure_ser.contains("last_wubi_schema=zheguang_wubi86\n"));
+        assert_eq!(parse_app_settings_content(&pure_ser), pure);
     }
 }

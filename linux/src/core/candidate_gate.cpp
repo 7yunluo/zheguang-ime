@@ -212,6 +212,56 @@ bool matchesDoublePinyinAbbrev(const std::string &cleanRaw,
   return next[0];
 }
 
+bool isBuCollisionTail(const std::string &ch) {
+  return ch == "部" || ch == "步" || ch == "补" || ch == "布" ||
+         ch == "捕" || ch == "埠";
+}
+
+bool isValidPolarAt(const std::vector<std::string> &chars, size_t i,
+                    bool hasDict) {
+  if (i + 3 >= chars.size() || chars[i] != chars[i + 2]) return false;
+  if (chars[i + 1] == "不" && i + 4 < chars.size() && chars[i + 3] == "得") {
+    return !hasDict || WordSet::instance().weightOf(chars[i + 4]) >= 500;
+  }
+  if ((chars[i + 1] == "不" || chars[i + 1] == "没") && chars[i + 3] != "的") {
+    return !hasDict ||
+           WordSet::instance().weightOf(chars[i + 2] + chars[i + 3]) >= 200;
+  }
+  return false;
+}
+
+int findPolarSpan(const std::vector<std::string> &chars, bool hasDict) {
+  if (chars.size() < 4) return -1;
+  for (size_t i = 0; i + 3 < chars.size(); ++i) {
+    if (isValidPolarAt(chars, i, hasDict)) return static_cast<int>(i);
+  }
+  return -1;
+}
+
+bool isPolarNoiseSibling(const std::vector<std::string> &topChars,
+                         int topPolarStart,
+                         const std::vector<std::string> &candChars,
+                         bool hasDict) {
+  if (topPolarStart < 0 || candChars.size() != topChars.size()) return false;
+  const size_t p = static_cast<size_t>(topPolarStart);
+  if (p + 3 >= candChars.size() || isValidPolarAt(candChars, p, hasDict)) {
+    return false;
+  }
+  const std::string &topMid = topChars[p + 1];
+  const std::string &candMid = candChars[p + 1];
+  if (topMid == "不" && isBuCollisionTail(candMid)) {
+    return true;
+  }
+  if (candMid == topMid) {
+    const bool mismatchHead = candChars[p] != candChars[p + 2];
+    const bool wrongDe =
+        topMid == "不" && p + 4 < topChars.size() &&
+        topChars[p + 3] == "得" && candChars[p + 3] == "的";
+    return hasDict || mismatchHead || wrongDe;
+  }
+  return false;
+}
+
 }  // namespace
 
 std::string mergeOverlappingContext(const std::string &left,
@@ -1089,9 +1139,18 @@ RerankTrace rerankCandidatesWithGate(
   const size_t startPos = effectiveLockTop ? 1 : 0;
   const bool hasContext = !context.empty();
   const size_t contextLen = utf8Length(context);
+  const bool zeroContextNBest =
+      !hasContext && tiered && allowZeroContextNBest && length >= 4 && !trace.trustedTop;
   const size_t maxPos =
-      hasContext ? std::min<size_t>(3, slots.size() - 1) : 1;
+      (hasContext || zeroContextNBest) ? std::min<size_t>(3, slots.size() - 1) : 1;
   bool changed = false;
+  const bool hasDict = WordSet::instance().loaded();
+  const bool topIsPolar =
+      !evidences[slots[0]].corrected && evidences[slots[0]].coversWholeInput &&
+      length >= 4 &&
+      findPolarSpan(utf8Split(toSimplifiedIfLoaded(evidences[slots[0]].text)),
+                    hasDict) >= 0;
+
   for (size_t pos = startPos; pos < maxPos; ++pos) {
     const auto &topEv = evidences[slots[order[pos]]];
     const std::string topReading = normalizeCandidateSpelling(topEv.spelling);
@@ -1100,8 +1159,8 @@ RerankTrace rerankCandidatesWithGate(
     size_t best = pos;
     float lead = 0.65f;
     if (!hasContext) {
-      if (tiered && allowZeroContextNBest && length >= 4 && !trace.trustedTop) {
-        lead = (length >= 5) ? 0.85f : 1.15f;
+      if (zeroContextNBest) {
+        lead = (pos == 0) ? ((length >= 5) ? 0.85f : 1.15f) : 0.45f;
       } else {
         lead = tiered ? 1.8f : 1.6f;
       }
@@ -1121,9 +1180,28 @@ RerankTrace rerankCandidatesWithGate(
               ? (lookupAmbientBoost(candEv) - topAmbient)
               : 0.0f;
       const float boostDelta = regretDelta + ambientDelta;
-      // 规则 5：纠错候选只有在原始输入没有可信精确命中时，才允许争夺首位
-      if (pos == 0 && candEv.corrected && decision.hasTrustedExactHit) {
-        continue;
+      // 规则 5：纠错候选只有在原始输入没有可信精确命中时，才允许争夺首位；
+      // 且 4+ 字无纠错完整整句（如「数据库连接池偶尔会出现卡顿 / 手机充电线坏了得重新买一根」）
+      // 只有当整句纠错带来显著字均困惑度下降（>= 0.48 nat/字，如「谢谢你的帮足 -> 谢谢你的帮助」+1.92、
+      // 「我一会儿发个你 -> 我一会儿发给你」+0.54）时才允许接管首位，严防「连接处 / 买一份 / 三十分钟」误劫持
+      const float scoreDiff = scores[order[i]] - scores[order[pos]];
+      if (pos == 0 && candEv.corrected) {
+        if (decision.hasTrustedExactHit) continue;
+        if (!topEv.corrected && topEv.coversWholeInput && length >= 4 &&
+            !candEv.trustedDictionaryHit) {
+          if (topIsPolar || scoreDiff < 0.48f) continue;
+        }
+      }
+      // 保护经结构精修/精确命中成形的 A不AB / A没AB / A不A得B 首位（无论有无左上下文），
+      // 避免书面 LM 把合法正反问翻回非词典碰撞碎片（如 去不去小 / 面部免费 / 西部希望 / 开不开是），
+      // 同时放行同为合法正反问的备选（含同一正反问的长句）、可信词典词、用户词与强显式退格纠偏。
+      if (pos == 0 && topIsPolar &&
+          !candEv.trustedDictionaryHit && !candEv.userLearned &&
+          !candEv.userPinned && regretDelta < 1.5f) {
+        const auto candChars = utf8Split(toSimplifiedIfLoaded(candEv.text));
+        if (findPolarSpan(candChars, hasDict) < 0) {
+          continue;
+        }
       }
       // 保护用户学习词：非学习候选不得把已前移到次选位的学习词或词典外自造首选顶下去（除非用户刚对该词产生强显式纠偏）
       if (topEv.userLearned && !candEv.userLearned && regretDelta < 1.5f &&
@@ -1137,11 +1215,11 @@ RerankTrace rerankCandidatesWithGate(
       }
       const size_t distance =
           (pos == 0 && length == 1) ? std::min<size_t>(i, 4) : (i - pos);
-      float gain = (scores[order[i]] - scores[order[pos]]) *
-                       static_cast<float>(length) -
+      float gain = scoreDiff * static_cast<float>(length) -
                    penalty * static_cast<float>(distance) + boostDelta;
       if (candEv.corrected && !topEv.corrected) {
-        gain -= 0.85f;
+        // 4+ 字无纠错完整整句叠加额外保守惩罚，避免非真实错字的轻微偏好翻转首位
+        gain -= (pos == 0 && topEv.coversWholeInput && length >= 4) ? 2.0f : 0.85f;
       }
       if (tiered && pos == 0 && trace.trustedTop &&
           candEv.trustedDictionaryHit) {
@@ -1170,12 +1248,147 @@ RerankTrace rerankCandidatesWithGate(
     for (size_t i = best; i > pos; --i) order[i] = order[i - 1];
     order[pos] = winner;
     changed = true;
-    if (pos == 0) break;
+    if (pos == 0 && !zeroContextNBest) break;
   }
-  if (!changed) {
-    return finishUnchanged(slots.size(), true, "kept", modelUs);
+
+  // 在 applySwaps 移动表情之前先记录每条参与重排候选的得分，防止表情换位造成下标错位
+  std::unordered_map<std::string, float> slotScoreByText;
+  if (tiered && length >= 4 && slots.size() >= 2) {
+    slotScoreByText.reserve(slots.size() * 2);
+    for (size_t k = 0; k < slots.size(); ++k) {
+      slotScoreByText.emplace(evidences[slots[k]].text, scores[k]);
+    }
   }
-  return applySwaps(slots, order, candidates, evidences, modelUs);
+
+  RerankTrace outTrace =
+      changed ? applySwaps(slots, order, candidates, evidences, modelUs)
+              : finishUnchanged(slots.size(), true, "kept", modelUs);
+
+  // 清除候选栏前排不通顺的整句噪声：在 4+ 字整句且存在更短前缀词时，
+  // 把明显不通顺的非词典组句碎片（如「祥和人贴贴 / 餐补参与 / 多船舰外套」）
+  // 及干净整句后的低置信纠错异音碎片（如「连接处 / 买一份 / 三十分钟」）沉降到前 8 个前缀词之后，
+  // 保留真实通顺备选（如「想喝人贴贴 / 帮我复现一下...」）与词典词，并立刻露出可点选的前缀词。
+  if (tiered && length >= 4 && !slotScoreByText.empty()) {
+    std::vector<size_t> activeSlots;
+    activeSlots.reserve(slots.size());
+    for (size_t i = 0; i < evidences.size() && activeSlots.size() < slots.size(); ++i) {
+      if (isEmoji(evidences[i].text)) continue;
+      if (slotScoreByText.find(evidences[i].text) != slotScoreByText.end()) {
+        activeSlots.push_back(i);
+      }
+    }
+    const size_t blockEnd = activeSlots.empty() ? 0 : activeSlots.back();
+    bool hasShorterPrefix = false;
+    if (activeSlots.size() >= 2 && blockEnd + 1 < evidences.size()) {
+      for (size_t i = blockEnd + 1; i < evidences.size(); ++i) {
+        if (!evidences[i].coversWholeInput && !isEmoji(evidences[i].text)) {
+          hasShorterPrefix = true;
+          break;
+        }
+      }
+    }
+    if (hasShorterPrefix) {
+      const auto &topEv = evidences[activeSlots[0]];
+      const auto topChars = utf8Split(toSimplifiedIfLoaded(topEv.text));
+      const size_t topLen = topChars.size();
+      const int finalTopPolarStart =
+          (!topEv.corrected && topEv.coversWholeInput && topLen >= 4)
+              ? findPolarSpan(topChars, hasDict)
+              : -1;
+      const bool finalTopIsPolar = finalTopPolarStart >= 0;
+      const float topTotal =
+          slotScoreByText[topEv.text] * static_cast<float>(topLen);
+      std::vector<bool> demoteMask(evidences.size(), false);
+      bool anyDemoted = false;
+      for (size_t k = 1; k < activeSlots.size(); ++k) {
+        const size_t idx = activeSlots[k];
+        const auto &ev = evidences[idx];
+        if (ev.trustedDictionaryHit || ev.userPinned || ev.userLearned ||
+            ev.source == CandidateSource::QuickPhrase ||
+            ev.source == CandidateSource::AssociationCompletion) {
+          continue;
+        }
+        const auto candChars = utf8Split(toSimplifiedIfLoaded(ev.text));
+        const size_t candLen = candChars.size();
+        if (candLen == 0) continue;
+        const float candTotal =
+            slotScoreByText[ev.text] * static_cast<float>(candLen);
+        const float gap = topTotal - candTotal;
+        const float avgGap = gap / static_cast<float>(candLen);
+        const bool implausible =
+            (gap >= 3.5f && avgGap >= 0.45f) ||
+            (gap >= 3.2f && avgGap >= 0.75f) ||
+            gap >= 8.5f;
+        const bool noisyCorr =
+            !topEv.corrected && ev.corrected &&
+            (finalTopIsPolar || gap >= -2.5f ||
+             (-gap / static_cast<float>(candLen)) < 0.48f);
+        const bool polarNoise =
+            finalTopIsPolar && !ev.corrected &&
+            isPolarNoiseSibling(topChars, finalTopPolarStart, candChars,
+                                hasDict);
+        if (implausible || noisyCorr || polarNoise) {
+          demoteMask[idx] = true;
+          if (idx + 1 < evidences.size() && isEmoji(evidences[idx + 1].text)) {
+            demoteMask[idx + 1] = true;
+          }
+          anyDemoted = true;
+        }
+      }
+      if (anyDemoted) {
+        Candidates keptCands;
+        CandidateEvidenceList keptEvs;
+        Candidates demotedCands;
+        CandidateEvidenceList demotedEvs;
+        keptCands.reserve(candidates.size());
+        keptEvs.reserve(evidences.size());
+        size_t prefixesAfterBlock = 0;
+        bool inserted = false;
+        for (size_t i = 0; i < candidates.size(); ++i) {
+          if (demoteMask[i]) {
+            demotedCands.push_back(std::move(candidates[i]));
+            demotedEvs.push_back(std::move(evidences[i]));
+            continue;
+          }
+          if (!inserted && i > blockEnd) {
+            if (!evidences[i].coversWholeInput && !isEmoji(evidences[i].text)) {
+              ++prefixesAfterBlock;
+            }
+          }
+          keptCands.push_back(std::move(candidates[i]));
+          keptEvs.push_back(std::move(evidences[i]));
+          if (!inserted && prefixesAfterBlock >= 8) {
+            const bool nextIsEmoji =
+                (i + 1 < candidates.size() && !demoteMask[i + 1] &&
+                 isEmoji(evidences[i + 1].text));
+            if (!nextIsEmoji) {
+              for (size_t d = 0; d < demotedCands.size(); ++d) {
+                keptCands.push_back(std::move(demotedCands[d]));
+                keptEvs.push_back(std::move(demotedEvs[d]));
+              }
+              demotedCands.clear();
+              demotedEvs.clear();
+              inserted = true;
+            }
+          }
+        }
+        if (!inserted) {
+          for (size_t d = 0; d < demotedCands.size(); ++d) {
+            keptCands.push_back(std::move(demotedCands[d]));
+            keptEvs.push_back(std::move(demotedEvs[d]));
+          }
+        }
+        candidates = std::move(keptCands);
+        evidences = std::move(keptEvs);
+        if (outTrace.modelResult == "kept") {
+          outTrace.modelResult = "reordered";
+        }
+        outTrace.afterSources = countEvidenceSources(evidences);
+        outTrace.totalUs = elapsedUs(totalStart);
+      }
+    }
+  }
+  return outTrace;
 }
 
 }  // namespace zg

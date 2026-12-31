@@ -137,4 +137,40 @@ class PredictionFusionTest {
         assertTrue(result.topicCacheCount > 0)
         assertTrue(result.candidates.any { it.word == "架构" || it.word == "评审" })
     }
+
+    @Test
+    fun `笔画逐字模式个人连打与点击联想词跨重启稳居联想前排`() {
+        // 模拟用户连打人名「张→伟」两次并点击过一次联想词，随后序列化重启恢复
+        val assoc = ChineseAssociation.empty()
+        val nowMs = System.currentTimeMillis()
+        repeat(2) { assoc.recordAll("张", "张", "伟", nowMs = nowMs) }
+        val restoredAssoc = ChineseAssociation.parse(assoc.toText())
+
+        val fb = PredictionFeedback.empty()
+        fb.recordShown("张", listOf("三", "伟", "总"), nowSec = nowMs / 1000L)
+        fb.recordClick("张", "伟", nowSec = nowMs / 1000L)
+        val restoredFb = PredictionFeedback.parse(fb.toText(nowMs / 1000L), nowSec = nowMs / 1000L)
+
+        val personal = object : PredictionFusion.Personal {
+            override fun observations(context: String): Int = restoredAssoc.observations(context)
+            override fun candidateScores(context: String): List<Pair<String, Int>> = restoredAssoc.candidateScores(context)
+            override fun cascadingScores(context: String, limit: Int): List<Pair<String, Double>> =
+                restoredAssoc.cascadingScores(context, limit)
+        }
+        val strokeConfig = PredictionFusion.Config(
+            personalWeight = 1.65,
+            confidenceEvents = 2,
+            personalSingleCharScale = 0.90,
+            allowSingleCharPersonalSuffix = true,
+        )
+        val merged = PredictionFusion.merge(
+            contexts = listOf("我是张", "张"),
+            rime = emptyList(),
+            personal = personal,
+            wholeWord = false,
+            adjust = { w -> restoredFb.multiplier("张", w, nowSec = nowMs / 1000L).coerceAtLeast(0.25) },
+            config = strokeConfig,
+        )
+        assertTrue(merged.take(3).contains("伟"), "笔画模式重启后「张→伟」应稳居联想前 3：$merged")
+    }
 }

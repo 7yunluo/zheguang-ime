@@ -121,6 +121,59 @@ class PredictionFeedback private constructor(
         return row.values.any { it.clicks * decayFactor(it.lastSec, nowSec) >= MIN_KEEP_VALUE }
     }
 
+    /**
+     * 返回该上文下用户显式点击过的联想词及衰减后点击次数（按点击强度降序），
+     * 供笔画等组字上下文提权反哺使用。
+     */
+    @Synchronized
+    fun clickedWords(
+        context: String,
+        limit: Int = 12,
+        nowSec: Long = currentUnixSec(),
+    ): List<Pair<String, Double>> {
+        if (context.isEmpty() || limit <= 0) return emptyList()
+        val row = rows[context] ?: return emptyList()
+        val out = ArrayList<Pair<String, Double>>()
+        for ((word, stat) in row) {
+            val factor = decayFactor(stat.lastSec, nowSec)
+            if (factor <= 0.0) continue
+            val effClicks = stat.clicks * factor
+            if (effClicks >= MIN_KEEP_VALUE) {
+                out.add(word to effClicks)
+            }
+        }
+        if (out.isEmpty()) return emptyList()
+        out.sortByDescending { it.second }
+        return if (out.size > limit) out.subList(0, limit) else out
+    }
+
+    /** 撤销一次刚记入的点击（5 秒内退格回滚误点联想词）。 */
+    @Synchronized
+    fun decrementClick(
+        context: String,
+        word: String,
+        nowSec: Long = currentUnixSec(),
+    ): Boolean {
+        val row = rows[context] ?: return false
+        val stat = row[word] ?: return false
+        val factor = decayFactor(stat.lastSec, nowSec)
+        val effClicks = (stat.clicks * factor - 1.0).coerceAtLeast(0.0)
+        stat.shown = (stat.shown * factor).coerceAtMost(MAX_STAT_VALUE)
+        stat.clicks = effClicks
+        stat.lastSec = nowSec
+        if (stat.shown < MIN_KEEP_VALUE && stat.clicks < MIN_KEEP_VALUE) {
+            row.remove(word)
+            if (row.isEmpty()) rows.remove(context)
+        }
+        return true
+    }
+
+    /** 清空全部反馈记录。 */
+    @Synchronized
+    fun clear() {
+        rows.clear()
+    }
+
     /** 一行一条：`上文<TAB>词<TAB>展示<TAB>点击<TAB>时间戳`。 */
     @Synchronized
     fun toText(nowSec: Long = currentUnixSec()): String = buildString {

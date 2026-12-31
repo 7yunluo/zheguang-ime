@@ -37,6 +37,12 @@ internal object RimeUserWords {
     /** 水位文件头：区分老版 UpdateEntry 写出的旧 userdb（tick 衰减错位），升级后强制重刷一遍。 */
     private const val STAMP_HEADER = "# rime-user-words v2"
 
+    /** 整句组词词典水位头：v3 起排除自动学习系统词与单字，升级时顺带扫描 userdb 残留并彻底写入删除标记。 */
+    private const val SCRIPT_STAMP_HEADER = "# rime-user-words v3"
+
+    private fun stampHeaderOf(dict: String): String =
+        if (dict == SCRIPT_USER_DICT) SCRIPT_STAMP_HEADER else STAMP_HEADER
+
     /** 水位文件内容：[seeded] 为假说明 userdb 还是老版写入方式，需要整份重种。 */
     private class Stamp(val seeded: Boolean, val counts: Map<String, Int>)
 
@@ -123,15 +129,24 @@ internal object RimeUserWords {
         val dbDir = File(userDataDir, "$dict.userdb")
         // 词典目录被删过时水位不作数，按「全部新增」整份重推
         val live = dbDir.isDirectory
-        val stamp = if (live) readStamp(stampFile) else Stamp(seeded = false, counts = emptyMap())
+        val header = stampHeaderOf(dict)
+        val stamp = if (live) readStamp(stampFile, header) else Stamp(seeded = false, counts = emptyMap())
         val pushed = stamp.counts
         val forceSeed = !stamp.seeded
         if (shouldYield()) return YIELDED
-        val db = if (live && refresh) readDb(dbDir) else null
+        val needDbScan = live && (refresh || (dict == SCRIPT_USER_DICT && forceSeed))
+        val db = if (needDbScan) readDb(dbDir) else null
         if (shouldYield()) return YIELDED
         val changes = ArrayList<Change>()
-        // 先记删除标记再写留下的词：同一批里按顺序落到 leveldb
-        for (key in pushed.keys.minus(desired.keys).sorted()) {
+        // 先记删除标记再写留下的词：同一批里按顺序落到 leveldb；升级清理 user_words_script 时一并清掉 db 中残留的旧系统词
+        val staleKeys = LinkedHashSet<String>(pushed.keys)
+        if (db != null && dict == SCRIPT_USER_DICT && forceSeed) {
+            for ((k, state) in db.entries) {
+                if (state.commits >= 0) staleKeys.add(k)
+            }
+        }
+        staleKeys.removeAll(desired.keys)
+        for (key in staleKeys.sorted()) {
             changes.add(Change(key, -1, 0.0, null))
         }
         for ((key, count) in desired) {
@@ -151,14 +166,14 @@ internal object RimeUserWords {
         }
         val working = HashMap(pushed)
         if (changes.isEmpty()) {
-            if (!stampFile.isFile || forceSeed) writeStamp(stampFile, working, seeded = true)
+            if (!stampFile.isFile || forceSeed) writeStamp(stampFile, working, seeded = true, header = header)
             return 0
         }
         var written = 0
         var index = 0
         while (index < changes.size) {
             if (shouldYield()) {
-                if (written > 0) writeStamp(stampFile, working, seeded = stamp.seeded)
+                if (written > 0) writeStamp(stampFile, working, seeded = stamp.seeded, header = header)
                 return YIELDED
             }
             val end = minOf(index + BATCH, changes.size)
@@ -172,7 +187,7 @@ internal object RimeUserWords {
             )
             if (result < 0) {
                 // 这一批没落盘：保留旧的 seeded 标记，等全量重写完再落新版本头
-                writeStamp(stampFile, working, seeded = stamp.seeded)
+                writeStamp(stampFile, working, seeded = stamp.seeded, header = header)
                 Log.w(TAG, "用户词典 $dict 写入失败 $result")
                 return -1
             }
@@ -183,7 +198,7 @@ internal object RimeUserWords {
             }
             index = end
         }
-        writeStamp(stampFile, working, seeded = true)
+        writeStamp(stampFile, working, seeded = true, header = header)
         return written
     }
 
@@ -195,7 +210,8 @@ internal object RimeUserWords {
         if (desired.isEmpty()) return 0
         val stampFile = File(userDataDir, "$dict.tsv")
         val dbDir = File(userDataDir, "$dict.userdb")
-        val stamp = if (dbDir.isDirectory) readStamp(stampFile) else Stamp(seeded = false, counts = emptyMap())
+        val header = stampHeaderOf(dict)
+        val stamp = if (dbDir.isDirectory) readStamp(stampFile, header) else Stamp(seeded = false, counts = emptyMap())
         val pushed = stamp.counts
         val changes = ArrayList<Change>(desired.size)
         for ((key, count) in desired) {
@@ -220,7 +236,7 @@ internal object RimeUserWords {
             change.target?.let { working[change.key] = it }
         }
         // 即时补写只动当前条目，未经过全量 sync 重种前保留原 seeded 状态
-        writeStamp(stampFile, working, seeded = stamp.seeded && dbDir.isDirectory)
+        writeStamp(stampFile, working, seeded = stamp.seeded && dbDir.isDirectory, header = header)
         return result
     }
 
@@ -234,10 +250,11 @@ internal object RimeUserWords {
         if (code.isEmpty() || word.isEmpty()) return false
         if (RimeNative.nativeDeleteUserWord(dict, code, word) != 1) return false
         val stampFile = File(userDataDir, "$dict.tsv")
-        val stamp = readStamp(stampFile)
+        val header = stampHeaderOf(dict)
+        val stamp = readStamp(stampFile, header)
         val key = keyOf(code, word)
         if (stamp.counts.containsKey(key)) {
-            writeStamp(stampFile, stamp.counts - key, seeded = stamp.seeded)
+            writeStamp(stampFile, stamp.counts - key, seeded = stamp.seeded, header = header)
         }
         return true
     }
@@ -298,8 +315,8 @@ internal object RimeUserWords {
 
     private fun wordOf(key: String): String = key.substringAfter('\t')
 
-    /** 读水位：首行有 [STAMP_HEADER] 表示已由 SetEntry 重种过，其余行是 `码<TAB>词<TAB>次数`。 */
-    private fun readStamp(file: File): Stamp {
+    /** 读水位：首行有 [header] 表示已由 SetEntry 重种过，其余行是 `码<TAB>词<TAB>次数`。 */
+    private fun readStamp(file: File, header: String = STAMP_HEADER): Stamp {
         if (!file.isFile) return Stamp(seeded = false, counts = emptyMap())
         val result = HashMap<String, Int>()
         var seeded = false
@@ -308,7 +325,7 @@ internal object RimeUserWords {
             file.forEachLine { line ->
                 if (first) {
                     first = false
-                    if (line == STAMP_HEADER) {
+                    if (line == header) {
                         seeded = true
                         return@forEachLine
                     }
@@ -323,9 +340,14 @@ internal object RimeUserWords {
         return Stamp(seeded = seeded, counts = result)
     }
 
-    private fun writeStamp(file: File, counts: Map<String, Int>, seeded: Boolean) {
+    private fun writeStamp(
+        file: File,
+        counts: Map<String, Int>,
+        seeded: Boolean,
+        header: String = STAMP_HEADER,
+    ) {
         val text = buildString {
-            if (seeded) append(STAMP_HEADER).append('\n')
+            if (seeded) append(header).append('\n')
             for (key in counts.keys.sorted()) {
                 append(key).append('\t').append(counts.getValue(key)).append('\n')
             }

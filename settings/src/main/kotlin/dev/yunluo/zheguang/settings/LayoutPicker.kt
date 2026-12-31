@@ -66,9 +66,9 @@ internal data class LayoutChoice(
     val caption: String,
 )
 
-/** 这一页沿用哪一套外观配置：只有九键有自己的，其余都是 26 键那套。 */
+/** 这一页沿用哪一套外观配置：九键与笔画共用九键那套，其余都是 26 键那套。 */
 internal val LayoutChoice.kind: KeyboardLayoutKind
-    get() = if (layout == ZgSettingsKeys.LAYOUT_NINE) KeyboardLayoutKind.NINE else KeyboardLayoutKind.QWERTY
+    get() = KeyboardLayoutKind.ofInputLayout(layout)
 
 /** 预览下面那一行方案的高度：上下间距 + 一行文字。 */
 private val CHOICE_ROW_HEIGHT = 68.dp

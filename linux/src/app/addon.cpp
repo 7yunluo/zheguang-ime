@@ -74,6 +74,7 @@
 #include "core/pipeline.h"
 #include "core/punctuation.h"
 #include "core/quick_phrases.h"
+#include "core/schema_kind.h"
 #include "core/sentence_guess_engine.h"
 #include "core/session_topic_cache.h"
 #include "core/settings.h"
@@ -306,8 +307,7 @@ class ZheGuangState : public InputContextProperty {
 };
 
 bool isKnownSchema(const std::string &id) {
-  return id == "zheguang_pinyin" || id == "zheguang_flypy" ||
-         id == "zheguang_ziranma" || id == "zheguang_microsoft";
+  return zg::isKnownDesktopSchema(id);
 }
 
 void logDiag(const std::string &msg) {
@@ -1093,6 +1093,11 @@ class ZheGuangEngine : public InputMethodEngineV2 {
         settings_.fuzzyEnabled ? settings_.fuzzyRules : std::set<std::string>();
     const bool fullAbbrevBefore = settings_.fullPinyinAbbrev;
     const bool doubleAbbrevBefore = settings_.doublePinyinAbbrev;
+    const bool wubiAutoSelectBefore = settings_.wubiAutoSelect;
+    const std::string wubiAutoClearBefore = settings_.wubiAutoClear;
+    const bool wubiUserDictBefore = settings_.wubiUserDict;
+    const bool wubiAutoEncodeBefore = settings_.wubiAutoEncode;
+    const bool wubiSingleCharFirstBefore = settings_.wubiSingleCharFirst;
     const std::string grammarBefore = settings_.grammarModel;
     const int64_t grammarRevBefore = settings_.grammarModelRevision;
     const bool guessBefore = settings_.sentenceGuess;
@@ -1137,10 +1142,16 @@ class ZheGuangEngine : public InputMethodEngineV2 {
     const bool abbrevChanged =
         (settings_.fullPinyinAbbrev != fullAbbrevBefore) ||
         (settings_.doublePinyinAbbrev != doubleAbbrevBefore);
+    const bool wubiPatchChanged =
+        (settings_.wubiAutoSelect != wubiAutoSelectBefore) ||
+        (settings_.wubiAutoClear != wubiAutoClearBefore) ||
+        (settings_.wubiUserDict != wubiUserDictBefore) ||
+        (settings_.wubiAutoEncode != wubiAutoEncodeBefore) ||
+        (settings_.wubiSingleCharFirst != wubiSingleCharFirstBefore);
     const bool grammarChanged =
         (settings_.grammarModel != grammarBefore) ||
         (settings_.grammarModelRevision != grammarRevBefore);
-    if (fuzzyChanged || abbrevChanged || grammarChanged) {
+    if (fuzzyChanged || abbrevChanged || grammarChanged || wubiPatchChanged) {
       const zg::SchemaPatchResult patchRes = applySchemaPatchesOnDisk();
       const bool fullCheck =
           patchRes.anyDeleted || patchRes.anyChanged || grammarChanged;
@@ -1326,8 +1337,14 @@ class ZheGuangEngine : public InputMethodEngineV2 {
     zg::SchemaAbbrevOptions abbrev;
     abbrev.fullPinyinAbbrev = settings_.fullPinyinAbbrev;
     abbrev.doublePinyinAbbrev = settings_.doublePinyinAbbrev;
-    return zg::writeSchemaPatches(zg::sharedDir(), zg::userDir(), effective,
-                                  grammar, abbrev);
+    zg::SchemaPatchResult res = zg::writeSchemaPatches(
+        zg::sharedDir(), zg::userDir(), effective, grammar, abbrev);
+    const zg::SchemaPatchResult wubiRes =
+        zg::writeWubiSchemaPatches(zg::sharedDir(), zg::userDir(), settings_);
+    res.written += wubiRes.written;
+    res.anyDeleted = res.anyDeleted || wubiRes.anyDeleted;
+    res.anyChanged = res.anyChanged || wubiRes.anyChanged;
+    return res;
   }
 
   /** 后台重新部署一次，下一次按键时重选方案把新表读进来。 */
@@ -1408,9 +1425,8 @@ class ZheGuangEngine : public InputMethodEngineV2 {
   }
 
   void SchemaDoublePinyin() {
-    doublePinyinSchema_ = settings_.schema == "zheguang_flypy" ||
-                          settings_.schema == "zheguang_ziranma" ||
-                          settings_.schema == "zheguang_microsoft";
+    doublePinyinSchema_ = zg::isDoublePinyinSchema(settings_.schema);
+    wubiSchema_ = zg::isWubiSchema(settings_.schema);
   }
 
   bool ensureSession(ZheGuangState *state) {
@@ -1484,7 +1500,8 @@ class ZheGuangEngine : public InputMethodEngineV2 {
     engine().setOption(state->session, "emoji", settings_.emoji);
     engine().setOption(state->session, "full_shape", settings_.fullShape);
     engine().applyCorrectionProperties(state->session, settings_,
-                                       doublePinyinSchema_);
+                                       doublePinyinSchema_,
+                                       /*probe=*/wubiSchema_);
     if (schemaOk) {
       state->appliedDeployGen = deployGeneration_.load();
       state->appliedConfigGen = configGeneration_;
@@ -1494,10 +1511,10 @@ class ZheGuangEngine : public InputMethodEngineV2 {
 
   /** 保存 settings_ 到磁盘并刷新文件时间戳。 */
   void saveSettings() {
-    if (settings_.schema == "zheguang_flypy" ||
-        settings_.schema == "zheguang_ziranma" ||
-        settings_.schema == "zheguang_microsoft") {
+    if (zg::isDoublePinyinSchema(settings_.schema)) {
       settings_.lastDoubleSchema = settings_.schema;
+    } else if (zg::isWubiSchema(settings_.schema)) {
+      settings_.lastWubiSchema = settings_.schema;
     }
     settings_.save();
     struct stat info {};
@@ -1544,6 +1561,12 @@ class ZheGuangEngine : public InputMethodEngineV2 {
     }
     if (settings_.schema == "zheguang_microsoft") {
       return "微软双拼";
+    }
+    if (settings_.schema == "zheguang_wubi86") {
+      return "五笔86";
+    }
+    if (settings_.schema == "zheguang_wubi86_pinyin") {
+      return "五笔拼音";
     }
     return "拼音";
   }
@@ -1654,6 +1677,31 @@ class ZheGuangEngine : public InputMethodEngineV2 {
     ui.registerAction("zheguang-mode-microsoft", modeMicrosoftAction_.get());
     modeMenu_->addAction(modeMicrosoftAction_.get());
 
+    modeWubi86Action_ = std::make_unique<ZheGuangAction>(
+        [](InputContext *) { return "五笔 86"; },
+        [this](InputContext *ic) {
+          switchInputMode(ic, /*ascii=*/false, "zheguang_wubi86", "menu:wubi86");
+        },
+        [this](InputContext *ic) {
+          return !effectiveAsciiFor(ic) && settings_.schema == "zheguang_wubi86";
+        });
+    ui.registerAction("zheguang-mode-wubi86", modeWubi86Action_.get());
+    modeMenu_->addAction(modeWubi86Action_.get());
+
+    modeWubi86PinyinAction_ = std::make_unique<ZheGuangAction>(
+        [](InputContext *) { return "五笔 86 拼音"; },
+        [this](InputContext *ic) {
+          switchInputMode(ic, /*ascii=*/false, "zheguang_wubi86_pinyin",
+                          "menu:wubi86_pinyin");
+        },
+        [this](InputContext *ic) {
+          return !effectiveAsciiFor(ic) &&
+                 settings_.schema == "zheguang_wubi86_pinyin";
+        });
+    ui.registerAction("zheguang-mode-wubi86-pinyin",
+                      modeWubi86PinyinAction_.get());
+    modeMenu_->addAction(modeWubi86PinyinAction_.get());
+
     modeAction_ = std::make_unique<ZheGuangAction>(
         [this](InputContext *ic) { return currentModeLabel(ic); },
         [this](InputContext *ic) { switchInputMode(ic, !effectiveAsciiFor(ic)); });
@@ -1753,7 +1801,8 @@ class ZheGuangEngine : public InputMethodEngineV2 {
         modeAction_.get(),          modeAsciiAction_.get(),
         modePinyinAction_.get(),    modeDoubleToggleAction_.get(),
         modeFlypyAction_.get(),     modeZiranmaAction_.get(),
-        modeMicrosoftAction_.get(), punctAction_.get(),
+        modeMicrosoftAction_.get(), modeWubi86Action_.get(),
+        modeWubi86PinyinAction_.get(), punctAction_.get(),
         traditionalAction_.get(),   emojiAction_.get(),
         fullShapeAction_.get(),     clipboardAction_.get(),
     };
@@ -2078,9 +2127,9 @@ class ZheGuangEngine : public InputMethodEngineV2 {
   /** 换页或换候选后重画候选栏与预编辑。 */
   void update(InputContext *ic, ZheGuangState *state);
 
-  /** 把 rime 里已经确定的上屏文字交给应用。 */
-  void flushCommit(InputContext *ic, ZheGuangState *state,
-                   bool countInStats = true);
+  /** 把 rime 里已经确定的上屏文字交给应用；返回本次实际落屏文本（空串表示无上屏）。 */
+  std::string flushCommit(InputContext *ic, ZheGuangState *state,
+                          bool countInStats = true);
   zg::AutoSpacePlan planPanguAutoSpace(InputContext *ic,
                                        const ZheGuangState *state,
                                        const std::string &incoming,
@@ -2218,6 +2267,7 @@ class ZheGuangEngine : public InputMethodEngineV2 {
   bool ready_ = false;
   bool asciiMode_ = false;
   bool doublePinyinSchema_ = false;
+  bool wubiSchema_ = false;
   uint32_t tapModSym_ = 0;
   int64_t probeSession_ = 0;
   std::string probeCacheKey_;
@@ -2230,6 +2280,8 @@ class ZheGuangEngine : public InputMethodEngineV2 {
   std::unique_ptr<ZheGuangAction> modeFlypyAction_;
   std::unique_ptr<ZheGuangAction> modeZiranmaAction_;
   std::unique_ptr<ZheGuangAction> modeMicrosoftAction_;
+  std::unique_ptr<ZheGuangAction> modeWubi86Action_;
+  std::unique_ptr<ZheGuangAction> modeWubi86PinyinAction_;
   std::unique_ptr<ZheGuangAction> punctAction_;
   std::unique_ptr<ZheGuangAction> traditionalAction_;
   std::unique_ptr<ZheGuangAction> emojiAction_;
@@ -2257,8 +2309,8 @@ zg::AssembleOptions ZheGuangEngine::assembleOptions(const std::string &input) co
   options.omission = settings_.omission;
   options.correctionStrength = settings_.correctionStrength;
   options.rareChars = settings_.rareChars;
-  options.mixed = settings_.mixedInput;
-  options.mixedPinyinValid = readsAsPinyin(input);
+  options.mixed = zg::isPureWubiSchema(settings_.schema) ? false : settings_.mixedInput;
+  options.mixedPinyinValid = wubiSchema_ ? false : readsAsPinyin(input);
   options.precedingContext = zg::WordPairs::instance().activeRecentContext();
   options.traditional = settings_.traditional;
   options.blocked.insert(settings_.blockedWords.begin(),
@@ -2661,7 +2713,8 @@ void ZheGuangEngine::scheduleStateGuess(ZheGuangState *state,
   if (state == nullptr) {
     return;
   }
-  if (!settings_.sentenceGuess || input.empty() || !state->englishWord.empty() ||
+  if (!settings_.sentenceGuess || wubiSchema_ || zg::isWubiSchema(schema) ||
+      input.empty() || !state->englishWord.empty() ||
       state->assembled.empty()) {
     cancelStateGuess(state);
     return;
@@ -2694,7 +2747,7 @@ void ZheGuangEngine::scheduleStateGuess(ZheGuangState *state,
 }
 
 void ZheGuangEngine::onGuessReady() {
-  if (!settings_.sentenceGuess) {
+  if (!settings_.sentenceGuess || wubiSchema_) {
     return;
   }
   InputContext *ic = focusedIc();
@@ -2930,43 +2983,45 @@ std::string ZheGuangEngine::applyPanguAutoSpace(
   return planPanguAutoSpace(ic, state, incoming, includeAfter).text;
 }
 
-void ZheGuangEngine::flushCommit(InputContext *ic, ZheGuangState *state,
-                                 bool countInStats) {
+std::string ZheGuangEngine::flushCommit(InputContext *ic, ZheGuangState *state,
+                                        bool countInStats) {
   // selectCandidate 之后 rime 已经把 input 清空了，词面的音节边界只能用上屏前那份
   const std::string code = state->spelledInput;
   const std::string committed = engine().commit(state->session);
-  if (!committed.empty()) {
-    // 攒下的大写字母按它当初的位置夹进词面
-    const std::string out = zg::splitByLiterals(committed, code, state->literals,
-                                                doublePinyinSchema_);
-    const std::string spaced = applyPanguAutoSpace(ic, state, out, true);
-    ic->commitString(spaced);
-    state->lastCommittedChunk += spaced;
-    state->smartPunct.onTextCommitted(spaced);
-    if (!isPrivateContext(ic)) {
-      appendLinuxEditorContext(state, spaced);
-    } else {
-      state->editorContextBefore.clear();
-    }
-    if (!countInStats) {
-      recordCommit(ic, committed, /*asWord=*/false, /*countInStats=*/false);
-    } else if (!state->pickedQuickPhrases.empty()) {
-      const std::string statsText =
-          zg::stripQuickPhraseParts(committed, state->pickedQuickPhrases);
-      recordCommit(ic, committed, /*asWord=*/false, /*countInStats=*/false);
-      if (!statsText.empty()) {
-        recordStatsCommit(ic, statsText, /*asWord=*/true);
-      }
-    } else {
-      recordCommit(ic, committed, /*asWord=*/true, /*countInStats=*/true);
-    }
-    state->pickedQuickPhrases.clear();
-    const std::string litText = zg::literalsText(state->literals);
-    if (!litText.empty()) {
-      recordCommit(ic, litText, /*asWord=*/false, /*countInStats=*/true);
-    }
-    state->literals.clear();
+  if (committed.empty()) {
+    return {};
   }
+  // 攒下的大写字母按它当初的位置夹进词面
+  const std::string out = zg::splitByLiterals(committed, code, state->literals,
+                                              doublePinyinSchema_, wubiSchema_);
+  const std::string spaced = applyPanguAutoSpace(ic, state, out, true);
+  ic->commitString(spaced);
+  state->lastCommittedChunk += spaced;
+  state->smartPunct.onTextCommitted(spaced);
+  if (!isPrivateContext(ic)) {
+    appendLinuxEditorContext(state, spaced);
+  } else {
+    state->editorContextBefore.clear();
+  }
+  if (!countInStats) {
+    recordCommit(ic, committed, /*asWord=*/false, /*countInStats=*/false);
+  } else if (!state->pickedQuickPhrases.empty()) {
+    const std::string statsText =
+        zg::stripQuickPhraseParts(committed, state->pickedQuickPhrases);
+    recordCommit(ic, committed, /*asWord=*/false, /*countInStats=*/false);
+    if (!statsText.empty()) {
+      recordStatsCommit(ic, statsText, /*asWord=*/true);
+    }
+  } else {
+    recordCommit(ic, committed, /*asWord=*/true, /*countInStats=*/true);
+  }
+  state->pickedQuickPhrases.clear();
+  const std::string litText = zg::literalsText(state->literals);
+  if (!litText.empty()) {
+    recordCommit(ic, litText, /*asWord=*/false, /*countInStats=*/true);
+  }
+  state->literals.clear();
+  return spaced;
 }
 
 void ZheGuangEngine::update(InputContext *ic, ZheGuangState *state) {
@@ -3023,11 +3078,15 @@ void ZheGuangEngine::update(InputContext *ic, ZheGuangState *state) {
   }
   const std::string input = engine().input(state->session);
   if (!input.empty()) {
+    const std::string currentSchema = engine().currentSchema(state->session);
+    const bool isWubi = zg::isWubiSchema(currentSchema);
     // 预留下一页所需条数；用户翻页接近末尾且引擎还有更多候选时自动扩容，保证单字可无限翻页
-    const int expected = zg::expectedSyllables(input, doublePinyinSchema_);
     const int baseLimit =
-        expected == 1 ? std::max(settings_.candidateLimit, 200)
-                      : settings_.candidateLimit;
+        isWubi
+            ? std::max(settings_.candidateLimit, 60)
+            : (zg::expectedSyllables(input, doublePinyinSchema_) == 1
+                   ? std::max(settings_.candidateLimit, 200)
+                   : settings_.candidateLimit);
     if (state->spelledInput != input || state->fetchLimit < baseLimit) {
       state->fetchLimit = baseLimit;
     }
@@ -3065,35 +3124,38 @@ void ZheGuangEngine::update(InputContext *ic, ZheGuangState *state) {
       const std::set<std::string> fuzzyIds =
           settings_.fuzzyEnabled ? settings_.fuzzyRules : std::set<std::string>{};
       const std::string activeCode = zg::appendedCode(snapshot.preedit, input);
-      const std::string currentSchema = engine().currentSchema(state->session);
       options.schema = currentSchema;
       options.uncommittedInput = activeCode;
       options.fuzzyRules = fuzzyIds;
-      const auto priorityEntries =
-          zg::UserWords::instance().priorityEntriesFor(activeCode, currentSchema,
-                                                       fuzzyIds);
-      const bool convertTrad =
-          options.traditional && zg::HanVariant::instance().loaded();
       options.priorityWords.clear();
       options.learnedCandidates.clear();
-      for (const auto &entry : priorityEntries) {
-        const std::string displayWord =
-            convertTrad ? zg::HanVariant::instance().toTraditional(entry.word)
-                        : entry.word;
-        if (entry.manual) {
-          options.priorityWords.push_back(displayWord);
-        } else {
-          options.learnedCandidates.push_back(
-              {displayWord, entry.count, entry.recentAt, entry.personalScore,
-               entry.exactMatch});
+      if (!isWubi) {
+        const auto priorityEntries =
+            zg::UserWords::instance().priorityEntriesFor(activeCode, currentSchema,
+                                                         fuzzyIds);
+        const bool convertTrad =
+            options.traditional && zg::HanVariant::instance().loaded();
+        for (const auto &entry : priorityEntries) {
+          const std::string displayWord =
+              convertTrad ? zg::HanVariant::instance().toTraditional(entry.word)
+                          : entry.word;
+          if (entry.manual) {
+            options.priorityWords.push_back(displayWord);
+          } else {
+            options.learnedCandidates.push_back(
+                {displayWord, entry.count, entry.recentAt, entry.personalScore,
+                 entry.exactMatch});
+          }
         }
       }
-      if (settings_.mixedInput) {
+      if (settings_.mixedInput && !zg::isPureWubiSchema(currentSchema)) {
         options.learnedEnglish = zg::EnglishLearned::instance().candidates(
             zg::asciiLetters(activeCode));
+      } else {
+        options.learnedEnglish.clear();
       }
       options.demoted = state->demote.activeDemoted();
-      if (settings_.sentenceGuess && state->guessInput == input &&
+      if (!isWubi && settings_.sentenceGuess && state->guessInput == input &&
           !state->guessCandidate.empty()) {
         options.guessCandidate = state->guessCandidate;
       }
@@ -3120,18 +3182,22 @@ void ZheGuangEngine::update(InputContext *ic, ZheGuangState *state) {
           static_cast<int>(state->assembled.size()) >= needed) {
         break;
       }
-      // 翻倍读取后有效候选没再增长：单音节或已进入单字段说明单字全部读完，其余只剩被裁剪的超长词
-      const int activeExpected =
-          zg::expectedSyllables(activeCode, doublePinyinSchema_);
-      const bool hasSingle = std::any_of(
-          state->assembled.begin(), state->assembled.end(),
-          [](const zg::Candidate &item) {
-            return zg::utf8Length(item.text) == 1 &&
-                   zg::hanCount(item.text) == 1;
-          });
-      if (!grew &&
-          (activeExpected <= 1 || hasSingle || state->fetchLimit >= 4096)) {
+      if (!grew && (isWubi || state->fetchLimit >= 4096)) {
         break;
+      }
+      if (!grew) {
+        // 翻倍读取后有效候选没再增长：单音节或已进入单字段说明单字全部读完，其余只剩被裁剪的超长词
+        const int activeExpected =
+            zg::expectedSyllables(activeCode, doublePinyinSchema_);
+        const bool hasSingle = std::any_of(
+            state->assembled.begin(), state->assembled.end(),
+            [](const zg::Candidate &item) {
+              return zg::utf8Length(item.text) == 1 &&
+                     zg::hanCount(item.text) == 1;
+            });
+        if (activeExpected <= 1 || hasSingle) {
+          break;
+        }
       }
       state->fetchLimit *= 2;
     }
@@ -3157,6 +3223,10 @@ void ZheGuangEngine::update(InputContext *ic, ZheGuangState *state) {
     candidateList->setPageSize(256);
     candidateList->setLayoutHint(candidateLayoutHint());
     std::vector<std::string> labels;
+    const bool showWubiComment =
+        isWubi && (zg::startsWith(input, "z") ||
+                   zg::isWubiPinyinSchema(currentSchema) ||
+                   settings_.wubiCodeHint);
     const int begin = state->page * settings_.pageSize;
     const int end = std::min<int>(static_cast<int>(state->assembled.size()),
                                   begin + settings_.pageSize);
@@ -3165,8 +3235,13 @@ void ZheGuangEngine::update(InputContext *ic, ZheGuangState *state) {
       Text text;
       text.append(candidate.text);
       Text comment;
-      if ((settings_.showPinyin || candidate.guessed) &&
-          !candidate.comment.empty()) {
+      if (isWubi) {
+        if (showWubiComment && !candidate.guessed &&
+            !candidate.comment.empty()) {
+          comment.append(candidate.comment);
+        }
+      } else if ((settings_.showPinyin || candidate.guessed) &&
+                 !candidate.comment.empty()) {
         comment.append(candidate.comment);
       }
       const int slot = i;
@@ -3196,7 +3271,11 @@ void ZheGuangEngine::update(InputContext *ic, ZheGuangState *state) {
         panel.candidateList() != nullptr && panel.candidateList()->size() > 0);
     ic->updatePreedit();
     ic->updateUserInterface(UserInterfaceComponent::InputPanel);
-    scheduleStateGuess(state, input, engine().currentSchema(state->session));
+    if (isWubi) {
+      cancelStateGuess(state);
+    } else {
+      scheduleStateGuess(state, input, currentSchema);
+    }
     return;
   }
 
@@ -3390,6 +3469,7 @@ void ZheGuangEngine::commitFirstCandidate(InputContext *ic,
   const std::string commitCtx = zg::WordPairs::instance().activeRecentContext();
   state->spelledInput = engine().input(state->session);
   const std::string currentSchema = engine().currentSchema(state->session);
+  const bool isWubi = zg::isWubiSchema(currentSchema);
   const std::set<std::string> fuzzyIds =
       settings_.fuzzyEnabled ? settings_.fuzzyRules : std::set<std::string>{};
   const auto &hv = zg::HanVariant::instance();
@@ -3398,10 +3478,13 @@ void ZheGuangEngine::commitFirstCandidate(InputContext *ic,
       engine().snapshot(state->session, 0).preedit, state->spelledInput);
   const bool isQuickPhrase =
       isQuickPhraseSelection(first, activeCode, currentSchema);
-  std::string selectedPinyin = pinyinOfComment(first.comment);
-  if (selectedPinyin.empty() && isHanWord(learnFirst)) {
-    selectedPinyin = zg::UserWords::instance().pinyinFor(
-        learnFirst, activeCode, currentSchema, fuzzyIds);
+  std::string selectedPinyin;
+  if (!isWubi) {
+    selectedPinyin = pinyinOfComment(first.comment);
+    if (selectedPinyin.empty() && isHanWord(learnFirst)) {
+      selectedPinyin = zg::UserWords::instance().pinyinFor(
+          learnFirst, activeCode, currentSchema, fuzzyIds);
+    }
   }
   bool splitWord = false;
   const std::string trailing =
@@ -3442,7 +3525,7 @@ void ZheGuangEngine::commitFirstCandidate(InputContext *ic,
   const bool hadPicked = !state->pickedText.empty();
   if (!commitPrivate) {
     reviveBlocked(state->pickedText + first.text);
-    if (consumedAll && !first.guessed && !splitWord) {
+    if (!isWubi && consumedAll && !first.guessed && !splitWord) {
       if (hadPicked) {
         if (!selectedPinyin.empty()) {
           std::string composed = hv.toSimplified(state->pickedText + first.text);
@@ -3469,12 +3552,12 @@ void ZheGuangEngine::commitFirstCandidate(InputContext *ic,
                                         currentSchema, slot == 0);
       }
     }
-    if (!splitWord && !hadPicked &&
+    if (!zg::isPureWubiSchema(currentSchema) && !splitWord && !hadPicked &&
         zg::EnglishLearned::isPureEnglish(first.text)) {
       zg::EnglishLearned::instance().learn(first.text);
     }
   }
-  if (!commitPrivate && !splitWord && !first.text.empty()) {
+  if (!commitPrivate && !isWubi && !splitWord && !first.text.empty()) {
     if (const auto replaced = state->demote.takeLastReplaced();
         replaced.has_value() && replaced->word != first.text) {
       const std::string regCode =
@@ -3563,21 +3646,25 @@ bool ZheGuangEngine::selectSlot(InputContext *ic, ZheGuangState *state,
   cancelStateGuess(active);
   const auto &hv = zg::HanVariant::instance();
   const std::string learnCandidate = hv.toSimplified(candidate.text);
-  std::string selectedPinyin = pinyinOfComment(candidate.comment);
   active->spelledInput = engine().input(active->session);
   bool splitWord = false;
   const std::string trailing =
       tailLiteralsOf(active->spelledInput, active->literals, &splitWord);
   const std::string currentSchema = engine().currentSchema(active->session);
+  const bool isWubi = zg::isWubiSchema(currentSchema);
   const std::string activeCode = zg::appendedCode(
       engine().snapshot(active->session, 0).preedit, active->spelledInput);
   const bool isQuickPhrase =
       isQuickPhraseSelection(candidate, activeCode, currentSchema);
-  if (selectedPinyin.empty() && isHanWord(learnCandidate)) {
-    const std::set<std::string> fuzzyIds =
-        settings_.fuzzyEnabled ? settings_.fuzzyRules : std::set<std::string>{};
-    selectedPinyin = zg::UserWords::instance().pinyinFor(
-        learnCandidate, activeCode, currentSchema, fuzzyIds);
+  std::string selectedPinyin;
+  if (!isWubi) {
+    selectedPinyin = pinyinOfComment(candidate.comment);
+    if (selectedPinyin.empty() && isHanWord(learnCandidate)) {
+      const std::set<std::string> fuzzyIds =
+          settings_.fuzzyEnabled ? settings_.fuzzyRules : std::set<std::string>{};
+      selectedPinyin = zg::UserWords::instance().pinyinFor(
+          learnCandidate, activeCode, currentSchema, fuzzyIds);
+    }
   }
   if (candidate.index >= 0) {
     engine().selectCandidate(active->session, candidate.index);
@@ -3603,7 +3690,7 @@ bool ZheGuangEngine::selectSlot(InputContext *ic, ZheGuangState *state,
     const bool hadPicked = !active->pickedText.empty();
     if (!slotPrivate) {
       reviveBlocked(active->pickedText + candidate.text);
-      if (!candidate.guessed) {
+      if (!isWubi && !candidate.guessed) {
         if (hadPicked) {
           if (!selectedPinyin.empty()) {
             std::string composed = hv.toSimplified(active->pickedText + candidate.text);
@@ -3634,14 +3721,14 @@ bool ZheGuangEngine::selectSlot(InputContext *ic, ZheGuangState *state,
       } else if (hadPicked) {
         clearPicked(active);
       }
-      if (!splitWord && !hadPicked &&
+      if (!zg::isPureWubiSchema(currentSchema) && !splitWord && !hadPicked &&
           zg::EnglishLearned::isPureEnglish(candidate.text)) {
         zg::EnglishLearned::instance().learn(candidate.text);
       }
     } else if (hadPicked) {
       clearPicked(active);
     }
-    if (!slotPrivate && !splitWord && !candidate.text.empty()) {
+    if (!slotPrivate && !isWubi && !splitWord && !candidate.text.empty()) {
       if (const auto replaced = active->demote.takeLastReplaced();
           replaced.has_value() && replaced->word != candidate.text) {
         const std::string regCode =
@@ -3689,7 +3776,7 @@ bool ZheGuangEngine::selectSlot(InputContext *ic, ZheGuangState *state,
       active->pickedQuickPhrases.push_back(candidate.text);
     }
     // 部分选字时先把这段文字与拼音攒起来，整串选完再学成一个词；中途插入非汉字（如 emoji）则打断拼词学习
-    if (!slotPrivate && isHanWord(learnCandidate) && !selectedPinyin.empty()) {
+    if (!slotPrivate && !isWubi && isHanWord(learnCandidate) && !selectedPinyin.empty()) {
       appendPicked(active, candidate.text, selectedPinyin);
       if (zg::utf8Length(learnCandidate) == 1) {
         zg::UserWords::instance().learnPinyin(
@@ -3721,6 +3808,10 @@ std::string ZheGuangEngine::composingDisplay(const ZheGuangState *state,
   const bool selected = zg::hasSelectedPreedit(snapshot.preedit);
   if (selectedOut != nullptr) {
     *selectedOut = selected;
+  }
+  if (wubiSchema_) {
+    const std::string formatted = zg::formatWubiPreedit(snapshot.preedit, input);
+    return zg::insertLiterals(formatted, state->literals);
   }
   const bool latinPreedit =
       !selected && settings_.mixedInput && !readsAsPinyin(input) &&
@@ -4289,8 +4380,13 @@ void ZheGuangEngine::handleKeyEvent(KeyEvent &event) {
   probe.verticalCandidates = isVerticalCandidateList();
   probe.highlightedSlot = state->highlighted;
   probe.shift = rawShift;
+  probe.clearOnEmptySpace = wubiSchema_;
   // 微软双拼的 -ing 挂在分号上
   probe.semicolonInCode = settings_.schema == "zheguang_microsoft";
+  probe.apostropheInCode = !zg::isPureWubiSchema(settings_.schema);
+  probe.semicolonSelectSecond = wubiSchema_ && settings_.wubiSemicolonSelect;
+  probe.apostropheSelectThird = wubiSchema_ && settings_.wubiSemicolonSelect;
+  probe.pageCandidateCount = std::min(pageSize, std::max(0, total - state->page * pageSize));
   const zg::KeyDecision decision = zg::decideKey(probe);
   if (debugKeys()) {
     FCITX_INFO() << "晢珖键：sym=" << sym << " kind=" << static_cast<int>(probe.kind)
@@ -4588,6 +4684,12 @@ void ZheGuangEngine::handleKeyEvent(KeyEvent &event) {
       }
       const int mask = shift ? 1 : 0;
       if (engine().processKey(state->session, static_cast<int>(sym), mask)) {
+        if (!flushCommit(ic, state).empty()) {
+          cancelStateGuess(state);
+          clearPicked(state);
+          state->directEnglish.reset();
+          state->demote.onNonTopCommit();
+        }
         // 组字内容变了，候选回到第一页
         state->page = 0;
         state->highlighted = 0;

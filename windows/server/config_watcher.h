@@ -23,6 +23,7 @@ struct ConfigDiff {
   bool correctionChanged = false;
   bool fuzzyChanged = false;
   bool grammarChanged = false;
+  bool wubiPatchChanged = false;
   bool sentenceGuessChanged = false;
   bool traditionalChanged = false;
   bool emojiChanged = false;

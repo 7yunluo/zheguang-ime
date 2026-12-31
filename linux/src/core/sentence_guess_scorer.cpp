@@ -290,7 +290,7 @@ bool CharReadings::loadFromDictBuffer(std::string_view data) {
         list.push_back(syl);
       }
       sylWeighted[syl].emplace_back(weight, word);
-    } else if (charLen == 2 || weight >= 300) {
+    } else if (charLen == 2 || (charLen == 3 && weight >= 200) || weight >= 300) {
       // 仅索引纯常用汉字的 2 字词及高频 3~4 字词，兼顾加载速度与内存占用
       bool allHan = true;
       for (const auto &ch : utf8Split(word)) {
@@ -344,7 +344,7 @@ bool CharReadings::loadFromDictBuffer(std::string_view data) {
                      [](const GuessSyllableWord &a, const GuessSyllableWord &b) {
                        return a.weight > b.weight;
                      });
-    const size_t cap = (kv.first.find(' ') == kv.first.rfind(' ')) ? 6 : 3;
+    const size_t cap = (kv.first.find(' ') == kv.first.rfind(' ')) ? 10 : 4;
     auto &dest = wordsBySyllables_[kv.first];
     dest.reserve(std::min<size_t>(vec.size(), cap));
     for (auto &item : vec) {

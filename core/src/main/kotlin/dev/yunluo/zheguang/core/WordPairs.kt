@@ -27,11 +27,12 @@ class WordPairs private constructor(
 
     private val lock = Any()
 
-    /** 记一次上屏，两个词都有内容才记（45 天懒惰衰减累加）。 */
+    /** 记一次上屏，两个词都有内容才记（45 天懒惰衰减累加；支持中文单字叠词如 谢→谢 / 看→看）。 */
     fun record(previous: String, word: String, nowSec: Long = currentUnixSec()) {
         val from = normalizeToken(previous)
         val next = normalizeToken(word)
-        if (from.isEmpty() || next.isEmpty() || from == next) return
+        val isSingleHanRedup = from.length == 1 && next.length == 1 && from[0] in '\u4E00'..'\u9FFF'
+        if (from.isEmpty() || next.isEmpty() || (from == next && !isSingleHanRedup)) return
         synchronized(lock) {
             recordIntoLocked(counts, from, next, MAX_PREFIXES, MAX_NEXT, nowSec)
         }

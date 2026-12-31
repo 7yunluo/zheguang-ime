@@ -131,7 +131,7 @@ translator:
   user_dict: user_words_script
   memorize_user_dict: false
   user_phrase_blocks_sentence: false
-  user_dict_sentence_credibility: -3.0
+  user_dict_sentence_credibility: -6.5
   initial_quality: 1.0
   # 候选注释里显示的拼写提示音节数上限
   spelling_hints: 48

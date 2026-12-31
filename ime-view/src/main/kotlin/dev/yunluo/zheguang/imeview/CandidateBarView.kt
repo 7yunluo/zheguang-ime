@@ -283,6 +283,11 @@ class CandidateBarView @JvmOverloads constructor(
         strip.setSelected(index)
     }
 
+    /** 设置单字候选药丸最小宽度（dp），笔画模式可传 48f 增大触控热区，其余模式传 0f。 */
+    fun setMinSingleCharWidthDp(dp: Float) {
+        strip.setMinSingleCharWidthDp(dp)
+    }
+
     /**
      * 按键盘水平调节结果调整候选栏留白：
      * [leftPx] 为不可滚入的左侧安全留白（如横屏刘海），[startInsetPx] 为候选起始留白（向左滚动时可滚到最左边缘），

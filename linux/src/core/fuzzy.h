@@ -14,6 +14,8 @@
 
 namespace zg {
 
+struct Settings;
+
 /** 一组模糊音开关：id 与显示名。 */
 struct FuzzyGroup {
   const char *id;
@@ -38,6 +40,9 @@ std::vector<std::string> fuzzyAlternativeReadings(const std::string &reading,
 
 /** 从方案正文里取出 speller/algebra 的规则列表。 */
 std::vector<std::string> parseAlgebra(const std::string &schemaText);
+
+/** 从方案正文里取出 engine/filters 的过滤器列表。 */
+std::vector<std::string> parseEngineFilters(const std::string &schemaText);
 
 /**
  * 生成补丁正文：fuzz 规则插在原列表开头的 erase 规则之后，其余规则原样保留。
@@ -83,6 +88,21 @@ SchemaPatchResult writeSchemaPatches(const std::string &sharedDir,
                                      const std::set<std::string> &ids,
                                      const std::optional<GrammarPatch> &grammar,
                                      SchemaAbbrevOptions abbrev = {});
+
+/**
+ * 生成指定五笔方案的 custom.yaml 补丁正文；全部为默认值时返回空串。
+ */
+std::string wubiSchemaPatch(const std::string &schemaId,
+                            const std::vector<std::string> &baseFilters,
+                            const Settings &settings);
+
+/**
+ * 给五笔 86 方案（纯五笔 / 五笔拼音混输）写或删 custom.yaml 补丁。
+ * 仅在对应基础方案存在且补丁内容有变化时写入，避免刷新 mtime 触发多余部署。
+ */
+SchemaPatchResult writeWubiSchemaPatches(const std::string &sharedDir,
+                                         const std::string &userDir,
+                                         const Settings &settings);
 
 /**
  * 给四个拼音方案写补丁（或删掉）；返回写了几个文件。

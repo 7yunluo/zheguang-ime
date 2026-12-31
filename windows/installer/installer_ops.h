@@ -76,6 +76,7 @@ bool validateInstallDir(const std::wstring& candidatePath,
                         std::string& errOut);
 
 // Process & elevation helpers.
+bool isTargetZheGuangProcessName(std::wstring_view exeOrPath);
 bool isCurrentProcessElevated();
 bool stopZheGuangProcesses(uint32_t waitMs = 2500);
 bool launchProcessMediumIL(const std::wstring& exePath,

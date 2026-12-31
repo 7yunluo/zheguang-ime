@@ -49,4 +49,16 @@ class ShapeLearnedTest {
         assertEquals(setOf("h"), table.keys)
         assertEquals<Map<String, Int>?>(mapOf("一" to 1), table["h"])
     }
+
+    @Test
+    fun decrementRollsBackSingleLearn() {
+        val table = LinkedHashMap<String, MutableMap<String, Int>>()
+        ShapeLearned.record(table, "sz", "国")
+        ShapeLearned.record(table, "sz", "国")
+        assertTrue(ShapeLearned.decrement(table, "sz", "国"))
+        assertEquals(1, table["sz"]?.get("国"))
+        assertTrue(ShapeLearned.decrement(table, "sz", "国"))
+        assertFalse(table.containsKey("sz"))
+        assertFalse(ShapeLearned.decrement(table, "sz", "国"))
+    }
 }

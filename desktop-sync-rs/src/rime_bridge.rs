@@ -9,11 +9,13 @@ use std::process::{Command, Stdio};
 
 use crate::error::Result;
 use crate::paths;
+use crate::pinyin_lexicon;
 use crate::rime_tables::{self, RimeRow};
 use crate::rime_userdb::{self, DbFile};
 use crate::sync_merge;
 use crate::user_dict_repo::UserDictRepository;
 use crate::user_words;
+use crate::wubi_codes;
 
 pub const PHRASE_PREFIX: &str = "custom_phrase";
 pub const USER_WORDS_PREFIX: &str = "zheguang_synced";
@@ -28,15 +30,50 @@ pub fn table_file_name(prefix: &str, suffix: &str) -> String {
 }
 
 pub fn exported_table_files() -> Vec<String> {
-    let mut files = Vec::with_capacity(rime_tables::TABLE_TARGETS.len() * 2);
+    let mut files = Vec::with_capacity((rime_tables::TABLE_TARGETS.len() + 1) * 2);
     for target in rime_tables::TABLE_TARGETS {
         files.push(table_file_name(PHRASE_PREFIX, target.suffix));
         files.push(table_file_name(USER_WORDS_PREFIX, target.suffix));
     }
+    files.push(table_file_name(PHRASE_PREFIX, rime_tables::WUBI86_SUFFIX));
+    files.push(table_file_name(
+        USER_WORDS_PREFIX,
+        rime_tables::WUBI86_SUFFIX,
+    ));
     files
 }
 
 const USER_DB_SUFFIX: &str = ".userdb";
+const WUBI_USER_DB_PREFIX: &str = "zheguang_wubi";
+
+pub fn is_wubi_user_db_dir(dir: &Path) -> bool {
+    dir.file_name()
+        .and_then(|n| n.to_str())
+        .map(|n| n.to_ascii_lowercase().starts_with(WUBI_USER_DB_PREFIX))
+        .unwrap_or(false)
+}
+
+/// Converts raw entries read from a Wubi Rime userdb into canonical Pinyin entries.
+/// Discards raw Wubi codes completely, keeps only multi-character pure-Han phrases (`>= 2`),
+/// and resolves canonical Pinyin via `pinyin_lexicon::pinyin` (skipping unresolvable entries).
+pub fn sanitize_wubi_userdb_entries(
+    raw_entries: Vec<user_words::UserWordEntry>,
+) -> Vec<user_words::UserWordEntry> {
+    let mut converted = Vec::with_capacity(raw_entries.len());
+    for entry in raw_entries {
+        let Some(word) = rime_tables::clean_word(&entry.word) else {
+            continue;
+        };
+        if !wubi_codes::is_pure_han_phrase(&word) {
+            continue;
+        }
+        let Some(pinyin) = pinyin_lexicon::pinyin(&word) else {
+            continue;
+        };
+        converted.push(user_words::UserWordEntry::new(word, pinyin, entry.count));
+    }
+    user_words::merge_entries(converted)
+}
 
 pub fn user_db_dirs() -> Vec<PathBuf> {
     let root = paths::user_dir();
@@ -84,9 +121,15 @@ pub fn import_from_rime(repo: &UserDictRepository, out: &mut dyn FnMut(&str)) ->
             }
         }
         if !files.is_empty() {
-            entries.extend(rime_userdb::entries_from_files(&files));
+            let raw = rime_userdb::entries_from_files(&files);
+            if is_wubi_user_db_dir(&dir) {
+                entries.extend(sanitize_wubi_userdb_entries(raw));
+            } else {
+                entries.extend(raw);
+            }
         }
     }
+    let entries = user_words::merge_entries(entries);
     if entries.is_empty() {
         out("rime 用户词典里没有可导入的中文词");
         return Ok(0);
@@ -162,7 +205,13 @@ pub fn export(repo: &UserDictRepository, out: &mut dyn FnMut(&str)) -> Result<us
     let user_resolved = rime_tables::resolve(&user_entries);
     let has_any_quick = rime_tables::TABLE_TARGETS
         .iter()
-        .any(|t| paths::user_dir().join(table_file_name(QUICK_PHRASE_PREFIX, t.suffix)).is_file());
+        .any(|t| paths::user_dir().join(table_file_name(QUICK_PHRASE_PREFIX, t.suffix)).is_file())
+        || paths::user_dir()
+            .join(table_file_name(
+                QUICK_PHRASE_PREFIX,
+                rime_tables::WUBI86_SUFFIX,
+            ))
+            .is_file();
     if entries.is_empty() && !has_any_quick {
         out("用户词库里没有能写进 rime 表的词");
         return Ok(0);
@@ -192,11 +241,36 @@ pub fn export(repo: &UserDictRepository, out: &mut dyn FnMut(&str)) -> Result<us
         )?;
         total_rows += phrase_rows.len() + user_rows.len();
     }
+
+    // Export shared multi-char Han phrases to Wubi86 tables (never single-char entries).
+    let wubi_quick_rows = quick_phrase_rows(rime_tables::WUBI86_SUFFIX);
+    let wubi_user_rows = rime_tables::rows_for_wubi86(&phrase_entries);
+    let mut wubi_phrase_rows = wubi_user_rows.clone();
+    wubi_phrase_rows.extend(wubi_quick_rows);
+
+    let wubi_phrase_db = table_db_name(PHRASE_PREFIX, rime_tables::WUBI86_SUFFIX);
+    let wubi_user_db = table_db_name(USER_WORDS_PREFIX, rime_tables::WUBI86_SUFFIX);
+    let wubi_phrase_path =
+        paths::user_dir().join(table_file_name(PHRASE_PREFIX, rime_tables::WUBI86_SUFFIX));
+    let wubi_user_path =
+        paths::user_dir().join(table_file_name(USER_WORDS_PREFIX, rime_tables::WUBI86_SUFFIX));
+    paths::write_text(
+        &wubi_phrase_path,
+        &rime_tables::format_table(&wubi_phrase_db, &wubi_phrase_rows),
+        false,
+    )?;
+    paths::write_text(
+        &wubi_user_path,
+        &rime_tables::format_table(&wubi_user_db, &wubi_user_rows),
+        false,
+    )?;
+    total_rows += wubi_phrase_rows.len() + wubi_user_rows.len();
+
     out(&format!(
         "已按方案写入 {}_* 与 {}_*（共 {} 个方案，{} 行）",
         PHRASE_PREFIX,
         USER_WORDS_PREFIX,
-        rime_tables::TABLE_TARGETS.len(),
+        rime_tables::TABLE_TARGETS.len() + 1,
         total_rows
     ));
     if user_resolved.skipped > 0 {

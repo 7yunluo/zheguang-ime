@@ -78,7 +78,7 @@ class SentenceLexicon private constructor(
                             .add(word.substring(2, 4) to weight)
                     }
                     if (word.length > 2 && weight < 300) continue
-                } else if (word.length != 2 || weight < 100) continue
+                } else if (!((word.length == 2 && weight >= 100) || (word.length == 3 && weight >= 200))) continue
                 val bucket = phrases.getOrPut(key) { ArrayList(2) }
                 bucket.add(GuessSyllableWord(word, weight.toLong()))
             }
@@ -94,7 +94,7 @@ class SentenceLexicon private constructor(
             }
             for ((key, values) in phrases) {
                 values.sortByDescending { it.weight }
-                val cap = if (key.indexOf(' ') == key.lastIndexOf(' ')) 6 else 3
+                val cap = if (key.indexOf(' ') == key.lastIndexOf(' ')) 10 else 4
                 val seen = HashSet<String>()
                 values.removeAll { !seen.add(it.word) || seen.size > cap }
             }

@@ -1,0 +1,173 @@
+# Rime 五笔 86 + 拼音混输方案
+# encoding: utf-8
+
+schema:
+  schema_id: zheguang_wubi86_pinyin
+  name: 晢珖五笔86·拼音
+  version: "1.0"
+  author:
+    - 发明人 王永民先生
+    - 晢珖输入法
+  description: |
+    五笔字型 86 版与全拼混合输入，共享五笔 86 主码表与现有全拼词库。
+    五笔编码与长拼音词可直接混打，拼音候选自动提示对应五笔 86 编码；按 z 重复上次上屏。
+  dependencies:
+    - zheguang_pinyin
+    - zheguang_wubi86
+
+switches:
+  - name: ascii_mode
+    reset: 0
+    states: [中文, 西文]
+  - name: full_shape
+    reset: 0
+    states: [半角, 全角]
+  - name: ascii_punct
+    reset: 0
+    states: [。，, ．，]
+  - name: extended_charset
+    reset: 0
+    states: [常用, 增广]
+  - name: emoji
+    reset: 1
+    states: [无表情, 有表情]
+  - name: traditional
+    reset: 0
+    states: [简体, 繁体]
+
+engine:
+  processors:
+    - ascii_composer
+    - recognizer
+    - speller
+    - selector
+    - navigator
+    - express_editor
+  segmentors:
+    - ascii_segmentor
+    - matcher
+    - abc_segmentor
+    - fallback_segmentor
+  translators:
+    - history_translator@repeat_last
+    - table_translator@user_words
+    - table_translator@quick_phrase
+    - table_translator@custom_phrase
+    - table_translator
+    - script_translator@pinyin
+    - reverse_lookup_translator
+  filters:
+    # 先对简体词条查五笔反查码，再经 emoji（不继承注释）与简繁转换（继承注释）
+    - reverse_lookup_filter@wubi_reverse_lookup
+    - simplifier@emoji
+    - simplifier@traditional
+    - uniquifier
+
+# 混输模式不设 max_code_length 与 auto_select，确保 zhongguo 等长拼音顺畅组词
+speller:
+  alphabet: zyxwvutsrqponmlkjihgfedcba
+  delimiter: " '"
+
+translator:
+  dictionary: zheguang_wubi86
+  user_dict: zheguang_wubi86_user
+  enable_charset_filter: true
+  enable_sentence: false
+  enable_completion: true
+  # 默认固定重码词序；开启「动态调频」后通过 zheguang_wubi86_pinyin.custom.yaml 补丁打开
+  enable_user_dict: false
+  enable_encoder: true
+  encode_commit_history: true
+  max_phrase_length: 4
+  # script_translator 精确全码匹配会自动 +1.0（quality_len / full_code_length），
+  # 设为 2.0 可确保五笔精确匹配（2.0+）始终排在拼音精确匹配（1.2+）之前，
+  # 而五笔补全（1.0+）则自然让位给拼音精确匹配。
+  initial_quality: 2.0
+  disable_user_dict_for_patterns:
+    - "^z.*$"
+
+# 复用已编译的 zheguang_pinyin_26 与 zheguang_pinyin.prism.bin，不额外复制拼音词库
+pinyin:
+  dictionary: zheguang_pinyin_26
+  prism: zheguang_pinyin
+  enable_completion: true
+  enable_sentence: true
+  enable_user_dict: false
+  enable_correction: false
+  initial_quality: 0.2
+  contextual_suggestions: false
+  spelling_hints: 0
+  always_show_comments: false
+  max_sentences: 2
+  max_homophones: 6
+  preedit_format:
+    - xform/([nl])v/$1ü/
+    - xform/([nl])ue/$1üe/
+    - xform/([jqxy])v/$1u/
+
+# 为拼音候选自动附加五笔 86 编码提示，保留五笔补全候选原有的 ~ 补全码注释
+wubi_reverse_lookup:
+  tags: [abc]
+  dictionary: zheguang_wubi86
+  overwrite_comment: false
+
+reverse_lookup:
+  dictionary: zheguang_pinyin_26
+  prism: zheguang_pinyin
+  prefix: "z"
+  suffix: "'"
+  tips: "〔拼音反查〕"
+  preedit_format:
+    - xform/([nl])v/$1ü/
+    - xform/([nl])ue/$1üe/
+    - xform/([jqxy])v/$1u/
+
+repeat_last:
+  tag: abc
+  input: z
+  size: 1
+  initial_quality: 1000
+
+recognizer:
+  patterns:
+    # 避开正常 z 声母拼音（za/ze/zh/zi/zo/zu）与双字母简拼（如 zg/zm），
+    # 仅在 z 后接非元音/非 h 的 2+ 字母（如 zwo、zzhongguo）时触发显式反查。
+    reverse_lookup: "^z[bcdfgjklmnpqrstvwxyz][a-z]+'?$"
+
+menu:
+  page_size: 9
+
+# 与纯五笔方案共享同一组用户短语与同步词表
+custom_phrase:
+  dictionary: ""
+  user_dict: custom_phrase_wubi86
+  db_class: stabledb
+  enable_completion: false
+  enable_sentence: false
+  initial_quality: 5.0
+
+quick_phrase:
+  dictionary: ""
+  user_dict: quick_phrase_wubi86
+  db_class: stabledb
+  enable_completion: false
+  enable_sentence: false
+  initial_quality: 5.5
+
+user_words:
+  dictionary: ""
+  user_dict: zheguang_synced_wubi86
+  db_class: stabledb
+  enable_completion: false
+  enable_sentence: false
+  initial_quality: 6.0
+
+emoji:
+  option_name: emoji
+  opencc_config: emoji.json
+  inherit_comment: false
+
+traditional:
+  option_name: traditional
+  opencc_config: s2t.json
+  inherit_comment: true

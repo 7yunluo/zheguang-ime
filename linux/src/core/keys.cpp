@@ -71,12 +71,16 @@ KeyDecision decideKey(const KeyInput &input) {
         }
         return decision;
       case KeyKind::Space:
-        // 组字中空格一律落字：有候选选当前高亮项，没候选按原文上屏
-        decision.action = input.hasCandidates ? KeyAction::SelectSlot
-                                              : KeyAction::CommitRaw;
+        // 组字中空格：有候选选当前高亮项；没候选时五笔空码清空编码，其余按原文上屏
         if (input.hasCandidates) {
+          decision.action = KeyAction::SelectSlot;
           decision.slot =
               input.highlightedSlot >= 0 ? input.highlightedSlot : 0;
+        } else if (input.clearOnEmptySpace && !input.onlyLiterals &&
+                   !input.englishWordMode) {
+          decision.action = KeyAction::ClearComposition;
+        } else {
+          decision.action = KeyAction::CommitRaw;
         }
         return decision;
       case KeyKind::Tab:
@@ -125,13 +129,29 @@ KeyDecision decideKey(const KeyInput &input) {
         }
         return decision;
       case KeyKind::Punctuation:
-        // 组字中 ' 是分音节符、微软双拼的 ; 是 -ing 的韵母键，都交给引擎；
-        // 英文单词组字态下标点直接落字再补标点，不把 ' 和 ; 当拼音码
-        if (!input.englishWordMode &&
-            (input.sym == '\'' ||
-             (input.sym == ';' && input.semicolonInCode))) {
-          decision.action = KeyAction::Compose;
-          return decision;
+        // 组字中五笔分号/引号选重优先于编码键与标点；
+        // 其余方案下 ' 是分音节符（由 apostropheInCode 控制）、微软双拼的 ; 是 -ing 的韵母键；
+        // 英文单词组字态下标点直接落字再补标点，不把 ' 和 ; 当选重或拼音码
+        if (!input.englishWordMode) {
+          if (input.sym == ';' && input.semicolonSelectSecond &&
+              input.hasCandidates && !input.onlyLiterals &&
+              (input.pageCandidateCount < 0 || input.pageCandidateCount >= 2)) {
+            decision.action = KeyAction::SelectSlot;
+            decision.slot = 1;
+            return decision;
+          }
+          if (input.sym == '\'' && input.apostropheSelectThird &&
+              input.hasCandidates && !input.onlyLiterals &&
+              (input.pageCandidateCount < 0 || input.pageCandidateCount >= 3)) {
+            decision.action = KeyAction::SelectSlot;
+            decision.slot = 2;
+            return decision;
+          }
+          if ((input.sym == '\'' && input.apostropheInCode) ||
+              (input.sym == ';' && input.semicolonInCode)) {
+            decision.action = KeyAction::Compose;
+            return decision;
+          }
         }
         decision.action = KeyAction::Punctuation;
         return decision;

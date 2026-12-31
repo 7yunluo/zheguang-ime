@@ -659,6 +659,45 @@ void populateSurroundingForClient(id client, zg::ipc::WireKeyEvent& wire) {
   toggleLang.target = self;
   [_menu addItem:toggleLang];
 
+  NSString* schemaTitle = @"输入方案：拼音";
+  if (st.schema == "zheguang_flypy") {
+    schemaTitle = @"输入方案：小鹤双拼";
+  } else if (st.schema == "zheguang_ziranma") {
+    schemaTitle = @"输入方案：自然码双拼";
+  } else if (st.schema == "zheguang_microsoft") {
+    schemaTitle = @"输入方案：微软双拼";
+  } else if (st.schema == "zheguang_wubi86") {
+    schemaTitle = @"输入方案：五笔86";
+  } else if (st.schema == "zheguang_wubi86_pinyin") {
+    schemaTitle = @"输入方案：五笔拼音";
+  }
+  NSMenuItem* schemaRoot = [[NSMenuItem alloc] initWithTitle:schemaTitle
+                                                      action:nil
+                                               keyEquivalent:@""];
+  NSMenu* schemaSub = [[NSMenu alloc] initWithTitle:@"输入方案"];
+  auto addSchemaItem = [&](NSString* title, const char* schemaId) {
+    const bool selected = (!st.asciiMode && st.schema == schemaId);
+    NSMenuItem* item = [[NSMenuItem alloc] initWithTitle:title
+                                                  action:@selector(menuSelectSchema:)
+                                           keyEquivalent:@""];
+    item.target = self;
+    item.representedObject = [NSString stringWithUTF8String:schemaId];
+    item.state = selected ? NSControlStateValueOn : NSControlStateValueOff;
+    [schemaSub addItem:item];
+  };
+  addSchemaItem(@"拼音", "zheguang_pinyin");
+  [schemaSub addItem:NSMenuItem.separatorItem];
+  addSchemaItem(@"小鹤双拼", "zheguang_flypy");
+  addSchemaItem(@"自然码双拼", "zheguang_ziranma");
+  addSchemaItem(@"微软双拼", "zheguang_microsoft");
+  [schemaSub addItem:NSMenuItem.separatorItem];
+  addSchemaItem(@"五笔 86", "zheguang_wubi86");
+  addSchemaItem(@"五笔 86 拼音", "zheguang_wubi86_pinyin");
+  schemaRoot.submenu = schemaSub;
+  [_menu addItem:schemaRoot];
+
+  [_menu addItem:NSMenuItem.separatorItem];
+
   NSMenuItem* tradItem = [[NSMenuItem alloc]
       initWithTitle:(st.traditional ? @"✓ 繁体输出" : @"繁体输出")
              action:@selector(menuToggleTraditional:)
@@ -701,6 +740,21 @@ void populateSurroundingForClient(id client, zg::ipc::WireKeyEvent& wire) {
   auto& bridge = zg::macos::MacImeBridge::shared();
   const auto st = bridge.trayMenuState();
   bridge.engine().switchInputModeFromMenu(!st.asciiMode, st.schema);
+}
+
+- (void)menuSelectSchema:(id)sender {
+  if (![sender isKindOfClass:[NSMenuItem class]]) {
+    return;
+  }
+  id rep = [(NSMenuItem*)sender representedObject];
+  if (![rep isKindOfClass:[NSString class]]) {
+    return;
+  }
+  const char* utf8 = [(NSString*)rep UTF8String];
+  if (utf8 != nullptr && utf8[0] != '\0') {
+    zg::macos::MacImeBridge::shared().engine().switchInputModeFromMenu(
+        /*asciiMode=*/false, std::string(utf8));
+  }
 }
 
 - (void)menuToggleTraditional:(id)sender {

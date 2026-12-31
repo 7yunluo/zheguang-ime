@@ -333,6 +333,11 @@ void TrayIcon::showContextMenu(HWND hwnd) {
                 kCmdModeZiranma, L"自然码双拼");
     AppendMenuW(modeSub, checkedFlag(!st.asciiMode && st.schema == "zheguang_microsoft"),
                 kCmdModeMicrosoft, L"微软双拼");
+    AppendMenuW(modeSub, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(modeSub, checkedFlag(!st.asciiMode && st.schema == "zheguang_wubi86"),
+                kCmdModeWubi86, L"五笔 86");
+    AppendMenuW(modeSub, checkedFlag(!st.asciiMode && st.schema == "zheguang_wubi86_pinyin"),
+                kCmdModeWubi86Pinyin, L"五笔 86 拼音");
 
     const wchar_t* modeTitle = L"输入模式：拼音";
     if (st.asciiMode) {
@@ -343,6 +348,10 @@ void TrayIcon::showContextMenu(HWND hwnd) {
       modeTitle = L"输入模式：自然码双拼";
     } else if (st.schema == "zheguang_microsoft") {
       modeTitle = L"输入模式：微软双拼";
+    } else if (st.schema == "zheguang_wubi86") {
+      modeTitle = L"输入模式：五笔86";
+    } else if (st.schema == "zheguang_wubi86_pinyin") {
+      modeTitle = L"输入模式：五笔拼音";
     }
     AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(modeSub), modeTitle);
   }

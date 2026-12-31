@@ -83,7 +83,7 @@ internal fun EditRowGroup(model: SettingsModel, draft: LookDraft, kind: Keyboard
             GroupDivider()
         } else {
             Text(
-                text = "九键的底行固定五颗键，只换位置和宽度",
+                text = "九键与笔画的底行固定五颗键，只换位置和宽度",
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                 fontSize = 12.sp,
                 color = MiuixTheme.colorScheme.onBackgroundVariant,

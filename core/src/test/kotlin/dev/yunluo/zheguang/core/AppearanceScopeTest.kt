@@ -77,7 +77,11 @@ class AppearanceScopeTest {
     @Test
     fun inputLayoutFallsBackToQwerty() {
         assertEquals(KeyboardLayoutKind.NINE, KeyboardLayoutKind.ofInputLayout("nine"))
+        assertEquals(KeyboardLayoutKind.NINE, KeyboardLayoutKind.ofInputLayout("stroke"))
         assertEquals(KeyboardLayoutKind.QWERTY, KeyboardLayoutKind.ofInputLayout("qwerty"))
+        assertEquals(KeyboardLayoutKind.QWERTY, KeyboardLayoutKind.ofInputLayout("cangjie"))
+        assertEquals(KeyboardLayoutKind.QWERTY, KeyboardLayoutKind.ofInputLayout("zhuyin"))
+        assertEquals(KeyboardLayoutKind.QWERTY, KeyboardLayoutKind.ofInputLayout("handwriting"))
         assertEquals(KeyboardLayoutKind.QWERTY, KeyboardLayoutKind.ofInputLayout(""))
     }
 }

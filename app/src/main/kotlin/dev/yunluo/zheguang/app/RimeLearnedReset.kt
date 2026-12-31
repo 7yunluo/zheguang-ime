@@ -52,8 +52,19 @@ internal object RimeLearnedReset : UserDictSync.LearnedReset, UserDictSync.Learn
                 File(File(context.filesDir, "rime/user"), LEARNED_DB).deleteRecursively()
                 // 自学习的英文单词表一并清空
                 File(context.filesDir, "english_learned.tsv").delete()
-                service?.get()?.clearEnglishLearnedInMemory()
-                service?.get()?.reloadRimeSessions()
+                val liveService = service?.get()
+                if (liveService != null) {
+                    liveService.clearEnglishLearnedInMemory()
+                    // 服务存活时由服务先停延迟写盘任务、清内存与会话上下文，并在 pairFlushMutex 内原子删盘，杜绝写盘复活竞态
+                    liveService.clearLearnedMemoryAndFiles()
+                    liveService.reloadRimeSessions()
+                } else {
+                    File(context.filesDir, "word_pairs/stroke_history.tsv").delete()
+                    File(context.filesDir, "word_pairs/shape_learned.tsv").delete()
+                    File(context.filesDir, "word_pairs/zh.tsv").delete()
+                    File(context.filesDir, "prediction_feedback/zh.tsv").delete()
+                    File(context.filesDir, "app_words/zh.tsv").delete()
+                }
             } finally {
                 running.set(false)
             }

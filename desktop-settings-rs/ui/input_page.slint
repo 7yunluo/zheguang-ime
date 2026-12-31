@@ -59,7 +59,22 @@ export component InputPage inherits VerticalLayout {
 
     // 1. Schema
     in property <string> current-schema: "zheguang_pinyin";
+    in property <string> last-wubi-schema: "zheguang_wubi86";
+    property <bool> is-pure-wubi: root.current-schema == "zheguang_wubi86";
+    property <bool> is-wubi-pinyin: root.current-schema == "zheguang_wubi86_pinyin";
+    property <bool> is-wubi-schema: root.is-pure-wubi || root.is-wubi-pinyin;
     callback select-schema(string);
+
+    // 1a. Wubi 86 settings
+    in property <bool> wubi-auto-select: true;
+    in property <string> wubi-auto-clear: "max_length";
+    in property <bool> wubi-code-hint: true;
+    in property <bool> wubi-user-dict: false;
+    in property <bool> wubi-auto-encode: true;
+    in property <bool> wubi-single-char-first: false;
+    in property <bool> wubi-semicolon-select: false;
+    callback toggle-wubi-option(string);
+    callback select-wubi-auto-clear(string);
 
     // 1b. Language Model (Builtin Moqi vs optional Wanxiang LTS)
     in property <string> grammar-active-id: "builtin";
@@ -202,11 +217,155 @@ export component InputPage inherits VerticalLayout {
                 selected: root.current-schema == opt.id;
                 clicked => { root.select-schema(opt.id); }
             }
+            PillButton {
+                horizontal-stretch: 1;
+                label: "五笔";
+                selected: root.is-wubi-schema;
+                clicked => { root.select-schema(root.last-wubi-schema); }
+            }
+        }
+    }
+
+    // 1a. 五笔 86 设置
+    if root.is-wubi-schema: SectionCard {
+        title: "五笔 86 设置";
+
+        VerticalLayout {
+            spacing: 4px;
+
+            VerticalLayout {
+                spacing: 8px;
+                padding-top: 2px;
+                padding-bottom: 6px;
+
+                VerticalLayout {
+                    spacing: 2px;
+                    Text {
+                        text: "五笔模式";
+                        color: Theme.on-surface;
+                        font-size: 13.5px;
+                        font-weight: 500;
+                    }
+                    Text {
+                        text: "纯五笔支持四码唯一自动上屏与 z 键拼音反查；混输模式支持直打拼音并提示对应五笔编码";
+                        color: Theme.on-surface-variant;
+                        font-size: 11.5px;
+                        wrap: word-wrap;
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    for opt in [
+                        { id: "zheguang_wubi86", label: "纯五笔" },
+                        { id: "zheguang_wubi86_pinyin", label: "五笔拼音混输" },
+                    ]: PillButton {
+                        horizontal-stretch: 1;
+                        label: opt.label;
+                        selected: root.current-schema == opt.id;
+                        clicked => { root.select-schema(opt.id); }
+                    }
+                }
+            }
+
+            Divider {}
+
+            M3SwitchRow {
+                title: "四码唯一自动上屏";
+                subtitle: "满 4 码且无重码时自动落字，五码顶字上屏（仅纯五笔模式生效）";
+                checked: root.wubi-auto-select;
+                enabled: root.is-pure-wubi;
+                toggled => { root.toggle-wubi-option("wubi_auto_select"); }
+            }
+
+            Divider {}
+
+            VerticalLayout {
+                spacing: 8px;
+                padding-top: 6px;
+                padding-bottom: 6px;
+
+                VerticalLayout {
+                    spacing: 2px;
+                    Text {
+                        text: "空码清屏策略";
+                        color: Theme.on-surface;
+                        font-size: 13.5px;
+                        font-weight: 500;
+                    }
+                    Text {
+                        text: "输入无匹配候选时的自动清码方式（空格也可随时清空空码）";
+                        color: Theme.on-surface-variant;
+                        font-size: 11.5px;
+                        wrap: word-wrap;
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    for opt in [
+                        { id: "max_length", label: "满四码自动清" },
+                        { id: "auto", label: "空码即清" },
+                        { id: "manual", label: "手动退格" },
+                    ]: PillButton {
+                        horizontal-stretch: 1;
+                        label: opt.label;
+                        selected: root.wubi-auto-clear == opt.id;
+                        clicked => { root.select-wubi-auto-clear(opt.id); }
+                    }
+                }
+            }
+
+            Divider {}
+
+            M3SwitchRow {
+                title: "编码与反查提示";
+                subtitle: "候选后显示补全码；按 z + 拼音反查与混输时始终提示五笔编码";
+                checked: root.wubi-code-hint;
+                toggled => { root.toggle-wubi-option("wubi_code_hint"); }
+            }
+
+            Divider {}
+
+            M3SwitchRow {
+                title: "动态调频";
+                subtitle: "默认关闭以保持固定重码词序；开启后常用词自动前移";
+                checked: root.wubi-user-dict;
+                toggled => { root.toggle-wubi-option("wubi_user_dict"); }
+            }
+
+            Divider {}
+
+            M3SwitchRow {
+                title: "连续打字自动造词";
+                subtitle: "自动记住连续上屏的词组（需开启「动态调频」生效）";
+                checked: root.wubi-auto-encode;
+                enabled: root.wubi-user-dict;
+                toggled => { root.toggle-wubi-option("wubi_auto_encode"); }
+            }
+
+            Divider {}
+
+            M3SwitchRow {
+                title: "单字优先";
+                subtitle: "重码时将单字排在词组之前";
+                checked: root.wubi-single-char-first;
+                toggled => { root.toggle-wubi-option("wubi_single_char_first"); }
+            }
+
+            Divider {}
+
+            M3SwitchRow {
+                title: "分号 / 引号选重";
+                subtitle: "组字时按 ; 选第 2 候选、按 ' 选第 3 候选";
+                checked: root.wubi-semicolon-select;
+                toggled => { root.toggle-wubi-option("wubi_semicolon_select"); }
+            }
         }
     }
 
     // 1b. 语言模型
-    SectionCard {
+    if !root.is-wubi-schema: SectionCard {
         title: "语言模型";
 
         VerticalLayout {
@@ -398,7 +557,7 @@ export component InputPage inherits VerticalLayout {
     }
 
     // 2. 模糊音 (声母 3x2 + 韵母 5x1，左右完全齐平对称)
-    SectionCard {
+    if !root.is-wubi-schema: SectionCard {
         title: "模糊音";
 
         M3SwitchRow {
@@ -452,7 +611,7 @@ export component InputPage inherits VerticalLayout {
     }
 
     // 4. 智能纠错
-    SectionCard {
+    if !root.is-wubi-schema: SectionCard {
         title: "智能纠错";
 
         M3SwitchRow {
@@ -543,7 +702,7 @@ export component InputPage inherits VerticalLayout {
     }
 
     // 4b. 智能预测（独立于智能纠错的端侧整句语义预测）
-    VerticalLayout {
+    if !root.is-wubi-schema: VerticalLayout {
         spacing: 8px;
 
         HorizontalLayout {
@@ -860,20 +1019,20 @@ export component InputPage inherits VerticalLayout {
 
         VerticalLayout {
             spacing: 4px;
-            M3SwitchRow {
+            if !root.is-wubi-schema: M3SwitchRow {
                 title: "生僻字候选";
                 subtitle: "关闭时把生僻字后置";
                 checked: root.rare-chars;
                 toggled => { root.toggle-behavior("rare_chars"); }
             }
-            Divider {}
-            M3SwitchRow {
+            if !root.is-wubi-schema: Divider {}
+            if !root.is-pure-wubi: M3SwitchRow {
                 title: "中英混输";
                 subtitle: "中文模式下可同时匹配常用英文词";
                 checked: root.mixed-input;
                 toggled => { root.toggle-behavior("mixed_input"); }
             }
-            Divider {}
+            if !root.is-pure-wubi: Divider {}
             M3SwitchRow {
                 title: "中英数字自动空格";
                 subtitle: "中文模式下在中英文或数字之间自动插入半角空格";
@@ -881,13 +1040,13 @@ export component InputPage inherits VerticalLayout {
                 toggled => { root.toggle-behavior("pangu_auto_space"); }
             }
             Divider {}
-            M3SwitchRow {
+            if !root.is-wubi-schema: M3SwitchRow {
                 title: "简拼输入";
                 subtitle: "允许只输入声母匹配词组，全拼默认开启、双拼默认关闭";
                 checked: root.pinyin-abbrev;
                 toggled => { root.toggle-behavior("pinyin_abbrev"); }
             }
-            Divider {}
+            if !root.is-wubi-schema: Divider {}
             M3SwitchRow {
                 title: "首字母大写进入英文单词模式";
                 subtitle: "中文模式下按 Shift 输入大写字母时进入英文组字与候选补全；关闭后直接上屏";
@@ -911,13 +1070,13 @@ export component InputPage inherits VerticalLayout {
                 toggled => { root.toggle-behavior("auto_pair"); }
             }
             Divider {}
-            M3SwitchRow {
+            if !root.is-wubi-schema: M3SwitchRow {
                 title: "候选显示拼音";
                 subtitle: "在候选词旁显示对应拼音注释";
                 checked: root.show-pinyin;
                 toggled => { root.toggle-behavior("show_pinyin"); }
             }
-            Divider {}
+            if !root.is-wubi-schema: Divider {}
             VerticalLayout {
                 spacing: 8px;
                 padding-top: 6px;

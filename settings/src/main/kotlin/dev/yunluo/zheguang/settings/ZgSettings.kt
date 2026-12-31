@@ -2819,15 +2819,16 @@ object ZgSettings {
     /**
      * 当前键盘实际显示的布局。
      *
-     * 九键偏好只在中文下生效；英文/日语会临时用 26 键打字，不能拿 input_layout 的 nine 当外观布局。
-     * 笔画 / 仓颉 / 注音 / 手写没有自己的外观配置，沿用 26 键那套。
+     * 九键与笔画只在中文下生效，共用九宫格的外观与编辑区配置；英文/日语/粤语会临时用 26 键打字，
+     * 不能拿 input_layout 的 nine / stroke 当外观布局。
+     * 仓颉 / 注音 / 手写没有自己的外观配置，沿用 26 键那套。
      */
-    fun appearanceLayout(context: Context): KeyboardLayoutKind = when {
-        // 九键只在中文下用，其余语言临时走 26 键
-        inputLayout(context) == ZgSettingsKeys.LAYOUT_NINE &&
-            inputLanguage(context) == LANGUAGE_CHINESE -> KeyboardLayoutKind.NINE
-        else -> KeyboardLayoutKind.QWERTY
-    }
+    fun appearanceLayout(context: Context): KeyboardLayoutKind =
+        if (inputLanguage(context) == LANGUAGE_CHINESE) {
+            KeyboardLayoutKind.ofInputLayout(inputLayout(context))
+        } else {
+            KeyboardLayoutKind.QWERTY
+        }
 
     /** 当前该用哪一套外观配置：实际布局 × 屏幕朝向 × 当前深浅色。 */
     fun appearanceScope(context: Context): AppearanceScope = AppearanceScope(

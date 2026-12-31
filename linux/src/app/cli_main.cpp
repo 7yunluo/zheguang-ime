@@ -30,6 +30,7 @@
 #include "core/paths.h"
 #include "core/pipeline.h"
 #include "core/punctuation.h"
+#include "core/schema_kind.h"
 #include "core/session_topic_cache.h"
 #include "core/settings.h"
 #include "core/shortcut.h"
@@ -129,11 +130,6 @@ class Probe {
   int64_t session_ = 0;
 };
 
-bool isDoublePinyinSchema(const std::string &schema) {
-  return schema == "zheguang_flypy" || schema == "zheguang_ziranma" ||
-         schema == "zheguang_microsoft";
-}
-
 zg::AssembleOptions optionsOf(const zg::Settings &settings,
                               const std::string &schema, bool doublePinyin,
                               const std::string &input,
@@ -173,33 +169,37 @@ zg::Candidates assembleSnapshot(const zg::Settings &settings,
                                 const std::string &preedit,
                                 const zg::ProbeFn &probe,
                                 const CliTypeOverrides &overrides = {}) {
-  const bool doublePinyin = isDoublePinyinSchema(schema);
+  const bool doublePinyin = zg::isDoublePinyinSchema(schema);
+  const bool wubi = zg::isWubiSchema(schema);
   zg::AssembleOptions options =
       optionsOf(settings, schema, doublePinyin, input, overrides);
   // 用户词置顶：按气泡里还没选的那段编码查，已选的字不能算进去
   const std::set<std::string> fuzzyIds =
-      settings.fuzzyEnabled ? settings.fuzzyRules : std::set<std::string>{};
+      (!wubi && settings.fuzzyEnabled) ? settings.fuzzyRules
+                                       : std::set<std::string>{};
   const std::string activeCode = zg::appendedCode(preedit, input);
-  options.hasNativeCorrection = snapshot.hasNativeCorrection;
+  options.hasNativeCorrection = !wubi && snapshot.hasNativeCorrection;
   options.schema = schema;
   options.uncommittedInput = activeCode;
   options.fuzzyRules = fuzzyIds;
-  const auto priorityEntries =
-      zg::UserWords::instance().priorityEntriesFor(activeCode, schema, fuzzyIds);
   options.priorityWords.clear();
   options.learnedCandidates.clear();
-  for (const auto &entry : priorityEntries) {
-    if (entry.manual) {
-      options.priorityWords.push_back(entry.word);
-    } else {
-      options.learnedCandidates.push_back(
-          {entry.word, entry.count, entry.recentAt, entry.personalScore,
-           entry.exactMatch});
+  if (!wubi) {
+    const auto priorityEntries = zg::UserWords::instance().priorityEntriesFor(
+        activeCode, schema, fuzzyIds);
+    for (const auto &entry : priorityEntries) {
+      if (entry.manual) {
+        options.priorityWords.push_back(entry.word);
+      } else {
+        options.learnedCandidates.push_back(
+            {entry.word, entry.count, entry.recentAt, entry.personalScore,
+             entry.exactMatch});
+      }
     }
-  }
-  if (options.mixed) {
-    options.learnedEnglish = zg::EnglishLearned::instance().candidates(
-        zg::asciiLetters(activeCode));
+    if (options.mixed) {
+      options.learnedEnglish = zg::EnglishLearned::instance().candidates(
+          zg::asciiLetters(activeCode));
+    }
   }
   return zg::assemble(toCandidates(snapshot), input, options, probe);
 }
@@ -461,8 +461,11 @@ int main(int argc, char **argv) {
                                          settings.doublePinyinAbbrev};
     const auto patchRes = zg::writeSchemaPatches(
         zg::sharedDir(), zg::userDir(), effectiveFuzzy, activeGrammar, abbrev);
+    const auto wubiPatchRes =
+        zg::writeWubiSchemaPatches(zg::sharedDir(), zg::userDir(), settings);
     const bool full = (argc > 2 && std::strcmp(argv[2], "--full") == 0) ||
-                      patchRes.anyChanged || patchRes.anyDeleted;
+                      patchRes.anyChanged || patchRes.anyDeleted ||
+                      wubiPatchRes.anyChanged || wubiPatchRes.anyDeleted;
     const bool ok = engine.deploy(full);
     std::printf("deploy: %s\n", ok ? "ok" : "failed");
     return ok ? 0 : 1;
@@ -487,6 +490,7 @@ int main(int argc, char **argv) {
   if (command == "config") {
     bool changed = false;
     bool patchChanged = false;
+    bool wubiPatchChanged = false;
     for (int i = 2; i < argc; ++i) {
       const std::string arg = argv[i];
       const size_t eq = arg.find('=');
@@ -499,15 +503,38 @@ int main(int argc, char **argv) {
           value == "true" || value == "1" || value == "on" || value == "yes";
       if (key == "schema") {
         settings.schema = value;
-        if (value == "zheguang_flypy" || value == "zheguang_ziranma" ||
-            value == "zheguang_microsoft") {
+        if (zg::isDoublePinyinSchema(value)) {
           settings.lastDoubleSchema = value;
+        } else if (zg::isWubiSchema(value)) {
+          settings.lastWubiSchema = value;
         }
       } else if (key == "last_double_schema") {
-        if (value == "zheguang_flypy" || value == "zheguang_ziranma" ||
-            value == "zheguang_microsoft") {
+        if (zg::isDoublePinyinSchema(value)) {
           settings.lastDoubleSchema = value;
         }
+      } else if (key == "last_wubi_schema") {
+        if (zg::isWubiSchema(value)) {
+          settings.lastWubiSchema = value;
+        }
+      } else if (key == "wubi_auto_select") {
+        settings.wubiAutoSelect = on;
+        wubiPatchChanged = true;
+      } else if (key == "wubi_auto_clear") {
+        settings.wubiAutoClear = zg::normalizeWubiAutoClear(value);
+        wubiPatchChanged = true;
+      } else if (key == "wubi_code_hint") {
+        settings.wubiCodeHint = on;
+      } else if (key == "wubi_user_dict") {
+        settings.wubiUserDict = on;
+        wubiPatchChanged = true;
+      } else if (key == "wubi_auto_encode") {
+        settings.wubiAutoEncode = on;
+        wubiPatchChanged = true;
+      } else if (key == "wubi_single_char_first") {
+        settings.wubiSingleCharFirst = on;
+        wubiPatchChanged = true;
+      } else if (key == "wubi_semicolon_select") {
+        settings.wubiSemicolonSelect = on;
       } else if (key == "correction") {
         settings.correction = on;
       } else if (key == "correction_neighbor") {
@@ -627,6 +654,13 @@ int main(int argc, char **argv) {
       std::printf("方案补丁：写了 %d 个方案，跑一次 zheguang-cli deploy 生效\n",
                   res.written);
     }
+    if (wubiPatchChanged) {
+      const auto res =
+          zg::writeWubiSchemaPatches(zg::sharedDir(), zg::userDir(), settings);
+      std::printf(
+          "五笔方案补丁：写了 %d 个方案，跑一次 zheguang-cli deploy 生效\n",
+          res.written);
+    }
     std::string blockedWordsText;
     for (const auto &word : settings.blockedWords) {
       if (!blockedWordsText.empty()) {
@@ -642,7 +676,11 @@ int main(int argc, char **argv) {
       fuzzyRulesText += id;
     }
     std::printf(
-        "schema=%s\nlast_double_schema=%s\ncorrection=%d\ncorrection_neighbor=%d\n"
+        "schema=%s\nlast_double_schema=%s\nlast_wubi_schema=%s\n"
+        "wubi_auto_select=%d\nwubi_auto_clear=%s\nwubi_code_hint=%d\n"
+        "wubi_user_dict=%d\nwubi_auto_encode=%d\nwubi_single_char_first=%d\n"
+        "wubi_semicolon_select=%d\n"
+        "correction=%d\ncorrection_neighbor=%d\n"
         "correction_transposition=%d\ncorrection_extra=%d\n"
         "correction_omission=%d\ncorrection_strength=%s\n"
         "rare_chars=%d\nmixed_input=%d\npangu_auto_space=%d\n"
@@ -658,6 +696,11 @@ int main(int argc, char **argv) {
         "candidate_limit=%d\ntyping_today_enabled=%d\n"
         "typing_analysis_enabled=%d\ntyping_words_enabled=%d\n",
         settings.schema.c_str(), settings.lastDoubleSchema.c_str(),
+        settings.lastWubiSchema.c_str(), settings.wubiAutoSelect ? 1 : 0,
+        settings.wubiAutoClear.c_str(), settings.wubiCodeHint ? 1 : 0,
+        settings.wubiUserDict ? 1 : 0, settings.wubiAutoEncode ? 1 : 0,
+        settings.wubiSingleCharFirst ? 1 : 0,
+        settings.wubiSemicolonSelect ? 1 : 0,
         settings.correction ? 1 : 0,
         settings.neighbor ? 1 : 0, settings.transposition ? 1 : 0,
         settings.extra ? 1 : 0, settings.omission ? 1 : 0,
@@ -701,12 +744,17 @@ int main(int argc, char **argv) {
     engine.setOption(session, "emoji", settings.emoji);
     engine.setOption(session, "full_shape", settings.fullShape);
     engine.applyCorrectionProperties(session, settings,
-                                     isDoublePinyinSchema(schema));
+                                     zg::isDoublePinyinSchema(schema),
+                                     zg::isWubiSchema(schema));
     engine.setOption(session, argv[3], std::string(argv[4]) == "1");
     for (int i = 5; i < argc; ++i) {
       const int keysym = keysymOf(argv[i]);
       if (keysym != 0) {
         engine.processKey(session, keysym, 0);
+        const std::string committed = engine.commit(session);
+        if (!committed.empty()) {
+          std::printf("[commit] %s\n", committed.c_str());
+        }
       }
     }
     const auto snapshot = engine.snapshot(session, settings.candidateLimit);
@@ -782,7 +830,8 @@ int main(int argc, char **argv) {
     engine.setOption(session, "emoji", settings.emoji);
     engine.setOption(session, "full_shape", settings.fullShape);
     engine.applyCorrectionProperties(session, settings,
-                                     isDoublePinyinSchema(schema));
+                                     zg::isDoublePinyinSchema(schema),
+                                     zg::isWubiSchema(schema));
     const std::string activeSchema = engine.currentSchema(session);
     const std::string effectiveSchema =
         activeSchema.empty() ? schema : activeSchema;
@@ -841,28 +890,31 @@ int main(int argc, char **argv) {
                 !committed.empty() ? committed : chosen.text;
             zg::WordPairs::instance().onCommittedText(finalWord);
             zg::SessionTopicCache::instance().recordCommitted(finalWord);
-            const std::string learnWord =
-                zg::HanVariant::instance().loaded()
-                    ? zg::HanVariant::instance().toSimplified(chosen.text)
-                    : chosen.text;
-            const bool hasCommentPinyin =
-                !chosen.comment.empty() && !zg::startsWith(chosen.comment, "纠:");
-            if (!hasCommentPinyin ||
-                !zg::UserWords::instance().learnPinyin(
-                    learnWord, chosen.comment, slot == 0, true)) {
-              zg::UserWords::instance().learn(learnWord, beforeInput,
-                                              effectiveSchema, slot == 0);
-            }
-            if (slot > 0 && chosen.coversWholeInput && topCoveredWhole &&
-                zg::isCompleteCode(beforeInput,
-                                   isDoublePinyinSchema(effectiveSchema)) &&
-                !topBefore.empty() && topBefore != chosen.text) {
-              zg::ContextualRegret::instance().recordSkipTop1(
-                  slotCtx, beforeInput, topBefore, chosen.text);
-              zg::ContextualRegret::instance().flush(/*force=*/false);
-            }
-            if (zg::EnglishLearned::isPureEnglish(chosen.text)) {
-              zg::EnglishLearned::instance().learn(chosen.text);
+            if (!zg::isWubiSchema(effectiveSchema)) {
+              const std::string learnWord =
+                  zg::HanVariant::instance().loaded()
+                      ? zg::HanVariant::instance().toSimplified(chosen.text)
+                      : chosen.text;
+              const bool hasCommentPinyin =
+                  !chosen.comment.empty() &&
+                  !zg::startsWith(chosen.comment, "纠:");
+              if (!hasCommentPinyin ||
+                  !zg::UserWords::instance().learnPinyin(
+                      learnWord, chosen.comment, slot == 0, true)) {
+                zg::UserWords::instance().learn(learnWord, beforeInput,
+                                                effectiveSchema, slot == 0);
+              }
+              if (slot > 0 && chosen.coversWholeInput && topCoveredWhole &&
+                  zg::isCompleteCode(beforeInput,
+                                     zg::isDoublePinyinSchema(effectiveSchema)) &&
+                  !topBefore.empty() && topBefore != chosen.text) {
+                zg::ContextualRegret::instance().recordSkipTop1(
+                    slotCtx, beforeInput, topBefore, chosen.text);
+                zg::ContextualRegret::instance().flush(/*force=*/false);
+              }
+              if (zg::EnglishLearned::isPureEnglish(chosen.text)) {
+                zg::EnglishLearned::instance().learn(chosen.text);
+              }
             }
           }
         }
@@ -886,7 +938,7 @@ int main(int argc, char **argv) {
       if (!committed.empty()) {
         zg::WordPairs::instance().onCommittedText(committed);
         zg::SessionTopicCache::instance().recordCommitted(committed);
-        std::printf("   => 上屏 \"%s\"\n", committed.c_str());
+        std::printf("[commit] %s\n", committed.c_str());
       }
       refresh(token);
     }

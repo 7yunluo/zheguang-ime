@@ -157,6 +157,9 @@ internal class SentenceGuessInference(private val context: Context) {
             }
             rerankerSession = created
             rerankerVocab = rv
+            // 预热空上下文 BOS KV-Cache（P=0），避免首轮动态量化批次污染 BOS 隐状态导致跨次评分漂移
+            val probe = if (rv.idOfChar('的') != rv.config.unkId) "的" else "一"
+            runCatching { scoreRerankerBatch(env, created, rv, "", listOf(probe)) }
             true
         }.getOrDefault(false)
     }
@@ -174,7 +177,7 @@ internal class SentenceGuessInference(private val context: Context) {
         if (words.size == 1 && words[0] == SentenceGuessEngine.WARM_CONTEXT_SENTINEL) {
             return if (warmContext(context)) floatArrayOf(0f) else null
         }
-        if (words.size !in 2..PredictionRanker.MAX_NEXT_WORDS || !loadReranker()) return null
+        if (words.size !in 2..MAX_RANK_BATCH || !loadReranker()) return null
         val rv = rerankerVocab ?: return null
         val env = environment ?: return null
         val rrSession = rerankerSession ?: return null
@@ -1142,6 +1145,7 @@ internal class SentenceGuessInference(private val context: Context) {
             }
         }
 
+        private const val MAX_RANK_BATCH = 48
         private const val DICT_ASSET_PATH = "rime/zheguang_pinyin_26.dict.yaml"
         private const val KV_EVICT_STRIDE = dev.yunluo.zheguang.core.ModelContext.KV_CACHE_STRIDE
         private const val RIGHT_CONTEXT_WEIGHT = 0.65f

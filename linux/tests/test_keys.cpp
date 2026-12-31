@@ -275,6 +275,54 @@ int main() {
     cur = {1, 1};
     check("末页末项后移不越界", !zg::moveCandidateCursor(cur, 1, 7, 5) && cur.page == 1 && cur.highlighted == 1);
   }
+  {  // 五笔模式：空码按空格清屏、纯五笔撇号不进编码、分号/引号选重受当前页条数约束
+    auto emptySpace = input(KeyKind::Space);
+    emptySpace.composing = true;
+    emptySpace.hasCandidates = false;
+    emptySpace.clearOnEmptySpace = true;
+    check("五笔空码空格清空组字",
+          zg::decideKey(emptySpace).action == KeyAction::ClearComposition);
+
+    emptySpace.onlyLiterals = true;
+    check("五笔仅原文时空格仍原文上屏",
+          zg::decideKey(emptySpace).action == KeyAction::CommitRaw);
+
+    emptySpace.onlyLiterals = false;
+    emptySpace.englishWordMode = true;
+    check("五笔英文单词模式空格仍原文上屏",
+          zg::decideKey(emptySpace).action == KeyAction::CommitRaw);
+
+    auto quotePureWubi = input(KeyKind::Punctuation, '\'');
+    quotePureWubi.composing = true;
+    quotePureWubi.apostropheInCode = false;
+    check("纯五笔撇号默认走标点不进编码",
+          zg::decideKey(quotePureWubi).action == KeyAction::Punctuation);
+
+    auto semiSelect = input(KeyKind::Punctuation, ';');
+    semiSelect.composing = true;
+    semiSelect.semicolonSelectSecond = true;
+    semiSelect.pageCandidateCount = 2;
+    auto semiDec = zg::decideKey(semiSelect);
+    check("五笔分号选第2候选",
+          semiDec.action == KeyAction::SelectSlot && semiDec.slot == 1);
+
+    semiSelect.pageCandidateCount = 1;
+    check("仅1条候选时分号回退标点",
+          zg::decideKey(semiSelect).action == KeyAction::Punctuation);
+
+    auto quoteSelect = input(KeyKind::Punctuation, '\'');
+    quoteSelect.composing = true;
+    quoteSelect.apostropheInCode = false;
+    quoteSelect.apostropheSelectThird = true;
+    quoteSelect.pageCandidateCount = 3;
+    auto quoteDec = zg::decideKey(quoteSelect);
+    check("五笔引号选第3候选",
+          quoteDec.action == KeyAction::SelectSlot && quoteDec.slot == 2);
+
+    quoteSelect.pageCandidateCount = 2;
+    check("仅2条候选时纯五笔引号回退标点",
+          zg::decideKey(quoteSelect).action == KeyAction::Punctuation);
+  }
 
   if (failures == 0) {
     std::printf("OK: 按键分派用例全部通过\n");

@@ -122,9 +122,12 @@ std::string insertLiterals(const std::string &code,
 
 std::string splitByLiterals(const std::string &word, const std::string &code,
                             const std::vector<Literal> &literals,
-                            bool doublePinyin) {
+                            bool doublePinyin, bool rawTailOnly) {
   if (literals.empty()) {
     return word;
+  }
+  if (rawTailOnly) {
+    return word + literalsText(literals);
   }
   const std::vector<std::string> chars = utf8Split(word);
   const std::vector<int> bounds = syllableBounds(code, doublePinyin);

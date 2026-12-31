@@ -15,10 +15,18 @@ object KeyBubbles {
     /** 会弹按下指示气泡的按键动作。 */
     private val previewActions = setOf(KeyAction.TEXT, KeyAction.DIGIT, KeyAction.COMMA, KeyAction.PERIOD)
 
-    /** 按下指示气泡显示的字符；工具键、图标键与空白键没有气泡。 */
+    /** 按下指示气泡显示的字符；工具键、非笔画图标键与空白键没有气泡。 */
     fun preview(spec: KeySpec): String? {
-        if (spec.isTool || spec.icon != null) return null
+        if (spec.isTool) return null
+        if (spec.icon != null && !spec.icon.isStroke) return null
         if (spec.action !in previewActions) return null
+        // 笔画通配键（标签「通配」、提交 `*`）气泡直接显示「通配」
+        if (spec.action == KeyAction.TEXT &&
+            spec.text == StrokeKeys.WILDCARD.toString() &&
+            spec.label.isNotEmpty()
+        ) {
+            return spec.label
+        }
         // 单字键帽与提交内容不同（笔画、注音、仓颉）时气泡跟着键帽走
         val text = if (spec.text.isEmpty() || isLabelOnly(spec)) spec.label else spec.text
         if (text.length != 1 || text[0].isWhitespace()) return null

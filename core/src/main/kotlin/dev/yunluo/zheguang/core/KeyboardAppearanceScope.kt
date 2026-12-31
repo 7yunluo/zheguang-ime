@@ -37,14 +37,16 @@ enum class KeyboardLayoutKind(val code: String, val label: String) {
     /** 26 键（全拼与三种双拼共用一套外观）。 */
     QWERTY("qwerty", "26 键"),
 
-    /** 9 键。 */
+    /** 9 键（九键与笔画共用一套九宫格外观与编辑区）。 */
     NINE("nine", "9 键");
 
     companion object {
 
-        /** 按 `input_layout` 的取值取布局，认不出来按 26 键处理。 */
-        fun ofInputLayout(value: String): KeyboardLayoutKind =
-            entries.firstOrNull { it.code == value } ?: QWERTY
+        /** 按 `input_layout` 的取值取布局；九键与笔画走九键那套，其余按 26 键处理。 */
+        fun ofInputLayout(value: String): KeyboardLayoutKind = when (value) {
+            NINE.code, "stroke" -> NINE
+            else -> QWERTY
+        }
     }
 }
 

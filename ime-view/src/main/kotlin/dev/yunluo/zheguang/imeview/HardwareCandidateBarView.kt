@@ -338,15 +338,46 @@ class HardwareCandidateBarView(context: Context) : View(context) {
         }
     }
 
-    /** 组字串，太长时保留末尾。 */
+    /** 组字串，太长时保留末尾；包含笔画符号时走统一矢量绘制，确保零豆腐块。 */
     private fun drawPreedit(canvas: Canvas) {
         if (preedit.isEmpty()) return
         val centerY = paddingTop + dpPx(PREEDIT_ROW_DP) / 2f
         val limit = (candidateRight - paddingLeft).coerceAtLeast(0f)
         val text = tailFitted(preedit, preeditPaint, limit)
         if (text.isEmpty()) return
-        preeditPaint.color = if (Color.alpha(skin.candidateText) == 0) skin.keyText else skin.candidateText
-        canvas.drawText(text, paddingLeft.toFloat(), baseline(preeditPaint, centerY), preeditPaint)
+        val color = if (Color.alpha(skin.candidateText) == 0) skin.keyText else skin.candidateText
+        preeditPaint.color = color
+        val hasStrokeSymbol = text.any { StrokeGlyphRenderer.isStrokeSymbol(it) }
+        if (!hasStrokeSymbol) {
+            canvas.drawText(text, paddingLeft.toFloat(), baseline(preeditPaint, centerY), preeditPaint)
+            return
+        }
+        val textBaseline = baseline(preeditPaint, centerY)
+        val strokeAdvance = preeditPaint.textSize * 0.98f
+        val glyphSize = preeditPaint.textSize * 0.90f
+        var x = paddingLeft.toFloat()
+        var index = 0
+        while (index < text.length) {
+            val ch = text[index]
+            if (StrokeGlyphRenderer.isStrokeSymbol(ch)) {
+                StrokeGlyphRenderer.drawStroke(
+                    canvas = canvas,
+                    strokeOrCode = ch,
+                    cx = x + strokeAdvance / 2f,
+                    cy = centerY,
+                    sizePx = glyphSize,
+                    color = color,
+                    strokeScale = 0.96f,
+                )
+                x += strokeAdvance
+                index++
+            } else {
+                val end = text.offsetByCodePoints(index, 1)
+                canvas.drawText(text, index, end, x, textBaseline, preeditPaint)
+                x += preeditPaint.measureText(text, index, end)
+                index = end
+            }
+        }
     }
 
     /** 当前页的候选，编号加词，选中的画药丸底。 */

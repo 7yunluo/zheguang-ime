@@ -910,6 +910,29 @@ class RimeEngine private constructor(
         loadDictionaryWords()
     }
 
+    /** 在后台 IO 线程确保词表已就绪（复用进程级缓存，严禁在主线程调用）。 */
+    fun ensureSentenceLexicon(): SentenceLexicon? {
+        sentenceLexicon?.let { return it }
+        val file = File(sharedDataDir, DICTIONARY_FILE)
+        if (!file.isFile) return null
+        val key = DictionaryKey.of(file)
+        synchronized(DICTIONARY_LOCK) {
+            DICTIONARY_CACHE[key]?.let {
+                sentenceLexicon = it
+                return it
+            }
+        }
+        return runCatching {
+            val lexicon = file.bufferedReader().useLines { SentenceLexicon.read(it) }
+            synchronized(DICTIONARY_LOCK) {
+                DICTIONARY_CACHE.clear()
+                DICTIONARY_CACHE[key] = lexicon
+            }
+            sentenceLexicon = lexicon
+            lexicon
+        }.getOrNull()
+    }
+
     /** 首次判词时在后台读随包词库；进程内同一份文件只单趟解析一次。 */
     private fun loadDictionaryWords() {
         val file = File(sharedDataDir, DICTIONARY_FILE)
@@ -1638,7 +1661,7 @@ class RimeEngine private constructor(
 internal object RimeAssets {
 
     /** 随包配置的版本；内容变了就抬一号，下次启动整批重拷。 */
-    internal const val VERSION = 101
+    internal const val VERSION = 105
     private const val TAG = "ZheGuangRime"
 
     /** 完整性检查要看的文件，缺一个就认为这份副本不可用。 */

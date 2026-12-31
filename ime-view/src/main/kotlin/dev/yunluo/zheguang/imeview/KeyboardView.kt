@@ -43,6 +43,7 @@ import dev.yunluo.zheguang.core.KeyAppearance
 import dev.yunluo.zheguang.core.KeyRect
 import dev.yunluo.zheguang.core.KeySpec
 import dev.yunluo.zheguang.core.KeyStyleIds
+import dev.yunluo.zheguang.core.isStroke
 import dev.yunluo.zheguang.core.KeyboardBackgroundImage
 import dev.yunluo.zheguang.core.KeyboardEffectConfig
 import dev.yunluo.zheguang.core.KeyboardEffectController
@@ -1374,6 +1375,19 @@ class KeyboardView @JvmOverloads constructor(
         val icon = keyIcons[key.spec.icon]
         if (key.spec.action == KeyAction.SPACE) {
             drawSpaceBar(canvas, left, top, right, bottom, glyphColor)
+        } else if (key.spec.icon?.isStroke == true) {
+            val hinted = key.spec.hint.isNotEmpty()
+            val shiftY = if (!hinted) 0f else if (key.spec.hintAtBottom) -2f * density else 2f * density
+            val glyphSize = scaledTextSize(22f * density, min(right - left, bottom - top) * 0.56f)
+            StrokeGlyphRenderer.drawIcon(
+                canvas = canvas,
+                icon = key.spec.icon,
+                cx = (left + right) / 2f,
+                cy = (top + bottom) / 2f + shiftY,
+                sizePx = glyphSize,
+                color = glyphColor,
+            )
+            drawHint(canvas, key.spec, left, top, right, bottom, hintColor)
         } else if (icon != null && key.spec.action != KeyAction.TEXT) {
             // 图标键也能带副标签（Shift 的滑动分词），有副标签时图标缩一点往反方向让
             val hinted = key.spec.hint.isNotEmpty()
@@ -2130,18 +2144,42 @@ class KeyboardView @JvmOverloads constructor(
             canvas.drawRoundRect(rect, corner, corner, popupPaint)
             popupPaint.style = Paint.Style.FILL
 
-            popupTextPaint.color = skin.popupText
-            popupTextPaint.textSize = scaledTextSize(
-                previewHeight * 0.52f,
-                previewRect.width() * 0.45f,
-            )
-            popupTextPaint.getFontMetrics(fmCache)
-            canvas.drawText(
-                preview.label,
-                cx,
-                top + previewHeight / 2f - (fmCache.ascent + fmCache.descent) / 2f,
-                popupTextPaint,
-            )
+            val strokeIcon = preview.key.spec.icon?.takeIf { it.isStroke }
+            if (strokeIcon != null) {
+                val glyphSize = scaledTextSize(
+                    previewHeight * 0.54f,
+                    previewRect.width() * 0.62f,
+                )
+                StrokeGlyphRenderer.drawIcon(
+                    canvas = canvas,
+                    icon = strokeIcon,
+                    cx = cx,
+                    cy = top + previewHeight / 2f,
+                    sizePx = glyphSize,
+                    color = skin.popupText,
+                )
+            } else {
+                popupTextPaint.color = skin.popupText
+                val charCount = preview.label.length.coerceAtLeast(1)
+                popupTextPaint.textSize = if (charCount > 1) {
+                    scaledTextSize(
+                        previewHeight * 0.38f,
+                        previewRect.width() * 0.78f / charCount,
+                    )
+                } else {
+                    scaledTextSize(
+                        previewHeight * 0.52f,
+                        previewRect.width() * 0.45f,
+                    )
+                }
+                popupTextPaint.getFontMetrics(fmCache)
+                canvas.drawText(
+                    preview.label,
+                    cx,
+                    top + previewHeight / 2f - (fmCache.ascent + fmCache.descent) / 2f,
+                    popupTextPaint,
+                )
+            }
             canvas.restore()
         }
     }

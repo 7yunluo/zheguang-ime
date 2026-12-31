@@ -830,4 +830,9 @@ std::string formatPreedit(const std::string &rimePreedit,
          formatAsciiCodeChunk(source.substr(prefixEnd), doublePinyin);
 }
 
+std::string formatWubiPreedit(const std::string &rimePreedit,
+                              const std::string &input) {
+  return rimePreedit.empty() ? input : rimePreedit;
+}
+
 }  // namespace zg

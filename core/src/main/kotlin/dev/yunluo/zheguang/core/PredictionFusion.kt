@@ -61,6 +61,10 @@ object PredictionFusion {
         val phraseChainWeight: Double = 0.55,
         /** 前 3 槽最多保留几个低置信单字虚词（保护前 2 槽原序，仅在槽 3 抑制弱虚词扎堆；0 表示不限制）。 */
         val maxTop3WeakFunctionWords: Int = 2,
+        /** 强连续表下 1~2 字上文个人单字后继的缩放系数（默认 0.45 保持拼音平衡，笔画逐字模式可调高）。 */
+        val personalSingleCharScale: Double = 0.45,
+        /** 强连续表下当上文 ≥2 字时是否仍允许回退 1 字个人词对（默认 false 保持拼音平衡，笔画模式可开启）。 */
+        val allowSingleCharPersonalSuffix: Boolean = false,
         /** 开启级联后缀回退与连续表置信度校准。 */
         val cascading: Boolean = true,
         val usePersonal: Boolean = true,
@@ -361,19 +365,23 @@ object PredictionFusion {
             val full = contexts.filter { it.endsWith(primary) }.maxByOrNull { it.length } ?: primary
             val fullSimp = HanVariant.toSimplified(full)
             val maxSuffix = minOf(4, fullSimp.length)
-            val minSuffix = if (contStrong && primaryLen >= 2) 2 else 1
+            val minSuffix = if (contStrong && primaryLen >= 2 && !config.allowSingleCharPersonalSuffix) 2 else 1
             for (len in maxSuffix downTo minSuffix) {
                 val sub = fullSimp.substring(fullSimp.length - len)
                 val lenWeight = when {
                     len >= 4 -> 1.00
                     len == 3 -> 0.88
                     len == 2 -> 0.60
-                    else -> if (contStrong) 0.15 else 1.0
+                    else -> when {
+                        !contStrong -> 1.0
+                        config.allowSingleCharPersonalSuffix -> 0.55
+                        else -> 0.15
+                    }
                 }
                 if (lenWeight > (probes[sub] ?: 0.0)) probes[sub] = lenWeight
             }
             for ((idx, ctx) in contexts.withIndex()) {
-                if (contStrong && primaryLen >= 2 && ctx.length == 1) continue
+                if (contStrong && primaryLen >= 2 && ctx.length == 1 && !config.allowSingleCharPersonalSuffix) continue
                 val w = if (idx == 0 || config.allContexts) 1.0 else 0.70.pow(idx)
                 if (w > (probes[ctx] ?: 0.0)) probes[ctx] = w
             }
@@ -404,7 +412,7 @@ object PredictionFusion {
                     val wordScale = when {
                         !contStrong -> 1.0
                         word.length == 1 && word[0] in FUNCTION_WORDS -> 0.20
-                        word.length == 1 && query.length <= 2 -> 0.45
+                        word.length == 1 && query.length <= 2 -> config.personalSingleCharScale
                         else -> 1.0
                     }
                     val score = rawScore * wordScale
@@ -419,7 +427,7 @@ object PredictionFusion {
                     val wordScale = when {
                         !contStrong -> 1.0
                         word.length == 1 && word[0] in FUNCTION_WORDS -> 0.20
-                        word.length == 1 && query.length <= 2 -> 0.45
+                        word.length == 1 && query.length <= 2 -> config.personalSingleCharScale
                         else -> 1.0
                     }
                     val score = rawScore * wordScale

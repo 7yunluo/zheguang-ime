@@ -249,6 +249,28 @@ BOOL CALLBACK closeTargetWindowsProc(HWND hwnd, LPARAM) {
   return TRUE;
 }
 
+std::wstring queryProcessImagePath(DWORD pid) {
+  HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+  if (h == nullptr) {
+    return {};
+  }
+  std::wstring buf(MAX_PATH * 2, L'\0');
+  for (;;) {
+    DWORD len = static_cast<DWORD>(buf.size());
+    if (QueryFullProcessImageNameW(h, 0, buf.data(), &len)) {
+      buf.resize(len);
+      CloseHandle(h);
+      return buf;
+    }
+    if (GetLastError() == ERROR_INSUFFICIENT_BUFFER && buf.size() < 32768) {
+      buf.resize(buf.size() * 2);
+      continue;
+    }
+    CloseHandle(h);
+    return {};
+  }
+}
+
 std::vector<DWORD> findTargetProcessPids() {
   std::vector<DWORD> pids;
   HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
@@ -263,11 +285,12 @@ std::vector<DWORD> findTargetProcessPids() {
       if (pe.th32ProcessID == 0 || pe.th32ProcessID == selfPid) {
         continue;
       }
-      if (_wcsicmp(pe.szExeFile, L"ZheGuangServer.exe") == 0 ||
-          _wcsicmp(pe.szExeFile, L"ZheGuangClipboard.exe") == 0 ||
-          _wcsicmp(pe.szExeFile, L"ZheGuangSettings.exe") == 0 ||
-          _wcsicmp(pe.szExeFile, L"zheguang-sync.exe") == 0 ||
-          _wcsicmp(pe.szExeFile, L"zheguang-speech.exe") == 0) {
+      if (isTargetZheGuangProcessName(pe.szExeFile)) {
+        pids.push_back(pe.th32ProcessID);
+        continue;
+      }
+      const std::wstring imagePath = queryProcessImagePath(pe.th32ProcessID);
+      if (!imagePath.empty() && isTargetZheGuangProcessName(imagePath)) {
         pids.push_back(pe.th32ProcessID);
       }
     } while (Process32NextW(snap, &pe));
@@ -591,6 +614,36 @@ bool validateInstallDir(const std::wstring& candidatePath,
   }
   CloseHandle(h);
   return true;
+}
+
+bool isTargetZheGuangProcessName(std::wstring_view exeOrPath) {
+  const size_t slash = exeOrPath.find_last_of(L"\\/");
+  const std::wstring_view baseRaw =
+      (slash == std::wstring_view::npos) ? exeOrPath : exeOrPath.substr(slash + 1);
+  if (baseRaw.empty()) {
+    return false;
+  }
+  const std::wstring base = toLower(baseRaw);
+  static constexpr std::wstring_view kTargets[] = {
+      L"zheguangserver.exe",
+      L"zheguangclipboard.exe",
+      L"zheguangsettings.exe",
+      L"zheguang-sync.exe",
+      L"zheguang-speech.exe",
+  };
+  for (std::wstring_view target : kTargets) {
+    if (base == target) {
+      return true;
+    }
+    constexpr std::wstring_view kOldMarker = L".old.";
+    const size_t prefixLen = target.size() + kOldMarker.size();
+    if (base.size() > prefixLen &&
+        base.compare(0, target.size(), target) == 0 &&
+        base.compare(target.size(), kOldMarker.size(), kOldMarker) == 0) {
+      return true;
+    }
+  }
+  return false;
 }
 
 bool isCurrentProcessElevated() {
@@ -1150,6 +1203,11 @@ bool runInstallPipeline(const SetupOptions& opts,
   createStartMenuShortcut(targetDir);
 
   report(98, L"\u6b63\u5728\u542f\u52a8\u540e\u53f0\u670d\u52a1...");
+  // Re-stop any server/helper auto-respawned by an active TSF host during extraction
+  // (including processes whose image was renamed to *.old.<pid>.<seq>) and clean up
+  // their stale .old.* files so the freshly installed ZheGuangServer.exe takes over.
+  stopZheGuangProcesses(2500);
+  cleanupStaleOldFiles(targetDir);
   // Pass --enable-tip so Medium-IL interactive user profile also runs InstallLayoutOrTip
   // even when setup was elevated under a separate administrator account.
   launchProcessMediumIL(targetDir + L"\\ZheGuangServer.exe", L"--enable-tip", targetDir);

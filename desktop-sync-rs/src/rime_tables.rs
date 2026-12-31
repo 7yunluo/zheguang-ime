@@ -1,10 +1,13 @@
 // SPDX-FileCopyrightText: 2026 7yunluo
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use std::collections::HashMap;
+
 use crate::han_variant;
 use crate::pinyin_lexicon;
 use crate::rime_codes::{self, Scheme};
 use crate::user_words::{cmp_utf16, UserWordEntry, MAX_COUNT};
+use crate::wubi_codes;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TableTarget {
@@ -30,6 +33,8 @@ pub const TABLE_TARGETS: &[TableTarget] = &[
         scheme: Some(Scheme::Microsoft),
     },
 ];
+
+pub const WUBI86_SUFFIX: &str = "wubi86";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RimeRow {
@@ -91,6 +96,32 @@ pub fn rows_for_target(words: &[ResolvedWord], scheme: Option<Scheme>) -> Vec<Ri
         }
     }
     rows
+}
+
+/// Builds Wubi86 table rows from shared user entries, strictly keeping only
+/// multi-character pure-Han phrases (`>= 2` chars) encoded via 86 Wubi phrase rules.
+/// Single-character entries are NEVER emitted so Wubi short codes remain intact.
+pub fn rows_for_wubi86(entries: &[UserWordEntry]) -> Vec<RimeRow> {
+    let mut best: HashMap<(String, String), i32> = HashMap::new();
+    for entry in entries {
+        let Some(word) = clean_word(&entry.word) else {
+            continue;
+        };
+        let Some(code) = wubi_codes::encode_phrase(&word) else {
+            continue;
+        };
+        let weight = entry.count.clamp(1, MAX_COUNT);
+        best.entry((word, code))
+            .and_modify(|w| {
+                if weight > *w {
+                    *w = weight;
+                }
+            })
+            .or_insert(weight);
+    }
+    best.into_iter()
+        .map(|((word, code), weight)| RimeRow { word, code, weight })
+        .collect()
 }
 
 pub fn format_table(db_name: &str, rows: &[RimeRow]) -> String {

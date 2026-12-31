@@ -361,6 +361,315 @@ class CandidateRerankerTest {
         assertEquals("鱼八股", result.words[1])
     }
 
+    @Test
+    fun `COORDINATED_V2 沉降明显不通顺的整句碎片到前缀词之后并保留合理次选与表情绑定`() {
+        val list = listOf(
+            ev("想和人贴贴", "xiang'he'ren'tie'tie", 0, CandidateSource.RIME_LATTICE),
+            ev("想喝人贴贴", "xiang'he'ren'tie'tie", 1, CandidateSource.RIME_LATTICE),
+            ev("祥和人贴贴", "xiang'he'ren'tie'tie", 2, CandidateSource.RIME_LATTICE),
+            ev("相合人贴贴", "xiang'he'ren'tie'tie", 3, CandidateSource.RIME_LATTICE),
+            ev("想和", "xiang'he", 4, CandidateSource.RIME_DICTIONARY, covers = false, trusted = true, weight = 1123),
+            ev("祥和", "xiang'he", 5, CandidateSource.RIME_DICTIONARY, covers = false, trusted = true, weight = 1013),
+            ev("想喝", "xiang'he", 6, CandidateSource.RIME_DICTIONARY, covers = false, trusted = true, weight = 439),
+        )
+        // 想和人贴贴=-3.6(-18.0), 想喝人贴贴=-3.85(-19.25, gap=1.25 保留), 祥和人贴贴=-5.2(-26.0, gap=8.0 沉降), 相合人贴贴=-4.9(-24.5, gap=6.5 沉降)
+        val res = CandidateReranker.rankWithEvidence(
+            evidences = list,
+            context = "",
+            reading = "xiang'he'ren'tie'tie",
+            mode = RerankMode.COORDINATED_V2,
+            allowZeroContextRerank = true,
+            score = { _, _ -> floatArrayOf(-3.6f, -3.85f, -5.2f, -4.9f) },
+        )
+        assertEquals(
+            listOf("想和人贴贴", "想喝人贴贴", "想和", "祥和", "想喝", "相合人贴贴", "祥和人贴贴"),
+            res.words,
+        )
+
+        // 长句小幅差异（15 字 gap=4.35, avgGap=0.29 如「浮现 vs 复现」）不应被误沉降
+        val longSubtle = listOf(
+            ev("帮我浮现一下这个界面闪退的问题", "bang'wo'fu'xian'yi'xia'zhe'ge'jie'mian'shan'tui'de'wen'ti", 0),
+            ev("帮我复现一下这个界面闪退的问题", "bang'wo'fu'xian'yi'xia'zhe'ge'jie'mian'shan'tui'de'wen'ti", 1),
+            ev("帮我", "bang'wo", 2, CandidateSource.RIME_DICTIONARY, covers = false, trusted = true, weight = 5000),
+        )
+        val longRes = CandidateReranker.rankWithEvidence(
+            evidences = longSubtle,
+            context = "",
+            reading = "bang'wo'fu'xian'yi'xia'zhe'ge'jie'mian'shan'tui'de'wen'ti",
+            mode = RerankMode.COORDINATED_V2,
+            allowZeroContextRerank = true,
+            score = { _, _ -> floatArrayOf(-3.77f, -4.06f) },
+        )
+        assertEquals("帮我浮现一下这个界面闪退的问题", longRes.words[0])
+        assertEquals("帮我复现一下这个界面闪退的问题", longRes.words[1])
+    }
+
+    @Test
+    fun `COORDINATED_V2 按字均困惑度降幅放行真实长句纠错并拦截轻微误纠`() {
+        // 轻微误纠（数据库连接池 -> 连接处，13 字 avgDiff=0.42 < 0.48）：拦截抢首位并沉降到前缀之后
+        val falseTypo = listOf(
+            ev("数据库连接池偶尔会出现卡顿", "shu'ju'ku'lian'jie'chi'ou'er'hui'chu'xian'ka'dun", 0),
+            ev(
+                "数据库连接处偶尔会出现卡顿",
+                "shu'ju'ku'lian'jie'chu'ou'er'hui'chu'xian'ka'dun",
+                1,
+                CandidateSource.RIME_CORRECTED,
+                corrected = true,
+            ),
+            ev("数据库", "shu'ju'ku", 2, CandidateSource.RIME_DICTIONARY, covers = false, trusted = true, weight = 5000),
+        )
+        val blocked = CandidateReranker.rankWithEvidence(
+            evidences = falseTypo,
+            context = "",
+            reading = "shu'ju'ku'lian'jie'chi'ou'er'hui'chu'xian'ka'dun",
+            mode = RerankMode.COORDINATED_V2,
+            allowCrossReading = true,
+            allowZeroContextRerank = true,
+            score = { _, _ -> floatArrayOf(-4.14f, -3.72f) },
+        )
+        assertEquals("数据库连接池偶尔会出现卡顿", blocked.words[0])
+        assertEquals("数据库", blocked.words[1])
+
+        // 真实错字（谢谢你的帮足 -> 谢谢你的帮助，6 字 avgDiff=1.92 >= 0.48）：允许晋升首位
+        val realTypo = listOf(
+            ev("谢谢你的帮足", "xie'xie'ni'de'bang'zu", 0),
+            ev(
+                "谢谢你的帮助",
+                "xie'xie'ni'de'bang'zhu",
+                1,
+                CandidateSource.RIME_CORRECTED,
+                corrected = true,
+            ),
+            ev("谢谢你", "xie'xie'ni", 2, CandidateSource.RIME_DICTIONARY, covers = false, trusted = true, weight = 5000),
+        )
+        val promoted = CandidateReranker.rankWithEvidence(
+            evidences = realTypo,
+            context = "",
+            reading = "xie'xie'ni'de'bang'zu",
+            mode = RerankMode.COORDINATED_V2,
+            allowCrossReading = true,
+            allowZeroContextRerank = true,
+            score = { _, _ -> floatArrayOf(-4.53f, -2.61f) },
+        )
+        assertEquals("谢谢你的帮助", promoted.words[0])
+    }
+
+    @Test
+    fun `COORDINATED_V2 保护合法 A不AB 首位免遭纠错劫持与零上下文倒挂并沉降长句单字噪声`() {
+        // 1) 精确读音 A不AB（凑不凑单）不被非词典纠错（都不错但）劫持，且误纠沉降到前缀后
+        val cou = listOf(
+            ev("凑不凑单", "cou'bu'cou'dan", 0),
+            ev("都不错但", "dou'bu'cuo'dan", 1, CandidateSource.RIME_CORRECTED, corrected = true),
+            ev("凑", "cou", 2, CandidateSource.RIME_DICTIONARY, covers = false, trusted = true, weight = 1000),
+        )
+        val couRes = CandidateReranker.rankWithEvidence(
+            evidences = cou,
+            context = "",
+            reading = "cou'bu'cou'dan",
+            mode = RerankMode.COORDINATED_V2,
+            dictionary = dictionary,
+            allowCrossReading = true,
+            allowZeroContextRerank = true,
+            score = { _, _ -> floatArrayOf(-6.16f, -4.40f) },
+        )
+        assertEquals("凑不凑单", couRes.words[0])
+        assertEquals("凑", couRes.words[1])
+
+        // 2) 结构精修产出的有效 A不AB（开不开始）不被零上下文 N-best 翻回「开不开是」
+        val kai = listOf(
+            ev("开不开始", "kai'bu'kai'shi", 0),
+            ev("开不开是", "kai'bu'kai'shi", 1),
+            ev("开不开", "kai'bu'kai", 2, CandidateSource.RIME_DICTIONARY, covers = false, trusted = true, weight = 1000),
+        )
+        val kaiRes = CandidateReranker.rankWithEvidence(
+            evidences = kai,
+            context = "",
+            reading = "kai'bu'kai'shi",
+            mode = RerankMode.COORDINATED_V2,
+            dictionary = dictionary,
+            allowZeroContextRerank = true,
+            score = { _, _ -> floatArrayOf(-5.28f, -4.89f) },
+        )
+        assertEquals("开不开始", kaiRes.words[0])
+
+        // 3) 长句单字不通顺噪声（9 字 gap=4.90, avgGap=0.54 如 一会吧文件发我一下）被沉降到前缀词之后
+        val longNoise = listOf(
+            ev("一会把文件发我一下", "yi'hui'ba'wen'jian'fa'wo'yi'xia", 0),
+            ev("一会吧文件发我一下", "yi'hui'ba'wen'jian'fa'wo'yi'xia", 1),
+            ev("一会", "yi'hui", 2, CandidateSource.RIME_DICTIONARY, covers = false, trusted = true, weight = 5000),
+        )
+        val longRes = CandidateReranker.rankWithEvidence(
+            evidences = longNoise,
+            context = "",
+            reading = "yi'hui'ba'wen'jian'fa'wo'yi'xia",
+            mode = RerankMode.COORDINATED_V2,
+            allowZeroContextRerank = true,
+            score = { _, _ -> floatArrayOf(-4.20f, -4.75f) },
+        )
+        assertEquals("一会把文件发我一下", longRes.words[0])
+        assertEquals("一会", longRes.words[1])
+    }
+
+    @Test
+    fun `COORDINATED_V2 非空上文与禁补词下仍保护合法正反问首位并沉降碰撞和残尾噪声`() {
+        // 1) 非空上文 + allowCompletions=false（模拟精修句首词场景）：dictionary 仍传入，
+        //    既阻止补词又不致盲 hasPolarStructure，保住「取不取消」首位并把「去不去小 / 去不去笑」沉降到前缀后
+        val qu = listOf(
+            ev("取不取消", "qu'bu'qu'xiao", 0),
+            ev("去不去小", "qu'bu'qu'xiao", 1),
+            ev("去不去笑", "qu'bu'qu'xiao", 2),
+            ev("去不去", "qu'bu'qu", 3, CandidateSource.RIME_DICTIONARY, covers = false, trusted = true, weight = 383),
+            ev("去", "qu", 4, CandidateSource.RIME_DICTIONARY, covers = false, trusted = true, weight = 50000),
+        )
+        val quRes = CandidateReranker.rankWithEvidence(
+            evidences = qu,
+            context = "到底",
+            reading = "qu'bu'qu'xiao",
+            mode = RerankMode.COORDINATED_V2,
+            dictionary = dictionary,
+            allowZeroContextRerank = true,
+            allowCompletions = false,
+            score = { _, choices ->
+                assertEquals(listOf("取不取消", "去不去小", "去不去笑"), choices)
+                floatArrayOf(-3.884f, -3.648f, -4.487f)
+            },
+        )
+        assertEquals("取不取消", quRes.words[0])
+        assertEquals("去不去", quRes.words[1])
+        assertEquals("去", quRes.words[2])
+
+        // 2) 非空上文：开不开始 沉降 开不开是 / 开不开时；免不免费 沉降 面部免费 / 棉布免费；
+        //    希不希望 沉降 西部希望；退不退货 沉降 退步退货
+        val kai = listOf(
+            ev("开不开始", "kai'bu'kai'shi", 0),
+            ev("开不开是", "kai'bu'kai'shi", 1),
+            ev("开不开时", "kai'bu'kai'shi", 2),
+            ev("开不开", "kai'bu'kai", 3, CandidateSource.RIME_DICTIONARY, covers = false, trusted = true, weight = 183),
+        )
+        val kaiRes = CandidateReranker.rankWithEvidence(
+            evidences = kai,
+            context = "到底",
+            reading = "kai'bu'kai'shi",
+            mode = RerankMode.COORDINATED_V2,
+            dictionary = dictionary,
+            allowCompletions = false,
+            score = { _, _ -> floatArrayOf(-3.760f, -3.694f, -4.028f) },
+        )
+        assertEquals("开不开始", kaiRes.words[0])
+        assertEquals("开不开", kaiRes.words[1])
+
+        val mian = listOf(
+            ev("免不免费", "mian'bu'mian'fei", 0),
+            ev("面部免费", "mian'bu'mian'fei", 1),
+            ev("棉布免费", "mian'bu'mian'fei", 2),
+            ev("面部", "mian'bu", 3, CandidateSource.RIME_DICTIONARY, covers = false, trusted = true, weight = 2430),
+        )
+        val mianRes = CandidateReranker.rankWithEvidence(
+            evidences = mian,
+            context = "这个",
+            reading = "mian'bu'mian'fei",
+            mode = RerankMode.COORDINATED_V2,
+            dictionary = dictionary,
+            allowCompletions = false,
+            score = { _, _ -> floatArrayOf(-5.820f, -5.172f, -6.686f) },
+        )
+        assertEquals("免不免费", mianRes.words[0])
+        assertEquals("面部", mianRes.words[1])
+
+        val tui = listOf(
+            ev("退不退货", "tui'bu'tui'huo", 0),
+            ev("退步退货", "tui'bu'tui'huo", 1),
+            ev("腿部", "tui'bu", 2, CandidateSource.RIME_DICTIONARY, covers = false, trusted = true, weight = 1000),
+        )
+        val tuiRes = CandidateReranker.rankWithEvidence(
+            evidences = tui,
+            context = "这个",
+            reading = "tui'bu'tui'huo",
+            mode = RerankMode.COORDINATED_V2,
+            dictionary = dictionary,
+            allowCompletions = false,
+            score = { _, _ -> floatArrayOf(-6.066f, -6.573f) },
+        )
+        assertEquals("退不退货", tuiRes.words[0])
+        assertEquals("腿部", tuiRes.words[1])
+
+        // 3) 合法例外仍放行：
+        //    3a) 含同一合法正反问的长句备选（他参不参与 vs 她参不参与）在上下文下仍正常重排
+        val longPolar = listOf(
+            ev("我不知道他参不参与", "wo'bu'zhi'dao'ta'can'bu'can'yu", 0),
+            ev("我不知道她参不参与", "wo'bu'zhi'dao'ta'can'bu'can'yu", 1),
+            ev("我不知道", "wo'bu'zhi'dao", 2, CandidateSource.RIME_DICTIONARY, covers = false, trusted = true, weight = 5000),
+        )
+        val longPolarRes = CandidateReranker.rankWithEvidence(
+            evidences = longPolar,
+            context = "小红说",
+            reading = "wo'bu'zhi'dao'ta'can'bu'can'yu",
+            mode = RerankMode.COORDINATED_V2,
+            dictionary = dictionary,
+            allowCompletions = false,
+            score = { _, _ -> floatArrayOf(-4.5f, -3.5f) },
+        )
+        assertEquals("我不知道她参不参与", longPolarRes.words[0])
+
+        //    3b) 强显式退格纠偏（explicitRegretBoosts >= 1.5）允许翻转正反问首位，而普通环境增益 extraBoosts 不可破坏
+        val ambientBlocked = CandidateReranker.rankWithEvidence(
+            evidences = mian,
+            context = "这个",
+            reading = "mian'bu'mian'fei",
+            mode = RerankMode.COORDINATED_V2,
+            dictionary = dictionary,
+            allowCompletions = false,
+            extraBoosts = mapOf("面部免费" to 2.5f),
+            score = { _, _ -> floatArrayOf(-5.820f, -5.172f, -6.686f) },
+        )
+        assertEquals("免不免费", ambientBlocked.words[0])
+
+        val regretAllowed = CandidateReranker.rankWithEvidence(
+            evidences = mian,
+            context = "这个",
+            reading = "mian'bu'mian'fei",
+            mode = RerankMode.COORDINATED_V2,
+            dictionary = dictionary,
+            allowCompletions = false,
+            explicitRegretBoosts = mapOf("面部免费" to 2.2f, "免不免费" to -2.2f),
+            score = { _, _ -> floatArrayOf(-5.820f, -5.172f, -6.686f) },
+        )
+        assertEquals("面部免费", regretAllowed.words[0])
+
+        // 4) allowCompletions=false 确实阻止补词调用
+        val compSuppressed = CandidateReranker.rankWithEvidence(
+            evidences = listOf(ev("和错", "he'cuo", 0, CandidateSource.RIME_LATTICE, trusted = false)),
+            context = "咖啡会不会",
+            reading = "he'cuo",
+            mode = RerankMode.COORDINATED_V1,
+            dictionary = dictionary,
+            allowCompletions = false,
+            score = { _, choices ->
+                error("should not score when allowCompletions=false and only 1 native candidate: $choices")
+            },
+        )
+        assertEquals(listOf("和错"), compSuppressed.words)
+        assertFalse(compSuppressed.trace.modelCalled)
+
+        // 5) 可能补语正反问 A不A得B 保护并沉降误用「的」的碎片
+        val potential = listOf(
+            ev("做不做得完", "zuo'bu'zuo'de'wan", 0),
+            ev("做不做的完", "zuo'bu'zuo'de'wan", 1),
+            ev("做不做", "zuo'bu'zuo", 2, CandidateSource.RIME_DICTIONARY, covers = false, trusted = true, weight = 486),
+        )
+        val potRes = CandidateReranker.rankWithEvidence(
+            evidences = potential,
+            context = "今天",
+            reading = "zuo'bu'zuo'de'wan",
+            mode = RerankMode.COORDINATED_V2,
+            dictionary = dictionary,
+            allowCompletions = false,
+            score = { _, _ -> floatArrayOf(-4.2f, -3.9f) },
+        )
+        assertEquals("做不做得完", potRes.words[0])
+        assertEquals("做不做", potRes.words[1])
+    }
+
     companion object {
         private val dictionary by lazy {
             File("../engine-rime/src/main/assets/rime/zheguang_pinyin_26.dict.yaml")

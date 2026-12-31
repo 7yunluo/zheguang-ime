@@ -49,6 +49,13 @@ object KeyIconRes {
         KeyIcon.ONE_HANDED -> R.drawable.ic_tool_one_handed
         KeyIcon.SETTINGS -> R.drawable.ic_tool_settings
         KeyIcon.APP -> R.drawable.ic_zheguang_icon
-        KeyIcon.SPACE, null -> 0
+        KeyIcon.STROKE_H,
+        KeyIcon.STROKE_S,
+        KeyIcon.STROKE_P,
+        KeyIcon.STROKE_N,
+        KeyIcon.STROKE_Z,
+        KeyIcon.SPACE,
+        null,
+        -> 0
     }
 }

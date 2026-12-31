@@ -19,9 +19,11 @@
 
 #include "core/paths.h"
 #include "core/pipeline.h"
+#include "core/schema_kind.h"
 #include "core/sentence_guess_engine.h"
 #include "core/text.h"
 #include "core/typing_stats.h"
+#include "core/user_words.h"
 #include "ipc_protocol.h"
 #include "popup_presenter.h"
 #include "server_engine.h"
@@ -1923,6 +1925,343 @@ int runTests() {
     ZG_CHECK(afterPwd.committed == afterNorm.committed);
     ZG_CHECK(afterPwd.keystrokes == afterNorm.keystrokes);
     ZG_CHECK(afterPwd.commits == afterNorm.commits);
+  }
+
+  // 22. End-to-end Wubi86 (pure & mixed) session tests: lookup, 4-code auto-select,
+  //     5-code push-commit, empty-code Space clear, z reverse lookup, semicolon/apostrophe select,
+  //     patch hot-reload, tray schema switching, and zero UserWords pollution.
+  {
+    const std::string learnedPath = zg::userDataDir() + "/userdict/learned.txt";
+    const std::string learnedBefore = zg::readFile(learnedPath);
+
+    ZG_CHECK(zg::writeFile(zg::settingsFilePath(),
+                         "schema=zheguang_wubi86\n"
+                         "show_pinyin=false\n"
+                         "wubi_auto_select=true\n"
+                         "wubi_auto_clear=max_length\n"
+                         "wubi_code_hint=true\n"
+                         "wubi_user_dict=false\n"
+                         "wubi_single_char_first=false\n"
+                         "wubi_semicolon_select=false\n"
+                         "embed_preedit=false\n"));
+    eng.onIdleTick();
+    waitDeployIdle(eng);
+
+    const uint64_t sWb = sendHello(eng, 36, 0, 0, "notepad.exe");
+    sendFocus(eng, 36, sWb, 1, "notepad.exe", kInputScopeNone);
+
+    // (a) Single / 2 / 3-code Wubi lookup without apostrophe splitting in preedit
+    {
+      auto rA = sendKey(eng, 36, sWb, 'a', 'A');
+      ZG_CHECK(rA.eaten == 1 && rA.showPopup == 1 && rA.commitTextUTF8.empty());
+      ZG_CHECK(popup->visible && popup->lastState.preedit == "a");
+      ZG_CHECK(!popup->lastState.candidates.empty() &&
+               popup->lastState.candidates[0].text == "\xE5\xB7\xA5");  // 工
+      auto spA = sendKey(eng, 36, sWb, ' ', VK_SPACE);
+      ZG_CHECK(spA.eaten == 1 && spA.commitTextUTF8 == "\xE5\xB7\xA5" && !popup->visible);
+
+      auto rG = sendKey(eng, 36, sWb, 'g', 'G');
+      ZG_CHECK(rG.eaten == 1 && popup->visible &&
+               !popup->lastState.candidates.empty() &&
+               popup->lastState.candidates[0].text == "\xE4\xB8\x80");  // 一
+      auto rGd = sendKey(eng, 36, sWb, 'd', 'D');
+      ZG_CHECK(rGd.eaten == 1 && popup->visible && popup->lastState.preedit == "gd");
+      ZG_CHECK(!popup->lastState.candidates.empty() &&
+               popup->lastState.candidates[0].text == "\xE5\xA4\xA9");  // 天
+      sendKey(eng, 36, sWb, 0, VK_ESCAPE);
+
+      for (char c : std::string("khk")) sendKey(eng, 36, sWb, c, c);
+      ZG_CHECK(popup->visible && popup->lastState.preedit == "khk");
+      ZG_CHECK(!popup->lastState.candidates.empty() &&
+               popup->lastState.candidates[0].text == "\xE4\xB8\xAD");  // 中
+      sendKey(eng, 36, sWb, 0, VK_ESCAPE);
+
+      for (char c : std::string("rrh")) sendKey(eng, 36, sWb, c, c);
+      ZG_CHECK(popup->visible && popup->lastState.preedit == "rrh");
+      ZG_CHECK(!popup->lastState.candidates.empty() &&
+               popup->lastState.candidates[0].text == "\xE6\x8A\x98");  // 折
+      sendKey(eng, 36, sWb, 0, VK_ESCAPE);
+    }
+
+    // (b) 4-code unique auto-select commits directly on the 4th keypress!
+    {
+      for (char c : std::string("trw")) {
+        auto r = sendKey(eng, 36, sWb, c, c);
+        ZG_CHECK(r.eaten == 1 && r.commitTextUTF8.empty() && r.showPopup == 1);
+      }
+      auto r4 = sendKey(eng, 36, sWb, 'u', 'U');
+      ZG_CHECK(r4.eaten == 1);
+      ZG_CHECK(r4.commitTextUTF8 == "\xE6\x88\x91\xE4\xBB\xAC");  // 我们
+      ZG_CHECK(r4.showPopup == 0 && !popup->visible);
+    }
+
+    // (c) 5-code push-commit: commits the 4-code word AND keeps the 5th letter composing
+    //     on the SAME keypress (tested for both embed_preedit=false and embed_preedit=true)!
+    {
+      for (char c : std::string("khlg")) {
+        auto r = sendKey(eng, 36, sWb, c, c);
+        ZG_CHECK(r.eaten == 1 && r.commitTextUTF8.empty() && r.showPopup == 1);
+      }
+      ZG_CHECK(popup->visible && popup->lastState.preedit == "khlg");
+      ZG_CHECK(!popup->lastState.candidates.empty() &&
+               popup->lastState.candidates[0].text == "\xE4\xB8\xAD\xE5\x9B\xBD");  // 中国
+      auto push5 = sendKey(eng, 36, sWb, 'a', 'A');
+      ZG_CHECK(push5.eaten == 1);
+      ZG_CHECK(push5.commitTextUTF8 == "\xE4\xB8\xAD\xE5\x9B\xBD");  // 中国
+      ZG_CHECK(push5.showPopup == 1 && push5.preeditUTF8.empty());
+      ZG_CHECK(popup->visible && popup->lastState.preedit == "a");
+      ZG_CHECK(!popup->lastState.candidates.empty() &&
+               popup->lastState.candidates[0].text == "\xE5\xB7\xA5");  // 工
+      sendKey(eng, 36, sWb, 0, VK_ESCAPE);
+
+      // Verify embed_preedit=true also returns BOTH commitTextUTF8 and preeditUTF8 together
+      ZG_CHECK(zg::writeFile(zg::settingsFilePath(),
+                           "schema=zheguang_wubi86\n"
+                           "show_pinyin=false\n"
+                           "embed_preedit=true\n"));
+      eng.onIdleTick();
+      for (char c : std::string("khlg")) sendKey(eng, 36, sWb, c, c);
+      auto push5Emb = sendKey(eng, 36, sWb, 'a', 'A');
+      ZG_CHECK(push5Emb.eaten == 1);
+      ZG_CHECK(push5Emb.commitTextUTF8 == "\xE4\xB8\xAD\xE5\x9B\xBD");  // 中国
+      ZG_CHECK(push5Emb.showPopup == 1 && push5Emb.preeditUTF8 == "a");
+      ZG_CHECK(popup->visible && popup->lastState.preedit.empty());
+      ZG_CHECK(!popup->lastState.candidates.empty() &&
+               popup->lastState.candidates[0].text == "\xE5\xB7\xA5");  // 工
+      sendKey(eng, 36, sWb, 0, VK_ESCAPE);
+
+      ZG_CHECK(zg::writeFile(zg::settingsFilePath(),
+                           "schema=zheguang_wubi86\n"
+                           "show_pinyin=false\n"
+                           "embed_preedit=false\n"));
+      eng.onIdleTick();
+    }
+
+    // (d) Empty code + Space clears composition (does NOT commit raw letters),
+    //     and 5th key auto-clear replaces invalid 4-code cleanly.
+    {
+      for (char c : std::string("qxqx")) sendKey(eng, 36, sWb, c, c);
+      ZG_CHECK(popup->visible && popup->lastState.candidates.empty());
+      auto spEmpty = sendKey(eng, 36, sWb, ' ', VK_SPACE);
+      ZG_CHECK(spEmpty.eaten == 1 && spEmpty.commitTextUTF8.empty() &&
+               spEmpty.showPopup == 0 && !popup->visible);
+
+      for (char c : std::string("qxqx")) sendKey(eng, 36, sWb, c, c);
+      auto clear5 = sendKey(eng, 36, sWb, 'a', 'A');
+      ZG_CHECK(clear5.eaten == 1 && clear5.commitTextUTF8.empty() && clear5.showPopup == 1);
+      ZG_CHECK(popup->visible && popup->lastState.preedit == "a");
+      ZG_CHECK(!popup->lastState.candidates.empty() &&
+               popup->lastState.candidates[0].text == "\xE5\xB7\xA5");  // 工
+      sendKey(eng, 36, sWb, 0, VK_ESCAPE);
+    }
+
+    // (e) z repeat-last & z + pinyin reverse lookup (including 5+ letter "zzhongguo")
+    //     with Wubi code comments visible even when show_pinyin=false AND wubi_code_hint=false!
+    {
+      ZG_CHECK(zg::writeFile(zg::settingsFilePath(),
+                           "schema=zheguang_wubi86\n"
+                           "show_pinyin=false\n"
+                           "wubi_code_hint=false\n"));
+      eng.onIdleTick();
+
+      // Repeat last commit via 'z'
+      sendKey(eng, 36, sWb, 'a', 'A');
+      auto cGong = sendKey(eng, 36, sWb, ' ', VK_SPACE);
+      ZG_CHECK(cGong.commitTextUTF8 == "\xE5\xB7\xA5");  // 工
+      auto rZ = sendKey(eng, 36, sWb, 'z', 'Z');
+      ZG_CHECK(rZ.eaten == 1 && popup->visible && !popup->lastState.candidates.empty());
+      ZG_CHECK(popup->lastState.candidates[0].text == "\xE5\xB7\xA5");  // 工
+      sendKey(eng, 36, sWb, 0, VK_ESCAPE);
+
+      // z + short pinyin ("zwo") -> 我 with Wubi code comment visible
+      for (char c : std::string("zwo")) {
+        auto r = sendKey(eng, 36, sWb, c, c);
+        ZG_CHECK(r.eaten == 1 && r.commitTextUTF8.empty());
+      }
+      ZG_CHECK(popup->visible && !popup->lastState.candidates.empty());
+      ZG_CHECK(popup->lastState.showPinyin == true);
+      bool foundWoWithCode = false;
+      for (const auto& c : popup->lastState.candidates) {
+        if (c.text == "\xE6\x88\x91" && c.comment.find("trn") != std::string::npos) {
+          foundWoWithCode = true;
+          break;
+        }
+      }
+      ZG_CHECK(foundWoWithCode);
+      sendKey(eng, 36, sWb, 0, VK_ESCAPE);
+
+      // z + 8-letter pinyin ("zzhongguo") -> NEVER auto-commits at 4 chars, shows 中国 + khlg!
+      for (char c : std::string("zzhongguo")) {
+        auto r = sendKey(eng, 36, sWb, c, c);
+        ZG_CHECK(r.eaten == 1 && r.commitTextUTF8.empty());
+      }
+      ZG_CHECK(popup->visible && !popup->lastState.candidates.empty());
+      ZG_CHECK(popup->lastState.showPinyin == true);
+      bool foundZgWithCode = false;
+      for (const auto& c : popup->lastState.candidates) {
+        if (c.text == "\xE4\xB8\xAD\xE5\x9B\xBD" &&
+            c.comment.find("khlg") != std::string::npos) {
+          foundZgWithCode = true;
+          break;
+        }
+      }
+      ZG_CHECK(foundZgWithCode);
+      sendKey(eng, 36, sWb, 0, VK_ESCAPE);
+    }
+
+    // (f) ';' / '\'' selects 2nd / 3rd candidate when wubi_semicolon_select=true
+    {
+      ZG_CHECK(zg::writeFile(zg::settingsFilePath(),
+                           "schema=zheguang_wubi86\n"
+                           "show_pinyin=false\n"
+                           "wubi_code_hint=true\n"
+                           "wubi_semicolon_select=true\n"));
+      eng.onIdleTick();
+
+      sendKey(eng, 36, sWb, 'a', 'A');
+      ZG_CHECK(popup->visible && popup->lastState.candidates.size() >= 3);
+      const std::string c0 = popup->lastState.candidates[0].text;
+      const std::string c1 = popup->lastState.candidates[1].text;
+      const std::string c2 = popup->lastState.candidates[2].text;
+      auto rSemi = sendKey(eng, 36, sWb, ';', VK_OEM_1);
+      ZG_CHECK(rSemi.eaten == 1 && rSemi.commitTextUTF8 == c1 && !popup->visible);
+
+      sendKey(eng, 36, sWb, 'a', 'A');
+      auto rApos = sendKey(eng, 36, sWb, '\'', VK_OEM_7);
+      ZG_CHECK(rApos.eaten == 1 && rApos.commitTextUTF8 == c2 && !popup->visible);
+
+      // When wubi_semicolon_select=false, ';' commits top candidate + Chinese '；'
+      ZG_CHECK(zg::writeFile(zg::settingsFilePath(),
+                           "schema=zheguang_wubi86\n"
+                           "show_pinyin=false\n"
+                           "wubi_semicolon_select=false\n"));
+      eng.onIdleTick();
+      sendKey(eng, 36, sWb, 'a', 'A');
+      auto rSemiPunct = sendKey(eng, 36, sWb, ';', VK_OEM_1);
+      ZG_CHECK(rSemiPunct.eaten == 1 && rSemiPunct.commitTextUTF8 == c0 + "\xEF\xBC\x9B");
+    }
+
+    // (g) Wubi patch hot-reload: wubi_user_dict=true + wubi_single_char_first=true +
+    //     embed_preedit=false + pangu_auto_space=true + emoji=true writes custom.yaml,
+    //     deploys, puts 输 before 办理 on lwgj, AND still auto-commits "trwu" -> 我们 on 4th key!
+    {
+      const std::string wubiCustomYamlStr = zg::userDir() + "/zheguang_wubi86.custom.yaml";
+      const std::string wubiBuiltSchemaStr =
+          zg::userDir() + "/build/zheguang_wubi86.schema.yaml";
+      const std::filesystem::path wubiCustomYaml = zg::utf8Path(wubiCustomYamlStr);
+      ZG_CHECK(!std::filesystem::exists(wubiCustomYaml));
+
+      ZG_CHECK(zg::writeFile(zg::settingsFilePath(),
+                           "schema=zheguang_wubi86\n"
+                           "show_pinyin=false\n"
+                           "wubi_user_dict=true\n"
+                           "wubi_single_char_first=true\n"
+                           "embed_preedit=false\n"
+                           "pangu_auto_space=true\n"
+                           "emoji=true\n"));
+      Sleep(1050);
+      eng.onIdleTick();
+      waitDeployIdle(eng);
+      ZG_CHECK(std::filesystem::exists(wubiCustomYaml));
+      const std::string customYamlText = zg::readFile(wubiCustomYamlStr);
+      ZG_CHECK(customYamlText.find("enable_user_dict: true") != std::string::npos);
+      ZG_CHECK(customYamlText.find("single_char_filter") != std::string::npos);
+      const std::string builtSchemaText = zg::readFile(wubiBuiltSchemaStr);
+      ZG_CHECK(builtSchemaText.find("enable_user_dict: true") != std::string::npos);
+      ZG_CHECK(builtSchemaText.find("single_char_filter") != std::string::npos);
+
+      // 4-code unique auto-select with user_dict + single_char_first + pangu + emoji enabled:
+      // 't' 'r' 'w' 'u' -> commits "我们" directly on the 4th key!
+      {
+        auto r1 = sendKey(eng, 36, sWb, 't', 'T');
+        auto r2 = sendKey(eng, 36, sWb, 'r', 'R');
+        auto r3 = sendKey(eng, 36, sWb, 'w', 'W');
+        ZG_CHECK(r1.commitTextUTF8.empty() && r2.commitTextUTF8.empty() &&
+                 r3.commitTextUTF8.empty());
+        auto r4 = sendKey(eng, 36, sWb, 'u', 'U');
+        ZG_CHECK(r4.eaten == 1);
+        ZG_CHECK(r4.commitTextUTF8 == "\xE6\x88\x91\xE4\xBB\xAC");  // 我们
+        ZG_CHECK(!popup->visible);
+      }
+
+      for (char c : std::string("lwgj")) sendKey(eng, 36, sWb, c, c);
+      ZG_CHECK(popup->visible && !popup->lastState.candidates.empty());
+      ZG_CHECK(popup->lastState.candidates[0].text == "\xE8\xBE\x93");  // 输
+      sendKey(eng, 36, sWb, 0, VK_ESCAPE);
+
+      // Turning them back off deletes zheguang_wubi86.custom.yaml cleanly
+      ZG_CHECK(zg::writeFile(zg::settingsFilePath(),
+                           "schema=zheguang_wubi86\n"
+                           "show_pinyin=false\n"
+                           "wubi_user_dict=false\n"
+                           "wubi_single_char_first=false\n"));
+      Sleep(1050);
+      eng.onIdleTick();
+      waitDeployIdle(eng);
+      ZG_CHECK(!std::filesystem::exists(wubiCustomYaml));
+    }
+
+    // (h) zheguang_wubi86_pinyin mixed mode: both Wubi codes & long pinyin words + Wubi code hints
+    {
+      eng.switchInputModeFromMenu(/*asciiMode=*/false, "zheguang_wubi86_pinyin");
+      ZG_CHECK(eng.trayMenuStateThreadSafe().schema == "zheguang_wubi86_pinyin");
+      ZG_CHECK(zg::readFile(zg::settingsFilePath()).find("last_wubi_schema=zheguang_wubi86_pinyin") !=
+               std::string::npos);
+
+      // Wubi 1-code 'a' -> 工
+      sendKey(eng, 36, sWb, 'a', 'A');
+      ZG_CHECK(popup->visible && !popup->lastState.candidates.empty() &&
+               popup->lastState.candidates[0].text == "\xE5\xB7\xA5");  // 工
+      sendKey(eng, 36, sWb, 0, VK_ESCAPE);
+
+      // Wubi 4-code 'khlg' does NOT auto-select in mixed mode; Space commits 中国
+      for (char c : std::string("khlg")) {
+        auto r = sendKey(eng, 36, sWb, c, c);
+        ZG_CHECK(r.eaten == 1 && r.commitTextUTF8.empty());
+      }
+      ZG_CHECK(popup->visible && !popup->lastState.candidates.empty() &&
+               popup->lastState.candidates[0].text == "\xE4\xB8\xAD\xE5\x9B\xBD");  // 中国
+      auto spKhlg = sendKey(eng, 36, sWb, ' ', VK_SPACE);
+      ZG_CHECK(spKhlg.eaten == 1 && spKhlg.commitTextUTF8 == "\xE4\xB8\xAD\xE5\x9B\xBD");
+
+      // Long pinyin "zhongguo" -> 中国 with Wubi code comment ("khlg") visible even when show_pinyin=false
+      for (char c : std::string("zhongguo")) {
+        auto r = sendKey(eng, 36, sWb, c, c);
+        ZG_CHECK(r.eaten == 1 && r.commitTextUTF8.empty());
+      }
+      ZG_CHECK(popup->visible && !popup->lastState.candidates.empty());
+      ZG_CHECK(popup->lastState.showPinyin == true);
+      ZG_CHECK(popup->lastState.candidates[0].text == "\xE4\xB8\xAD\xE5\x9B\xBD");  // 中国
+      ZG_CHECK(popup->lastState.candidates[0].comment.find("khlg") != std::string::npos);
+      auto spZg = sendKey(eng, 36, sWb, ' ', VK_SPACE);
+      ZG_CHECK(spZg.eaten == 1 && spZg.commitTextUTF8 == "\xE4\xB8\xAD\xE5\x9B\xBD");
+
+      // Long pinyin "zheguang" -> 折光 with Wubi code comment ("rriq")
+      for (char c : std::string("zheguang")) sendKey(eng, 36, sWb, c, c);
+      ZG_CHECK(popup->visible && !popup->lastState.candidates.empty());
+      ZG_CHECK(popup->lastState.candidates[0].text == "\xE6\x8A\x98\xE5\x85\x89");  // 折光
+      ZG_CHECK(popup->lastState.candidates[0].comment.find("rriq") != std::string::npos);
+      auto spZhe = sendKey(eng, 36, sWb, ' ', VK_SPACE);
+      ZG_CHECK(spZhe.eaten == 1 && spZhe.commitTextUTF8 == "\xE6\x8A\x98\xE5\x85\x89");
+    }
+
+    // (i) Zero UserWords (learned.txt) pollution from ALL Wubi commits above!
+    {
+      const std::string learnedAfter = zg::readFile(learnedPath);
+      ZG_CHECK(learnedAfter == learnedBefore);
+      ZG_CHECK(!zg::UserWords::instance().contains("\xE6\x88\x91\xE4\xBB\xAC"));  // 我们
+      ZG_CHECK(!zg::UserWords::instance().contains("\xE6\x8A\x98\xE5\x85\x89"));  // 折光
+    }
+
+    // (j) Tray menu switch back to zheguang_wubi86 & restore zheguang_pinyin cleanly
+    eng.switchInputModeFromMenu(/*asciiMode=*/false, "zheguang_wubi86");
+    ZG_CHECK(eng.trayMenuStateThreadSafe().schema == "zheguang_wubi86");
+    ZG_CHECK(zg::readFile(zg::settingsFilePath()).find("last_wubi_schema=zheguang_wubi86") !=
+             std::string::npos);
+    eng.switchInputModeFromMenu(/*asciiMode=*/false, "zheguang_pinyin");
+    ZG_CHECK(eng.trayMenuStateThreadSafe().schema == "zheguang_pinyin");
+
+    sendEnd(eng, 36, sWb);
   }
 
   eng.shutdown();

@@ -30,6 +30,7 @@ use crate::typing_stats::TypingStatsRepository;
 use crate::user_dict_repo::{DictionaryMeta, UserDictRepository, SOURCE_IMPORT};
 use crate::user_words::{self, UserWordEntry};
 use crate::webdav_client::WebDavClient;
+use crate::wubi_codes;
 
 const SCHEMAS: &[&str] = &[
     "zheguang_pinyin",
@@ -336,6 +337,7 @@ pub fn quick_phrase(args: &[String], out: &mut dyn FnMut(&str)) -> Result<i32> {
     }
     let mut words = Vec::new();
     let mut raw_rows = Vec::new();
+    let mut wubi_rows = Vec::new();
     let mut multiline = 0usize;
     let mut no_pinyin = 0usize;
     for phrase in phrases {
@@ -351,10 +353,11 @@ pub fn quick_phrase(args: &[String], out: &mut dyn FnMut(&str)) -> Result<i32> {
         } else {
             phrase.title.as_str()
         };
-        let clean_code = rime_tables::clean_word(code_source).unwrap_or_else(|| code_source.to_string());
+        let clean_code =
+            rime_tables::clean_word(code_source).unwrap_or_else(|| code_source.to_string());
         if let Some(syls) = rime_tables::syllables_of(&clean_code, "") {
             words.push(ResolvedWord {
-                word,
+                word: word.clone(),
                 syllables: syls,
                 weight: QUICK_PHRASE_WEIGHT,
             });
@@ -362,15 +365,32 @@ pub fn quick_phrase(args: &[String], out: &mut dyn FnMut(&str)) -> Result<i32> {
             && clean_code.chars().all(|c| c.is_ascii_alphabetic())
         {
             raw_rows.push(RimeRow {
-                word,
+                word: word.clone(),
                 code: clean_code.to_ascii_lowercase(),
                 weight: QUICK_PHRASE_WEIGHT,
             });
         } else {
             no_pinyin += 1;
         }
+
+        if let Some(wubi_code) = wubi_codes::encode_phrase(&clean_code) {
+            wubi_rows.push(RimeRow {
+                word,
+                code: wubi_code,
+                weight: QUICK_PHRASE_WEIGHT,
+            });
+        } else if !phrase.title.trim().is_empty()
+            && clean_code.len() >= 2
+            && clean_code.chars().all(|c| c.is_ascii_alphabetic())
+        {
+            wubi_rows.push(RimeRow {
+                word,
+                code: clean_code.to_ascii_lowercase(),
+                weight: QUICK_PHRASE_WEIGHT,
+            });
+        }
     }
-    if words.is_empty() && raw_rows.is_empty() {
+    if words.is_empty() && raw_rows.is_empty() && wubi_rows.is_empty() {
         out("这些短语都推不出拼音，没有写表");
         return Ok(1);
     }
@@ -380,15 +400,31 @@ pub fn quick_phrase(args: &[String], out: &mut dyn FnMut(&str)) -> Result<i32> {
         let mut rows = rime_tables::rows_for_target(&words, target.scheme);
         rows.extend(raw_rows.iter().cloned());
         let db_name = rime_bridge::table_db_name(rime_bridge::QUICK_PHRASE_PREFIX, target.suffix);
-        let file = paths::user_dir()
-            .join(rime_bridge::table_file_name(rime_bridge::QUICK_PHRASE_PREFIX, target.suffix));
+        let file = paths::user_dir().join(rime_bridge::table_file_name(
+            rime_bridge::QUICK_PHRASE_PREFIX,
+            target.suffix,
+        ));
         paths::write_text(&file, &rime_tables::format_table(&db_name, &rows), false)?;
         total_rows += rows.len();
     }
+    let wubi_db = rime_bridge::table_db_name(
+        rime_bridge::QUICK_PHRASE_PREFIX,
+        rime_tables::WUBI86_SUFFIX,
+    );
+    let wubi_file = paths::user_dir().join(rime_bridge::table_file_name(
+        rime_bridge::QUICK_PHRASE_PREFIX,
+        rime_tables::WUBI86_SUFFIX,
+    ));
+    paths::write_text(
+        &wubi_file,
+        &rime_tables::format_table(&wubi_db, &wubi_rows),
+        false,
+    )?;
+    total_rows += wubi_rows.len();
     out(&format!(
         "已按方案写入 {}_*（共 {} 个方案，{} 行）",
         rime_bridge::QUICK_PHRASE_PREFIX,
-        rime_tables::TABLE_TARGETS.len(),
+        rime_tables::TABLE_TARGETS.len() + 1,
         total_rows
     ));
     if multiline > 0 {
@@ -835,6 +871,10 @@ fn table_summary() -> String {
             target.suffix,
         ));
     }
+    names.push(rime_bridge::table_file_name(
+        rime_bridge::QUICK_PHRASE_PREFIX,
+        rime_tables::WUBI86_SUFFIX,
+    ));
     names
         .iter()
         .map(|name| {

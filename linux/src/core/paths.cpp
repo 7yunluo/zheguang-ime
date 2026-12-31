@@ -397,6 +397,7 @@ void ensureWordTables(const std::string &userDir) {
       "flypy",
       "ziranma",
       "microsoft",
+      "wubi86",
   };
   for (const char *prefix : kPrefixes) {
     for (const char *suffix : kSuffixes) {

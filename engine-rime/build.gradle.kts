@@ -14,10 +14,14 @@ val optionalDictionaries = listOf(
     "rime-yue/essay-cantonese.txt",
     "rime-yue/predict_yue.db",
 )
+// 桌面端专用五笔资产，不打进 Android APK 与 androidTest 夹具。
+val desktopOnlyAssets = listOf(
+    "rime-wubi/**",
+)
 val baseAssets = layout.buildDirectory.dir("generated/base-assets")
 val testDictionaries = layout.buildDirectory.dir("generated/test-dictionaries")
 val prepareBaseAssets = tasks.register<Sync>("prepareBaseAssets") {
-    from("src/main/assets") { exclude(optionalDictionaries) }
+    from("src/main/assets") { exclude(optionalDictionaries + desktopOnlyAssets) }
     into(baseAssets)
 }
 val prepareTestDictionaries = tasks.register<Sync>("prepareTestDictionaries") {

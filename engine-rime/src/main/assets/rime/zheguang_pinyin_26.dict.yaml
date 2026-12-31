@@ -13151,6 +13151,7 @@ columns:
 箔	bo	43
 亳	bo	39
 擘	bo	31
+噃	bo	30
 趵	bo	12
 檗	bo	9
 僰	bo	5
@@ -39118,6 +39119,8 @@ columns:
 翟	di	62
 睇	di	42
 镝	di	39
+哋	di	30
+啲	di	30
 坻	di	15
 柢	di	11
 籴	di	10
@@ -41062,6 +41065,7 @@ columns:
 蹀	die	7
 瓞	die	2
 咥	die	1
+哋	die	1
 垤	die	1
 楪	die	1
 绖	die	1
@@ -58902,6 +58906,7 @@ columns:
 秆	gan	60
 淦	gan	42
 玕	gan	32
+咁	gan	30
 绀	gan	29
 苷	gan	21
 泔	gan	20
@@ -61485,6 +61490,8 @@ columns:
 硌	ge	74
 铬	ge	68
 膈	ge	35
+嗰	ge	30
+嘅	ge	30
 镉	ge	17
 圪	ge	14
 蛤	ge	14
@@ -102511,6 +102518,7 @@ columns:
 剀	kai	14
 垲	kai	2
 锎	kai	2
+嘅	kai	1
 炌	kai	1
 蒈	kai	1
 开啊	kai a	143
@@ -112632,6 +112640,7 @@ columns:
 呖	li	37
 蛎	li	36
 猁	li	35
+嚟	li	30
 澧	li	27
 醴	li	27
 娌	li	22
@@ -121124,6 +121133,7 @@ columns:
 烙	luo	53
 椤	luo	45
 铬	luo	40
+囉	luo	30
 猡	luo	24
 蠃	luo	24
 脶	luo	22
@@ -135026,6 +135036,7 @@ columns:
 睨	ni	249
 旎	ni	122
 怩	ni	83
+妳	ni	80
 猊	ni	79
 鲵	ni	30
 呢	ni	11
@@ -150756,6 +150767,7 @@ columns:
 衢	qu	70
 黢	qu	67
 龋	qu	32
+佢	qu	30
 癯	qu	26
 苣	qu	22
 阒	qu	17
@@ -163226,6 +163238,7 @@ columns:
 娠	shen	49
 砷	shen	47
 瘆	shen	38
+諗	shen	30
 燊	shen	26
 椹	shen	16
 葚	shen	15
@@ -191720,6 +191733,7 @@ columns:
 外	wai	31269
 歪	wai	3474
 崴	wai	255
+喎	wai	30
 外白渡桥	wai bai du qiao	43
 外八庙	wai ba miao	55
 外办	wai ban	115
@@ -203100,6 +203114,7 @@ columns:
 硒	xi	39
 烯	xi	35
 郗	xi	34
+喺	xi	30
 浠	xi	29
 歙	xi	24
 屃	xi	21
@@ -218824,6 +218839,7 @@ columns:
 鼹	yan	46
 芫	yan	39
 郾	yan	33
+啱	yan	30
 酽	yan	24
 谳	yan	15
 餍	yan	14
@@ -222399,6 +222415,7 @@ columns:
 揶	ye	144
 靥	ye	126
 咽	ye	89
+嘢	ye	30
 铘	ye	9
 倻	ye	2
 邪	ye	1
@@ -263713,6 +263730,7 @@ columns:
 酢	zuo	20
 笮	zuo	14
 唑	zuo	11
+咗	zuo	10
 怍	zuo	8
 胙	zuo	8
 捽	zuo	5

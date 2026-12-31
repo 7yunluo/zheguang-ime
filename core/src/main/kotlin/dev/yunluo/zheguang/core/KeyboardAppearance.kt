@@ -328,15 +328,18 @@ object KeyStyleIds {
 
     private const val TEXT_PREFIX = "TEXT:"
     private const val T9_PREFIX = "T9:"
+    private const val STROKE_PREFIX = "STROKE:"
 
-    /** 九键与数字页左列的符号条、九键音节选择器共用的键面样式。 */
+    /** 九键与数字页左列的符号条、九键音节选择器、笔画左列部首栏共用的键面样式。 */
     const val QUICK_PUNCT = "QUICK_PUNCT"
 
     /** 单键的定制 id。 */
     fun of(spec: KeySpec): String = when (spec.action) {
-        KeyAction.TEXT, KeyAction.DIGIT ->
-            if (spec.action == KeyAction.TEXT && isNineKeyLetter(spec)) T9_PREFIX + spec.text
-            else TEXT_PREFIX + textIdOf(spec)
+        KeyAction.TEXT, KeyAction.DIGIT -> when {
+            spec.action == KeyAction.TEXT && isStrokeKey(spec) -> STROKE_PREFIX + textIdOf(spec)
+            spec.action == KeyAction.TEXT && isNineKeyLetter(spec) -> T9_PREFIX + spec.text
+            else -> TEXT_PREFIX + textIdOf(spec)
+        }
         KeyAction.SEPARATOR -> KeyAction.SHIFT.name
         else -> spec.action.name
     }
@@ -355,6 +358,7 @@ object KeyStyleIds {
 
     /** id 属于快速选择里的哪一组。 */
     fun groupOf(id: String): KeyGroup = when {
+        id.startsWith(STROKE_PREFIX) -> KeyGroup.ALPHA
         id.startsWith(T9_PREFIX) -> KeyGroup.ALPHA
         id.startsWith(TEXT_PREFIX) -> {
             val key = id.removePrefix(TEXT_PREFIX)
@@ -366,6 +370,11 @@ object KeyStyleIds {
     /** 文本键的 id 部分：优先用提交的文本，没有就用标签。 */
     private fun textIdOf(spec: KeySpec): String =
         spec.text.ifEmpty { spec.label }.lowercase()
+
+    /** 笔画键盘的五画键与通配键：独立命名空间，避免与 26 键字母 `TEXT:h/s/p/n/z` 串样式。 */
+    private fun isStrokeKey(spec: KeySpec): Boolean =
+        spec.icon?.isStroke == true ||
+            (spec.text == StrokeKeys.WILDCARD.toString() && spec.label == "通配")
 
     /** 九键的字母组键：多字母标签、提交的是数字。 */
     private fun isNineKeyLetter(spec: KeySpec): Boolean =

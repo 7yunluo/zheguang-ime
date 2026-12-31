@@ -185,32 +185,11 @@ def write_rows(path: Path, header: str, rows: list[tuple[str, str, int]]) -> Non
 
 
 def build_stroke(weights: dict[str, int], simplify: dict[str, str]) -> None:
-    """笔画码表：rime-stroke 的 stroke.dict.yaml。"""
-    source = fetch(STROKE_URL, STROKE_FILE)
-    rows: dict[tuple[str, str], int] = {}
-    in_body = False
-    with source.open("r", encoding="utf-8") as handle:
-        for line in handle:
-            line = line.rstrip("\n")
-            if not in_body:
-                if line.strip() == "...":
-                    in_body = True
-                continue
-            if not line or line.startswith("#"):
-                continue
-            fields = line.split("\t")
-            if len(fields) < 2:
-                continue
-            char, code = fields[0], fields[1]
-            if len(char) != 1 or not code or not set(code) <= set("hspnz"):
-                continue
-            weight = rank_of(char, weights)
-            if weight <= 0:
-                continue
-            char = simplify.get(char, char)
-            key = (char, code)
-            rows[key] = max(rows.get(key, 0), weight)
-    write_rows(STROKE_OUT, STROKE_HEADER, [(c, k, w) for (c, k), w in rows.items()])
+    """笔画码表：委托给 dict/build_stroke_dict.py 统一生成主资源与 Rime 码表。"""
+    del weights, simplify
+    from build_stroke_dict import build_stroke_assets
+
+    build_stroke_assets()
 
 
 def build_cangjie(weights: dict[str, int], simplify: dict[str, str]) -> None:
@@ -243,16 +222,15 @@ def main() -> int:
     parser.add_argument("--cangjie", action="store_true", help="只生成仓颉码表")
     args = parser.parse_args()
 
-    weights = char_weights(read_ice_table("8105", args.source))
-    if len(weights) < 8000:
-        print(f"字频表看起来不完整：{len(weights)} 个字", file=sys.stderr)
-        return 1
-    simplify = simp_map()
-
     both = not (args.stroke or args.cangjie)
     if both or args.stroke:
-        build_stroke(weights, simplify)
+        build_stroke({}, {})
     if both or args.cangjie:
+        weights = char_weights(read_ice_table("8105", args.source))
+        if len(weights) < 8000:
+            print(f"字频表看起来不完整：{len(weights)} 个字", file=sys.stderr)
+            return 1
+        simplify = simp_map()
         build_cangjie(weights, simplify)
     return 0
 

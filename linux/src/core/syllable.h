@@ -72,6 +72,10 @@ std::string formatPreedit(const std::string &rimePreedit,
                           const std::string &input, bool doublePinyin,
                           bool latinMode = false);
 
+/** 格式化五笔预编辑显示串：保留引擎预编辑或原编码，不按拼音音节插撇号。 */
+std::string formatWubiPreedit(const std::string &rimePreedit,
+                              const std::string &input);
+
 }  // namespace zg
 
 #endif  // ZG_ENGINE_SYLLABLE_H_

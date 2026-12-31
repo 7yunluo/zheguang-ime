@@ -20,13 +20,13 @@ import dev.yunluo.zheguang.imeview.applyToTextView
 /** 候选面板上可执行的操作。 */
 enum class CandidateAction { BACK, BACKSPACE, RETRY, TOGGLE_INPUT, TOGGLE_SINGLE_CHAR }
 
-/** 全部候选面板：顶部一行操作条，下面是候选网格（每行四到六格，按面板宽度定）。 */
+/** 全部候选面板：顶部一行操作条，可选筛选条，下面是候选网格（常规四到六格，紧凑单字模式五到六格）。 */
 @SuppressLint("ViewConstructor")
 class CandidatePanelView(
     context: Context,
     private val skin: KeyboardSkin,
     candidates: List<String>,
-    input: String,
+    input: CharSequence,
     private val bottomRounded: Boolean = false,
     /** 要画纠错角标的候选。 */
     correctionMarks: Set<String> = emptySet(),
@@ -34,8 +34,16 @@ class CandidatePanelView(
     singleChars: List<String> = emptyList(),
     /** 打开时只列单字。 */
     singleCharMode: Boolean = false,
-    /** 能不能开单字模式；英文、日语下不显示这个按钮。 */
+    /** 能不能开单字模式；英文、日语、字形（笔画/仓颉）下不显示这个按钮。 */
     singleCharAvailable: Boolean = true,
+    /** 单字为主的紧凑网格（如笔画模式：最多 6 列、单屏多展约 50% 候选）。 */
+    private val compactGrid: Boolean = false,
+    /** 可选筛选标签（如笔画数筛选：["全部", "≤5画", "6-9画", "10+画"]）；空表时不显示。 */
+    filterTabs: List<String> = emptyList(),
+    /** 当前选中的筛选标签下标。 */
+    selectedFilterIndex: Int = 0,
+    /** 切换筛选标签回调。 */
+    private val onFilterSelected: (Int) -> Unit = {},
     private val onAction: (CandidateAction) -> Unit,
 ) : FrameLayout(context) {
 
@@ -44,15 +52,24 @@ class CandidatePanelView(
     private val scroll = ScrollView(context)
     private val inputLabel = TextView(context)
     private val singleButton: TextView
+    private val filterRow = LinearLayout(context)
 
     private var allCandidates: List<String> = candidates
     private var singleCandidates: List<String> = singleChars
     private var singleMode: Boolean = singleCharMode
-    private var inputText: String = input
+    private var inputText: CharSequence = input
     private var marks: Set<String> = correctionMarks
+    private var currentFilterTabs: List<String> = filterTabs
+    private var currentFilterIndex: Int = selectedFilterIndex
+
+    private val gridMarginDp: Int get() = if (compactGrid) COMPACT_GRID_MARGIN_DP else GRID_MARGIN_DP
+    private val cellGapDp: Int get() = if (compactGrid) COMPACT_CELL_GAP_DP else CELL_GAP_DP
+    private val minCellWidthDp: Int get() = if (compactGrid) COMPACT_MIN_CELL_WIDTH_DP else MIN_CELL_WIDTH_DP
+    private val minColumns: Int get() = if (compactGrid) COMPACT_MIN_COLUMNS else MIN_COLUMNS
+    private val maxColumns: Int get() = if (compactGrid) COMPACT_MAX_COLUMNS else MAX_COLUMNS
 
     private var cellWidth = 0
-    private var columns = MIN_COLUMNS
+    private var columns = minColumns
     private var pendingRows: List<List<Pair<String, Int>>> = emptyList()
     private var renderedRows = 0
 
@@ -97,10 +114,22 @@ class CandidatePanelView(
             LayoutParams(LayoutParams.MATCH_PARENT, dp(HEADER_DP), Gravity.TOP),
         )
 
+        filterRow.apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(gridMarginDp), 0, dp(gridMarginDp), dp(4))
+        }
+        addView(
+            filterRow,
+            LayoutParams(LayoutParams.MATCH_PARENT, dp(FILTER_BAR_DP), Gravity.TOP).apply {
+                topMargin = dp(HEADER_DP)
+            },
+        )
+
         grid.orientation = LinearLayout.VERTICAL
         scroll.isVerticalScrollBarEnabled = true
         scroll.clipToPadding = false
-        scroll.setPadding(dp(GRID_MARGIN_DP), 0, dp(GRID_MARGIN_DP), dp(GRID_MARGIN_DP))
+        scroll.setPadding(dp(gridMarginDp), 0, dp(gridMarginDp), dp(gridMarginDp))
         scroll.setOnScrollChangeListener { _, _, scrollY, _, _ ->
             maybeAppendMoreRows(scrollY)
         }
@@ -111,9 +140,10 @@ class CandidatePanelView(
         addView(
             scroll,
             LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT, Gravity.TOP).apply {
-                topMargin = dp(HEADER_DP)
+                topMargin = dp(HEADER_DP + if (currentFilterTabs.isEmpty()) 0 else FILTER_BAR_DP)
             },
         )
+        rebuildFilterRow()
     }
 
     private fun toolButton(text: String, onClick: () -> Unit): TextView = TextView(context).apply {
@@ -144,10 +174,59 @@ class CandidatePanelView(
         singleButton.setTextColor(CandidatePill.ink(fill, skin.effectiveBackdrop, skin.candidateHighlight))
     }
 
+    /** 重建或刷新顶部的笔画数等筛选胶囊行。 */
+    private fun rebuildFilterRow() {
+        filterRow.removeAllViews()
+        val hasFilters = currentFilterTabs.isNotEmpty()
+        filterRow.visibility = if (hasFilters) View.VISIBLE else View.GONE
+        (scroll.layoutParams as? LayoutParams)?.let { params ->
+            val targetTop = dp(HEADER_DP + if (hasFilters) FILTER_BAR_DP else 0)
+            if (params.topMargin != targetTop) {
+                params.topMargin = targetTop
+                scroll.layoutParams = params
+            }
+        }
+        if (!hasFilters) return
+        val activeFill = CandidatePill.color(
+            CandidatePill.base(skin.candidatePillColor, true, skin.candidateHighlight, skin.candidateText),
+            skin.candidatePillAlpha,
+            strong = true,
+        )
+        val activeInk = CandidatePill.ink(activeFill, skin.effectiveBackdrop, skin.candidateHighlight)
+        val tabGap = dp(6)
+        currentFilterTabs.forEachIndexed { index, title ->
+            val selected = index == currentFilterIndex
+            val tab = TextView(context).apply {
+                text = title
+                skin.applyToTextView(this, 12.5f)
+                gravity = Gravity.CENTER
+                maxLines = 1
+                setTextColor(if (selected) activeInk else skin.keyHint)
+                background = GradientDrawable().apply {
+                    cornerRadius = skin.cornerRadiusDp * density
+                    setColor(if (selected) activeFill else skin.keyBackground)
+                }
+                setOnClickListener {
+                    if (index != currentFilterIndex) {
+                        currentFilterIndex = index
+                        rebuildFilterRow()
+                        onFilterSelected(index)
+                    }
+                }
+            }
+            filterRow.addView(
+                tab,
+                LinearLayout.LayoutParams(0, LayoutParams.MATCH_PARENT, 1f).apply {
+                    if (index > 0) marginStart = tabGap
+                },
+            )
+        }
+    }
+
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         val nextColumns = columnsFor(w)
-        val available = (w - dp(GRID_MARGIN_DP) * 2 - dp(CELL_GAP_DP) * (nextColumns + 1)).coerceAtLeast(0)
+        val available = (w - dp(gridMarginDp) * 2 - dp(cellGapDp) * (nextColumns + 1)).coerceAtLeast(0)
         val nextWidth = available / nextColumns
         if (nextColumns != columns || nextWidth != cellWidth) {
             columns = nextColumns
@@ -157,31 +236,37 @@ class CandidatePanelView(
         }
     }
 
-    /** 按面板宽度定列数：格子不窄过 [MIN_CELL_WIDTH_DP]，最少四列、最多六列。 */
+    /** 按面板宽度定列数：格子不窄过 [minCellWidthDp]，在 [minColumns]–[maxColumns] 之间取。 */
     private fun columnsFor(width: Int): Int {
-        val minCell = dp(MIN_CELL_WIDTH_DP)
-        for (count in MAX_COLUMNS downTo MIN_COLUMNS) {
-            val available = width - dp(GRID_MARGIN_DP) * 2 - dp(CELL_GAP_DP) * (count + 1)
+        val minCell = dp(minCellWidthDp)
+        for (count in maxColumns downTo minColumns) {
+            val available = width - dp(gridMarginDp) * 2 - dp(cellGapDp) * (count + 1)
             if (available / count >= minCell) return count
         }
-        return MIN_COLUMNS
+        return minColumns
     }
 
     /** 原地换一批候选与编码，不重建视图。 */
     fun update(
         newCandidates: List<String>,
         newSingleChars: List<String>,
-        newInput: String,
+        newInput: CharSequence,
         newMarks: Set<String>,
         singleChar: Boolean,
+        newFilterTabs: List<String> = currentFilterTabs,
+        newSelectedFilter: Int = currentFilterIndex,
     ) {
         allCandidates = newCandidates
         singleCandidates = newSingleChars
         inputText = newInput
         marks = newMarks
         singleMode = singleChar
+        val filtersChanged = newFilterTabs != currentFilterTabs || newSelectedFilter != currentFilterIndex
+        currentFilterTabs = newFilterTabs
+        currentFilterIndex = newSelectedFilter
         inputLabel.text = newInput
         styleSingleButton()
+        if (filtersChanged) rebuildFilterRow()
         populate()
     }
 
@@ -192,9 +277,14 @@ class CandidatePanelView(
         val shown = if (singleMode) singleCandidates else allCandidates
         if (cellWidth <= 0) return
         if (shown.isEmpty()) {
+            val emptyMessage = when {
+                singleMode -> "这个音节没有单字候选"
+                currentFilterTabs.isNotEmpty() && currentFilterIndex > 0 -> "该笔画区间暂无候选"
+                else -> "没有候选"
+            }
             grid.addView(
                 TextView(context).apply {
-                    text = if (singleMode) "这个音节没有单字候选" else "没有候选"
+                    text = emptyMessage
                     skin.applyToTextView(this, 14f)
                     setTextColor(skin.keyHint)
                     gravity = Gravity.CENTER
@@ -239,7 +329,7 @@ class CandidatePanelView(
     /** 按需追加一批行视图，避免大音节全量生僻字一次构建上千个格子造成卡顿。 */
     private fun appendRows(count: Int) {
         if (renderedRows >= pendingRows.size || count <= 0) return
-        val halfGap = dp(CELL_GAP_DP / 2)
+        val halfGap = dp(cellGapDp / 2)
         val end = (renderedRows + count).coerceAtMost(pendingRows.size)
         for (rowIndex in renderedRows until end) {
             val row = pendingRows[rowIndex]
@@ -357,9 +447,18 @@ class CandidatePanelView(
         const val MAX_COLUMNS = 6
         const val MIN_CELL_WIDTH_DP = 88
         const val CELL_GAP_DP = 8
+        const val GRID_MARGIN_DP = 16
+
+        /** 紧凑单字网格参数（笔画模式：常规 360dp+ 手机即可铺 6 列）。 */
+        const val COMPACT_MIN_COLUMNS = 5
+        const val COMPACT_MAX_COLUMNS = 6
+        const val COMPACT_MIN_CELL_WIDTH_DP = 48
+        const val COMPACT_CELL_GAP_DP = 6
+        const val COMPACT_GRID_MARGIN_DP = 12
+
         const val CELL_HEIGHT_DP = 48
         const val HEADER_DP = 42
-        const val GRID_MARGIN_DP = 16
+        const val FILTER_BAR_DP = 34
         const val CORNER_DP = 22
         const val TEXT_SIZE_SP = 18f
         const val CELL_PADDING_DP = 6

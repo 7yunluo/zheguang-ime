@@ -283,6 +283,45 @@ void testLockedFileReplacementAndDeletion() {
   }
 }
 
+void testTargetProcessNameMatcher() {
+  // Exact basenames (case-insensitive)
+  ZG_CHECK(isTargetZheGuangProcessName(L"ZheGuangServer.exe"));
+  ZG_CHECK(isTargetZheGuangProcessName(L"zheguangserver.exe"));
+  ZG_CHECK(isTargetZheGuangProcessName(L"ZheGuangClipboard.exe"));
+  ZG_CHECK(isTargetZheGuangProcessName(L"ZheGuangSettings.exe"));
+  ZG_CHECK(isTargetZheGuangProcessName(L"zheguang-sync.exe"));
+  ZG_CHECK(isTargetZheGuangProcessName(L"zheguang-speech.exe"));
+
+  // Full Windows & forward-slash paths
+  ZG_CHECK(isTargetZheGuangProcessName(L"C:\\Program Files\\ZheGuang\\ZheGuangServer.exe"));
+  ZG_CHECK(isTargetZheGuangProcessName(L"C:/Program Files/ZheGuang/ZheGuangSettings.exe"));
+
+  // Locked-upgrade renamed *.old.<pid>.<seq> variants (basename and full path)
+  ZG_CHECK(isTargetZheGuangProcessName(L"ZheGuangServer.exe.old.29512.1"));
+  ZG_CHECK(isTargetZheGuangProcessName(
+      L"C:\\Program Files\\ZheGuang\\ZheGuangServer.exe.old.29512.1"));
+  ZG_CHECK(isTargetZheGuangProcessName(
+      L"C:\\Program Files\\ZheGuang\\ZHEGUANGCLIPBOARD.EXE.OLD.1234.2"));
+  ZG_CHECK(isTargetZheGuangProcessName(
+      L"C:\\Program Files\\ZheGuang\\zheguang-speech.exe.old.42.9"));
+  ZG_CHECK(isTargetZheGuangProcessName(
+      L"C:\\Program Files\\ZheGuang\\zheguang-sync.exe.old.99.1"));
+  ZG_CHECK(isTargetZheGuangProcessName(
+      L"C:\\Program Files\\ZheGuang\\ZheGuangSettings.exe.old.100.3"));
+
+  // Non-target / malformed names must not match
+  ZG_CHECK(!isTargetZheGuangProcessName(L""));
+  ZG_CHECK(!isTargetZheGuangProcessName(L"C:\\Program Files\\ZheGuang\\"));
+  ZG_CHECK(!isTargetZheGuangProcessName(L"ZheGuangSetup.exe"));
+  ZG_CHECK(!isTargetZheGuangProcessName(L"ZheGuangSetup.exe.old.1.1"));
+  ZG_CHECK(!isTargetZheGuangProcessName(L"ZheGuangServer.exe.old."));
+  ZG_CHECK(!isTargetZheGuangProcessName(L"ZheGuangServer.exe.bak"));
+  ZG_CHECK(!isTargetZheGuangProcessName(L"ZheGuangServerHelper.exe"));
+  ZG_CHECK(!isTargetZheGuangProcessName(L"notZheGuangServer.exe"));
+  ZG_CHECK(!isTargetZheGuangProcessName(L"notepad.exe"));
+  std::printf("PASS testTargetProcessNameMatcher\n");
+}
+
 }  // namespace
 
 int main() {
@@ -290,6 +329,7 @@ int main() {
   testProtectedPaths();
   testArchivePathSafety();
   testArchivePackAndUnpack();
+  testTargetProcessNameMatcher();
   testLockedFileReplacementAndDeletion();
   std::printf("PASS test_m6_installer_ops\n");
   return 0;

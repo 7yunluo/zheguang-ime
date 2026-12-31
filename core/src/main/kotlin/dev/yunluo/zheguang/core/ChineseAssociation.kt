@@ -67,7 +67,8 @@ class ChineseAssociation private constructor(
                 pairs.record(key, trimmedWord, nowSec)
                 val simpKey = HanVariant.toSimplified(key)
                 val simpWord = HanVariant.toSimplified(trimmedWord)
-                if (simpKey.isNotEmpty() && simpWord.isNotEmpty() && simpKey != simpWord) {
+                val allowHot = simpKey != simpWord || (simpKey.length == 1 && isPureHan(simpKey))
+                if (simpKey.isNotEmpty() && simpWord.isNotEmpty() && allowHot) {
                     val row = recentSessionPairs.getOrPut(simpKey) { HashMap() }
                     row[simpWord] = nowMs
                     if (row.size > WordPairs.MAX_NEXT) {

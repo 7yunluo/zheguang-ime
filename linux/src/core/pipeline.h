@@ -77,6 +77,10 @@ bool isCompleteCode(const std::string &input, bool doublePinyin);
 Candidates assemble(const Candidates &raw, const std::string &input,
                     const AssembleOptions &options, const ProbeFn &probe);
 
+/** 五笔方案候选装配：保留 Rime 原始词序，仅做表情分离/挂回、屏蔽词过滤与临时退格后移。 */
+Candidates assembleWubi(const Candidates &raw, const std::string &input,
+                        const AssembleOptions &options);
+
 /** 将「猜你想打」整句插到候选二号位（一号位保持引擎原首选；若猜测词已靠后则提至二号位去重）。 */
 Candidates insertGuessCandidate(Candidates items, const std::string &guess);
 }  // namespace zg

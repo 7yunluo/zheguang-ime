@@ -4,7 +4,7 @@
 # 从本地源码树构建晢珖的 fcitx5 插件（AUR 用）。
 # 用法：把仓库放进本目录（或改 _srcdir），makepkg -si
 pkgname=zheguang-fcitx5
-pkgver=1.0.1
+pkgver=1.0.2
 pkgrel=1
 pkgdesc='晢珖输入法：fcitx5 拼音输入插件（librime 后端）'
 arch=('x86_64' 'aarch64')
@@ -64,6 +64,10 @@ package() {
   install -Dm644 "$_srcdir/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
   install -Dm644 "$_srcdir/engine-rime/src/main/assets/rime/zh-moqi.NOTICE.txt" \
     "$pkgdir/usr/share/licenses/$pkgname/zh-moqi.NOTICE.txt"
+  install -Dm644 "$_srcdir/engine-rime/src/main/assets/rime-wubi/zheguang_wubi86.LICENSE.txt" \
+    "$pkgdir/usr/share/licenses/$pkgname/zheguang_wubi86.LICENSE.txt"
+  install -Dm644 "$_srcdir/engine-rime/src/main/assets/rime-wubi/zheguang_wubi86.NOTICE.md" \
+    "$pkgdir/usr/share/licenses/$pkgname/zheguang_wubi86.NOTICE.md"
 }
 
 # 装完要做的一次性部署（放到用户目录，不需要 root）

@@ -10,6 +10,7 @@
 #include <string>
 #include <system_error>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -24,6 +25,7 @@
 #include "core/mixed.h"
 #include "core/paths.h"
 #include "core/rare_chars.h"
+#include "core/schema_kind.h"
 #include "core/sentence_guess_engine.h"
 #include "core/sentence_guess_scorer.h"
 #include "core/session_topic_cache.h"
@@ -529,15 +531,18 @@ void addLearnedAlternative(Candidates &words, const std::vector<std::string> &ch
   }
 }
 
-// 长句（5-20 字非词典整句）同音神经 LM 消歧：在严格保持原读音（0 编辑代价）的前提下，
-// 针对 2 字词替换、1 字同音成词（含 3 字词如「早餐店 / 连接池」）与高频易混功能字（在/再、做/作等），
-// 用随包 ONNX 神经语言模型做最多 2 轮贪心精修，并将胜出句置入槽位 #1（保留原句于槽位 #2）。
+// 长句与四字短语（4-20 字非词典整句）同音神经 LM 消歧：
+// 在严格保持原读音（0 编辑代价）的前提下，先对 >=6 字整句做单趟前缀链逐字惊奇度扫描，
+// 围绕高惊奇度位置与汉语结构模式（A不AB / A没AB / A了AB / A一A / AA、易混功能字、
+// 2/3 字同音词、高惊奇度单字及跨边界 2+2 / 1+2+1 重切分）按配额构造候选，
+// 用随包 ONNX 神经语言模型做最多 2-3 轮贪心精修，并将胜出句置入槽位 #1（保留原句于槽位 #2）。
 void refineLongSentenceWithLm(Candidates &words,
                               const std::vector<std::string> &initChars,
                               const std::vector<std::string> &syllables,
                               const AssembleOptions &options) {
-  if (words.empty() || initChars.size() < 5 ||
+  if (words.empty() || initChars.size() < 4 ||
       initChars.size() > static_cast<size_t>(kGuessMaxCandidateChars) ||
+      syllables.size() != initChars.size() ||
       options.customRerankerFn ||
       options.rerankMode == RerankMode::BaselineRime ||
       options.rerankMode == RerankMode::MsimeOff ||
@@ -555,10 +560,14 @@ void refineLongSentenceWithLm(Candidates &words,
     for (const auto &s : v) out += s;
     return out;
   };
+  auto joinSlice = [](const std::vector<std::string> &v, size_t start, size_t len) {
+    std::string out;
+    for (size_t i = start; i < start + len && i < v.size(); ++i) out += v[i];
+    return out;
+  };
 
-  std::vector<std::string> curChars = initChars;
-  std::string cur = joinVec(curChars);
-  if (!OnnxSentenceGuessRunner::isTextInRerankerVocab(cur)) {
+  const std::string initStr = joinVec(initChars);
+  if (!OnnxSentenceGuessRunner::isTextInRerankerVocab(initStr)) {
     return;
   }
 
@@ -571,6 +580,49 @@ void refineLongSentenceWithLm(Candidates &words,
   const std::string rightCtx = extractRightContextForReranker(
       options.rightContext, isPrivate, options.noPersonalized);
 
+  // 小容量线程局部缓存：同一输入在翻页/预编辑刷新时零延迟复用，避免重复 ONNX 推理
+  struct RefineCacheEntry {
+    std::string key;
+    std::string result;
+  };
+  static thread_local std::vector<RefineCacheEntry> s_cache;
+  std::string cacheKey;
+  if (options.blocked.empty()) {
+    cacheKey.reserve(rerankerContext.size() + rightCtx.size() + initStr.size() +
+                     top.comment.size() + 8);
+    cacheKey += rerankerContext;
+    cacheKey.push_back('\x1e');
+    cacheKey += rightCtx;
+    cacheKey.push_back('\x1e');
+    cacheKey += initStr;
+    cacheKey.push_back('\x1e');
+    cacheKey += top.comment;
+    for (const auto &entry : s_cache) {
+      if (entry.key == cacheKey) {
+        if (entry.result == initStr) return;
+        const std::string display =
+            (initStr != top.text && variants.loaded())
+                ? variants.toTraditional(entry.result)
+                : entry.result;
+        if (display == top.text) return;
+        const auto hit = std::find_if(words.begin(), words.end(),
+                                      [&](const Candidate &item) {
+                                        return item.text == display;
+                                      });
+        if (hit != words.end()) {
+          std::rotate(words.begin(), hit, hit + 1);
+        } else {
+          Candidate cand;
+          cand.text = display;
+          cand.comment = top.comment;
+          cand.index = -1;
+          words.insert(words.begin(), std::move(cand));
+        }
+        return;
+      }
+    }
+  }
+
   static const std::vector<std::vector<std::string>> kConfusionGroups = {
       {"在", "再"},       {"做", "作"},       {"他", "她", "它"},
       {"像", "向"},       {"已", "以"},       {"的", "得", "地"},
@@ -582,31 +634,192 @@ void refineLongSentenceWithLm(Candidates &words,
   auto isPronounChar = [](const std::string &ch) {
     return ch == "他" || ch == "她" || ch == "它";
   };
+  auto particleForSyllable = [](const std::string &syl) -> const char * {
+    if (syl == "bu") return "不";
+    if (syl == "mei") return "没";
+    if (syl == "yi") return "一";
+    if (syl == "le") return "了";
+    return nullptr;
+  };
+  auto isConfusableLead = [](const std::string &ch) {
+    return ch == "在" || ch == "再" || ch == "那" || ch == "哪";
+  };
+
+  auto isBuCollisionTail = [](const std::string &ch) {
+    return ch == "部" || ch == "步" || ch == "补" || ch == "布" ||
+           ch == "捕" || ch == "埠";
+  };
 
   struct Proposal {
     std::string text;
-    int priority = 3;
+    float suspScore = 0.0f;
     uint64_t candWeight = 0;
     uint64_t origSpanWeight = 0;
     bool pronounOnly = false;
+    bool structural = false;
+    bool breaksDict3 = false;
+    float structBonus = 0.0f;
+    bool orphanRescue = false;
   };
 
-  const size_t n = curChars.size();
-  for (int round = 0; round < 2; ++round) {
-    const auto locked = computeGuessProtectedMask(curChars);
-    std::unordered_map<std::string, Proposal> propMap;
+  const size_t n = initChars.size();
+  std::vector<std::string> curChars = initChars;
+  std::string cur = initStr;
 
-    auto addProposal = [&](std::string text, int priority, uint64_t candW,
-                           uint64_t origW, bool pronounOnly) {
-      if (text == cur || options.blocked.count(text) > 0) return;
-      auto it = propMap.find(text);
-      if (it == propMap.end() || priority < it->second.priority ||
-          (priority == it->second.priority && candW > it->second.candWeight)) {
-        const std::string key = text;
-        propMap[key] =
-            Proposal{std::move(text), priority, candW, origW, pronounOnly};
+  // 若 Rime 同读音 N-best 中已有显著更通顺的整句（且无纠错），先以它作为精修起点
+  {
+    std::vector<std::string> seedCands;
+    seedCands.push_back(cur);
+    const size_t scanN = std::min<size_t>(words.size(), 8);
+    for (size_t i = 1; i < scanN && seedCands.size() < 6; ++i) {
+      const auto &item = words[i];
+      if (item.corrected || item.rare || item.comment != top.comment) continue;
+      if (hanCount(item.text) != static_cast<int>(n)) continue;
+      const std::string simp = variants.loaded() ? variants.toSimplified(item.text) : item.text;
+      if (simp == cur || utf8Length(simp) != n) continue;
+      if (options.blocked.count(item.text) > 0 || options.blocked.count(simp) > 0) continue;
+      if (!OnnxSentenceGuessRunner::isTextInRerankerVocab(simp)) continue;
+      if (std::find(seedCands.begin(), seedCands.end(), simp) == seedCands.end()) {
+        seedCands.push_back(simp);
       }
+    }
+    if (seedCands.size() >= 2) {
+      const auto sc = OnnxSentenceGuessRunner::rankOrdinaryCandidates(
+          rerankerContext, seedCands, nullptr, nullptr, rightCtx);
+      if (sc.size() == seedCands.size() && std::isfinite(sc[0])) {
+        size_t bestI = 0;
+        float bestS = sc[0] * static_cast<float>(n);
+        const float leadBase = (n >= 5) ? 0.85f : 1.15f;
+        for (size_t idx = 1; idx < sc.size(); ++idx) {
+          if (!std::isfinite(sc[idx])) continue;
+          const float candS = sc[idx] * static_cast<float>(n);
+          if (candS - bestS > leadBase + 0.35f * static_cast<float>(idx)) {
+            bestS = candS;
+            bestI = idx;
+          }
+        }
+        if (bestI > 0) {
+          cur = seedCands[bestI];
+          curChars = utf8Split(cur);
+        }
+      }
+    }
+  }
+
+  const int maxRounds = (n >= 8) ? 3 : 2;
+  bool scoredCleanly = false;
+  bool scorerFailed = false;
+  for (int round = 0; round < maxRounds; ++round) {
+    // 1) 单趟前缀链逐字惊奇度扫描（前缀树节点数与单句打分完全相同，仅需 ~2-3ms）
+    std::vector<float> lp(n, -6.0f);
+    std::vector<bool> hot(n, false);
+    float baseTotal = 0.0f;
+    bool hasBaseTotal = false;
+
+    if (n >= 6) {
+      std::vector<std::string> prefixes;
+      prefixes.reserve(n);
+      std::string acc;
+      for (size_t k = 0; k < n; ++k) {
+        acc += curChars[k];
+        prefixes.push_back(acc);
+      }
+      const auto psc = OnnxSentenceGuessRunner::rankOrdinaryCandidates(
+          rerankerContext, prefixes, nullptr, nullptr, "");
+      if (psc.size() == n && std::isfinite(psc.back())) {
+        scoredCleanly = true;
+        float prev = 0.0f;
+        for (size_t k = 0; k < n; ++k) {
+          const float tot = psc[k] * static_cast<float>(k + 1);
+          lp[k] = tot - prev;
+          prev = tot;
+        }
+        if (rightCtx.empty()) {
+          baseTotal = psc.back() * static_cast<float>(n);
+          hasBaseTotal = true;
+        }
+        std::vector<size_t> byLp(n);
+        for (size_t i = 0; i < n; ++i) byLp[i] = i;
+        std::sort(byLp.begin(), byLp.end(),
+                  [&](size_t a, size_t b) { return lp[a] < lp[b]; });
+        const size_t topHot = std::min<size_t>(5, n);
+        for (size_t k = 0; k < topHot; ++k) hot[byLp[k]] = true;
+        for (size_t i = 0; i < n; ++i) {
+          if (lp[i] <= -5.5f) hot[i] = true;
+          if (i + 1 < n && lp[i + 1] <= -6.5f) {
+            hot[i] = true;
+            hot[i + 1] = true;
+          }
+        }
+      } else {
+        std::fill(hot.begin(), hot.end(), true);
+      }
+    } else {
+      std::fill(hot.begin(), hot.end(), true);
+    }
+
+    // 检测词边界处的极端高惊奇孤字（如「完全不同+顺」中「顺」lp=-10.2 且与左右邻字均不成词）
+    auto isStrandedOrphan = [&](size_t pos) -> bool {
+      if (pos >= n || lp[pos] > -9.2f) return false;
+      if (pos > 0 && dict.weightOf(curChars[pos - 1] + curChars[pos]) >= 100) {
+        return false;
+      }
+      if (pos + 1 < n &&
+          dict.weightOf(curChars[pos] + curChars[pos + 1]) >= 100) {
+        return false;
+      }
+      if (pos >= 2 && dict.weightOf(joinSlice(curChars, pos - 2, 3)) >= 200) {
+        return false;
+      }
+      if (pos >= 1 && pos + 1 < n &&
+          dict.weightOf(joinSlice(curChars, pos - 1, 3)) >= 200) {
+        return false;
+      }
+      if (pos + 2 < n && dict.weightOf(joinSlice(curChars, pos, 3)) >= 200) {
+        return false;
+      }
+      return true;
     };
+
+    // 选择性保护：锁定 4+ 字词典词（高频恒锁，低频无极端惊奇峰时锁定如「堵在路上」；
+    // 若紧邻词尾/词首出现极端惊奇孤字，放开贴边单字以便跨界重切如「完全不同顺 -> 完全不通顺」）
+    // 与稳固 3 字词（如「冰美式 / 连接池」），同时放行低权误切 3 字词（如「大堡礁」310）
+    // 与「在/再/那/哪」开头的 3 字搭配（如「在过去」）
+    std::vector<bool> locked(n, false);
+    for (size_t i = 0; i < n; ++i) {
+      const size_t maxLen = std::min<size_t>(8, n - i);
+      for (size_t len = 4; len <= maxLen; ++len) {
+        const int w4 = dict.weightOf(joinSlice(curChars, i, len));
+        bool shouldLock = (w4 >= 1000);
+        if (!shouldLock && w4 >= 50) {
+          float worst = 0.0f;
+          for (size_t k = i; k < i + len; ++k) worst = std::min(worst, lp[k]);
+          shouldLock = (worst > -8.5f);
+        }
+        if (shouldLock) {
+          const bool rightOrphan = (i + len < n) && isStrandedOrphan(i + len);
+          const bool leftOrphan = (i > 0) && isStrandedOrphan(i - 1);
+          for (size_t k = i; k < i + len; ++k) {
+            if (rightOrphan && k + 1 == i + len) continue;
+            if (leftOrphan && k == i) continue;
+            locked[k] = true;
+          }
+        }
+      }
+      if (i + 3 <= n) {
+        const int w3 = dict.weightOf(joinSlice(curChars, i, 3));
+        if (w3 >= 800 && !isConfusableLead(curChars[i])) {
+          for (size_t k = i; k < i + 3; ++k) locked[k] = true;
+        } else if (w3 >= 400 && !isConfusableLead(curChars[i])) {
+          float worst = 0.0f;
+          const size_t endChk = std::min(n, i + 4);
+          for (size_t k = i; k < endChk; ++k) worst = std::min(worst, lp[k]);
+          if (worst > -8.5f) {
+            for (size_t k = i; k < i + 3; ++k) locked[k] = true;
+          }
+        }
+      }
+    }
 
     auto maxTouchingWeight = [&](size_t start, size_t len) -> uint64_t {
       uint64_t mx = 0;
@@ -614,6 +827,10 @@ void refineLongSentenceWithLm(Candidates &words,
         mx = std::max<uint64_t>(
             mx, static_cast<uint64_t>(
                     std::max(0, dict.weightOf(curChars[start] + curChars[start + 1]))));
+      } else if (len == 3) {
+        mx = std::max<uint64_t>(
+            mx, static_cast<uint64_t>(
+                    std::max(0, dict.weightOf(joinSlice(curChars, start, 3)))));
       }
       if (start > 0) {
         mx = std::max<uint64_t>(
@@ -628,13 +845,176 @@ void refineLongSentenceWithLm(Candidates &words,
       return mx;
     };
 
-    // 1. 易混同音功能字替换（严格要求与原读音完全一致）
+    auto breaksDict3 = [&](size_t start, size_t len,
+                           const std::vector<std::string> &nextChars) -> bool {
+      if (n < 3) return false;
+      const size_t sMin = (start >= 2) ? (start - 2) : 0;
+      const size_t sMax = std::min(n - 3, start + len - 1);
+      for (size_t s = sMin; s <= sMax; ++s) {
+        if (dict.weightOf(joinSlice(curChars, s, 3)) >= 300 &&
+            dict.weightOf(joinSlice(nextChars, s, 3)) < 200) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    auto spanSusp = [&](size_t start, size_t len) -> float {
+      float mn = 0.0f;
+      for (size_t k = start; k < start + len && k < n; ++k) {
+        mn = std::min(mn, lp[k]);
+      }
+      if (start + len < n) {
+        mn = std::min(mn, lp[start + len] + 0.8f);
+      }
+      return mn;
+    };
+
+    std::vector<Proposal> bStruct, bConf, bWord2, bChar1, bReseg;
+    auto pushIfValid = [&](std::vector<Proposal> &bucket, std::string text,
+                           float susp, uint64_t candW, uint64_t origW,
+                           bool pronoun, bool structural, bool breaks3,
+                           float structBonus = 0.0f,
+                           bool orphanRescue = false) {
+      if (text == cur || options.blocked.count(text) > 0) return;
+      bucket.push_back(Proposal{std::move(text), susp, candW, origW, pronoun,
+                                structural, breaks3, structBonus,
+                                orphanRescue});
+    };
+
+    // 2.1 汉语重叠/正反问结构模式：A不AB / A没AB / A了AB / A不A得B / A一A / A不A / AA
+    for (size_t i = 0; i + 2 < n; ++i) {
+      if (syllables[i] != syllables[i + 2]) continue;
+      const char *mid = particleForSyllable(syllables[i + 1]);
+      if (mid == nullptr) continue;
+      const std::string midStr(mid);
+      const bool isPolar = (midStr == "不" || midStr == "没");
+      if (i + 3 < n) {
+        const std::string origLeft2 = curChars[i] + curChars[i + 1];
+        const std::string origRight2 = curChars[i + 2] + curChars[i + 3];
+        const uint64_t origAbW =
+            static_cast<uint64_t>(std::max(0, dict.weightOf(origRight2)));
+        const bool isBuCollision =
+            midStr == "不" && isBuCollisionTail(curChars[i + 1]) &&
+            origLeft2 != origRight2;
+        const std::string k2 = syllables[i + 2] + " " + syllables[i + 3];
+        for (const auto &w2 : readings.wordsForSyllables(k2, 6)) {
+          if (w2.weight < 200) continue;
+          const auto w2c = utf8Split(w2.word);
+          if (w2c.size() != 2) continue;
+          if (!OnnxSentenceGuessRunner::isTextInRerankerVocab(w2.word)) continue;
+          std::vector<std::string> next = curChars;
+          next[i] = w2c[0];
+          next[i + 1] = midStr;
+          next[i + 2] = w2c[0];
+          next[i + 3] = w2c[1];
+          // 校正因果 LM 对书面词「X部/X补 + AB」及「A不A + 孤字」的结构偏置
+          float bonus = 0.0f;
+          if (isPolar) {
+            if (isBuCollision && w2.weight >= 1000) {
+              // 异字 X部+AB（如 面部免费 / 西部希望 / 餐补参与）的书面偏置更强，
+              // 与同字真词（如 内部内容 / 面部面霜）拉开安全间隔
+              bonus += (curChars[i] != w2c[0]) ? 4.0f : 2.8f;
+            } else if (curChars[i + 1] == midStr) {
+              if (w2.weight >= 1000 && w2.weight > origAbW * 3) {
+                const double ratio = std::log(
+                    (static_cast<double>(w2.weight) + 50.0) /
+                    (static_cast<double>(origAbW) + 50.0));
+                bonus += static_cast<float>(std::clamp(0.60 * ratio, 0.0, 4.2));
+              } else if (curChars[i] != curChars[i + 2] &&
+                         origRight2 == w2.word &&
+                         dict.weightOf(origLeft2) < 300) {
+                bonus += 1.2f;
+              }
+            }
+            const double abPrior =
+                std::log((static_cast<double>(w2.weight) + 50.0) / 1000.0);
+            bonus += static_cast<float>(std::clamp(0.40 * abPrior, -0.6, 0.8));
+          }
+          pushIfValid(bStruct, joinVec(next), -20.0f, w2.weight, origAbW, false,
+                      true, false, bonus);
+        }
+      }
+      // 可能补语正反问：A不A得B（如 做不做得完 / 吃不吃得完 / 看不看得见 / 来不来得及）
+      if (midStr == "不" && i + 4 < n && syllables[i + 3] == "de") {
+        std::vector<std::string> verbs;
+        verbs.push_back(curChars[i + 2]);
+        if (curChars[i] != curChars[i + 2]) {
+          verbs.push_back(curChars[i]);
+        }
+        if (OnnxSentenceGuessRunner::isTextInRerankerVocab("得")) {
+          const auto tails = readings.topCharsForSyllable(syllables[i + 4], 4);
+          for (const auto &verb : verbs) {
+            if (!OnnxSentenceGuessRunner::isTextInRerankerVocab(verb)) continue;
+            for (const auto &tailCh : tails) {
+              if (dict.weightOf(tailCh) < 500) continue;
+              if (!OnnxSentenceGuessRunner::isTextInRerankerVocab(tailCh)) continue;
+              std::vector<std::string> next = curChars;
+              next[i] = verb;
+              next[i + 1] = midStr;
+              next[i + 2] = verb;
+              next[i + 3] = "得";
+              next[i + 4] = tailCh;
+              const uint64_t tw =
+                  static_cast<uint64_t>(std::max(500, dict.weightOf(tailCh)));
+              pushIfValid(bStruct, joinVec(next), -19.0f, tw, 0, false, true,
+                          false, 0.3f);
+            }
+          }
+        }
+      }
+      if (curChars[i] != curChars[i + 2]) {
+        for (const std::string &rep : {curChars[i + 2], curChars[i]}) {
+          if (!OnnxSentenceGuessRunner::isTextInRerankerVocab(rep)) continue;
+          std::vector<std::string> next = curChars;
+          next[i] = rep;
+          next[i + 1] = midStr;
+          next[i + 2] = rep;
+          const uint64_t rw = static_cast<uint64_t>(std::max(500, dict.weightOf(rep)));
+          pushIfValid(bStruct, joinVec(next), -18.0f, rw, 0, false, true, false);
+        }
+      }
+    }
+    for (size_t i = 0; i + 1 < n; ++i) {
+      if (syllables[i] == syllables[i + 1] && curChars[i] != curChars[i + 1]) {
+        for (const std::string &rep : {curChars[i], curChars[i + 1]}) {
+          if (!OnnxSentenceGuessRunner::isTextInRerankerVocab(rep)) continue;
+          std::vector<std::string> next = curChars;
+          next[i] = rep;
+          next[i + 1] = rep;
+          const uint64_t rw =
+              static_cast<uint64_t>(std::max(500, dict.weightOf(rep + rep)));
+          pushIfValid(bStruct, joinVec(next), -15.0f, rw, 0, false, true, false);
+        }
+      }
+    }
+
+    // 极通顺长句快速短路：无结构触发且全句最差字惊奇度 > -6.0（且无高惊奇易混词）时直接结束
+    if (round == 0 && n >= 6 && hasBaseTotal && bStruct.empty()) {
+      float worstLp = 0.0f;
+      bool hotConf = false;
+      for (size_t i = 0; i < n; ++i) {
+        worstLp = std::min(worstLp, lp[i]);
+        if (lp[i] <= -4.2f) {
+          for (const auto &grp : kConfusionGroups) {
+            if (std::find(grp.begin(), grp.end(), curChars[i]) != grp.end()) {
+              hotConf = true;
+              break;
+            }
+          }
+        }
+      }
+      if (worstLp > -6.0f && !hotConf) break;
+    }
+
+    // 2.2 易混同音功能字替换
     for (size_t i = 0; i < n; ++i) {
       if (locked[i]) continue;
       for (const auto &grp : kConfusionGroups) {
         if (std::find(grp.begin(), grp.end(), curChars[i]) == grp.end()) continue;
         const bool isPron = isPronounChar(curChars[i]);
         const uint64_t origW = maxTouchingWeight(i, 1);
+        const float sp = spanSusp(i, 1) + (isPron ? 5.0f : 0.0f);
         for (const auto &alt : grp) {
           if (alt == curChars[i]) continue;
           if (!dict.hasReading(alt, syllables[i]) ||
@@ -643,77 +1023,173 @@ void refineLongSentenceWithLm(Candidates &words,
           }
           std::vector<std::string> next = curChars;
           next[i] = alt;
-          addProposal(joinVec(next), isPron ? 3 : 1, 5000, origW, isPron);
+          pushIfValid(bConf, joinVec(next), sp, 5000, origW, isPron, false,
+                      breaksDict3(i, 1, next));
         }
       }
     }
 
-    // 2. 2 字同音词典竞争替换（如 喝水<->和水、由于<->有雨、房价<->放假、一站<->驿站、超市<->超时）
+    // 2.3 2 字 / 3 字同音词典竞争替换（热点跨度深查前 8，普通跨度查前 3）
     for (size_t i = 0; i + 1 < n; ++i) {
       if (locked[i] && locked[i + 1]) continue;
+      const bool isHot = hot[i] || hot[i + 1];
       const std::string orig2 = curChars[i] + curChars[i + 1];
       const uint64_t orig2W = static_cast<uint64_t>(std::max(0, dict.weightOf(orig2)));
+      const size_t lim = isHot ? 8 : 3;
+      const float sp = spanSusp(i, 2) + (isHot ? 0.0f : 4.0f);
       const std::string key = syllables[i] + " " + syllables[i + 1];
-      for (const auto &alt : readings.wordsForSyllables(key, 4)) {
+      for (const auto &alt : readings.wordsForSyllables(key, lim)) {
         if (alt.word == orig2 || alt.weight < 100) continue;
-        if (orig2W >= 200000 && alt.weight < 300) continue;
+        if (!isHot && orig2W >= 200000 && alt.weight < 300) continue;
         const auto altChars = utf8Split(alt.word);
         if (altChars.size() != 2) continue;
         if (!OnnxSentenceGuessRunner::isTextInRerankerVocab(alt.word)) continue;
         std::vector<std::string> next = curChars;
         next[i] = altChars[0];
         next[i + 1] = altChars[1];
-        const uint64_t touchW = std::max(orig2W, maxTouchingWeight(i, 2));
-        addProposal(joinVec(next), 1, alt.weight, touchW, false);
+        uint64_t touchW = orig2W;
+        if (i > 0) {
+          const uint64_t lw = static_cast<uint64_t>(
+              std::max(0, dict.weightOf(curChars[i - 1] + curChars[i])));
+          const int nextLw = dict.weightOf(next[i - 1] + next[i]);
+          if (nextLw < 300) touchW = std::max(touchW, lw);
+        }
+        if (i + 2 < n) {
+          const uint64_t rw = static_cast<uint64_t>(
+              std::max(0, dict.weightOf(curChars[i + 1] + curChars[i + 2])));
+          const int nextRw = dict.weightOf(next[i + 1] + next[i + 2]);
+          if (nextRw < 300) touchW = std::max(touchW, rw);
+        }
+        const bool breaks3 = breaksDict3(i, 2, next);
+        const bool rescue =
+            orig2W == 0 && touchW == 0 && alt.weight >= 300 && !breaks3 &&
+            (isStrandedOrphan(i) || isStrandedOrphan(i + 1));
+        pushIfValid(bWord2, joinVec(next), sp, alt.weight, touchW, false, false,
+                    breaks3, 0.0f, rescue);
+      }
+    }
+    for (size_t i = 0; i + 2 < n; ++i) {
+      if (!(hot[i] || hot[i + 1] || hot[i + 2])) continue;
+      if (locked[i] && locked[i + 1] && locked[i + 2]) continue;
+      const std::string orig3 = joinSlice(curChars, i, 3);
+      const uint64_t orig3W =
+          static_cast<uint64_t>(std::max(0, dict.weightOf(orig3)));
+      const std::string key =
+          syllables[i] + " " + syllables[i + 1] + " " + syllables[i + 2];
+      const float sp = spanSusp(i, 3) - 1.0f;
+      for (const auto &alt : readings.wordsForSyllables(key, 3)) {
+        if (alt.word == orig3 || alt.weight < 200) continue;
+        const auto altChars = utf8Split(alt.word);
+        if (altChars.size() != 3) continue;
+        if (!OnnxSentenceGuessRunner::isTextInRerankerVocab(alt.word)) continue;
+        std::vector<std::string> next = curChars;
+        next[i] = altChars[0];
+        next[i + 1] = altChars[1];
+        next[i + 2] = altChars[2];
+        const bool leftSafe =
+            i == 0 || dict.weightOf(curChars[i - 1] + curChars[i]) < 300 ||
+            dict.weightOf(next[i - 1] + next[i]) >= 300 ||
+            (i >= 2 && dict.weightOf(curChars[i - 2] + curChars[i - 1]) >= 300);
+        const bool rightSafe =
+            i + 3 >= n || dict.weightOf(curChars[i + 2] + curChars[i + 3]) < 300 ||
+            dict.weightOf(next[i + 2] + next[i + 3]) >= 300 ||
+            (i + 4 < n && dict.weightOf(curChars[i + 3] + curChars[i + 4]) >= 300);
+        const bool rescue =
+            orig3W == 0 && leftSafe && rightSafe && alt.weight >= 300 &&
+            (isStrandedOrphan(i) || isStrandedOrphan(i + 1) ||
+             isStrandedOrphan(i + 2));
+        pushIfValid(bWord2, joinVec(next), sp, alt.weight,
+                    rescue ? 0 : maxTouchingWeight(i, 3), false, false, false,
+                    0.0f, rescue);
       }
     }
 
-    // 3. 单字同音替换：能与相邻字拼出 2 字或 3 字词典词（如 早餐店 / 连接池 / 穿件 / 听到响），
-    //    以及高词频单字直替（如 方便面喝水->方便面和水、说由于->说有雨），由神经 LM 严苛门槛裁决
+    // 2.4 单字同音替换（热点位置深查前 7，每位置最多贡献 4 条，防止单一热点吃满配额）
+    auto readingMatchedWeight = [&](const std::string &w,
+                                    const std::string &sylKey) -> int {
+      for (const auto &entry : readings.wordsForSyllables(sylKey, 10)) {
+        if (entry.word == w) return static_cast<int>(entry.weight);
+      }
+      return 0;
+    };
     for (size_t i = 0; i < n; ++i) {
       if (locked[i]) continue;
-      const uint64_t origW = maxTouchingWeight(i, 1);
-      const auto topChars = readings.topCharsForSyllable(syllables[i], 6);
+      const bool isHot = hot[i];
+      const uint64_t origTouch = maxTouchingWeight(i, 1);
+      const uint64_t origChW = static_cast<uint64_t>(std::max(0, dict.weightOf(curChars[i])));
+      const float sp = spanSusp(i, 1);
+      const auto topChars = readings.topCharsForSyllable(syllables[i], isHot ? 7 : 4);
+      size_t addedAtPos = 0;
       for (size_t rank = 0; rank < topChars.size(); ++rank) {
         const auto &ch = topChars[rank];
         if (ch == curChars[i]) continue;
+        // 保护已成形的 A不AB / A没AB 词尾（如 退不退货），严禁高词频孤字（如 或）砸碎词典词 AB
+        if (i >= 3 && curChars[i - 3] == curChars[i - 1] &&
+            (curChars[i - 2] == "不" || curChars[i - 2] == "没") &&
+            dict.weightOf(curChars[i - 1] + curChars[i]) >= 200) {
+          const int newAbW = readingMatchedWeight(
+              curChars[i - 1] + ch, syllables[i - 1] + " " + syllables[i]);
+          if (newAbW < 200) continue;
+        }
+        // 拦截多音字跨读音假朋友：若替换后与相邻字拼出高频词典词（如 du zai 下「都在」42624），
+        // 但该词典词并不具备当前输入的双音节读音，则严禁让语言模型按另一读音（dou zai）误评分
+        bool polyphoneTrap = false;
         uint64_t bestW = 0;
         bool formed3 = false;
+        if (i >= 1) {
+          const std::string w2s = curChars[i - 1] + ch;
+          const int rw =
+              readingMatchedWeight(w2s, syllables[i - 1] + " " + syllables[i]);
+          if (rw >= 300) {
+            bestW = std::max<uint64_t>(bestW, static_cast<uint64_t>(rw));
+          } else if (rw == 0 && dict.weightOf(w2s) >= 1000) {
+            polyphoneTrap = true;
+          }
+        }
+        if (!polyphoneTrap && i + 1 < n) {
+          const std::string w2s = ch + curChars[i + 1];
+          const int rw =
+              readingMatchedWeight(w2s, syllables[i] + " " + syllables[i + 1]);
+          if (rw >= 300) {
+            bestW = std::max<uint64_t>(bestW, static_cast<uint64_t>(rw));
+          } else if (rw == 0 && dict.weightOf(w2s) >= 1000) {
+            polyphoneTrap = true;
+          }
+        }
+        if (polyphoneTrap) continue;
         if (i >= 2) {
-          const int w3 = dict.weightOf(curChars[i - 2] + curChars[i - 1] + ch);
+          const int w3 = readingMatchedWeight(
+              curChars[i - 2] + curChars[i - 1] + ch,
+              syllables[i - 2] + " " + syllables[i - 1] + " " + syllables[i]);
           if (w3 >= 200) {
             bestW = std::max<uint64_t>(bestW, static_cast<uint64_t>(w3));
             formed3 = true;
           }
         }
         if (i >= 1 && i + 1 < n) {
-          const int w3 = dict.weightOf(curChars[i - 1] + ch + curChars[i + 1]);
+          const int w3 = readingMatchedWeight(
+              curChars[i - 1] + ch + curChars[i + 1],
+              syllables[i - 1] + " " + syllables[i] + " " + syllables[i + 1]);
           if (w3 >= 200) {
             bestW = std::max<uint64_t>(bestW, static_cast<uint64_t>(w3));
             formed3 = true;
           }
         }
         if (i + 2 < n) {
-          const int w3 = dict.weightOf(ch + curChars[i + 1] + curChars[i + 2]);
+          const int w3 = readingMatchedWeight(
+              ch + curChars[i + 1] + curChars[i + 2],
+              syllables[i] + " " + syllables[i + 1] + " " + syllables[i + 2]);
           if (w3 >= 200) {
             bestW = std::max<uint64_t>(bestW, static_cast<uint64_t>(w3));
             formed3 = true;
           }
         }
-        if (i >= 1) {
-          const int w2 = dict.weightOf(curChars[i - 1] + ch);
-          if (w2 >= 300) bestW = std::max<uint64_t>(bestW, static_cast<uint64_t>(w2));
-        }
-        if (i + 1 < n) {
-          const int w2 = dict.weightOf(ch + curChars[i + 1]);
-          if (w2 >= 300) bestW = std::max<uint64_t>(bestW, static_cast<uint64_t>(w2));
-        }
-        bool bareTopChar = false;
         if (bestW == 0) {
           const int chW = dict.weightOf(ch);
-          if (rank < 2 && chW >= 5000) {
+          if (isHot && chW >= 800) {
             bestW = static_cast<uint64_t>(chW);
-            bareTopChar = true;
+          } else if (rank < 2 && chW >= 5000) {
+            bestW = static_cast<uint64_t>(chW);
           } else {
             continue;
           }
@@ -721,55 +1197,238 @@ void refineLongSentenceWithLm(Candidates &words,
         if (!OnnxSentenceGuessRunner::isTextInRerankerVocab(ch)) continue;
         std::vector<std::string> next = curChars;
         next[i] = ch;
-        const int prio = formed3 ? 1 : (bareTopChar ? 3 : 2);
-        const uint64_t spanW = formed3 ? 0 : (bareTopChar ? std::max<uint64_t>(origW, 10000) : origW);
-        addProposal(joinVec(next), prio, bestW, spanW, false);
+        const uint64_t effOrigW =
+            formed3 ? 0 : (origTouch >= 300 ? origTouch : origChW);
+        // 同一位置按顺位轻度递增 susp，使多个高惊奇位置的 top-2 都能公平进入批处理
+        const float effSusp = sp + static_cast<float>(addedAtPos) * 0.85f -
+                              (formed3 ? 2.0f : 0.0f) + (isHot ? 0.0f : 4.0f);
+        pushIfValid(bChar1, joinVec(next), effSusp, bestW, effOrigW, false, false,
+                    breaksDict3(i, 1, next));
+        if (++addedAtPos >= 4) break;
       }
     }
 
-    if (propMap.empty()) break;
+    // 2.5 极高惊奇度 4 字跨界重切分（2+2 如「大堡礁本->打包脚本」、1+2+1 如「剑三试听->减三十挺」）
+    for (size_t i = 0; i + 3 < n; ++i) {
+      if (locked[i] || locked[i + 1] || locked[i + 2] || locked[i + 3]) continue;
+      float sp4 = 0.0f;
+      for (size_t k = i; k < i + 4; ++k) sp4 = std::min(sp4, lp[k]);
+      if (sp4 > -8.5f) continue;
+      const std::string cur4 = joinSlice(curChars, i, 4);
+      const auto lefts =
+          readings.wordsForSyllables(syllables[i] + " " + syllables[i + 1], 2);
+      const auto rights =
+          readings.wordsForSyllables(syllables[i + 2] + " " + syllables[i + 3], 2);
+      for (const auto &lw : lefts) {
+        if (lw.weight < 300) continue;
+        const auto lc = utf8Split(lw.word);
+        if (lc.size() != 2 || !OnnxSentenceGuessRunner::isTextInRerankerVocab(lw.word)) continue;
+        for (const auto &rw : rights) {
+          if (rw.weight < 300 || lw.word + rw.word == cur4) continue;
+          const auto rc = utf8Split(rw.word);
+          if (rc.size() != 2 || !OnnxSentenceGuessRunner::isTextInRerankerVocab(rw.word)) continue;
+          std::vector<std::string> next = curChars;
+          next[i] = lc[0];
+          next[i + 1] = lc[1];
+          next[i + 2] = rc[0];
+          next[i + 3] = rc[1];
+          pushIfValid(bReseg, joinVec(next), sp4, std::min(lw.weight, rw.weight),
+                      maxTouchingWeight(i, 4), false, false, false);
+        }
+      }
+      const auto mids =
+          readings.wordsForSyllables(syllables[i + 1] + " " + syllables[i + 2], 1);
+      if (!mids.empty() && mids[0].weight >= 2000 &&
+          mids[0].word != (curChars[i + 1] + curChars[i + 2]) &&
+          OnnxSentenceGuessRunner::isTextInRerankerVocab(mids[0].word)) {
+        const auto mc = utf8Split(mids[0].word);
+        if (mc.size() == 2) {
+          const auto c0s = readings.topCharsForSyllable(syllables[i], 4);
+          const auto c3s = readings.topCharsForSyllable(syllables[i + 3], 2);
+          for (const auto &c0 : c0s) {
+            if (!OnnxSentenceGuessRunner::isTextInRerankerVocab(c0)) continue;
+            for (const auto &c3 : c3s) {
+              if (!OnnxSentenceGuessRunner::isTextInRerankerVocab(c3)) continue;
+              if (c0 + mids[0].word + c3 == cur4) continue;
+              std::vector<std::string> next = curChars;
+              next[i] = c0;
+              next[i + 1] = mc[0];
+              next[i + 2] = mc[1];
+              next[i + 3] = c3;
+              pushIfValid(bReseg, joinVec(next), sp4 + 1.5f, mids[0].weight,
+                          maxTouchingWeight(i, 4), false, false, false);
+            }
+          }
+        }
+      }
+      // 1+3（如 显示一下 -> 先+试一下）与 3+1 跨边界词典重切分
+      const auto right3s = readings.wordsForSyllables(
+          syllables[i + 1] + " " + syllables[i + 2] + " " + syllables[i + 3], 2);
+      for (const auto &w3 : right3s) {
+        if (w3.weight < 300 || !OnnxSentenceGuessRunner::isTextInRerankerVocab(w3.word)) continue;
+        const auto w3c = utf8Split(w3.word);
+        if (w3c.size() != 3) continue;
+        for (const auto &c0 : readings.topCharsForSyllable(syllables[i], 3)) {
+          if (dict.weightOf(c0) < 1000 || !OnnxSentenceGuessRunner::isTextInRerankerVocab(c0)) continue;
+          if (c0 + w3.word == cur4) continue;
+          std::vector<std::string> next = curChars;
+          next[i] = c0;
+          next[i + 1] = w3c[0];
+          next[i + 2] = w3c[1];
+          next[i + 3] = w3c[2];
+          pushIfValid(bReseg, joinVec(next), sp4 + 0.5f, w3.weight,
+                      maxTouchingWeight(i, 4), false, false, false);
+        }
+      }
+      const auto left3s = readings.wordsForSyllables(
+          syllables[i] + " " + syllables[i + 1] + " " + syllables[i + 2], 2);
+      for (const auto &w3 : left3s) {
+        if (w3.weight < 300 || !OnnxSentenceGuessRunner::isTextInRerankerVocab(w3.word)) continue;
+        const auto w3c = utf8Split(w3.word);
+        if (w3c.size() != 3) continue;
+        for (const auto &c3 : readings.topCharsForSyllable(syllables[i + 3], 3)) {
+          if (dict.weightOf(c3) < 1000 || !OnnxSentenceGuessRunner::isTextInRerankerVocab(c3)) continue;
+          if (w3.word + c3 == cur4) continue;
+          std::vector<std::string> next = curChars;
+          next[i] = w3c[0];
+          next[i + 1] = w3c[1];
+          next[i + 2] = w3c[2];
+          next[i + 3] = c3;
+          pushIfValid(bReseg, joinVec(next), sp4 + 0.5f, w3.weight,
+                      maxTouchingWeight(i, 4), false, false, false);
+        }
+      }
+    }
+
+    // 3) 按家族配额均衡合并候选（上限 32 条），防止单一类别挤占掉关键修复候选
+    constexpr size_t kMaxBatchProposals = 32;
     std::vector<Proposal> ranked;
-    ranked.reserve(propMap.size());
-    for (auto &kv : propMap) ranked.push_back(std::move(kv.second));
-    std::sort(ranked.begin(), ranked.end(), [](const Proposal &a, const Proposal &b) {
-      if (a.priority != b.priority) return a.priority < b.priority;
+    ranked.reserve(kMaxBatchProposals);
+    std::unordered_set<std::string> seenTexts;
+    seenTexts.reserve(64);
+    auto cmpProp = [](const Proposal &a, const Proposal &b) {
+      if (std::fabs(a.suspScore - b.suspScore) > 1e-4f) {
+        return a.suspScore < b.suspScore;
+      }
       if (a.candWeight != b.candWeight) return a.candWeight > b.candWeight;
       return a.text < b.text;
-    });
-    if (ranked.size() > 24) ranked.resize(24);
+    };
+    auto takeFrom = [&](std::vector<Proposal> &bucket, size_t cap) {
+      if (bucket.empty() || cap == 0 || ranked.size() >= kMaxBatchProposals) return;
+      std::sort(bucket.begin(), bucket.end(), cmpProp);
+      size_t added = 0;
+      for (const auto &item : bucket) {
+        if (added >= cap || ranked.size() >= kMaxBatchProposals) break;
+        if (seenTexts.insert(item.text).second) {
+          ranked.push_back(item);
+          ++added;
+        }
+      }
+    };
+    takeFrom(bStruct, 6);
+    takeFrom(bConf, 6);
+    takeFrom(bReseg, 6);
+    takeFrom(bWord2, 14);
+    takeFrom(bChar1, 12);
+    if (ranked.size() < kMaxBatchProposals) {
+      takeFrom(bWord2, kMaxBatchProposals - ranked.size());
+      takeFrom(bChar1, kMaxBatchProposals - ranked.size());
+      takeFrom(bReseg, kMaxBatchProposals - ranked.size());
+      takeFrom(bConf, kMaxBatchProposals - ranked.size());
+    }
+    if (ranked.empty()) break;
 
     std::vector<std::string> batch;
-    batch.reserve(1 + ranked.size());
-    batch.push_back(cur);
+    batch.reserve((hasBaseTotal ? 0 : 1) + ranked.size());
+    if (!hasBaseTotal) batch.push_back(cur);
     for (const auto &p : ranked) batch.push_back(p.text);
 
     const auto scores = OnnxSentenceGuessRunner::rankOrdinaryCandidates(
         rerankerContext, batch, nullptr, nullptr, rightCtx);
-    if (scores.size() != batch.size() || !std::isfinite(scores[0])) break;
-
-    const float baseTotal = scores[0] * static_cast<float>(n);
-    size_t bestIdx = ranked.size();
-    float bestDelta = 0.0f;
-    for (size_t i = 0; i < ranked.size(); ++i) {
-      if (!std::isfinite(scores[i + 1])) continue;
-      const auto &p = ranked[i];
-      const float delta = scores[i + 1] * static_cast<float>(n) - baseTotal;
-      float minDelta = (p.origSpanWeight >= 5000) ? 2.6f : 2.0f;
-      if (p.pronounOnly && rerankerContext.empty()) {
-        minDelta = 4.2f;
+    if (scores.size() != batch.size()) {
+      scorerFailed = true;
+      break;
+    }
+    size_t scoreOffset = 0;
+    if (!hasBaseTotal) {
+      if (!std::isfinite(scores[0])) {
+        scorerFailed = true;
+        break;
       }
-      if (delta >= minDelta && delta > bestDelta) {
-        bestDelta = delta;
+      baseTotal = scores[0] * static_cast<float>(n);
+      scoreOffset = 1;
+    }
+    scoredCleanly = true;
+
+    size_t bestIdx = ranked.size();
+    float bestEff = 0.0f;
+    float bestRawDelta = 0.0f;
+    for (size_t i = 0; i < ranked.size(); ++i) {
+      const float sc = scores[scoreOffset + i];
+      if (!std::isfinite(sc)) continue;
+      const auto &p = ranked[i];
+      const float delta = sc * static_cast<float>(n) - baseTotal;
+      float freqAdj = 0.0f;
+      if (!p.structural && p.candWeight > 0) {
+        if (p.origSpanWeight > 0) {
+          const double ratio = std::log((static_cast<double>(p.origSpanWeight) + 50.0) /
+                                        (static_cast<double>(p.candWeight) + 50.0));
+          if (ratio > 0.0) {
+            freqAdj = -0.25f * static_cast<float>(std::min(3.0, ratio));
+          } else {
+            freqAdj = -0.20f * static_cast<float>(std::max(-2.0, ratio));
+          }
+        } else {
+          // 替换非词片段（如「大堡礁本 -> 打包脚本 / 打爆脚本」）时，对词频更高的词典词给轻微先验偏置
+          const double prior = std::log((static_cast<double>(p.candWeight) + 50.0) / 800.0);
+          freqAdj = static_cast<float>(std::clamp(prior * 0.15, -0.35, 0.35));
+          if (p.orphanRescue && freqAdj < 0.0f) freqAdj = 0.0f;
+        }
+      }
+      const float effDelta =
+          delta + freqAdj + p.structBonus - (p.breaksDict3 ? 2.0f : 0.0f);
+      float minDelta = 1.9f;
+      if (p.structural) {
+        minDelta = 0.8f;
+      } else if (p.pronounOnly && rerankerContext.empty()) {
+        minDelta = 4.2f;
+      } else if (p.orphanRescue && delta >= 0.10f) {
+        // 词边界极端孤字救援（如 完全不同+顺 -> 完全+不通+通顺）：
+        // 原跨度完全不成词、孤字惊奇度 <= -9.2 且替换后两侧均成词，模型自身亦偏好替换句
+        minDelta = 0.10f;
+      } else if (p.suspScore <= -9.2f && p.candWeight >= 500 &&
+                 p.origSpanWeight == 0) {
+        // 极端语义崩塌且原跨度不成词、替换后成词（如 不同顺 -> 不通顺）
+        minDelta = 0.8f;
+      } else if (p.suspScore <= -9.2f && p.candWeight >= 500 &&
+                 p.origSpanWeight < 5000) {
+        // 极端语义崩塌且非超高频原词（如 调高亮度 -> 调高两度）
+        minDelta = 1.0f;
+      } else if (p.suspScore <= -8.8f && p.candWeight >= 500) {
+        // 极端语义崩塌处避免对高频原词双重叠加惩罚（如 下午可能由于 -> 下午可能有雨）
+        minDelta = 1.6f;
+      } else if (p.origSpanWeight >= 5000) {
+        minDelta = 2.4f;
+      }
+      if (effDelta >= minDelta && effDelta > bestEff) {
+        bestEff = effDelta;
+        bestRawDelta = delta;
         bestIdx = i;
       }
     }
     if (bestIdx >= ranked.size()) break;
+    const bool wonStructural = ranked[bestIdx].structural;
     cur = ranked[bestIdx].text;
     curChars = utf8Split(cur);
-    if (bestDelta < 2.5f) break;
+    if (wonStructural && n == 4) break;
+    if (bestRawDelta < 1.8f && bestEff < 2.2f) break;
   }
 
-  const std::string initStr = joinVec(initChars);
+  if (!cacheKey.empty() && scoredCleanly && !scorerFailed) {
+    if (s_cache.size() >= 32) s_cache.erase(s_cache.begin());
+    s_cache.push_back(RefineCacheEntry{std::move(cacheKey), cur});
+  }
+
   if (cur == initStr) return;
 
   const std::string display =
@@ -819,9 +1478,7 @@ void refineSentence(Candidates &words, const std::string &code,
       ratio > 0 && correctRarePair(chars, syllables, code, options.schema, ratio);
   if (!corrected && ending.empty()) {
     if (simplified == top.text) addLearnedAlternative(words, chars, syllables);
-    if (syllables.size() >= 5) {
-      refineLongSentenceWithLm(words, chars, syllables, options);
-    }
+    refineLongSentenceWithLm(words, chars, syllables, options);
     return;
   }
 
@@ -833,14 +1490,18 @@ void refineSentence(Candidates &words, const std::string &code,
     candidate.comment += syllables[i];
   }
   if (simplified != top.text) candidate.text = variants.toTraditional(candidate.text);
-  if (candidate.text == top.text) return;
-  const auto hit = std::find_if(words.begin(), words.end(), [&](const Candidate &item) {
-    return item.text == candidate.text;
-  });
-  if (hit != words.end()) {
-    std::rotate(words.begin(), hit, hit + 1);
-  } else {
-    words.insert(words.begin(), std::move(candidate));
+  if (candidate.text != top.text) {
+    const auto hit = std::find_if(words.begin(), words.end(), [&](const Candidate &item) {
+      return item.text == candidate.text;
+    });
+    if (hit != words.end()) {
+      std::rotate(words.begin(), hit, hit + 1);
+    } else {
+      words.insert(words.begin(), std::move(candidate));
+    }
+  }
+  if (!corrected) {
+    refineLongSentenceWithLm(words, chars, syllables, options);
   }
 }
 
@@ -1060,8 +1721,182 @@ bool isCompleteCode(const std::string &input, bool doublePinyin) {
   return codeComplete(input, doublePinyin);
 }
 
+namespace {
+
+// 五笔重码常混排不同字数（如 办理 与 输），退格临时后移允许跨字数顺延，
+// 同时把「主候选 + 紧跟表情」保持为整体，避免表情脱离原词或被顶到首位。
+Candidates demoteWubiCandidates(Candidates items,
+                                const std::vector<std::string> &demoted,
+                                bool *applied) {
+  if (applied != nullptr) {
+    *applied = false;
+  }
+  if (items.size() < 2 || demoted.empty()) {
+    return items;
+  }
+  std::set<std::string> demotedSet(demoted.begin(), demoted.end());
+  std::vector<Candidates> units;
+  units.reserve(items.size());
+  for (auto &item : items) {
+    if (isEmoji(item.text) && !units.empty()) {
+      units.back().push_back(std::move(item));
+    } else {
+      Candidates unit;
+      unit.push_back(std::move(item));
+      units.push_back(std::move(unit));
+    }
+  }
+  auto flatten = [&]() {
+    Candidates out;
+    out.reserve(items.size());
+    for (auto &unit : units) {
+      for (auto &cand : unit) {
+        out.push_back(std::move(cand));
+      }
+    }
+    return out;
+  };
+  if (units.size() < 2 || demotedSet.count(units[0][0].text) == 0) {
+    return flatten();
+  }
+  size_t nextIndex = units.size();
+  for (size_t i = 1; i < units.size(); ++i) {
+    const std::string &candidateText = units[i][0].text;
+    if (isEmoji(candidateText)) {
+      continue;
+    }
+    if (demotedSet.count(candidateText) == 0) {
+      nextIndex = i;
+      break;
+    }
+  }
+  if (nextIndex >= units.size()) {
+    return flatten();
+  }
+  Candidates reordered;
+  reordered.reserve(items.size());
+  for (auto &cand : units[nextIndex]) {
+    reordered.push_back(std::move(cand));
+  }
+  for (size_t i = 0; i < nextIndex; ++i) {
+    for (auto &cand : units[i]) {
+      reordered.push_back(std::move(cand));
+    }
+  }
+  for (size_t i = nextIndex + 1; i < units.size(); ++i) {
+    for (auto &cand : units[i]) {
+      reordered.push_back(std::move(cand));
+    }
+  }
+  if (applied != nullptr) {
+    *applied = true;
+  }
+  return reordered;
+}
+
+}  // namespace
+
+Candidates assembleWubi(const Candidates &raw, const std::string &input,
+                        const AssembleOptions &options) {
+  EmojiSplit split = splitEmoji(raw);
+  Candidates words = std::move(split.words);
+  if (!options.blocked.empty()) {
+    words = filterBlocked(std::move(words), options.blocked,
+                          [](const std::string &text) {
+                            return HanVariant::instance().toSimplified(text);
+                          });
+  }
+  words = attachEmoji(std::move(words), split.emojiByWord);
+  if (!options.demoted.empty()) {
+    words = demoteWubiCandidates(std::move(words), options.demoted,
+                                 options.demotedApplied);
+  } else if (options.demotedApplied != nullptr) {
+    *options.demotedApplied = false;
+  }
+
+  const bool isPrivateScope =
+      options.privateInput ||
+      AppSceneClassifier::isPrivateScope(options.inputScopeFlags);
+  bool hasNonAlpha = false;
+  for (char ch : input) {
+    if (!((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z'))) {
+      hasNonAlpha = true;
+      break;
+    }
+  }
+  if (options.enableSmartHelpers && !isPrivateScope &&
+      (hasNonAlpha || input.size() > 4)) {
+    std::vector<std::string> topTexts;
+    if (input.size() <= 10) {
+      const size_t nTop = std::min<size_t>(3, words.size());
+      for (size_t i = 0; i < nTop; ++i) {
+        topTexts.push_back(words[i].text);
+      }
+    }
+    const auto helpers = collectSmartHelperCandidates(
+        input, options.editorContext, topTexts, options.nowEpochSec);
+    if (!helpers.empty()) {
+      std::set<std::string> present;
+      for (const auto &c : words) {
+        present.insert(c.text);
+      }
+      size_t insertPos = words.empty() ? 0 : 1;
+      size_t insertedCount = 0;
+      for (const auto &h : helpers) {
+        if (insertedCount >= 2) {
+          break;
+        }
+        if (h.text.empty() || !present.insert(h.text).second) {
+          continue;
+        }
+        Candidate cand;
+        cand.text = h.text;
+        cand.comment = h.label;
+        cand.index = -1;
+        cand.source = CandidateSource::QuickPhrase;
+        words.insert(words.begin() + static_cast<ptrdiff_t>(insertPos),
+                     std::move(cand));
+        ++insertPos;
+        ++insertedCount;
+      }
+    }
+  }
+
+  if (options.rerankTraceOut != nullptr) {
+    RerankTrace tr;
+    tr.rerankKind = "wubi";
+    tr.candidateCount = words.size();
+    tr.modelResult = "skipped";
+    *options.rerankTraceOut = tr;
+  }
+  if (options.evidencesOut != nullptr) {
+    options.evidencesOut->clear();
+    options.evidencesOut->reserve(words.size());
+    for (size_t i = 0; i < words.size(); ++i) {
+      const auto &item = words[i];
+      CandidateEvidence ev;
+      ev.text = item.text;
+      ev.spelling = item.comment;
+      ev.originalIndex = item.index >= 0 ? item.index : static_cast<int>(i);
+      ev.source = item.source;
+      ev.coversWholeInput = item.coversWholeInput;
+      ev.corrected = item.corrected;
+      ev.trustedDictionaryHit = item.trustedDictionaryHit;
+      ev.dictionaryWeight = item.dictionaryWeight;
+      ev.userPinned = item.userPinned;
+      ev.userLearned = item.userLearned;
+      ev.completion = item.completion;
+      options.evidencesOut->push_back(std::move(ev));
+    }
+  }
+  return words;
+}
+
 Candidates assemble(const Candidates &raw, const std::string &input,
                     const AssembleOptions &options, const ProbeFn &probe) {
+  if (isWubiSchema(options.schema)) {
+    return assembleWubi(raw, input, options);
+  }
   // 快速打符号：编码整串是英文名，或编码打完且候选最前面几条是汉字符号名
   std::string symbol = SymbolNames::instance().forInput(input);
   if (symbol.empty() && codeComplete(input, options.doublePinyin)) {
@@ -1129,15 +1964,19 @@ Candidates assemble(const Candidates &raw, const std::string &input,
       options.uncommittedInput.empty() ? input : options.uncommittedInput;
   const int activeExpected =
       expectedSyllables(activeCode, options.doublePinyin);
-  // 全拼合法多音节且首选已是词典现成整词时，剔除内核纠错混入的异音组句碎片，并最多保留 1 条词典整词纠错置于同音整词后
+  // 全拼合法多音节且首选无纠错并完整覆盖输入时：
+  // - 词典现成整词：剔除内核纠错异音碎片，最多保留 1 条词典整词纠错置于同音整词后；
+  // - 4+ 字合法整句（如 canbucanyu / xintongxuemingtian...）：剔除所有非整串短碎片纠错（如「烦不烦 / 数据目录」）
+  //   及非词典整句纠错噪声（如「腹直肌的提前来权限 / 全英满了 / 三十分钟 / 连接处」），保护干净整句不被误纠污染。
   if (options.hasNativeCorrection && !options.doublePinyin &&
       activeExpected >= 2 && words.size() > 1 && WordSet::instance().loaded()) {
     const std::string activeLetters = asciiLetters(activeCode);
     const std::string firstSimp =
         HanVariant::instance().toSimplified(words.front().text);
-    if (!words.front().corrected && strictPinyinSplits(activeLetters) &&
-        static_cast<int>(utf8Length(words.front().text)) == activeExpected &&
-        WordSet::instance().contains(firstSimp)) {
+    const bool exactFullTop =
+        !words.front().corrected && strictPinyinSplits(activeLetters) &&
+        static_cast<int>(utf8Length(words.front().text)) == activeExpected;
+    if (exactFullTop && WordSet::instance().contains(firstSimp)) {
       Candidates exactHead;
       Candidates rest;
       Candidate backupCorr;
@@ -1172,6 +2011,37 @@ Candidates assemble(const Candidates &raw, const std::string &input,
       }
       for (auto &item : rest) {
         words.push_back(std::move(item));
+      }
+    } else if (exactFullTop && activeExpected >= 4) {
+      // 合法 4+ 字完整全拼整句：剔除部分音节纠错碎片（如 canbucanyu 的「烦不烦」、shujuk... 的「数据目录」），
+      // 仅在同长度精确整句之后保留最多 4 条覆盖完整编码的整句纠错（供重排门控按字均困惑度降幅放行真实长句错字如
+      // 「谢谢你的帮助 / 我一会儿发给你」，并由门控拦截「数据库连接处 / 买一份 / 三十分钟」等轻微误纠）
+      Candidates exactHead;
+      Candidates rest;
+      Candidates backupCorrs;
+      bool stillInExactHead = true;
+      exactHead.reserve(words.size());
+      for (auto &item : words) {
+        if (item.corrected) {
+          if (backupCorrs.size() < 4 &&
+              item.correctedConsumed == static_cast<int>(activeLetters.size())) {
+            backupCorrs.push_back(std::move(item));
+          }
+          continue;
+        }
+        if (stillInExactHead &&
+            static_cast<int>(utf8Length(item.text)) == activeExpected) {
+          exactHead.push_back(std::move(item));
+        } else {
+          stillInExactHead = false;
+          rest.push_back(std::move(item));
+        }
+      }
+      if (!exactHead.empty() || !rest.empty()) {
+        words.clear();
+        for (auto &item : exactHead) words.push_back(std::move(item));
+        for (auto &item : backupCorrs) words.push_back(std::move(item));
+        for (auto &item : rest) words.push_back(std::move(item));
       }
     }
   }

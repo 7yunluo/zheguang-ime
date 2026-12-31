@@ -109,6 +109,9 @@ class CandidateStripView(context: Context) : View(context) {
     /** scrollX=0 时候选条起始的额外留白（跟随键盘左边界，向左滚时可滚进最左边缘）。 */
     private var startInsetPx = 0
 
+    /** 单字候选药丸的最小宽度（dp）；0 表示沿用默认自适应宽度，笔画模式可设为 48dp 增大热区。 */
+    private var minSingleCharWidthDp = 0f
+
     private val textWidths = HashMap<String, Float>()
     private val fmCache = Paint.FontMetrics()
 
@@ -219,6 +222,15 @@ class CandidateStripView(context: Context) : View(context) {
         invalidate()
     }
 
+    /** 设置单字候选药丸最小宽度（dp），0 表示关闭底限。 */
+    fun setMinSingleCharWidthDp(dp: Float) {
+        val next = dp.coerceAtLeast(0f)
+        if (minSingleCharWidthDp == next) return
+        minSingleCharWidthDp = next
+        requestLayout()
+        invalidate()
+    }
+
     /** 按视口高度算出实际字号：不高于药丸，上下各留 [TEXT_PADDING_DP]。 */
     private fun applyTextSize(viewHeight: Int) {
         val pill = pillHeightOf(viewHeight)
@@ -258,7 +270,12 @@ class CandidateStripView(context: Context) : View(context) {
         candidates.forEachIndexed { index, candidate ->
             val comment = comments.getOrNull(index).orEmpty()
             val width = if (comment.isEmpty()) {
-                textWidthOf(candidate) + dp(28)
+                val base = textWidthOf(candidate) + dp(28)
+                if (minSingleCharWidthDp > 0f && candidate.codePointCount(0, candidate.length) == 1) {
+                    max(base, minSingleCharWidthDp * density)
+                } else {
+                    base
+                }
             } else {
                 val paint = if (index == selectedIndex) boldPaint else textPaint
                 syncCommentPaint()

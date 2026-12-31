@@ -1,0 +1,143 @@
+# Rime 五笔 86 方案（纯五笔）
+# encoding: utf-8
+
+schema:
+  schema_id: zheguang_wubi86
+  name: 晢珖五笔86
+  version: "1.0"
+  author:
+    - 发明人 王永民先生
+    - 晢珖输入法
+  description: |
+    五笔字型 86 版（桌面纯五笔模式）。
+    四码唯一自动上屏、五码顶字上屏；按 z 重复上次上屏，按 z + 拼音反查五笔编码。
+  dependencies:
+    - zheguang_pinyin
+
+switches:
+  - name: ascii_mode
+    reset: 0
+    states: [中文, 西文]
+  - name: full_shape
+    reset: 0
+    states: [半角, 全角]
+  - name: ascii_punct
+    reset: 0
+    states: [。，, ．，]
+  - name: extended_charset
+    reset: 0
+    states: [常用, 增广]
+  - name: emoji
+    reset: 1
+    states: [无表情, 有表情]
+  - name: traditional
+    reset: 0
+    states: [简体, 繁体]
+
+engine:
+  processors:
+    - ascii_composer
+    - recognizer
+    - speller
+    - selector
+    - navigator
+    - express_editor
+  segmentors:
+    - ascii_segmentor
+    - matcher
+    - abc_segmentor
+    - fallback_segmentor
+  translators:
+    - history_translator@repeat_last
+    - table_translator@user_words
+    - table_translator@quick_phrase
+    - table_translator@custom_phrase
+    - table_translator
+    - reverse_lookup_translator
+  filters:
+    - simplifier@emoji
+    - simplifier@traditional
+    - uniquifier
+
+speller:
+  alphabet: zyxwvutsrqponmlkjihgfedcba
+  delimiter: " '"
+  max_code_length: 4
+  auto_select: true
+  auto_clear: max_length
+
+translator:
+  dictionary: zheguang_wubi86
+  user_dict: zheguang_wubi86_user
+  enable_charset_filter: true
+  enable_sentence: false
+  enable_completion: true
+  # 默认固定重码词序；开启「动态调频」后通过 zheguang_wubi86.custom.yaml 补丁打开
+  enable_user_dict: false
+  enable_encoder: true
+  encode_commit_history: true
+  max_phrase_length: 4
+  initial_quality: 1.0
+  disable_user_dict_for_patterns:
+    - "^z.*$"
+
+reverse_lookup:
+  dictionary: zheguang_pinyin_26
+  prism: zheguang_pinyin
+  prefix: "z"
+  suffix: "'"
+  tips: "〔拼音反查〕"
+  preedit_format:
+    - xform/([nl])v/$1ü/
+    - xform/([nl])ue/$1üe/
+    - xform/([jqxy])v/$1u/
+
+repeat_last:
+  tag: abc
+  input: z
+  size: 1
+  initial_quality: 1000
+
+recognizer:
+  patterns:
+    # recognizer 位于 speller 之前，使 z 引导的任意长度拼音反查（如 zzhongguo）
+    # 绕过 speller 的 max_code_length / auto_select / auto_clear，不会被 4 码截断。
+    reverse_lookup: "^z[a-z]*'?$"
+
+menu:
+  page_size: 9
+
+# 与混输方案共享的静态短语/用户词表（由 desktop-sync-rs 按 86 五笔规则生成多字词）
+custom_phrase:
+  dictionary: ""
+  user_dict: custom_phrase_wubi86
+  db_class: stabledb
+  enable_completion: false
+  enable_sentence: false
+  initial_quality: 5.0
+
+quick_phrase:
+  dictionary: ""
+  user_dict: quick_phrase_wubi86
+  db_class: stabledb
+  enable_completion: false
+  enable_sentence: false
+  initial_quality: 5.5
+
+user_words:
+  dictionary: ""
+  user_dict: zheguang_synced_wubi86
+  db_class: stabledb
+  enable_completion: false
+  enable_sentence: false
+  initial_quality: 6.0
+
+emoji:
+  option_name: emoji
+  opencc_config: emoji.json
+  inherit_comment: false
+
+traditional:
+  option_name: traditional
+  opencc_config: s2t.json
+  inherit_comment: true

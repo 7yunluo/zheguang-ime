@@ -250,4 +250,61 @@ class UserPriorityOrderTest {
                 .map { it.word },
         )
     }
+
+    @Test
+    fun `组句用户词典只收录手动词与高频词典外新词，严禁收录系统词与自动单字`() {
+        // 系统词库已有词（如「想喝」）即使高频自动学习也不得写入 user_words_script，防止在 Rime 造句里压死「想和」
+        assertFalse(
+            UserPriorityOrder.canComposeInScriptDict(
+                UserWordEntry("想喝", "xiang he", 12),
+                manual = false,
+                inSystemDict = true,
+            ),
+        )
+        // 自动学习的单字也不得写入组句用户词典
+        assertFalse(
+            UserPriorityOrder.canComposeInScriptDict(
+                UserWordEntry("认", "ren", 50),
+                manual = false,
+                inSystemDict = true,
+            ),
+        )
+        assertFalse(
+            UserPriorityOrder.canComposeInScriptDict(
+                UserWordEntry("珖", "guang", 10),
+                manual = false,
+                inSystemDict = false,
+            ),
+        )
+        // 词典外多字自造词：不足 3 次不入组句层，满 3 次放行
+        assertFalse(
+            UserPriorityOrder.canComposeInScriptDict(
+                UserWordEntry("李织烟", "li zhi yan", 2),
+                manual = false,
+                inSystemDict = false,
+            ),
+        )
+        assertTrue(
+            UserPriorityOrder.canComposeInScriptDict(
+                UserWordEntry("李织烟", "li zhi yan", 3),
+                manual = false,
+                inSystemDict = false,
+            ),
+        )
+        // 用户手动词条始终放行
+        assertTrue(
+            UserPriorityOrder.canComposeInScriptDict(
+                UserWordEntry("晢珖", "zhe guang", 1),
+                manual = true,
+                inSystemDict = false,
+            ),
+        )
+        assertTrue(
+            UserPriorityOrder.canComposeInScriptDict(
+                UserWordEntry("想喝", "xiang he", 1),
+                manual = true,
+                inSystemDict = true,
+            ),
+        )
+    }
 }
