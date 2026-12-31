@@ -130,6 +130,7 @@ internal data class SettingsUiState(
     val typingWordsEnabled: Boolean,
     val typingTodayEnabled: Boolean,
     val liquidGlassEnabled: Boolean,
+    val toolBarTools: List<String>,
     val toolbarAppIcon: Boolean,
     val updateNoticeEnabled: Boolean,
     val clipboardHistoryLimit: Int,
@@ -235,7 +236,10 @@ internal data class SettingsUiState(
         toolbarIconBorderColor,
         toolbarIconBorderWidthDp,
         toolbarIcons,
+        toolBarTools,
         toolbarAppIcon,
+        inputLayout,
+        inputLanguage,
         editRowPreset,
         editRowClassic,
         editRowCompact,
@@ -409,6 +413,7 @@ internal class SettingsModel(context: Context) {
         typingWordsEnabled = ZgSettings.typingWordsEnabled(appContext),
         typingTodayEnabled = ZgSettings.typingTodayEnabled(appContext),
         liquidGlassEnabled = ZgSettings.liquidGlassEnabled(appContext),
+        toolBarTools = ZgSettings.toolBarTools(appContext),
         toolbarAppIcon = ZgSettings.toolbarAppIcon(appContext),
         updateNoticeEnabled = ZgSettings.updateNoticeEnabled(appContext),
         clipboardHistoryLimit = ZgSettings.clipboardHistoryLimit(appContext),
@@ -471,8 +476,17 @@ internal class SettingsModel(context: Context) {
 
     /** 重新读取全部设置项。 */
     fun reload() {
-        // 输入布局可能是在输入法工具条里换的，外观页跟着当前实际键盘走
-        val nextScope = scopeState.copy(layout = ZgSettings.appearanceLayout(appContext))
+        // 输入布局或深浅主题可能是在输入法工具条里换的，外观页跟着当前实际键盘走
+        val nextThemeMode = ZgSettings.themeMode(appContext)
+        val nextMode = if (nextThemeMode != state.themeMode) {
+            KeyboardThemeMode.ofDark(KeyboardPalettes.isDark(appContext))
+        } else {
+            scopeState.mode
+        }
+        val nextScope = scopeState.copy(
+            layout = ZgSettings.appearanceLayout(appContext),
+            mode = nextMode,
+        )
         if (nextScope != scopeState) scopeState = nextScope
         val next = load()
         if (next != state) state = next
@@ -888,6 +902,12 @@ internal class SettingsModel(context: Context) {
 
     fun setInputLayout(value: String) {
         ZgSettings.setInputLayout(appContext, value)
+        // 输入方式页的选项都是中文键盘；若当前停在非中文且中文已启用，切布局时一并切回中文，与键盘菜单一致
+        if (ZgSettings.inputLanguage(appContext) != ZgSettings.LANGUAGE_CHINESE &&
+            ZgSettings.LANGUAGE_CHINESE in ZgSettings.enabledLanguages(appContext)
+        ) {
+            ZgSettings.setInputLanguage(appContext, ZgSettings.LANGUAGE_CHINESE)
+        }
         scopeState = scopeState.copy(layout = ZgSettings.appearanceLayout(appContext))
         state = load()
     }
@@ -1729,6 +1749,28 @@ internal class SettingsModel(context: Context) {
         state = state.copy(keyStickerImageNames = updated)
         ZgSettings.setKeyStickerImageNames(appContext, updated)
         File(ZgSettings.stickerDir(appContext), name).delete()
+    }
+
+    companion object {
+        private val EXTERNAL_SYNC_KEYS = setOf(
+            ZgSettingsKeys.INPUT_LAYOUT,
+            ZgSettingsKeys.INPUT_LANGUAGE,
+            ZgSettingsKeys.DOUBLE_PINYIN,
+            ZgSettingsKeys.ENABLED_LANGUAGES,
+            ZgSettingsKeys.THEME_MODE,
+            ZgSettingsKeys.TOOLBAR_TOOLS,
+            ZgSettingsKeys.KEYBOARD_HANDWRITING,
+            ZgSettingsKeys.VOICE_CORRECTION_RULES,
+            ZgSettingsKeys.TRANSLATE_ENGINE_MODE,
+            ZgSettingsKeys.TRANSLATE_SOURCE_LANG,
+            ZgSettingsKeys.TRANSLATE_TARGET_LANG,
+        )
+
+        /** 输入法服务在同进程内可能直接改写的设置键，变化时设置页需立即重读同步。 */
+        fun tracksExternalPreference(key: String): Boolean =
+            key in EXTERNAL_SYNC_KEYS ||
+                key == ZgSettingsKeys.KEY_HEIGHT_DP ||
+                key.startsWith("${ZgSettingsKeys.KEY_HEIGHT_DP}@")
     }
 }
 

@@ -162,6 +162,21 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 internal fun SettingsScreen(initialPage: SettingsPage? = null, appearanceRequest: Int = 0) {
     val context = LocalContext.current
     val model = remember(context) { SettingsModel(context) }
+    // 输入法运行在同一进程内：用户在设置页呼出键盘后直接切换布局、语言、工具条或主题时，立即同步设置与预览
+    LaunchedEffect(model) {
+        val dirty = Channel<Unit>(Channel.CONFLATED)
+        val prefs = ZgSettings.sharedPreferences(context)
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key != null && SettingsModel.tracksExternalPreference(key)) dirty.trySend(Unit)
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        try {
+            dirty.receiveAsFlow().collect { model.reload() }
+        } finally {
+            prefs.unregisterOnSharedPreferenceChangeListener(listener)
+            dirty.close()
+        }
+    }
     // 按键几何按折叠形态分开存，形态变了要重读一遍；首次进入刚 load 过，跳过首轮重读
     val configuration = LocalConfiguration.current
     val initialConfigHandled = remember(model) { booleanArrayOf(false) }

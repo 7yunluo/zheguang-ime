@@ -346,7 +346,7 @@ object KeyStyleIds {
         val ids = LinkedHashSet<String>()
         for (row in layout.rows) {
             for (spec in row) {
-                if (spec.isTool) continue
+                if (spec.isTool || spec.action == KeyAction.HANDWRITING || spec.action == KeyAction.VOICE_PAD) continue
                 ids += of(spec)
             }
         }

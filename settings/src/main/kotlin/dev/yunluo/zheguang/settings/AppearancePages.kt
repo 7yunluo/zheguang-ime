@@ -171,18 +171,35 @@ internal fun AppearanceTabPage(
     val orientation = appearanceScope.orientation
     val mode = appearanceScope.mode
 
-    val selectedState = remember(layout) { mutableStateOf<Set<String>>(emptySet()) }
+    val selectedState = remember(layout, state.inputLayout, state.inputLanguage) { mutableStateOf<Set<String>>(emptySet()) }
     var selected by selectedState
     var perKey by rememberSaveable { mutableStateOf(false) }
     val draft = rememberLookDraft()
     val handle = remember { PreviewHandle() }
-    val pickSpec = remember(layout) { previewLayoutSpec(context, layout, showToolbar = true) }
+    val pickSpec = remember(
+        layout,
+        state.inputLayout,
+        state.inputLanguage,
+        state.editRowPreset,
+        state.editRowClassic,
+        state.editRowCompact,
+        state.editRowNine,
+        state.toolBarTools,
+        state.toolbarAppIcon,
+    ) {
+        activePreviewLayoutSpec(
+            context = context,
+            inputLayout = state.inputLayout,
+            inputLanguage = state.inputLanguage,
+            showToolbar = true,
+        )
+    }
     val layoutIds = remember(pickSpec) { KeyStyleIds.idsIn(pickSpec) }
     // 分段内容的滚动位置；试打字时要把输入框顶到键盘上方
     val contentScroll = rememberScrollState()
 
     // 换分段、换布局、换朝向或换深浅色时丢掉没提交的预览改动
-    LaunchedEffect(section, layout, orientation, mode) { draft.clear() }
+    LaunchedEffect(section, layout, state.inputLayout, state.inputLanguage, orientation, mode) { draft.clear() }
     // 设备真的转了向，预览跟着换到当前朝向
     LaunchedEffect(configuration.orientation) {
         val scope = model.appearanceScope
@@ -201,8 +218,7 @@ internal fun AppearanceTabPage(
         val headerLayout = scope.layout
         val headerOrientation = scope.orientation
         val headerMode = scope.mode
-        val headerPickSpec = remember(headerLayout) { previewLayoutSpec(context, headerLayout, showToolbar = true) }
-        val headerLayoutIds = remember(headerPickSpec) { KeyStyleIds.idsIn(headerPickSpec) }
+        val headerLayoutIds = layoutIds
         Column(
             modifier = Modifier
                 .fillMaxWidth()

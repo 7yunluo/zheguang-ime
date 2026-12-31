@@ -14992,6 +14992,20 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         }
         applyEngineMode()
         if (english) warmUpEnglishDictionary()
+        if (activeFieldDecision.transientLanguage == TransientLanguage.NONE) {
+            if (!learningDisabled) {
+                loadAppLanguageMemory().remember(currentInputEditorInfo?.packageName, language.code)
+                appLanguageMemoryDirty = true
+                appLanguageMemoryRevision++
+                schedulePairFlush()
+            }
+            if (activeFieldDecision.isCodeOrTerminal) {
+                transientLanguageActive = true
+            } else {
+                transientLanguageActive = false
+                userGlobalLanguage = language
+            }
+        }
         persistMode()
         maybeAutoCapitalizeEnglish(rebuild = false)
         rebuildLayout()

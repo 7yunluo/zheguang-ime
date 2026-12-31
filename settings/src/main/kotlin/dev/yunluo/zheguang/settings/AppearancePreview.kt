@@ -115,6 +115,106 @@ internal fun previewLayoutSpec(
     )
 }
 
+/**
+ * 按用户当前实际切换的键盘（输入布局 + 语言）生成预览布局声明，跟输入法里同一份。
+ *
+ * @param editRow 拖动调整中的临时编辑区排布，为空或预设不匹配时按设置里的值
+ */
+internal fun activePreviewLayoutSpec(
+    context: android.content.Context,
+    inputLayout: String,
+    inputLanguage: String,
+    showToolbar: Boolean,
+    editRow: EditRowLayout? = null,
+): KeyboardSpec {
+    val tools = ZgSettings.toolBarTools(context)
+    val appIcon = ZgSettings.toolbarAppIcon(context)
+    val punctuation = QuickPunctuation.resolve(ZgSettings.quickPunctuation(context))
+    val punctuationSwipe = ZgSettings.quickPunctuationSwipe(context)
+    val shiftSeparator = ZgSettings.shiftSeparatorEnabled(context)
+    val nineEditRow = editRow?.takeIf { it.preset == EditRowPreset.NINE }
+        ?: ZgSettings.editRowLayout(context, EditRowPreset.NINE)
+    val qwertyEditRow = editRow?.takeIf { it.preset != EditRowPreset.NINE }
+        ?: ZgSettings.editRowLayout(
+            context,
+            EditRow.resolvePreset(KeyboardLayoutKind.QWERTY, ZgSettings.editRowPreset(context)),
+        )
+    if (inputLanguage != ZgSettings.LANGUAGE_CHINESE) {
+        val japanese = inputLanguage == ZgSettings.LANGUAGE_JAPANESE
+        val cantonese = inputLanguage == ZgSettings.LANGUAGE_CANTONESE
+        return KeyboardLayouts.qwerty(
+            chinese = cantonese,
+            showToolbar = showToolbar,
+            punctuation = punctuation,
+            punctuationSwipe = punctuationSwipe,
+            japanese = japanese,
+            languageLabel = if (cantonese) "粤" else null,
+            languageCode = inputLanguage,
+            editRow = qwertyEditRow,
+            shiftSeparator = if (japanese) false else shiftSeparator,
+            tools = tools,
+            toolbarAppIcon = appIcon,
+        )
+    }
+    return when (inputLayout) {
+        ZgSettingsKeys.LAYOUT_NINE -> KeyboardLayouts.nineKey(
+            chinese = true,
+            showToolbar = showToolbar,
+            languageCode = inputLanguage,
+            editRow = nineEditRow,
+            tools = tools,
+            toolbarAppIcon = appIcon,
+        )
+        ZgSettingsKeys.LAYOUT_STROKE -> KeyboardLayouts.stroke(
+            showToolbar = showToolbar,
+            languageCode = inputLanguage,
+            editRow = nineEditRow,
+            punctuationSwipe = punctuationSwipe,
+            tools = tools,
+            toolbarAppIcon = appIcon,
+        )
+        ZgSettingsKeys.LAYOUT_CANGJIE -> KeyboardLayouts.cangjie(
+            showToolbar = showToolbar,
+            punctuation = punctuation,
+            punctuationSwipe = punctuationSwipe,
+            languageCode = inputLanguage,
+            editRow = qwertyEditRow,
+            tools = tools,
+            toolbarAppIcon = appIcon,
+        )
+        ZgSettingsKeys.LAYOUT_ZHUYIN -> KeyboardLayouts.zhuyin(
+            showToolbar = showToolbar,
+            languageCode = inputLanguage,
+            editRow = qwertyEditRow,
+            tools = tools,
+            toolbarAppIcon = appIcon,
+        )
+        ZgSettingsKeys.LAYOUT_HANDWRITING -> KeyboardLayouts.handwriting(
+            showToolbar = showToolbar,
+            languageCode = inputLanguage,
+            editRow = nineEditRow,
+            tools = tools,
+            toolbarAppIcon = appIcon,
+        )
+        ZgSettingsKeys.LAYOUT_VOICE -> KeyboardLayouts.voice(
+            showToolbar = showToolbar,
+            tools = tools,
+            toolbarAppIcon = appIcon,
+        )
+        else -> KeyboardLayouts.qwerty(
+            chinese = true,
+            showToolbar = showToolbar,
+            punctuation = punctuation,
+            punctuationSwipe = punctuationSwipe,
+            languageCode = inputLanguage,
+            editRow = qwertyEditRow,
+            shiftSeparator = shiftSeparator,
+            tools = tools,
+            toolbarAppIcon = appIcon,
+        )
+    }
+}
+
 /** 预览用的外观：设置里的整套外观，加上底色不透明度、两种圆角与按键间距。 */
 internal data class PreviewLook(
     val look: KeyboardLook,
@@ -291,20 +391,36 @@ internal fun KeyboardLivePreview(
     val spec = remember(
         previewWidthDp,
         layout,
+        state.inputLayout,
+        state.inputLanguage,
         showToolbar,
         state.quickPunctuation,
+        state.quickPunctuationSwipe,
+        state.shiftSeparatorEnabled,
         state.editRowPreset,
         state.editRowClassic,
         state.editRowCompact,
         state.editRowNine,
+        state.toolBarTools,
         state.toolbarAppIcon,
         draft?.editRow,
     ) {
-        previewLayoutSpec(context, layout, showToolbar, draft?.editRow)
+        activePreviewLayoutSpec(
+            context = context,
+            inputLayout = state.inputLayout,
+            inputLanguage = state.inputLanguage,
+            showToolbar = showToolbar,
+            editRow = draft?.editRow,
+        )
     }
-    // 九键左列是标点条的占位键，预览里照真机铺上同一份标点
-    val punctMarks = remember(layout, state.ninePunctuation) {
-        if (layout == KeyboardLayoutKind.NINE) {
+    // 九键、笔画与手写带标点条占位键，预览里照真机铺上同一份标点
+    val punctMarks = remember(state.inputLayout, state.inputLanguage, layout, state.ninePunctuation) {
+        val hasPunctStrip = state.inputLanguage == ZgSettings.LANGUAGE_CHINESE && (
+            state.inputLayout == ZgSettingsKeys.LAYOUT_NINE ||
+                state.inputLayout == ZgSettingsKeys.LAYOUT_STROKE ||
+                state.inputLayout == ZgSettingsKeys.LAYOUT_HANDWRITING
+            )
+        if (hasPunctStrip) {
             QuickPunctuation.resolveNine(ZgSettings.ninePunctuation(context))
         } else {
             emptyList()
