@@ -28,8 +28,20 @@ pub const INSTALLED_VERSION_CODE_STR: &str = env!("ZG_APP_VERSION_CODE");
 /// Optional custom manifest server base injected at build time (empty in open-source edition).
 #[cfg(target_os = "macos")]
 pub const UPDATE_BASE_URL: &str = env!("ZG_UPDATE_MANIFEST_BASE_MAC");
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
+pub const UPDATE_BASE_URL: &str = env!("ZG_UPDATE_MANIFEST_BASE_LINUX");
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub const UPDATE_BASE_URL: &str = env!("ZG_UPDATE_MANIFEST_BASE_WIN");
+
+pub fn current_platform_id() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "macos"
+    } else if cfg!(target_os = "linux") {
+        "linux"
+    } else {
+        "windows"
+    }
+}
 
 /// Optional RSA-2048 X.509 SubjectPublicKeyInfo public key (empty in open-source edition).
 pub const MANIFEST_PUBLIC_KEY_B64: &str = env!("ZG_UPDATE_MANIFEST_PUBKEY");
@@ -63,6 +75,7 @@ const MANIFEST_READ_TIMEOUT_SECS: u64 = 15;
 const DOWNLOAD_READ_TIMEOUT_SECS: u64 = 60;
 
 /// Trailer magic written by `windows/installer/pack_setup.py` and `archive_codec.h`.
+#[cfg_attr(any(target_os = "macos", target_os = "linux"), allow(dead_code))]
 const INSTALLER_TRAILER_MAGIC: &[u8; 8] = b"ZGSETUP1";
 
 pub fn installed_version_code() -> i32 {
@@ -444,6 +457,7 @@ pub fn parse_manifest(
     parse_manifest_with_verifier(
         text,
         expected_channel,
+        current_platform_id(),
         allowed_base,
         verify_manifest_signature,
     )
@@ -452,6 +466,7 @@ pub fn parse_manifest(
 fn parse_manifest_with_verifier<F>(
     text: &str,
     expected_channel: UpdateChannel,
+    expected_platform: &str,
     allowed_base: &str,
     verify_fn: F,
 ) -> Result<UpdateRelease, String>
@@ -468,7 +483,7 @@ where
     if body.schema_version != Some(1) {
         return Err("不支持的清单版本".to_string());
     }
-    if body.platform.as_deref() != Some("windows") {
+    if body.platform.as_deref() != Some(expected_platform) {
         return Err("清单平台不匹配".to_string());
     }
     if body.channel.as_deref() != Some(expected_channel.id()) {
@@ -601,7 +616,7 @@ fn extract_sha256_from_text(text: &str, asset_name: &str) -> Option<String> {
 
 fn pick_desktop_asset<'a>(
     assets: &'a [GitHubAssetItem],
-    target_is_macos: bool,
+    target_platform: &str,
 ) -> Option<&'a GitHubAssetItem> {
     let mut best: Option<&GitHubAssetItem> = None;
     let mut best_score = i32::MIN;
@@ -612,11 +627,21 @@ fn pick_desktop_asset<'a>(
             continue;
         }
         let lower = asset.name.to_ascii_lowercase();
-        let mut score = if target_is_macos {
+        let mut score = if target_platform == "macos" {
             if lower.ends_with(".dmg") {
                 500
             } else if lower.ends_with(".pkg") {
                 450
+            } else {
+                continue;
+            }
+        } else if target_platform == "linux" {
+            if lower.ends_with(".pkg.tar.zst") {
+                500
+            } else if lower.ends_with(".appimage") {
+                450
+            } else if lower.ends_with(".deb") || lower.ends_with(".rpm") {
+                400
             } else {
                 continue;
             }
@@ -686,7 +711,7 @@ fn pick_checksum_asset<'a>(
 pub fn parse_github_releases_for_platform<F>(
     json_text: &str,
     channel: UpdateChannel,
-    target_is_macos: bool,
+    target_platform: &str,
     fetch_checksum: F,
 ) -> Result<Option<UpdateRelease>, String>
 where
@@ -709,7 +734,7 @@ where
         let Some(ver) = parse_semver(&item.tag_name) else {
             continue;
         };
-        let Some(asset) = pick_desktop_asset(&item.assets, target_is_macos) else {
+        let Some(asset) = pick_desktop_asset(&item.assets, target_platform) else {
             continue;
         };
         if best_ver.as_ref().is_none_or(|b| ver > *b) {
@@ -717,6 +742,7 @@ where
             let display = trimmed_tag
                 .strip_prefix("windows-")
                 .or_else(|| trimmed_tag.strip_prefix("macos-"))
+                .or_else(|| trimmed_tag.strip_prefix("linux-"))
                 .unwrap_or(trimmed_tag);
             let display = display
                 .strip_prefix('v')
@@ -838,7 +864,7 @@ fn fetch_github_release(channel: UpdateChannel) -> Result<Option<UpdateRelease>,
     parse_github_releases_for_platform(
         &json_text,
         channel,
-        cfg!(target_os = "macos"),
+        current_platform_id(),
         |cs_url| fetch_github_text(cs_url, "text/plain", MAX_MANIFEST_BYTES).ok().flatten(),
     )
 }
@@ -879,13 +905,21 @@ where
         }
     }
     let text = String::from_utf8(buf).map_err(|_| "清单编码不对".to_string())?;
-    let rel = parse_manifest_with_verifier(&text, channel, &allowed_base, verify_fn)?;
+    let rel = parse_manifest_with_verifier(
+        &text,
+        channel,
+        current_platform_id(),
+        &allowed_base,
+        verify_fn,
+    )?;
     Ok(Some(rel))
 }
 
 pub fn installer_file_name(version_code: i32) -> String {
     if cfg!(target_os = "macos") {
         format!("ZheGuang-{version_code}.dmg")
+    } else if cfg!(target_os = "linux") {
+        format!("zheguang-fcitx5-{version_code}.pkg.tar.zst")
     } else {
         format!("ZheGuangSetup-{version_code}.exe")
     }
@@ -941,7 +975,31 @@ pub fn has_valid_installer_magic(path: &Path) -> bool {
             .unwrap_or_default();
         return len >= 4096 && (ext == "dmg" || ext == "pkg");
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        if len < 4 {
+            return false;
+        }
+        let mut head = [0u8; 6];
+        let n = file.read(&mut head).unwrap_or(0);
+        if n >= 4 {
+            // zstd (.pkg.tar.zst)
+            if head[..4] == [0x28, 0xB5, 0x2F, 0xFD] {
+                return true;
+            }
+            // ELF (AppImage)
+            if head[..4] == [0x7F, b'E', b'L', b'F'] {
+                return true;
+            }
+            // gzip (.tar.gz)
+            if head[..2] == [0x1F, 0x8B] {
+                return true;
+            }
+        }
+        // xz (.pkg.tar.xz)
+        n >= 6 && head == [0xFD, 0x37, 0x7A, 0x58, 0x5A, 0x00]
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         if len < 22 {
             return false;
@@ -1201,10 +1259,13 @@ pub fn cleanup_installed_updates(updates_dir: &Path, installed_code: i32) {
 fn parse_cached_installer_code(file_name: &str) -> Option<i32> {
     let rest = file_name
         .strip_prefix("ZheGuangSetup-")
+        .or_else(|| file_name.strip_prefix("zheguang-fcitx5-"))
         .or_else(|| file_name.strip_prefix("ZheGuang-"))?;
     let num = rest
         .strip_suffix(".exe.part")
         .or_else(|| rest.strip_suffix(".exe"))
+        .or_else(|| rest.strip_suffix(".pkg.tar.zst.part"))
+        .or_else(|| rest.strip_suffix(".pkg.tar.zst"))
         .or_else(|| rest.strip_suffix(".pkg.part"))
         .or_else(|| rest.strip_suffix(".pkg"))
         .or_else(|| rest.strip_suffix(".dmg.part"))
@@ -1392,7 +1453,7 @@ mod tests {
         let beta_rel = parse_github_releases_for_platform(
             &releases_json,
             UpdateChannel::Beta,
-            false,
+            "windows",
             |_| None,
         )
         .unwrap()
@@ -1405,13 +1466,43 @@ mod tests {
         let stable_rel = parse_github_releases_for_platform(
             &releases_json,
             UpdateChannel::Stable,
-            false,
+            "windows",
             |_| Some(format!("{stable_sha}  ZheGuangSetup-0.2.1.exe\n")),
         )
         .unwrap()
         .expect("stable release");
         assert_eq!(stable_rel.version_name, "0.2.1");
         assert_eq!(stable_rel.sha256, stable_sha);
+
+        let linux_sha = "d".repeat(64);
+        let linux_json = serde_json::json!([
+            {
+                "tag_name": "v1.1.0",
+                "draft": false,
+                "prerelease": false,
+                "html_url": "https://github.com/7yunluo/zheguang-ime/releases/tag/v1.1.0",
+                "body": "Linux 正式版",
+                "assets": [
+                    {
+                        "name": "zheguang-fcitx5-1.1.0-1-x86_64.pkg.tar.zst",
+                        "browser_download_url": "https://github.com/7yunluo/zheguang-ime/releases/download/v1.1.0/zheguang-fcitx5-1.1.0-1-x86_64.pkg.tar.zst",
+                        "size": 555555,
+                        "digest": format!("sha256:{linux_sha}")
+                    }
+                ]
+            }
+        ])
+        .to_string();
+        let linux_rel = parse_github_releases_for_platform(
+            &linux_json,
+            UpdateChannel::Stable,
+            "linux",
+            |_| None,
+        )
+        .unwrap()
+        .expect("linux release");
+        assert_eq!(linux_rel.version_name, "1.1.0");
+        assert_eq!(linux_rel.sha256, linux_sha);
     }
 
     #[test]
@@ -1423,47 +1514,85 @@ mod tests {
         );
         let envelope = serde_json::json!({"signed": body, "sig": "ok"}).to_string();
 
-        let rel = parse_manifest_with_verifier(&envelope, UpdateChannel::Beta, base, |_, s| {
-            s == "ok"
-        })
+        let rel = parse_manifest_with_verifier(
+            &envelope,
+            UpdateChannel::Beta,
+            "windows",
+            base,
+            |_, s| s == "ok",
+        )
         .expect("valid manifest");
         assert_eq!(rel.version_code, 2);
         assert_eq!(rel.version_name, "0.2.0-beta.2");
         assert_eq!(rel.notes, "新增了测试更新");
 
         // Wrong signature rejected
-        assert!(
-            parse_manifest_with_verifier(&envelope, UpdateChannel::Beta, base, |_, _| false)
-                .is_err()
-        );
+        assert!(parse_manifest_with_verifier(
+            &envelope,
+            UpdateChannel::Beta,
+            "windows",
+            base,
+            |_, _| false,
+        )
+        .is_err());
 
         // Evil host URL rejected
         let evil_body = body.replace(base, "http://evil.example/zheguang/windows/");
         let evil_env = serde_json::json!({"signed": evil_body, "sig": "ok"}).to_string();
-        assert!(
-            parse_manifest_with_verifier(&evil_env, UpdateChannel::Beta, base, |_, _| true)
-                .is_err()
-        );
+        assert!(parse_manifest_with_verifier(
+            &evil_env,
+            UpdateChannel::Beta,
+            "windows",
+            base,
+            |_, _| true,
+        )
+        .is_err());
 
         // Wrong platform rejected
         let android_body = body.replace(r#""platform":"windows""#, r#""platform":"android""#);
         let android_env = serde_json::json!({"signed": android_body, "sig": "ok"}).to_string();
-        assert!(
-            parse_manifest_with_verifier(&android_env, UpdateChannel::Beta, base, |_, _| true)
-                .is_err()
+        assert!(parse_manifest_with_verifier(
+            &android_env,
+            UpdateChannel::Beta,
+            "windows",
+            base,
+            |_, _| true,
+        )
+        .is_err());
+
+        // Linux manifest accepted for linux platform
+        let linux_base = "http://example.invalid/zheguang/linux/";
+        let linux_body = format!(
+            r#"{{"schemaVersion":1,"platform":"linux","channel":"beta","versionName":"1.1.0","versionCode":12,"notes":"Linux 更新","package":{{"name":"zheguang-fcitx5-1.1.0-1-x86_64.pkg.tar.zst","url":"{linux_base}beta/zheguang-fcitx5-1.1.0-1-x86_64.pkg.tar.zst","size":2048,"sha256":"{sha}"}}}}"#
         );
+        let linux_env = serde_json::json!({"signed": linux_body, "sig": "ok"}).to_string();
+        let linux_rel = parse_manifest_with_verifier(
+            &linux_env,
+            UpdateChannel::Beta,
+            "linux",
+            linux_base,
+            |_, s| s == "ok",
+        )
+        .expect("valid linux manifest");
+        assert_eq!(linux_rel.version_code, 12);
+        assert_eq!(linux_rel.version_name, "1.1.0");
     }
 
     #[test]
     fn mock_http_fetch_download_resume_and_verify() {
-        // Fake valid installer payload: xar! header on macOS, MZ + ZGSETUP1 elsewhere.
+        // Fake valid installer payload matching current target OS magic bytes.
         let mut fake_exe = Vec::with_capacity(4096);
         #[cfg(target_os = "macos")]
         {
             fake_exe.extend_from_slice(b"xar!");
             fake_exe.extend(std::iter::repeat_n(b'X', 4092));
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "linux")]
+        {
+            fake_exe.extend_from_slice(&[0x28, 0xB5, 0x2F, 0xFD]);
+            fake_exe.extend(std::iter::repeat_n(b'X', 4092));
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         {
             fake_exe.extend_from_slice(b"MZ");
             fake_exe.extend(std::iter::repeat_n(b'X', 4086));
@@ -1481,10 +1610,16 @@ mod tests {
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
-        let base = format!("http://{addr}/zheguang/windows/");
+        let plat = current_platform_id();
+        let base = format!("http://{addr}/zheguang/{plat}/");
+        let pkg_name = if cfg!(target_os = "linux") {
+            "zheguang-fcitx5-0.2.0-beta.9-1-x86_64.pkg.tar.zst"
+        } else {
+            "ZheGuangSetup-0.2.0-beta.9-9.exe"
+        };
 
         let body_json = format!(
-            r#"{{"schemaVersion":1,"platform":"windows","channel":"beta","versionName":"0.2.0-beta.9","versionCode":9,"notes":"测试说明","package":{{"name":"ZheGuangSetup-0.2.0-beta.9-9.exe","url":"{base}beta/ZheGuangSetup-0.2.0-beta.9-9.exe","size":{exe_len},"sha256":"{exe_sha}"}}}}"#
+            r#"{{"schemaVersion":1,"platform":"{plat}","channel":"beta","versionName":"0.2.0-beta.9","versionCode":9,"notes":"测试说明","package":{{"name":"{pkg_name}","url":"{base}beta/{pkg_name}","size":{exe_len},"sha256":"{exe_sha}"}}}}"#
         );
         let manifest_resp = serde_json::json!({"signed": body_json, "sig": "test-sig"}).to_string();
         let exe_for_srv = fake_exe.clone();
@@ -1520,7 +1655,7 @@ mod tests {
                         manifest_resp
                     );
                     let _ = stream.write_all(resp.as_bytes());
-                } else if req_line.contains(".exe") {
+                } else if req_line.contains(".exe") || req_line.contains(".pkg.tar.zst") {
                     if let Some(start) = range_start {
                         let slice = &exe_for_srv[start..];
                         let header = format!(

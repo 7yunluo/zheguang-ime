@@ -80,7 +80,8 @@ use crate::platform::{
     register_single_instance_raise_handler, resolve_sibling_executable, restart_fcitx5,
     restart_macos_imk, restart_server_process, run_hidden_process_capture,
     set_user_autostart_enabled, signal_running_server_deploy, toggle_window_maximize,
-    CLI_EXE_NAME, HAS_NATIVE_POPUP_SKIN, IS_MACOS, IS_WINDOWS, SYNC_EXE_NAME, USES_FCITX5_SKIN,
+    CLI_EXE_NAME, HAS_IN_APP_UPDATER, HAS_NATIVE_POPUP_SKIN, IS_LINUX, IS_MACOS, IS_WINDOWS,
+    SYNC_EXE_NAME, USES_FCITX5_SKIN,
 };
 use crate::popup_preview::{D2dPreviewRenderer, PreviewCandidate, PreviewPopupState};
 use crate::shortcut::{
@@ -2646,7 +2647,7 @@ fn sync_input_to_ui(ui: &AppWindow, state: &AppState) {
 }
 
 fn sync_update_to_ui(ui: &AppWindow, state: &AppState) {
-    if !IS_WINDOWS {
+    if !HAS_IN_APP_UPDATER {
         let plat_label = if IS_MACOS {
             "macOS IMK"
         } else {
@@ -2992,7 +2993,12 @@ fn install_ready_update(ui: &AppWindow, state_rc: &Rc<RefCell<AppState>>) {
             );
             st.update_dialog_visible = false;
             sync_update_to_ui(ui, &st);
-            show_toast(ui, &mut st, "已启动安装程序，请按向导完成更新");
+            let msg = if IS_LINUX {
+                "已启动更新安装，请在系统授权弹窗中确认"
+            } else {
+                "已启动安装程序，请按向导完成更新"
+            };
+            show_toast(ui, &mut st, msg);
         }
         Err(err) => {
             let mut st = state_rc.borrow_mut();
@@ -5314,6 +5320,7 @@ fn main() -> Result<(), slint::PlatformError> {
     ui.set_is_windows(IS_WINDOWS);
     ui.set_is_macos(IS_MACOS);
     ui.set_has_native_popup_skin(HAS_NATIVE_POPUP_SKIN);
+    ui.set_has_in_app_updater(HAS_IN_APP_UPDATER);
     ui.set_uses_fcitx5_skin(USES_FCITX5_SKIN);
     if IS_MACOS {
         ui.set_app_font_family(SharedString::from("PingFang SC"));
@@ -5406,8 +5413,8 @@ fn main() -> Result<(), slint::PlatformError> {
     refresh_dict_summary(&ui, &mut state_rc.borrow_mut(), false);
     refresh_sync_status_label(&ui);
 
-    // Startup update cache cleanup & throttled silent beta update check (6h interval, Windows only)
-    if IS_WINDOWS {
+    // Startup update cache cleanup & throttled silent beta update check (6h interval, Windows & Linux)
+    if HAS_IN_APP_UPDATER {
         if uses_manifest_server() {
             let dir = updates_cache_dir();
             let installed = installed_version_code();

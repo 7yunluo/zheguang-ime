@@ -76,6 +76,7 @@ export component AppWindow inherits Window {
     in-out property <bool> is-windows: true;
     in-out property <bool> is-macos: false;
     in-out property <bool> has-native-popup-skin: true;
+    in-out property <bool> has-in-app-updater: true;
     in-out property <bool> uses-fcitx5-skin: false;
     in-out property <string> app-font-family: "Microsoft YaHei UI";
     in-out property <bool> window-maximized: false;
@@ -959,8 +960,8 @@ export component AppWindow inherits Window {
                             }
                         }
 
-                        // Compact version & beta update entry always reachable from any tab (Windows)
-                        if root.is-windows: upd-card := Rectangle {
+                        // Compact version & beta update entry always reachable from any tab (Windows & Linux)
+                        if root.has-in-app-updater: upd-card := Rectangle {
                             property <bool> has-alert: root.update-state-kind == "available"
                                 || root.update-state-kind == "ready"
                                 || root.update-state-kind == "downloading";
@@ -1023,8 +1024,8 @@ export component AppWindow inherits Window {
                             }
                         }
 
-                        // Compact version badge on Linux
-                        if !root.is-windows: Rectangle {
+                        // Compact version badge on platforms without in-app updater (macOS)
+                        if !root.has-in-app-updater: Rectangle {
                             border-radius: 12px;
                             background: Theme.surface-container-low;
                             border-width: 1px;
@@ -1447,6 +1448,7 @@ export component AppWindow inherits Window {
                             is-windows: root.is-windows;
                             is-macos: root.is-macos;
                             has-native-popup-skin: root.has-native-popup-skin;
+                            has-in-app-updater: root.has-in-app-updater;
                             current-schema: root.current-schema;
                             last-wubi-schema: root.last-wubi-schema;
                             wubi-auto-select: root.wubi-auto-select;

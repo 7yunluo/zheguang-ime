@@ -80,6 +80,7 @@ fn main() {
     println!("cargo:rerun-if-changed=ZheGuangSettings.manifest");
     println!("cargo:rerun-if-changed=../windows/version.properties");
     println!("cargo:rerun-if-changed=../macos/version.properties");
+    println!("cargo:rerun-if-changed=../linux/version.properties");
     println!("cargo:rerun-if-changed=../linux/CMakeLists.txt");
     println!("cargo:rerun-if-env-changed=ZG_OPENSOURCE");
     println!("cargo:rerun-if-changed=../private/edition.properties");
@@ -97,6 +98,10 @@ fn main() {
         ed("updateManifestBaseMacos")
     );
     println!(
+        "cargo:rustc-env=ZG_UPDATE_MANIFEST_BASE_LINUX={}",
+        ed("updateManifestBaseLinux")
+    );
+    println!(
         "cargo:rustc-env=ZG_UPDATE_MANIFEST_PUBKEY={}",
         ed("updateManifestPublicKey")
     );
@@ -109,9 +114,13 @@ fn main() {
     } else if target_os == "macos" {
         read_version_properties("../macos/version.properties")
     } else {
-        let fallback = read_windows_version_properties();
-        let name = read_linux_cmake_version().unwrap_or(fallback.0);
-        (name, fallback.1)
+        if Path::new("../linux/version.properties").is_file() {
+            read_version_properties("../linux/version.properties")
+        } else {
+            let fallback = read_windows_version_properties();
+            let name = read_linux_cmake_version().unwrap_or(fallback.0);
+            (name, fallback.1)
+        }
     };
     println!("cargo:rustc-env=ZG_APP_VERSION_NAME={ver_name}");
     println!("cargo:rustc-env=ZG_APP_VERSION_CODE={ver_code}");

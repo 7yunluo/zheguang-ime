@@ -56,6 +56,7 @@ export component InputPage inherits VerticalLayout {
     in property <bool> is-windows: true;
     in property <bool> is-macos: false;
     in property <bool> has-native-popup-skin: true;
+    in property <bool> has-in-app-updater: true;
 
     // 1. Schema
     in property <string> current-schema: "zheguang_pinyin";
@@ -1277,8 +1278,8 @@ export component InputPage inherits VerticalLayout {
         }
     }
 
-    // 9. 版本与更新（Windows 测试版更新通道 / Linux 只读版本信息）
-    if root.is-windows: SectionCard {
+    // 9. 版本与更新（Windows / Linux 应用内更新通道；macOS 只读版本信息）
+    if root.has-in-app-updater: SectionCard {
         title: "版本与更新";
 
         HorizontalLayout {
@@ -1381,7 +1382,7 @@ export component InputPage inherits VerticalLayout {
 
         M3SwitchRow {
             title: "启动时自动检查更新";
-            subtitle: "打开设置时自动检查测试版更新（每 6 小时检查一次）";
+            subtitle: "打开设置时自动检查更新（每 6 小时检查一次）";
             checked: root.update-auto-check;
             toggled => { root.toggle-update-auto-check(); }
         }
@@ -1409,7 +1410,7 @@ export component InputPage inherits VerticalLayout {
         }
     }
 
-    if !root.is-windows: SectionCard {
+    if !root.has-in-app-updater: SectionCard {
         title: "关于晢珖";
 
         HorizontalLayout {

@@ -13,6 +13,7 @@ pub const IS_WINDOWS: bool = cfg!(windows);
 pub const IS_MACOS: bool = cfg!(target_os = "macos");
 pub const IS_LINUX: bool = cfg!(target_os = "linux");
 pub const HAS_NATIVE_POPUP_SKIN: bool = IS_WINDOWS || IS_MACOS;
+pub const HAS_IN_APP_UPDATER: bool = IS_WINDOWS || IS_LINUX;
 pub const USES_FCITX5_SKIN: bool = IS_LINUX;
 pub const HAS_FLOATING_STATUS_BAR: bool = IS_WINDOWS || IS_MACOS;
 
@@ -1887,8 +1888,46 @@ mod imp {
         }
         #[cfg(not(target_os = "macos"))]
         {
-            let _ = installer_path;
-            Err("当前非 Windows 环境，无法运行安装程序".to_string())
+            let file_name = installer_path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let has_pkexec = resolve_sibling_executable("pkexec").is_some();
+            let has_pacman = resolve_sibling_executable("pacman").is_some();
+            if file_name.ends_with(".pkg.tar.zst") && has_pkexec && has_pacman {
+                let script = concat!(
+                    r#"pkexec pacman -U --noconfirm "$1" && "#,
+                    r#"(if command -v fcitx5-remote >/dev/null 2>&1 && fcitx5-remote --check >/dev/null 2>&1; then fcitx5 -r -d >/dev/null 2>&1 || true; fi; "#,
+                    r#"if command -v notify-send >/dev/null 2>&1; then notify-send "晢珖输入法" "更新安装完成，fcitx5 已重新加载" >/dev/null 2>&1 || true; fi)"#,
+                );
+                let ok = Command::new("sh")
+                    .arg("-c")
+                    .arg(script)
+                    .arg("_")
+                    .arg(installer_path)
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .spawn()
+                    .is_ok();
+                if ok {
+                    return Ok(());
+                }
+                return Err("无法启动 pkexec pacman 安装更新包".to_string());
+            }
+            if let Some(parent) = installer_path.parent() {
+                if resolve_sibling_executable("xdg-open").is_some() {
+                    let _ = Command::new("xdg-open")
+                        .arg(parent)
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .spawn();
+                    return Ok(());
+                }
+            }
+            Err("已下载更新包，请使用 pacman -U 手动安装".to_string())
         }
     }
 
