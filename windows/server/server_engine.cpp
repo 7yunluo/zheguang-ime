@@ -1700,6 +1700,12 @@ void ServerEngine::blockWord(const std::string& word) {
   if (word.empty()) {
     return;
   }
+  if (zg::AppWords::instance().removeWord(word)) {
+    zg::AppWords::instance().flush(/*force=*/true);
+  }
+  if (zg::ContextualRegret::instance().removeWord(word)) {
+    zg::ContextualRegret::instance().flush(/*force=*/true);
+  }
   if (std::find(settings_.blockedWords.begin(), settings_.blockedWords.end(), word) ==
       settings_.blockedWords.end()) {
     settings_.blockedWords.push_back(word);
@@ -1762,6 +1768,23 @@ bool ServerEngine::deleteCandidateSlot(SessionState& s, int localIndex) {
     }
   } else if (kind.blockable) {
     blockWord(kind.target);
+  }
+  {
+    bool appRemoved = zg::AppWords::instance().removeWord(kind.target);
+    if (cand.text != kind.target) {
+      appRemoved = zg::AppWords::instance().removeWord(cand.text) || appRemoved;
+    }
+    if (appRemoved) {
+      zg::AppWords::instance().flush(/*force=*/true);
+    }
+    bool regretRemoved = zg::ContextualRegret::instance().removeWord(kind.target);
+    if (cand.text != kind.target) {
+      regretRemoved =
+          zg::ContextualRegret::instance().removeWord(cand.text) || regretRemoved;
+    }
+    if (regretRemoved) {
+      zg::ContextualRegret::instance().flush(/*force=*/true);
+    }
   }
   s.fetchLimit = 0;
   return true;
@@ -1900,12 +1923,12 @@ std::string ServerEngine::commitFirstCandidate(SessionState& s) {
     zg::EnglishLearned::instance().learn(first.text);
   }
   if (!privateField && !isWubi && !isQuickPhrase && consumedAll && !splitWord && !first.text.empty()) {
-    if (const auto replaced = s.demote.takeLastReplaced();
-        replaced.has_value() && replaced->word != first.text) {
-      const std::string regCode =
-          !replaced->code.empty() ? replaced->code : s.spelledInput;
+    if (const auto replaceEvent =
+            s.demote.consumeReplaceEvent(first.text, s.spelledInput, commitCtx);
+        replaceEvent.has_value()) {
       zg::ContextualRegret::instance().recordBackspaceReplace(
-          replaced->context, regCode, replaced->word, first.text);
+          replaceEvent->context, replaceEvent->code, replaceEvent->wrongWord,
+          replaceEvent->rightWord);
       zg::ContextualRegret::instance().flush(/*force=*/false);
     } else if (slot > 0 && !hadPicked && first.coversWholeInput &&
                topCoveredWhole &&
@@ -2069,12 +2092,12 @@ bool ServerEngine::selectSlot(SessionState& s, int slot, std::string& outCommitt
       zg::EnglishLearned::instance().learn(candidate.text);
     }
     if (!privateField && !isWubi && !isQuickPhrase && !splitWord && !candidate.text.empty()) {
-      if (const auto replaced = s.demote.takeLastReplaced();
-          replaced.has_value() && replaced->word != candidate.text) {
-        const std::string regCode =
-            !replaced->code.empty() ? replaced->code : s.spelledInput;
+      if (const auto replaceEvent =
+              s.demote.consumeReplaceEvent(candidate.text, s.spelledInput, slotCtx);
+          replaceEvent.has_value()) {
         zg::ContextualRegret::instance().recordBackspaceReplace(
-            replaced->context, regCode, replaced->word, candidate.text);
+            replaceEvent->context, replaceEvent->code, replaceEvent->wrongWord,
+            replaceEvent->rightWord);
         zg::ContextualRegret::instance().flush(/*force=*/false);
       } else if (slot > 0 && !hadPicked && candidate.coversWholeInput &&
                  topCoveredWhole &&

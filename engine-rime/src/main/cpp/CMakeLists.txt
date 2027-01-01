@@ -31,3 +31,9 @@ target_link_options(zheguang_rime PRIVATE
     "-Wl,--exclude-libs,ALL"
     "-Wl,--gc-sections"
 )
+
+# 共享 C++20 排序/记忆核心 JNI 动态库（与桌面端共用 core-native/ 单一真源）
+add_subdirectory(
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../../../core-native/jni"
+    "${CMAKE_CURRENT_BINARY_DIR}/core_jni"
+)

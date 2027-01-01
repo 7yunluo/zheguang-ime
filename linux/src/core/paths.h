@@ -8,12 +8,10 @@
 #include <filesystem>
 #include <string>
 
+#include "core/utf8_path.h"
+
 namespace zg {
 
-/** 将 UTF-8 路径串转为 std::filesystem::path（Windows 上避免走 ANSI 代码页）。 */
-std::filesystem::path utf8Path(const std::string &path);
-/** 将 std::filesystem::path 转为 UTF-8 字符串。 */
-std::string pathToUtf8(const std::filesystem::path &path);
 /** 删除文件（按 UTF-8 路径，忽略不存在）。 */
 bool removeFile(const std::string &path);
 

@@ -44,7 +44,7 @@ android {
 
         externalNativeBuild {
             cmake {
-                targets("zheguang_rime")
+                targets("zheguang_rime", "zheguang_core_jni")
                 arguments += "-DANDROID_STL=c++_static"
             }
         }

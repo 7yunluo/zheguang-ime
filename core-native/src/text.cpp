@@ -8,7 +8,7 @@
 #include <fstream>
 #include <sstream>
 
-#include "core/paths.h"
+#include "core/utf8_path.h"
 
 namespace zg {
 namespace {

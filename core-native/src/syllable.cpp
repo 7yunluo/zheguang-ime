@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 7yunluo
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-#include "syllable.h"
+#include "core/syllable.h"
 
 #include "core/text.h"
 
@@ -833,6 +833,75 @@ std::string formatPreedit(const std::string &rimePreedit,
 std::string formatWubiPreedit(const std::string &rimePreedit,
                               const std::string &input) {
   return rimePreedit.empty() ? input : rimePreedit;
+}
+
+bool strictSplits(const std::string &input) {
+  if (input.empty()) {
+    return false;
+  }
+  static const std::unordered_set<std::string> kFullSet = [] {
+    std::unordered_set<std::string> s;
+    for (const auto &syl : fullPinyinSyllables()) {
+      s.insert(syl);
+    }
+    return s;
+  }();
+  static const size_t kMaxLen = [] {
+    size_t m = 1;
+    for (const auto &syl : fullPinyinSyllables()) {
+      m = std::max(m, syl.size());
+    }
+    return m;
+  }();
+  std::vector<char> dp(input.size() + 1, 0);
+  dp[0] = 1;
+  for (size_t i = 0; i < input.size(); ++i) {
+    if (!dp[i]) continue;
+    const size_t maxSpan = std::min(kMaxLen, input.size() - i);
+    for (size_t len = 1; len <= maxSpan; ++len) {
+      const std::string piece = input.substr(i, len);
+      if (len == 1 && piece != "a" && piece != "e" && piece != "o") {
+        continue;
+      }
+      if (kFullSet.count(piece) > 0) {
+        dp[i + len] = 1;
+      }
+    }
+  }
+  return dp[input.size()] != 0;
+}
+
+std::string nineKeyCode(const std::string &syllable) {
+  static constexpr char kMap[26] = {
+      '2', '2', '2',       // a b c
+      '3', '3', '3',       // d e f
+      '4', '4', '4',       // g h i
+      '5', '5', '5',       // j k l
+      '6', '6', '6',       // m n o
+      '7', '7', '7', '7',  // p q r s
+      '8', '8', '8',       // t u v
+      '9', '9', '9', '9',  // w x y z
+  };
+  std::string out;
+  out.reserve(syllable.size());
+  for (char raw : syllable) {
+    char c = raw;
+    if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    if (c >= 'a' && c <= 'z') {
+      out.push_back(kMap[c - 'a']);
+    }
+  }
+  return out;
+}
+
+std::string nineKeyDigits(const std::vector<std::string> &syllables) {
+  std::string out;
+  for (const auto &syl : syllables) {
+    const std::string digits = nineKeyCode(syl);
+    if (digits.empty()) return {};
+    out += digits;
+  }
+  return out;
 }
 
 }  // namespace zg

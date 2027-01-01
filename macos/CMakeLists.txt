@@ -54,6 +54,11 @@ find_library(YAML_CPP_LIBRARY NAMES libyaml-cpp yaml-cpp PATHS "${ZG_DEPS_DIR}/l
 
 include("${ZG_LINUX_DIR}/tools/onnxruntime.cmake")
 
+set(ZG_CORE_NATIVE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../core-native")
+if(NOT TARGET zg_shared_core)
+  add_subdirectory("${ZG_CORE_NATIVE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/core-native")
+endif()
+
 # 纯核心逻辑（C++20，不依赖平台 UI）
 file(GLOB ZG_CORE_SOURCES CONFIGURE_DEPENDS
   "${ZG_LINUX_DIR}/src/core/*.cpp"
@@ -65,7 +70,7 @@ if(ZG_ONNXRUNTIME_INCLUDE_DIR)
   target_include_directories(zg_core PRIVATE "${ZG_ONNXRUNTIME_INCLUDE_DIR}")
 endif()
 target_compile_options(zg_core PRIVATE -Wall -Wextra)
-target_link_libraries(zg_core PUBLIC ZLIB::ZLIB ${CMAKE_DL_LIBS})
+target_link_libraries(zg_core PUBLIC zg_shared_core ZLIB::ZLIB ${CMAKE_DL_LIBS})
 
 # Rime 引擎封装（静态链接 librime + librime-octagram）
 add_library(zg_engine STATIC
@@ -184,6 +189,7 @@ if(ZG_BUILD_TESTS)
     target_include_directories(${test_name} PRIVATE
       "${ZG_LINUX_DIR}/src"
       "${ZG_LINUX_DIR}/src/core"
+      "${ZG_CORE_NATIVE_DIR}/include/core"
     )
     target_compile_options(${test_name} PRIVATE -Wno-unused-function -Wno-unused-variable -Wno-unused-but-set-variable)
     target_compile_definitions(${test_name} PRIVATE

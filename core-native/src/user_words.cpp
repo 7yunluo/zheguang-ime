@@ -15,14 +15,13 @@
 #include <string_view>
 #include <utility>
 
-#include "core/correction_gate.h"
-#include "core/fuzzy.h"
+#include "core/fuzzy_rules.h"
 #include "core/han_variant.h"
-#include "core/paths.h"
 #include "core/schema_kind.h"
 #include "core/shape.h"
 #include "core/syllable.h"
 #include "core/text.h"
+#include "core/utf8_path.h"
 #include "core/wordset.h"
 
 namespace zg {
@@ -244,7 +243,7 @@ void readEntriesFileFast(const std::filesystem::path &file, OnRow &&onRow) {
   }
 }
 
-constexpr size_t kMaxFuzzySyllables = 3;
+constexpr size_t kMaxFuzzySyllables = 6;
 constexpr size_t kMaxFuzzyCodes = 64;
 
 struct InitialRulePair {
@@ -665,10 +664,11 @@ bool UserWords::hasRepeatedSelection(const std::string &word, const std::string 
 }
 
 bool UserWords::isOneOffSentence(const std::string &word, const std::string &reading) const {
-  const auto it = entryByKey_.find(word + '\t' + reading);
+  const std::string key = word + '\t' + reading;
+  const auto it = entryByKey_.find(key);
   if (it == entryByKey_.end()) return false;
   const auto &entry = entries_[it->second];
-  return !entry.manual && entry.count == 1 && !recentlyLearned_.count(word);
+  return !entry.manual && entry.count == 1 && !recentlyLearned_.count(key);
 }
 
 void UserWords::upsert(const std::string &word, const std::string &pinyin,
@@ -950,7 +950,8 @@ bool UserWords::recordLearning(const std::string &word,
   const int nextCount =
       (charLen == 1 && currentCount == 0) ? 2 : (currentCount + 1);
   upsert(word, pinyin, nextCount, persist, /*manual=*/false);
-  recentlyLearned_[word] = recentStamp;
+  // 按「词\t拼音」分读音记录 30 分钟热槽，防止 na -> 哪 污染 ne -> 哪
+  recentlyLearned_[word + '\t' + pinyin] = recentStamp;
   const int64_t secNow = unixNowSec();
   if (secNow > 0) {
     lastUsedSec_[word] = secNow;
@@ -973,7 +974,14 @@ void UserWords::remove(const std::string &word, bool persist) {
   if (word.empty()) {
     return;
   }
-  recentlyLearned_.erase(word);
+  const std::string keyPrefix = word + '\t';
+  for (auto it = recentlyLearned_.begin(); it != recentlyLearned_.end();) {
+    if (it->first == word || it->first.rfind(keyPrefix, 0) == 0) {
+      it = recentlyLearned_.erase(it);
+    } else {
+      ++it;
+    }
+  }
   lastUsedSec_.erase(word);
   entries_.erase(
       std::remove_if(entries_.begin(), entries_.end(),
@@ -1202,7 +1210,7 @@ std::vector<UserWords::PriorityCandidate> UserWords::priorityEntriesForNoReload(
   const int64_t nowSec = unixNowSec();
   const auto recentAtOf = [&](const Entry &e) -> int64_t {
     if (forComposition || e.manual) return 0;
-    const auto it = recentlyLearned_.find(e.word);
+    const auto it = recentlyLearned_.find(e.word + '\t' + e.pinyin);
     if (it == recentlyLearned_.end()) return 0;
     const int64_t age = now - it->second;
     if (age < 0 || age > kRecentWindowMs) return 0;
@@ -1212,8 +1220,17 @@ std::vector<UserWords::PriorityCandidate> UserWords::priorityEntriesForNoReload(
     if (e.manual) {
       return std::log1p(static_cast<double>(std::max(0, e.count)));
     }
+    int64_t ts = 0;
     const auto it = lastUsedSec_.find(e.word);
-    const int64_t ts = (it != lastUsedSec_.end()) ? it->second : 0;
+    if (it != lastUsedSec_.end()) {
+      // learned_recent.tsv 保持 2 列以兼容 Sync v2.1；但禁止将主读音的跨重启余温泄漏给罕见多音字读法
+      const bool isRareSinglePolyphone =
+          utf8Length(e.word) == 1 && WordSet::instance().loaded() &&
+          WordSet::instance().isRarePolyphoneReading(e.word, e.pinyin);
+      if (!isRareSinglePolyphone) {
+        ts = it->second;
+      }
+    }
     return personalScoreOf(e.count, ts, nowSec);
   };
   // 主序严格按手动置顶 -> 长期分(对数词频+受限余温) -> 累计次数 -> 近期时间(仅作同分打破器)，

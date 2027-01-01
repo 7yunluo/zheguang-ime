@@ -6,6 +6,7 @@
 #define ZG_CORE_HAN_VARIANT_H_
 
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -13,10 +14,16 @@ namespace zg {
 
 class HanVariant {
  public:
+  HanVariant() = default;
+
   static HanVariant &instance();
 
   /** 载入繁→简与简→繁两张表（支持 .gz）；已载入过直接返回真。 */
   bool load(const std::string &t2sPath, const std::string &s2tPath);
+  /** 从内存 TSV 文本载入繁→简与简→繁两张表（供 Android/JVM 从资源流初始化）。 */
+  bool loadFromBuffers(std::string_view t2sData, std::string_view s2tData);
+  /** 清空已载入的表（单元测试隔离用）。 */
+  void reset();
   bool loaded() const { return loaded_; }
 
   /** 繁体写法转简体；未命中的字与符号原样留下。 */
@@ -32,6 +39,7 @@ class HanVariant {
     size_t maxChars = 1;
   };
 
+  static bool loadTableFromText(std::string_view data, Table &table);
   /** 读一张 TSV 表，每行 `源<TAB>目标`。 */
   static bool loadTable(const std::string &path, Table &table);
   /** 按最长匹配转换；查不到时逐字原样复制。 */

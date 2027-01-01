@@ -10,33 +10,15 @@
 #include <string>
 #include <vector>
 
+#include "core/fuzzy_rules.h"
 #include "core/grammar_model.h"
 
 namespace zg {
 
 struct Settings;
 
-/** 一组模糊音开关：id 与显示名。 */
-struct FuzzyGroup {
-  const char *id;
-  const char *label;
-};
-
-/** 11 组开关，顺序与设置页一致。 */
-const std::vector<FuzzyGroup> &fuzzyGroups();
-
-/** 这组开关对应的 derive 规则（近音两个方向都写）；不认识的 id 返回空。 */
-std::vector<std::string> fuzzyRulesOf(const std::string &id);
-
 /** 已开启的开关对应的 fuzz 规则，按 fuzzyGroups() 的顺序展开。 */
 std::vector<std::string> fuzzyAlgebraRules(const std::set<std::string> &ids);
-
-/** 只保留认识的 id。 */
-std::set<std::string> normalizeFuzzyIds(const std::set<std::string> &ids);
-
-/** 返回 [reading] 在 [ids] 规则下的近音写法（不含原读音，按声母先、韵母后的规则展开）。 */
-std::vector<std::string> fuzzyAlternativeReadings(const std::string &reading,
-                                                  const std::set<std::string> &ids);
 
 /** 从方案正文里取出 speller/algebra 的规则列表。 */
 std::vector<std::string> parseAlgebra(const std::string &schemaText);

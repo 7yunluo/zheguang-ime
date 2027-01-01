@@ -834,8 +834,9 @@ std::mutex g_bundledRerankerMutex;
 #endif
 
 OnnxSentenceGuessRunner::Impl &OnnxSentenceGuessRunner::bundledReranker() {
-  static Impl runner;
-  return runner;
+  // 有意使用进程级常驻单例，避免进程退出时 dlopen 加载的 libonnxruntime.so 先析构导致 ~Impl() 释放崩溃
+  static Impl *runner = new Impl();
+  return *runner;
 }
 
 bool OnnxSentenceGuessRunner::loadBundledReranker(const std::string &sharedDir) {

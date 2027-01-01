@@ -99,6 +99,11 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 8 AND NOT ZG_TSF_ONLY)
     PATHS "${ZG_DEPS_DIR}/include" "${ZG_DEPS_DIR}/include/onnxruntime"
   )
 
+  set(ZG_CORE_NATIVE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../core-native")
+  if(NOT TARGET zg_shared_core)
+    add_subdirectory("${ZG_CORE_NATIVE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/core-native")
+  endif()
+
   # Pure desktop core (no librime dependency -> all shared tests run standalone)
   file(GLOB ZG_CORE_SOURCES CONFIGURE_DEPENDS
     "${ZG_LINUX_DIR}/src/core/*.cpp"
@@ -109,7 +114,7 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 8 AND NOT ZG_TSF_ONLY)
   if(ZG_ONNXRUNTIME_INCLUDE_DIR)
     target_include_directories(zg_core PRIVATE "${ZG_ONNXRUNTIME_INCLUDE_DIR}")
   endif()
-  target_link_libraries(zg_core PUBLIC ZLIB::ZLIB shell32 ole32 advapi32)
+  target_link_libraries(zg_core PUBLIC zg_shared_core ZLIB::ZLIB shell32 ole32 advapi32)
   zg_apply_msvc_flags(zg_core)
 
   # Cross-platform out-of-process voice recognition core (zheguang-speech.exe + sherpa-onnx-c-api.dll)
@@ -310,6 +315,7 @@ if(CMAKE_SIZEOF_VOID_P EQUAL 8 AND NOT ZG_TSF_ONLY)
       target_include_directories(${test_name} PRIVATE
         "${ZG_LINUX_DIR}/src"
         "${ZG_LINUX_DIR}/src/core"
+        "${ZG_CORE_NATIVE_DIR}/include/core"
       )
       target_compile_definitions(${test_name} PRIVATE
         ZG_TEST_DIR="${ZG_LINUX_DIR}/tests"

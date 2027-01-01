@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 7yunluo
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-#include "shape.h"
+#include "core/shape.h"
 
 #include <algorithm>
 #include <cmath>
@@ -64,6 +64,95 @@ bool isCommonWord(const std::string &word, const std::set<std::string> &common) 
 }
 
 }  // namespace
+
+double permanentLearnedBoost(int count) {
+  const double times = static_cast<double>(std::max(1, count));
+  return kLearnedBoostMax * times / (times + kLearnedBoostPivot);
+}
+
+bool canClaimTopSlot(int count, int64_t recentAt, double score,
+                     bool inSystemCandidates, bool incompletePrefix) {
+  if (incompletePrefix) {
+    return inSystemCandidates && count >= kIncompletePrefixDominateMinCount;
+  }
+  if (!inSystemCandidates) {
+    // 完整编码下，系统外 OOV 词需达到重复确认（>=2）、近期刚学（recentAt>0）或强得分才允许接管第 1 位，
+    // 防止单次偶发导入错词（count==1 && recentAt==0）劫持非空系统首选。
+    return count >= kOneOffGuardMinCount || recentAt > 0 ||
+           score >= kOneOffTop1ScoreThreshold;
+  }
+  if (count >= kOneOffGuardMinCount) {
+    return true;
+  }
+  return score >= kOneOffTop1ScoreThreshold;
+}
+
+double systemPriorScore(int64_t systemWeight, int systemRank) {
+  if (systemWeight > 0) {
+    return std::log1p(static_cast<double>(systemWeight)) * 0.55;
+  }
+  if (systemRank >= 0) {
+    return std::max(0.0,
+                    4.5 - std::log1p(static_cast<double>(systemRank)) * 1.15);
+  }
+  return 0.0;
+}
+
+bool canDominateIncompletePrefixTopSlot(int64_t candSystemWeight,
+                                        int candSystemRank, int candCount,
+                                        int64_t topSystemWeight, int topCount) {
+  if (candCount < kIncompletePrefixDominateMinCount) return false;
+  if (topCount > 0 && candCount < topCount * kIncompletePrefixDominateRatio) {
+    return false;
+  }
+  const double topSysPrior = systemPriorScore(topSystemWeight, 0);
+  const double candSysPrior =
+      systemPriorScore(candSystemWeight, candSystemRank);
+  const double topPure =
+      topSysPrior + (topCount > 0 ? std::log1p(static_cast<double>(topCount)) : 0.0);
+  const double candPure =
+      candSysPrior + std::log1p(static_cast<double>(candCount));
+  const double margin = (topCount > 0) ? kIncompletePrefixLearnedTopMargin
+                                       : kIncompletePrefixUnlearnedTopMargin;
+  return candPure > topPure + margin;
+}
+
+double combinedPersonalUtility(int64_t systemWeight, int systemRank,
+                               int personalCount, int64_t recentAt,
+                               double personalScore, bool incompletePrefix) {
+  const double sysPrior = systemPriorScore(systemWeight, systemRank);
+  const int times = std::max(0, personalCount);
+  if (times == 0 && recentAt <= 0 && personalScore <= 0.0) return sysPrior;
+  const double effScore =
+      personalScore > 0.0 ? personalScore
+                          : std::log1p(static_cast<double>(times));
+  const double confidence =
+      times > 0 ? static_cast<double>(times) / static_cast<double>(times + 1)
+                : 0.5;
+  const bool isOov = (systemWeight <= 0 && systemRank < 0);
+  const double recencyBonus =
+      (recentAt > 0 && !(incompletePrefix && isOov)) ? kRecentUtilityBonus : 0.0;
+  const double establishedBonus =
+      (times >= kOneOffGuardMinCount && !(incompletePrefix && isOov))
+          ? kEstablishedUtilityBonus
+          : 0.0;
+  const double personalUtility =
+      effScore * 1.35 * confidence + recencyBonus + establishedBonus;
+  return sysPrior + personalUtility;
+}
+
+double warmBonusScore(int64_t lastUsedSec, int64_t nowSec) {
+  if (lastUsedSec <= 0 || nowSec <= 0) return 0.0;
+  const int64_t age = nowSec - lastUsedSec;
+  if (age < 0 || age > kWarmMaxAgeSecShared) return 0.0;
+  return kWarmBoostMaxShared *
+         std::pow(0.5, static_cast<double>(age) / kWarmHalfLifeSecShared);
+}
+
+double personalPriorityScore(int count, int64_t lastUsedSec, int64_t nowSec) {
+  return std::log1p(static_cast<double>(std::max(0, count))) +
+         warmBonusScore(lastUsedSec, nowSec);
+}
 
 bool candidateFitsLength(const std::string &text, int expectedSyllables) {
   if (expectedSyllables <= 0 || text.empty()) {
@@ -245,11 +334,6 @@ Candidates partitionRare(Candidates items, const std::set<std::string> &commonCh
   return result;
 }
 
-double permanentLearnedBoost(int count) {
-  const double times = static_cast<double>(std::max(1, count));
-  return kLearnedBoostMax * times / (times + kLearnedBoostPivot);
-}
-
 Candidates rankWithLearnedBoost(Candidates items,
                                 const std::vector<LearnedCandidate> &learned,
                                 const LearnedRankOptions &options) {
@@ -316,7 +400,9 @@ Candidates rankWithLearnedBoost(Candidates items,
     Candidates result;
     result.reserve(uniqueLearned.size());
     for (const auto &entry : uniqueLearned) {
-      result.push_back(Candidate{entry.word, std::string(), -1, false});
+      Candidate c;
+      c.text = entry.word;
+      result.push_back(std::move(c));
     }
     return result;
   }
@@ -354,7 +440,9 @@ Candidates rankWithLearnedBoost(Candidates items,
       taken[found->second] = true;
       out.push_back(std::move(items[found->second]));
     } else {
-      out.push_back(Candidate{word, std::string(), -1, false});
+      Candidate c;
+      c.text = word;
+      out.push_back(std::move(c));
     }
   };
 
@@ -379,7 +467,7 @@ Candidates rankWithLearnedBoost(Candidates items,
   constexpr double kPrefixTop1Margin = 2.0;
 
   if (!hasSystemWeights) {
-    // 词典未加载且未注入权重时的无词典退化路径（仍强制第 2 位热槽与残缺前缀首位保护）
+    // 词典未加载且未注入权重时的无词典退化路径（仍强制第 2 位热槽、OOV 单次保护与残缺前缀首位保护）
     const std::string topWord = items[0].text;
     const LearnedInfo *topLearned = nullptr;
     for (const auto &e : uniqueLearned) {
@@ -403,7 +491,8 @@ Candidates rankWithLearnedBoost(Candidates items,
                   (topCount == 0 ||
                    entry.count >= topCount * kPrefixTop1CountRatio);
       } else {
-        canLead = true;
+        canLead = canClaimTopSlot(entry.count, entry.recentAt, entry.score,
+                                  inItems, /*incompletePrefix=*/false);
       }
       if (canLead) {
         leadLearned.push_back(&entry);
@@ -466,7 +555,9 @@ Candidates rankWithLearnedBoost(Candidates items,
     if (c <= 0.0 && e.score <= 0.0) return 0.0;
     const double eff = e.score > 0.0 ? e.score : std::log1p(c);
     const double conf = (c > 0.0) ? (c / (c + 1.0)) : 0.5;
-    return 1.35 * eff * conf;
+    const double established =
+        (e.count >= kOneOffGuardMinCount) ? kEstablishedUtilityBonus : 0.0;
+    return 1.35 * eff * conf + established;
   };
 
   const std::string topWord = items[0].text;
@@ -526,9 +617,15 @@ Candidates rankWithLearnedBoost(Candidates items,
         }
       }
     } else if (isOov) {
-      // 完整编码下用户自造新词（如全拼 zheguang -> 晢珖）：首位无更高用户计数时允许领跑
-      canBeatTop = (topCount == 0) ||
-                   (entry.count > topCount && persUtil > topPersUtil);
+      // 完整编码下用户自造新词（如全拼 zheguang -> 晢珖、uihv -> 是会(cnt>=2)）：
+      // 必须具备重复确认（count >= 2）、本会话近期刚学（recentAt > 0）或强得分（>= 2.5），
+      // 严禁 count == 1 且非近期的导入误词（如「星标钱也」）无条件劫持非空系统首位。
+      const bool confirmedOov =
+          entry.count >= kOneOffGuardMinCount || entry.recentAt > 0 ||
+          entry.score >= kOneOffTop1ScoreThreshold;
+      canBeatTop = confirmedOov &&
+                   ((topCount == 0) ||
+                    (entry.count > topCount && persUtil > topPersUtil));
     } else if (!inItems) {
       canBeatTop = entry.count >= 2 && util > topUtility;
     } else {
@@ -672,7 +769,9 @@ Candidates promote(Candidates items, const std::vector<std::string> &priorityWor
       }
       result.push_back(std::move(items[hit]));
     } else if (seen.insert(word).second) {
-      result.push_back(Candidate{word, std::string(), -1, false});
+      Candidate c;
+      c.text = word;
+      result.push_back(std::move(c));
     }
   }
   for (size_t i = 0; i < items.size(); ++i) {
@@ -683,6 +782,56 @@ Candidates promote(Candidates items, const std::vector<std::string> &priorityWor
       continue;
     }
     result.push_back(std::move(items[i]));
+  }
+  return result;
+}
+
+Candidates promoteToSecondSlot(
+    Candidates items, const std::vector<std::string> &softPriorityWords) {
+  if (softPriorityWords.empty() || items.size() < 2) {
+    return items;
+  }
+  std::vector<bool> taken(items.size(), false);
+  std::set<std::string> seen;
+  taken[0] = true;
+  seen.insert(items[0].text);
+
+  Candidates promoted;
+  promoted.reserve(softPriorityWords.size());
+  for (const auto &word : softPriorityWords) {
+    if (word.empty() || !seen.insert(word).second) {
+      continue;
+    }
+    size_t hit = items.size();
+    for (size_t i = 1; i < items.size(); ++i) {
+      if (!taken[i] && items[i].text == word) {
+        hit = i;
+        break;
+      }
+    }
+    if (hit < items.size()) {
+      taken[hit] = true;
+      promoted.push_back(std::move(items[hit]));
+    } else {
+      Candidate c;
+      c.text = word;
+      promoted.push_back(std::move(c));
+    }
+  }
+  if (promoted.empty()) {
+    return items;
+  }
+
+  Candidates result;
+  result.reserve(items.size() + promoted.size());
+  result.push_back(std::move(items[0]));
+  for (auto &c : promoted) {
+    result.push_back(std::move(c));
+  }
+  for (size_t i = 1; i < items.size(); ++i) {
+    if (!taken[i]) {
+      result.push_back(std::move(items[i]));
+    }
   }
   return result;
 }

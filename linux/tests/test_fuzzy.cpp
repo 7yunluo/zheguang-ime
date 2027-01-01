@@ -115,6 +115,10 @@ int main() {
   check("zhuang 同时换声韵母",
         std::find(zhuangAlts.begin(), zhuangAlts.end(), "zuan") !=
             zhuangAlts.end());
+  const auto huaAlts = zg::fuzzyAlternativeReadings("hua", {"f_hu"});
+  check("f_hu: hua -> fa", huaAlts == std::vector<std::string>{"fa"});
+  const auto lvAlts = zg::fuzzyAlternativeReadings("lve", {"v_u"});
+  check("v_u: lve -> lue", lvAlts == std::vector<std::string>{"lue"});
 
   // 简拼补丁：全拼关闭时剥离全部 abbrev/，双拼开启时在 xlit 后追加 abbrev/^([a-z]).+$/$1/
   {

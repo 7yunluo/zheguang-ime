@@ -1230,6 +1230,158 @@ void testLongSentenceAndGarbageDemotion() {
   }
 }
 
+void testPolyphoneGuardAndAppWordsSlot2() {
+  zg::WordSet::instance().load(
+      std::string(ZG_TEST_DIR) +
+      "/../../engine-rime/src/main/assets/rime/zheguang_pinyin_26.dict.yaml");
+  const auto &dict = zg::WordSet::instance();
+
+  // 1) 单字分读音词频与罕见多音字识别
+  check("哪@na 权重远大于 哪@ne",
+        dict.weightOfReading("哪", "na") > dict.weightOfReading("哪", "ne") * 100);
+  check("说@shuo 权重远大于 说@shui",
+        dict.weightOfReading("说", "shuo") > dict.weightOfReading("说", "shui") * 100);
+  check("没@mei 权重远大于 没@mo",
+        dict.weightOfReading("没", "mei") > dict.weightOfReading("没", "mo") * 5);
+  check("哪@ne / 说@shui / 没@mo 判为罕见多音字读法",
+        dict.isRarePolyphoneReading("哪", "ne") &&
+            dict.isRarePolyphoneReading("说", "shui") &&
+            dict.isRarePolyphoneReading("没", "mo") &&
+            !dict.isRarePolyphoneReading("呢", "ne") &&
+            !dict.isRarePolyphoneReading("谁", "shui") &&
+            !dict.isRarePolyphoneReading("摸", "mo"));
+  check("词典二字词尾音节校验区分 淹没@mo 与 还没@mei",
+        dict.hasCompoundReading("淹", "没", "mo") &&
+            !dict.hasCompoundReading("还", "没", "mo") &&
+            dict.hasCompoundReading("归", "还", "huan") &&
+            !dict.hasCompoundReading("我", "还", "huan"));
+
+  // 2) 单字多音字伪友护栏：字符级 ONNX LM 绝不能把 哪@ne / 说@shui / 没@mo / 还@huan 提拔至首位
+  auto runSingle = [](const std::string &ctx, const std::string &code,
+                      const std::string &first, const std::string &second,
+                      const std::string &syl,
+                      const std::unordered_map<std::string, float> &regret = {}) {
+    zg::AssembleOptions opts;
+    opts.doublePinyin = true;
+    opts.schema = "zheguang_flypy";
+    opts.correction = false;
+    opts.enableSmartHelpers = false;
+    opts.editorContext = ctx;
+    opts.customRerankerFn = [](const std::string &,
+                               const std::vector<std::string> &) {
+      // 模拟字符级 LM 给多音字伪友极高分（+5.0 领先）
+      return std::vector<float>{-6.0f, -1.0f};
+    };
+    zg::Candidates raw = {{first, syl, 0}, {second, syl, 1}};
+    if (!regret.empty()) {
+      zg::CandidateEvidenceList evs;
+      for (int i = 0; i < 2; ++i) {
+        zg::CandidateEvidence e;
+        e.text = raw[i].text;
+        e.spelling = syl;
+        e.originalIndex = i;
+        e.source = zg::CandidateSource::RimeDictionary;
+        e.coversWholeInput = true;
+        e.trustedDictionaryHit = true;
+        e.dictionaryWeight = static_cast<uint64_t>(
+            std::max(0, zg::WordSet::instance().weightOfReading(e.text, syl)));
+        e.readingWeight = e.dictionaryWeight;
+        e.maxWordWeight = static_cast<uint64_t>(
+            std::max(0, zg::WordSet::instance().weightOf(e.text)));
+        evs.push_back(e);
+      }
+      zg::rerankCandidatesWithGate(
+          raw, evs, ctx, syl, zg::RerankMode::CoordinatedV2,
+          opts.customRerankerFn, {}, nullptr, nullptr, false, false, false, {},
+          regret);
+      return raw.front().text;
+    }
+    const auto out = zg::assemble(raw, code, opts, {});
+    return out.empty() ? std::string() : out.front().text;
+  };
+
+  check("在 + ne -> 呢（拦截 哪@ne）", runSingle("在", "ne", "呢", "哪", "ne") == "呢");
+  check("这是 + ne -> 呢（拦截 哪@ne）", runSingle("这是", "ne", "呢", "哪", "ne") == "呢");
+  check("去 + ne -> 呢（拦截 哪@ne）", runSingle("去", "ne", "呢", "哪", "ne") == "呢");
+  check("我 + uv(shui) -> 谁（拦截 说@shui）",
+        runSingle("我", "uv", "谁", "说", "shui") == "谁");
+  check("还 + mo -> 摸（拦截 没@mo，还没 是 hai mei）",
+        runSingle("还", "mo", "摸", "没", "mo") == "摸");
+  check("淹 + mo -> 没（淹没@yan mo 合法放行）",
+        runSingle("淹", "mo", "摸", "没", "mo") == "没");
+  check("归 + hr(huan) -> 还（归还@gui huan 合法放行）",
+        runSingle("归", "hr", "换", "还", "huan") == "还");
+  check("我 + hr(huan) -> 换（拦截 还@huan）",
+        runSingle("我", "hr", "换", "还", "huan") == "换");
+  check("首 + du -> 都（首都@shou du 合法放行）",
+        runSingle("首", "du", "读", "都", "du") == "都");
+  check("不 + liao -> 了（不了@bu liao 合法放行）",
+        runSingle("不", "ln", "聊", "了", "liao") == "了");
+  check("供 + ji -> 给（供给@gong ji 合法放行）",
+        runSingle("供", "ji", "机", "给", "ji") == "给");
+  check("显式退格纠偏 >= 1.5 允许突破罕见多音字护栏",
+        runSingle("在", "ne", "呢", "哪", "ne",
+                  {{"哪", 2.2f}, {"呢", -2.2f}}) == "哪");
+
+  // 3) userLearnedCount 巨大次数差（2231 vs 3）应阻止轻度 LM 领先翻转首位
+  {
+    zg::Candidates cs = {{"呢", "ne", 0}, {"讷", "ne", 1}};
+    zg::CandidateEvidenceList es(2);
+    es[0].text = "呢";
+    es[0].spelling = "ne";
+    es[0].originalIndex = 0;
+    es[0].source = zg::CandidateSource::UserLearned;
+    es[0].coversWholeInput = true;
+    es[0].trustedDictionaryHit = true;
+    es[0].dictionaryWeight = 50000;
+    es[0].userLearned = true;
+    es[0].userLearnedCount = 2231;
+    es[1].text = "讷";
+    es[1].spelling = "ne";
+    es[1].originalIndex = 1;
+    es[1].source = zg::CandidateSource::UserLearned;
+    es[1].coversWholeInput = true;
+    es[1].trustedDictionaryHit = true;
+    es[1].dictionaryWeight = 50000;
+    es[1].userLearned = true;
+    es[1].userLearnedCount = 3;
+    zg::rerankCandidatesWithGate(
+        cs, es, "这是什么", "ne", zg::RerankMode::CoordinatedV2,
+        [](const std::string &, const std::vector<std::string> &) {
+          return std::vector<float>{-3.0f, -1.6f};
+        },
+        {}, nullptr, nullptr, false, false, false);
+    check("userLearnedCount 2231 vs 3 保护高频学习首位不被轻度 LM 领先翻转",
+          !cs.empty() && cs.front().text == "呢", joinTexts(cs));
+  }
+
+  // 4) AppWords 走 promoteToSecondSlot，绝不劫持第 1 位
+  {
+    zg::AppWords::instance().reset();
+    zg::SessionTopicCache::instance().reset();
+    zg::ContextualRegret::instance().reset();
+    for (int i = 0; i < 4; ++i) {
+      zg::AppWords::instance().record("microsoft-edge", "星标钱也", "xkbnqmye", 0);
+      zg::AppWords::instance().record("wechat", "晚安故事", "wjangxui", 0);
+    }
+    zg::AssembleOptions opts;
+    opts.doublePinyin = true;
+    opts.schema = "zheguang_flypy";
+    opts.correction = false;
+    opts.enableSmartHelpers = false;
+    opts.appId = "microsoft-edge";
+    zg::Candidates raw = {
+        {"新标签页", "xin biao qian ye", 0},
+        {"星标", "xing biao", 1},
+    };
+    const auto out = zg::assemble(raw, "xkbnqmye", opts, {});
+    check("AppWords 仅软前移到第 2 位，绝不劫持第 1 位 新标签页",
+          out.size() >= 2 && out[0].text == "新标签页" && out[1].text == "星标钱也",
+          joinTexts(out));
+    zg::AppWords::instance().reset();
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -1244,6 +1396,7 @@ int main() {
   testUpgradedDesktopCoreIntelligence();
   testSlot1MuscleMemoryAndBoostGates();
   testLongSentenceAndGarbageDemotion();
+  testPolyphoneGuardAndAppWordsSlot2();
   testRealRerankerModel();
 
   if (g_failures == 0) {

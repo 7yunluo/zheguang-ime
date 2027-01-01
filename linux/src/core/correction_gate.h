@@ -9,6 +9,7 @@
 #include <string>
 
 #include "core/correction.h"
+#include "core/syllable.h"
 
 namespace zg {
 

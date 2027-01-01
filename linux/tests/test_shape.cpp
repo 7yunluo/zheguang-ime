@@ -242,10 +242,11 @@ void testRankWithLearnedBoost() {
   }
   items.push_back(make("远词", 40));
 
+  // 仅 1 次非近期偶发选中不劫持系统首位，平滑落到第 2 位；>=2 次真实个人词稳进首位
   const zg::Candidates once = zg::rankWithLearnedBoost(items, {{"远词", 1}});
   CHECK(once.size() == items.size());
-  CHECK(once[0].text == "远词" && once[0].index == 40);
-  CHECK(once[1].text == "首选" && once[1].index == 0);
+  CHECK(once[0].text == "首选" && once[0].index == 0);
+  CHECK(once[1].text == "远词" && once[1].index == 40);
   CHECK(once[2].text == "甲" && once[2].index == 1);
 
   const zg::Candidates multi =
@@ -359,6 +360,40 @@ void testRankWithLearnedBoost() {
     const zg::Candidates out = zg::rankWithLearnedBoost(
         lingRaw, {{"泠", 1, 1000, 0.0, true}}, opts);
     expectTexts(out, {"领", "泠", "灵", "玲"}, __LINE__);
+  }
+
+  // OOV 快道收紧：count==1 且非近期（recentAt==0）的导入误词（星标钱也）绝不劫持非空系统第 1 位（新标签页）
+  {
+    zg::LearnedRankOptions opts;
+    opts.incompletePrefix = false;
+    opts.systemWeightOf = [](const std::string &w) -> int64_t {
+      return w == "新标签页" ? 8000 : 0;
+    };
+    const zg::Candidates raw = {make("新标签页", 0), make("星标", 1)};
+    const zg::Candidates guarded = zg::rankWithLearnedBoost(
+        raw, {{"星标钱也", 1, 0, 0.693, true}}, opts);
+    CHECK(!guarded.empty() && guarded[0].text == "新标签页");
+
+    // 无词典回退路径同样拦截 count==1 非近期 OOV 劫持非空系统第 1 位
+    const zg::Candidates guardedNoDict = zg::rankWithLearnedBoost(
+        raw, {{"星标钱也", 1, 0, 0.693, true}});
+    CHECK(!guardedNoDict.empty() && guardedNoDict[0].text == "新标签页");
+
+    // 完整编码下 count>=2 的确认 OOV 词（是会）仍可领跑 #1
+    const zg::Candidates confirmed = zg::rankWithLearnedBoost(
+        {make("时会", 0), make("十惠", 1)}, {{"是会", 2, 0, 0.0, true}}, opts);
+    CHECK(!confirmed.empty() && confirmed[0].text == "是会");
+    CHECK(!zg::canClaimTopSlot(1, 0, 0.7, false, false));
+    CHECK(zg::canClaimTopSlot(2, 0, 1.1, false, false));
+    CHECK(zg::canClaimTopSlot(1, 1000, 0.7, false, false));
+  }
+
+  // promoteToSecondSlot 严格保护第 1 位，把软置顶词提到第 2 位起并去重
+  {
+    const zg::Candidates base = {make("新标签页", 0), make("星标", 1), make("信标", 2)};
+    const zg::Candidates out = zg::promoteToSecondSlot(base, {"星标钱也", "信标"});
+    expectTexts(out, {"新标签页", "星标钱也", "信标", "星标"}, __LINE__);
+    expectIndices(out, {0, -1, 2, 1}, __LINE__);
   }
 }
 

@@ -109,6 +109,30 @@ int main() {
   check("AppWords 重载后保留数据",
         !reloadedWords.candidatesFor("code", "bingfa", 4).empty());
 
+  // 4) removeWord 清理跨应用残留并落盘
+  check("AppWords::removeWord 移除已删词",
+        reloadedWords.removeWord("并发") &&
+            reloadedWords.candidatesFor("code", "bingfa", 4).empty());
+
+  // 5) PreserveRaw 策略保留 Android 完整包名 + lookupByCode + 3/5 列 TSV 兼容
+  AppWords androidWords(zg::AppIdPolicy::PreserveRaw);
+  for (int i = 0; i < 4; ++i) {
+    androidWords.record("com.tencent.mm", "林晓峰", "linxiaofeng", t0 + i);
+    androidWords.record("com.termux", "Kubernetes", "kubernetes", t0 + i);
+  }
+  const auto wxHits =
+      androidWords.lookupByCode("com.tencent.mm", "linxiaofeng", 4, 2.0, 0.7, t0 + 10);
+  check("PreserveRaw 保留包名并按码召回",
+        wxHits.size() == 1 && wxHits.front().word == "林晓峰");
+  const auto kubeHits =
+      androidWords.lookupByCode("com.termux", "kube", 4, 2.0, 0.7, t0 + 10);
+  check("英文技术词前缀召回",
+        kubeHits.size() == 1 && kubeHits.front().word == "Kubernetes");
+  AppWords restoredAndroid(zg::AppIdPolicy::PreserveRaw);
+  restoredAndroid.parseFromText(androidWords.toText(t0 + 10), t0 + 10);
+  check("Android TSV 往返保留数据",
+        restoredAndroid.top("com.tencent.mm", 2, 1, t0 + 10).size() == 1);
+
   std::filesystem::remove_all(root);
   std::printf("test_app_scene: %d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;

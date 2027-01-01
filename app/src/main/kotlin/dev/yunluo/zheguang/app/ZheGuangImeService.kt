@@ -10204,7 +10204,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         sessionLearnedMap[sessionKey] = entry
         val now = SystemClock.elapsedRealtime()
         val recentStamp = lastRecentLearnedAt.updateAndGet { prev -> if (now > prev) now else prev + 1L }
-        val prevLearned = recentlyLearnedAt.put(target, recentStamp)
+        val prevLearned = recentlyLearnedAt.put(sessionKey, recentStamp)
         val unixSec = System.currentTimeMillis() / 1000L
         if (unixSec > 0L) lastUsedSecMap[target] = unixSec
         if (prevLearned != null && now - prevLearned in 0..UserPriorityOrder.SHORT_REPEAT_WINDOW_MS) {
@@ -10302,9 +10302,36 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
     private fun deletableWord(word: String): Boolean =
         word.codePointCount(0, word.length) >= 2 && CandidateOrder.hasHan(word)
 
-    /** 把一条词加进屏蔽名单：候选栏不再出现它，词库、用户词库与 rime 状态都不动。 */
+    /** 清理指定词在应用词库与上下文悔恨表中的残留，避免删词/屏蔽后仍借道浮出或污染排序。 */
+    private fun purgeWordFromLocalMemories(word: String, rawWord: String = word) {
+        val libWord = libraryWord(word)
+        var changed = false
+        val aw = loadAppWords()
+        if (aw.removeWord(word)) changed = true
+        if (rawWord != word && aw.removeWord(rawWord)) changed = true
+        if (libWord != word && libWord != rawWord && aw.removeWord(libWord)) changed = true
+        if (changed) {
+            appWordsDirty = true
+            appWordsRevision++
+        }
+        var regretChanged = false
+        val regret = loadContextualRegret()
+        if (regret.removeWord(word)) regretChanged = true
+        if (rawWord != word && regret.removeWord(rawWord)) regretChanged = true
+        if (libWord != word && libWord != rawWord && regret.removeWord(libWord)) regretChanged = true
+        if (regretChanged) {
+            contextualRegretDirty = true
+            contextualRegretRevision++
+        }
+        if (changed || regretChanged) {
+            schedulePairFlush()
+        }
+    }
+
+    /** 把一条词加进屏蔽名单：候选栏不再出现它，并同步清除应用词与悔恨残留。 */
     private fun blockWord(word: String) {
         blockedWords = ZgSettings.addBlockedWord(this, word)
+        purgeWordFromLocalMemories(word)
         if (composing.isNotEmpty()) updateCandidates()
         ZgTrace.on("userdict") { "屏蔽词 '$word' 共 ${blockedWords.size} 条" }
     }
@@ -10318,10 +10345,10 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         ZgTrace.on("userdict") { "解除屏蔽 '$word' 共 ${blockedWords.size} 条" }
     }
 
-    /** 删除一条词：rime 用户词典记删除标记，手动词、学习词与各份词库里的同名条目一并删掉。 */
+    /** 删除一条词：rime 用户词典记删除标记，手动词、学习词、应用词与悔恨记录一并删掉。 */
     private fun deleteUserWord(word: String, block: Boolean = true, rawWord: String = word) {
         // 词库自带的同名条目删不掉，屏蔽名单才是真正把它从候选里摘掉的那一层；单字不屏蔽
-        if (block) blockWord(word)
+        if (block) blockWord(word) else purgeWordFromLocalMemories(word, rawWord)
         val entries = (userPriorityEntries.filter { it.word == word } +
             sessionLearnedMap.values.filter { it.word == word })
             .distinctBy { it.word to it.pinyin }
@@ -10386,7 +10413,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
                 userWordSet.remove(word)
                 sentenceUserWords.remove(word)
                 for (entry in entries) sentenceUserKeys.remove(word + "\t" + entry.pinyin)
-                recentlyLearnedAt.remove(word)
+                recentlyLearnedAt.entries.removeAll { it.key == word || it.key.startsWith("$word\t") }
                 lastUsedSecMap.remove(word)
                 recentBurstAt.remove(word)
                 sessionAutoLearnedKeys.removeAll { it.startsWith("$word\t") }
@@ -10665,7 +10692,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
                 val lengthBasis = candidateLengthBasis.ifEmpty { input }
                 val lexicon = rimeEngine?.sentenceLexicon
                 val systemWeightOf: ((String) -> Long)? = lexicon?.let { dict ->
-                    { word -> dict.weightOf(libraryWord(word)) }
+                    { word -> systemWeightForCandidate(dict, word) }
                 }
                 val incompletePrefix = !nineDigitMode() && !shapeInput && !cantonese && !completeCode(lengthBasis)
                 val appSoftBoosts = appBoostWordsFor(input, raw).filter { word ->
@@ -11818,7 +11845,14 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             else -> GuessInputKind.DOUBLE_PINYIN
         }
         val pinnedSet = priority.filter { it.manual }.mapTo(HashSet()) { it.word }
-        val learnedSet = priority.filterNot { it.manual }.mapTo(HashSet()) { it.word }
+        val learnedCountMap = HashMap<String, Int>(priority.size)
+        for (item in priority) {
+            if (!item.manual) {
+                val prev = learnedCountMap[item.word] ?: 0
+                if (item.count > prev) learnedCountMap[item.word] = item.count
+            }
+        }
+        val learnedSet = learnedCountMap.keys
         val correctedSet = correctionMarksFor(input)
         val sourceMap = if (correctionSourcesInput == input) correctionSources else emptyMap()
         val activeFuzzy = if (ZgSettings.fuzzyPinyinEnabled(this)) fuzzyReadingIds else emptySet()
@@ -11837,7 +11871,29 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             dictionary = engine?.sentenceLexicon,
             fuzzyIds = activeFuzzy,
             allowAbbreviation = activePinyinAbbrevEnabled(),
+            learnedCountOf = { word -> learnedCountMap[word] ?: 0 },
+            context = rerankerContext(includePicked = true),
         )
+    }
+
+    /** 查询候选的系统词典权重：单字按当前读音取 `weightOfReading`，防止多音字主读音权重覆盖罕见读音。 */
+    private fun systemWeightForCandidate(dict: SentenceLexicon, word: String): Long {
+        val libWord = libraryWord(word)
+        if (libWord.length == 1) {
+            val sp = CandidateGate.normalizeSpelling(nineSpellingOf(word))
+            if (sp.isNotEmpty() && PreeditText.SEPARATOR !in sp) {
+                return dict.weightOfReading(libWord, sp)
+            }
+        }
+        return dict.weightOf(libWord)
+    }
+
+    /** 判断用户词条是否为多音字罕见单字读法，若是则屏蔽 2 列 `learned_recent.tsv` 跨读音余温。 */
+    private fun isRareSinglePolyphone(entry: UserWordEntry, lexicon: SentenceLexicon?): Boolean {
+        if (lexicon == null || entry.word.length != 1) return false
+        val syl = entry.pinyin.trim().lowercase()
+        if (syl.isEmpty() || ' ' in syl) return false
+        return lexicon.isNonDominantReading(entry.word[0], syl)
     }
 
     /** 统一为 MSIME 重排器提取最多 64 个简体汉字上下文（隐私或禁个性化时返回空串）。 */
@@ -11903,6 +11959,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
                 dictionary = engine?.sentenceLexicon,
                 fuzzyIds = activeFuzzy,
                 allowAbbreviation = activeAbbrev,
+                context = preceding,
             )
         }
         val nowMs = System.currentTimeMillis()
@@ -12794,6 +12851,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         val nowSec = System.currentTimeMillis() / 1000L
         val seen = HashSet<String>()
         val result = ArrayList<PriorityCandidate>()
+        val lexicon = rimeEngine?.sentenceLexicon
         val ordered = UserPriorityOrder.order(
             matched,
             exactWords = exactWords,
@@ -12801,17 +12859,15 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             now = now,
             lastUsedSec = lastUsedSecMap,
             nowSec = nowSec,
+            allowWarmBoost = { entry -> !isRareSinglePolyphone(entry, lexicon) },
         )
         for (entry in ordered) {
             // 拼音统一成音节分隔的写法，气泡与部分选字按音节取
             if (seen.add(entry.word)) {
                 val manual = "${entry.word}\t${entry.pinyin}" in manualKeys
-                val recentAt = if (manual) 0L else UserPriorityOrder.activeRecentAt(entry.word, recentlyLearnedAt, now)
-                val score = if (manual) {
-                    UserPriorityOrder.personalScore(entry.count)
-                } else {
-                    UserPriorityOrder.personalScore(entry.count, lastUsedSecMap[entry.word] ?: 0L, nowSec)
-                }
+                val recentAt = if (manual) 0L else UserPriorityOrder.activeRecentAt(entry.word, entry.pinyin, recentlyLearnedAt, now)
+                val warmSec = if (manual || isRareSinglePolyphone(entry, lexicon)) 0L else (lastUsedSecMap[entry.word] ?: 0L)
+                val score = UserPriorityOrder.personalScore(entry.count, warmSec, nowSec)
                 result.add(
                     PriorityCandidate(
                         word = displayWord(entry.word),
@@ -13066,8 +13122,8 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
             val pinyin = candidate.pinyin
             val simple = libraryWord(word)
             if (word == first) {
-                if (recentlyLearnedAt.containsKey(simple) || traditionalActive) return items
                 val key = simple + "\t" + pinyin
+                if (recentlyLearnedAt.containsKey(key) || recentlyLearnedAt.containsKey(simple) || traditionalActive) return items
                 if (key !in autoLearnedOnlyKeys || key in sentenceUserKeys) return items
                 val entry = userPriorityIndex.lookup(code).firstOrNull { it.word == simple && it.pinyin == pinyin }
                 if (entry?.count != 1) return items
@@ -13325,7 +13381,7 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
         val lengthBasis = candidateLengthBasis.ifEmpty { input }
         val lexicon = rimeEngine?.sentenceLexicon
         val systemWeightOf: ((String) -> Long)? = lexicon?.let { dict ->
-            { word -> dict.weightOf(libraryWord(word)) }
+            { word -> systemWeightForCandidate(dict, word) }
         }
         val incompletePrefix = !nineDigitMode() && !shapeInput && !cantonese && !completeCode(lengthBasis)
         val appSoftBoosts = appBoostWordsFor(input, ranked).filter { word ->

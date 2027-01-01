@@ -113,8 +113,65 @@ dependencies {
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
 }
 
+val hostJniBuildDir = layout.buildDirectory.dir("host-core-jni")
+val hostOsName = System.getProperty("os.name").lowercase()
+val hostJniLibName = when {
+    hostOsName.contains("win") -> "zheguang_core_jni.dll"
+    hostOsName.contains("mac") -> "libzheguang_core_jni.dylib"
+    else -> "libzheguang_core_jni.so"
+}
+val hostJniLibFile = hostJniBuildDir.map { it.file(hostJniLibName) }
+
+val buildHostCoreJni = tasks.register("buildHostCoreJni") {
+    group = "build"
+    description = "构建宿主 JVM 单测使用的共享 C++20 核心 JNI 动态库"
+    val jniSourceDir = rootProject.file("core-native/jni")
+    val coreNativeDir = rootProject.file("core-native")
+    inputs.dir(coreNativeDir.resolve("include"))
+    inputs.dir(coreNativeDir.resolve("src"))
+    inputs.file(coreNativeDir.resolve("CMakeLists.txt"))
+    inputs.dir(jniSourceDir)
+    outputs.file(hostJniLibFile)
+
+    doLast {
+        val buildDir = hostJniBuildDir.get().asFile
+        buildDir.mkdirs()
+        val javaHome = System.getProperty("java.home")
+        val configureProc = ProcessBuilder(
+            "cmake",
+            "-S", jniSourceDir.absolutePath,
+            "-B", buildDir.absolutePath,
+            "-DCMAKE_BUILD_TYPE=Release",
+            "-DJAVA_HOME=$javaHome",
+        ).apply {
+            environment()["JAVA_HOME"] = javaHome
+            redirectErrorStream(true)
+        }.start()
+        val configureOut = configureProc.inputStream.bufferedReader().readText()
+        if (configureProc.waitFor() != 0) {
+            throw GradleException("CMake configure for host zheguang_core_jni failed:\n$configureOut")
+        }
+        val buildProc = ProcessBuilder(
+            "cmake",
+            "--build", buildDir.absolutePath,
+            "--target", "zheguang_core_jni",
+            "--parallel",
+        ).apply {
+            redirectErrorStream(true)
+        }.start()
+        val buildOut = buildProc.inputStream.bufferedReader().readText()
+        if (buildProc.waitFor() != 0) {
+            throw GradleException("CMake build for host zheguang_core_jni failed:\n$buildOut")
+        }
+    }
+}
+
 tasks.test {
+    dependsOn(buildHostCoreJni)
     useJUnitPlatform()
+    doFirst {
+        systemProperty("zheguang.core.jni.path", hostJniLibFile.get().asFile.absolutePath)
+    }
 }
 
 // 联想整链路评测：读探针与 rime 预测段录制，跑 PredictionFusion 并打事件

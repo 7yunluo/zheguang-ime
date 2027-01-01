@@ -72,6 +72,15 @@ std::string formatPreedit(const std::string &rimePreedit,
                           const std::string &input, bool doublePinyin,
                           bool latinMode = false);
 
+/** 严格音节切分：整串都能切成常规音节，单字母乱码（womn）不算读得通。 */
+bool strictSplits(const std::string &input);
+
+/** 九键数字编码：将单个全拼音节映射为 2-9 数字串。 */
+std::string nineKeyCode(const std::string &syllable);
+
+/** 九键数字编码：将音节列表拼为连续数字串。 */
+std::string nineKeyDigits(const std::vector<std::string> &syllables);
+
 /** 格式化五笔预编辑显示串：保留引擎预编辑或原编码，不按拼音音节插撇号。 */
 std::string formatWubiPreedit(const std::string &rimePreedit,
                               const std::string &input);

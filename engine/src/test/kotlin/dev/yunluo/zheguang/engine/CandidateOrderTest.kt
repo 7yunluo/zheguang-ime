@@ -220,14 +220,22 @@ class CandidateOrderTest {
     @Test
     fun `候选里没有的新学词即使原候选很长也直接补到首位`() {
         val longRaw = listOf("与八股", "与八") + (1..40).map { "单$it" }
-        val result = CandidateOrder.rankWithLearnedBoost(
+        // 非近期且 count==1 的偶发导入 OOV 词不劫持非空系统首位（降落次选位）
+        val oneOff = CandidateOrder.rankWithLearnedBoost(
             longRaw,
             listOf(CandidateOrder.LearnedCandidate("鱼八股", 1)),
         )
+        assertEquals("与八股", oneOff[0])
+        assertEquals("鱼八股", oneOff[1])
 
-        assertEquals("鱼八股", result[0])
-        assertEquals("与八股", result[1])
-        assertEquals("与八", result[2])
+        // 近期刚学（recentAt>0）或重复确认（count>=2）的 OOV 新学词直接补到首位
+        val recent = CandidateOrder.rankWithLearnedBoost(
+            longRaw,
+            listOf(CandidateOrder.LearnedCandidate("鱼八股", 1, recentAt = 1_000L)),
+        )
+        assertEquals("鱼八股", recent[0])
+        assertEquals("与八股", recent[1])
+        assertEquals("与八", recent[2])
     }
 
     @Test

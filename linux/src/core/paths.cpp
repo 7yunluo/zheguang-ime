@@ -163,24 +163,6 @@ bool hasSharedAssets(const std::string &path) {
 
 }  // namespace
 
-std::filesystem::path utf8Path(const std::string &path) {
-#ifdef _WIN32
-  return std::filesystem::path(std::u8string_view(
-      reinterpret_cast<const char8_t *>(path.data()), path.size()));
-#else
-  return std::filesystem::path(path);
-#endif
-}
-
-std::string pathToUtf8(const std::filesystem::path &path) {
-#ifdef _WIN32
-  const std::u8string u8 = path.u8string();
-  return std::string(reinterpret_cast<const char *>(u8.data()), u8.size());
-#else
-  return path.string();
-#endif
-}
-
 bool removeFile(const std::string &path) {
   if (path.empty()) {
     return false;

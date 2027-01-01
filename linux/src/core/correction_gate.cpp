@@ -283,20 +283,6 @@ bool singleFullPinyin(const std::string &code) {
 
 }  // namespace
 
-bool strictSplits(const std::string &input) {
-  std::vector<std::string> syllables;
-  if (!splitAll(input, &syllables)) {
-    return false;
-  }
-  for (const auto &syllable : syllables) {
-    if (syllable.size() > 1 || kSingleLetterSyllables.count(syllable) > 0) {
-      continue;
-    }
-    return false;
-  }
-  return true;
-}
-
 bool strictDoublePinyin(const std::string &code) {
   return strictDoublePinyin(code, "zheguang_flypy");
 }

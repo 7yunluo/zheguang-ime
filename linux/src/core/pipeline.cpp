@@ -105,7 +105,7 @@ void rankHomophones(Candidates &words, const std::string &code,
                     const std::string &schema, const AssembleOptions &options,
                     const std::set<std::string> &currentPinnedSet,
                     const std::set<std::string> &strictPinnedSet,
-                    const std::set<std::string> &learnedSet,
+                    const std::unordered_map<std::string, int> &learnedCountByWord,
                     const std::set<std::string> &quickPhraseSet,
                     RerankTrace *traceOut) {
   if (words.empty()) return;
@@ -119,7 +119,9 @@ void rankHomophones(Candidates &words, const std::string &code,
   for (size_t i = 0; i < words.size(); ++i) {
     auto &item = words[i];
     const bool isQuick = quickPhraseSet.count(item.text) > 0;
-    const bool isLearned = learnedSet.count(item.text) > 0;
+    const auto learnedIt = learnedCountByWord.find(item.text);
+    const bool isLearned = learnedIt != learnedCountByWord.end();
+    const int learnedCount = isLearned ? std::max(1, learnedIt->second) : 0;
     const bool isPinned =
         (options.rerankMode == RerankMode::CurrentMsime)
             ? (currentPinnedSet.count(item.text) > 0)
@@ -138,9 +140,17 @@ void rankHomophones(Candidates &words, const std::string &code,
                                   options.enableAbbreviation);
     const std::string simp =
         variants.loaded() ? variants.toSimplified(item.text) : item.text;
-    const uint64_t weight =
+    const bool isSingleChar = utf8Length(simp) == 1;
+    const uint64_t maxWeight =
         dictLoaded ? static_cast<uint64_t>(std::max(0, dict.weightOf(simp))) : 0;
-    const bool exists = dictLoaded && (dict.contains(simp) || weight > 0);
+    // 单字候选严格使用分读音词频权重（如 哪@ne=3 而非 哪@na=54439），避免多音字主读音词频污染罕见读音
+    const uint64_t weight =
+        (dictLoaded && isSingleChar && !normalizedSpelling.empty() &&
+         normalizedSpelling.find('\'') == std::string::npos)
+            ? static_cast<uint64_t>(
+                  std::max(0, dict.weightOfReading(simp, normalizedSpelling)))
+            : maxWeight;
+    const bool exists = dictLoaded && (dict.contains(simp) || maxWeight > 0);
     const bool trusted =
         isTrustedDictionaryHit(item.text, covers, item.corrected, item.completion,
                                exists, weight);
@@ -162,6 +172,7 @@ void rankHomophones(Candidates &words, const std::string &code,
     item.dictionaryWeight = weight;
     item.userPinned = isPinned;
     item.userLearned = isLearned;
+    item.userLearnedCount = learnedCount;
 
     CandidateEvidence ev;
     ev.text = item.text;
@@ -174,6 +185,9 @@ void rankHomophones(Candidates &words, const std::string &code,
     ev.dictionaryWeight = weight;
     ev.userPinned = isPinned;
     ev.userLearned = isLearned;
+    ev.userLearnedCount = learnedCount;
+    ev.readingWeight = weight;
+    ev.maxWordWeight = maxWeight;
     ev.completion = item.completion;
     evidences.push_back(std::move(ev));
   }
@@ -1971,6 +1985,7 @@ Candidates assembleWubi(const Candidates &raw, const std::string &input,
       ev.dictionaryWeight = item.dictionaryWeight;
       ev.userPinned = item.userPinned;
       ev.userLearned = item.userLearned;
+      ev.userLearnedCount = item.userLearnedCount;
       ev.completion = item.completion;
       options.evidencesOut->push_back(std::move(ev));
     }
@@ -2535,14 +2550,21 @@ Candidates assemble(const Candidates &raw, const std::string &input,
   const bool isIncompletePrefix =
       !activeCode.empty() && !codeComplete(activeCode, options.doublePinyin);
   std::vector<LearnedCandidate> mergedLearned;
-  mergedLearned.reserve(options.learnedCandidates.size() + 4);
+  mergedLearned.reserve(options.learnedCandidates.size());
   for (const auto &entry : options.learnedCandidates) {
     if (candidateFitsLength(entry.word, expected)) {
       mergedLearned.push_back(entry);
     }
   }
+  if (!mergedLearned.empty()) {
+    LearnedRankOptions rankOpts;
+    rankOpts.incompletePrefix = isIncompletePrefix;
+    words = rankWithLearnedBoost(std::move(words), mergedLearned, rankOpts);
+  }
+  // 应用专属词走第 2 位软前移（对齐 Android BarCandidates.kt promoteToSecondSlot），绝不伪装成学习词劫持第 1 位
   if (!isPrivateScope && !options.noPersonalized && !options.appId.empty() &&
       !activeCode.empty() && !isIncompletePrefix) {
+    std::vector<std::string> softPriority;
     for (const auto &appWord :
          AppWords::instance().candidatesFor(options.appId, activeCode, 2)) {
       if (candidateFitsLength(appWord, expected)) {
@@ -2550,14 +2572,12 @@ Candidates assemble(const Candidates &raw, const std::string &input,
             (options.traditional && HanVariant::instance().loaded())
                 ? HanVariant::instance().toTraditional(appWord)
                 : appWord;
-        mergedLearned.push_back(LearnedCandidate{display, 1, 0, 0.85, true});
+        softPriority.push_back(display);
       }
     }
-  }
-  if (!mergedLearned.empty()) {
-    LearnedRankOptions rankOpts;
-    rankOpts.incompletePrefix = isIncompletePrefix;
-    words = rankWithLearnedBoost(std::move(words), mergedLearned, rankOpts);
+    if (!softPriority.empty()) {
+      words = promoteToSecondSlot(std::move(words), softPriority);
+    }
   }
   if (!options.priorityWords.empty() || !sentenceWords.empty()) {
     // 字数比输入音节数还多的词不置顶，否则会顶掉长度裁剪的结果
@@ -2593,12 +2613,14 @@ Candidates assemble(const Candidates &raw, const std::string &input,
   std::set<std::string> strictPinnedSet(options.priorityWords.begin(),
                                         options.priorityWords.end());
   strictPinnedSet.insert(sentenceWords.begin(), sentenceWords.end());
-  std::set<std::string> learnedSet;
+  std::unordered_map<std::string, int> learnedCountByWord;
+  learnedCountByWord.reserve(options.learnedCandidates.size() * 2);
   for (const auto &entry : options.learnedCandidates) {
-    learnedSet.insert(entry.word);
+    auto &cnt = learnedCountByWord[entry.word];
+    cnt = std::max(cnt, std::max(1, entry.count));
   }
   rankHomophones(words, activeCode, effectiveSchema, options, userWordSet,
-                 strictPinnedSet, learnedSet, quickPhraseSet,
+                 strictPinnedSet, learnedCountByWord, quickPhraseSet,
                  options.rerankTraceOut);
   words = attachEmoji(std::move(words), split.emojiByWord);
   if (options.quickPhraseTyping && !options.quickPhrases.empty()) {
@@ -2663,6 +2685,7 @@ Candidates assemble(const Candidates &raw, const std::string &input,
       ev.dictionaryWeight = item.dictionaryWeight;
       ev.userPinned = item.userPinned;
       ev.userLearned = item.userLearned;
+      ev.userLearnedCount = item.userLearnedCount;
       ev.completion = item.completion;
       options.evidencesOut->push_back(std::move(ev));
     }

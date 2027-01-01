@@ -72,7 +72,11 @@ class CoreGlideFuzzyOrderUpgradesTest {
         assertTrue(UserPriorityOrder.canClaimTopSlot(count = 2, recentAt = 0L, score = 1.1, inSystemCandidates = true))
         // 30 分钟热槽降级为第 2 位，不再单独赋予第 1 位抢占资格
         assertFalse(UserPriorityOrder.canClaimTopSlot(count = 1, recentAt = 1000L, score = 0.7, inSystemCandidates = true))
-        assertTrue(UserPriorityOrder.canClaimTopSlot(count = 1, recentAt = 0L, score = 0.7, inSystemCandidates = false))
+        // 收紧 OOV 快车道：count==1 且非近期的偶发导入 OOV 错词不得无条件抢占非空系统首选；
+        // 近期刚学（recentAt>0）或重复确认（count>=2）的 OOV 词仍允许竞争第 1 位
+        assertFalse(UserPriorityOrder.canClaimTopSlot(count = 1, recentAt = 0L, score = 0.7, inSystemCandidates = false))
+        assertTrue(UserPriorityOrder.canClaimTopSlot(count = 1, recentAt = 1000L, score = 0.7, inSystemCandidates = false))
+        assertTrue(UserPriorityOrder.canClaimTopSlot(count = 2, recentAt = 0L, score = 1.1, inSystemCandidates = false))
         assertTrue(UserPriorityOrder.canClaimTopSlot(count = 1, recentAt = 0L, score = 2.6, inSystemCandidates = true))
         // 不完整前缀禁止 OOV 与低次词抢占第 1 位
         assertFalse(UserPriorityOrder.canClaimTopSlot(count = 5, recentAt = 1000L, score = 3.5, inSystemCandidates = false, incompletePrefix = true))

@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 7yunluo
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// 候选的长度裁剪、表情挂回、生僻字后置、用户词置顶与屏蔽过滤。
+// 候选的长度裁剪、表情挂回、生僻字后置、用户词置顶、软前移与平滑对数几率个人排序。
 #ifndef ZG_PORT_SHAPE_H_
 #define ZG_PORT_SHAPE_H_
 
@@ -29,6 +29,19 @@ constexpr int kMaxOverWords = 4;
 constexpr double kLearnedBoostMax = 4.0;
 constexpr double kLearnedBoostPivot = 2.0;
 
+/** 个人优先级排序共享常量（桌面端与 Android 统一）。 */
+constexpr double kWarmBoostMaxShared = 1.5;
+constexpr double kWarmHalfLifeSecShared = 7.0 * 24.0 * 3600.0;
+constexpr int64_t kWarmMaxAgeSecShared = 90LL * 24 * 3600;
+constexpr int kOneOffGuardMinCount = 2;
+constexpr double kOneOffTop1ScoreThreshold = 2.5;
+constexpr double kRecentUtilityBonus = 0.75;
+constexpr double kEstablishedUtilityBonus = 1.2;
+constexpr int kIncompletePrefixDominateMinCount = 20;
+constexpr int kIncompletePrefixDominateRatio = 4;
+constexpr double kIncompletePrefixUnlearnedTopMargin = 3.5;
+constexpr double kIncompletePrefixLearnedTopMargin = 1.5;
+
 /** 一条参与候选栏个人排序的自动学习/导入用户词。 */
 struct LearnedCandidate {
   std::string word;
@@ -46,6 +59,37 @@ struct LearnedRankOptions {
 
 /** 按永久选中次数计算饱和加分，不随时间衰减。 */
 double permanentLearnedBoost(int count);
+
+/**
+ * 判断学习候选是否有资格竞争候选第 1 位（与 Android UserPriorityOrder.canClaimTopSlot 统一）：
+ * - 残缺前缀严格要求在系统候选中且长期累计次数 >= 20；
+ * - 完整编码下，系统外 OOV 词需满足 count >= 2、recentAt > 0 或 score >= 2.5，
+ *   防止单次偶发导入错词（count == 1 && recentAt == 0）无条件劫持非空系统首位；
+ * - 系统内词需 count >= 2 或 score >= 2.5。
+ */
+bool canClaimTopSlot(int count, int64_t recentAt, double score,
+                     bool inSystemCandidates, bool incompletePrefix = false);
+
+/** 系统词频/位次先验分：有词典权重时按 0.55 * ln(1 + weight)，OOV (rank < 0) 返回 0.0。 */
+double systemPriorScore(int64_t systemWeight, int systemRank);
+
+/** 判断不完整前缀上某条系统内学习词是否以压倒性纯长期累计次数胜过系统首位。 */
+bool canDominateIncompletePrefixTopSlot(int64_t candSystemWeight,
+                                        int candSystemRank, int candCount,
+                                        int64_t topSystemWeight, int topCount);
+
+/** 个人先验与系统词典权重的平滑对数几率效用函数。 */
+double combinedPersonalUtility(int64_t systemWeight, int systemRank,
+                               int personalCount, int64_t recentAt = 0,
+                               double personalScore = 0.0,
+                               bool incompletePrefix = false);
+
+/** 持久化余温加分（7 天半衰期，90 天外清零）。 */
+double warmBonusScore(int64_t lastUsedSec, int64_t nowSec);
+
+/** 对数词频 + 7 天半衰期余温的长期个人排序分。 */
+double personalPriorityScore(int count, int64_t lastUsedSec = 0,
+                             int64_t nowSec = 0);
 
 /** 候选字数不超过 expectedSyllables；含非汉字字符的候选一律算「不超长」。 */
 bool candidateFitsLength(const std::string &text, int expectedSyllables);
@@ -80,7 +124,8 @@ Candidates partitionRare(Candidates items, const std::set<std::string> &commonCh
  * - 30 分钟近期热槽仅作第 2 位热槽或同分打破器，绝不越过更高长期效用的守擂词劫持第 1 位；
  * - 词典已加载或传入 systemWeightOf 时，未学高频系统词与学习词在同一效用标尺下公平竞争；
  * - 残缺前缀查询（incompletePrefix 或 !exactMatch，如双拼 3 键 uih）严禁靠热槽/余温/OOV 劫持第 1 位，
- *   也禁止低次 OOV 词抢在常见系统词前。
+ *   也禁止低次 OOV 词抢在常见系统词前；
+ * - 完整编码下，count == 1 且非近期的 OOV 词（如导入误词）不得无条件劫持非空系统第 1 位。
  */
 Candidates rankWithLearnedBoost(Candidates items,
                                 const std::vector<LearnedCandidate> &learned,
@@ -88,6 +133,10 @@ Candidates rankWithLearnedBoost(Candidates items,
 
 /** 用户词置顶：priorityWords 按给定顺序提到最前，其余保持原序并去重。 */
 Candidates promote(Candidates items, const std::vector<std::string> &priorityWords);
+
+/** 软前移到第 2 位起（如应用专属词）：严格保留第 1 位首选不被劫持，已有候选保留原 index 并去重。 */
+Candidates promoteToSecondSlot(Candidates items,
+                               const std::vector<std::string> &softPriorityWords);
 
 /** 屏蔽过滤：词面或它的简体形式在 blocked 里就摘掉。 */
 Candidates filterBlocked(Candidates items, const std::set<std::string> &blocked,

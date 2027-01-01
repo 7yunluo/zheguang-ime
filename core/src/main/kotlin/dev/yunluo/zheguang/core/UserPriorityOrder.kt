@@ -4,14 +4,12 @@
 package dev.yunluo.zheguang.core
 
 import kotlin.math.abs
-import kotlin.math.ln
-import kotlin.math.pow
 
 /**
  * 候选栏里用户词的准入与排序：
- * - 用户词（含单字、自动学习词与导入词库）优先于系统词典候选，可竞争首位；
- * - 手动词继续最优先置顶，其余用户词按近期热槽、对数词频+余温与累计次数排序；
- * - Rime 用户词典仍使用渐进门槛，避免一次选词就改变引擎底层权重。
+ * - 核心数值规则（首位资格判定、系统先验、不完整前缀支配、平滑对数几率效用、余温与个人分）
+ *   全部委托共享 C++20 `core-native/src/shape.cpp`，与桌面端共用单一真源；
+ * - 30 分钟热槽支持 `word\tpinyin` 复合键（防止 `na -> 哪` 污染 `ne -> 哪`），同时兼容旧 `word` 键调用。
  */
 object UserPriorityOrder {
 
@@ -29,16 +27,7 @@ object UserPriorityOrder {
         manual || entry.word.codePointCount(0, entry.word.length) == 1 ||
             entry.count >= SYSTEM_WORD_PROMOTE_COUNT
 
-    /**
-     * 判断词条是否应写入 Rime 整句组词词典（`user_words_script`）。
-     *
-     * 与桌面端 `enable_user_dict: false` + 仅词典外多字用户词参组策略对齐：
-     * - 显式手动词始终允许参组；
-     * - 自动学习的单字与系统词典已有词（如「想喝 / 超市 / 一站」）绝不写入 `user_words_script`，
-     *   避免在 Rime `Poet::MakeSentences` 中以高 userdb 权重碾压系统同音词（如「想和」）并挤出整句候选；
-     *   它们的单码排序仍由 `user_words_<schema>` 与 `UserPriorityIndex` 正常负责；
-     * - 词典外自造多字词（如专名「李织烟 / 晢珖」）累计稳定选中后写入，支持自然参组整句。
-     */
+    /** 判断词条是否应写入 Rime 整句组词词典（`user_words_script`）。 */
     fun canComposeInScriptDict(
         entry: UserWordEntry,
         manual: Boolean,
@@ -56,7 +45,7 @@ object UserPriorityOrder {
     /** 近期选词窗口（30 分钟）：刚打过的字词优先前移至第 2 位，过期后平滑回落到对数词频+余温排序。 */
     const val RECENT_WINDOW_MS = 30 * 60_000L
 
-    /** 持久化余温加分上限与 7 天半衰期（90 天外清理，避免大词频差距因余温倒挂，同时新学冷门字仍留在第 2/3 位）。 */
+    /** 持久化余温加分上限与 7 天半衰期（90 天外清理）。 */
     const val WARM_BOOST_MAX = 1.5
     const val WARM_HALF_LIFE_SEC = 7.0 * 24.0 * 3600.0
     const val WARM_MAX_AGE_SEC = 90L * 24L * 3600L
@@ -87,14 +76,7 @@ object UserPriorityOrder {
 
     private const val SCORE_EPSILON = 1e-9
 
-    /**
-     * 判断一条学习候选是否有资格抢占候选第 1 位（否则降落到第 2 位，防止单次偶发误选或 30 分钟热槽劫持系统首选）。
-     *
-     * 规则：
-     * - 不完整前缀（如 3 键双拼 `uih`）绝不允许词典外 OOV 词或低次/热槽词抢占第 1 位，须达到 [INCOMPLETE_PREFIX_DOMINATE_MIN_COUNT]；
-     * - 完整编码下，词典外新造词（不在原系统候选中）或累计选中达到 [ONE_OFF_GUARD_MIN_COUNT]（≥2 次）可竞争首位；
-     * - 30 分钟近期热槽已降级至第 2 位，不再单独赋予第 1 位抢占资格。
-     */
+    /** 判断一条学习候选是否有资格抢占候选第 1 位（委托共享 C++20 `zg::canClaimTopSlot`）。 */
     fun canClaimTopSlot(
         count: Int,
         recentAt: Long,
@@ -102,25 +84,23 @@ object UserPriorityOrder {
         inSystemCandidates: Boolean,
         incompletePrefix: Boolean = false,
     ): Boolean {
-        if (incompletePrefix) {
-            return inSystemCandidates && count >= INCOMPLETE_PREFIX_DOMINATE_MIN_COUNT
-        }
-        if (!inSystemCandidates) return true
-        if (count >= ONE_OFF_GUARD_MIN_COUNT) return true
-        return score >= ONE_OFF_TOP1_SCORE_THRESHOLD
+        CoreNative.ensureLoaded()
+        return CoreNative.nativeCanClaimTopSlot(
+            count = count,
+            recentAt = recentAt,
+            score = score,
+            inSystemCandidates = inSystemCandidates,
+            incompletePrefix = incompletePrefix,
+        )
     }
 
-    /** 系统词频/位次先验分：有词典权重时按 `0.55 * ln(1 + weight)`，词典外 OOV（`rank < 0`）严格返回 `0.0`。 */
-    fun systemPrior(systemWeight: Long, systemRank: Int): Double = when {
-        systemWeight > 0L -> ln(1.0 + systemWeight.toDouble()) * 0.55
-        systemRank >= 0 -> (4.5 - ln(1.0 + systemRank.toDouble()) * 1.15).coerceAtLeast(0.0)
-        else -> 0.0
+    /** 系统词频/位次先验分（委托共享 C++20 `zg::systemPriorScore`）。 */
+    fun systemPrior(systemWeight: Long, systemRank: Int): Double {
+        CoreNative.ensureLoaded()
+        return CoreNative.nativeSystemPriorScore(systemWeight, systemRank)
     }
 
-    /**
-     * 判断不完整前缀（如 `uih`）上某条系统内学习词是否以压倒性的纯长期累计次数胜过系统首选，
-     * 严格忽略 30 分钟热槽与余温加分，保护用户首位肌肉记忆。
-     */
+    /** 判断不完整前缀上某条系统内学习词是否以压倒性的纯长期累计次数胜过系统首选。 */
     fun canDominateIncompletePrefixTopSlot(
         candSystemWeight: Long,
         candSystemRank: Int,
@@ -128,23 +108,17 @@ object UserPriorityOrder {
         topSystemWeight: Long,
         topCount: Int,
     ): Boolean {
-        if (candCount < INCOMPLETE_PREFIX_DOMINATE_MIN_COUNT) return false
-        if (topCount > 0 && candCount < topCount * INCOMPLETE_PREFIX_DOMINATE_RATIO) return false
-        val topSysPrior = systemPrior(topSystemWeight, systemRank = 0)
-        val candSysPrior = systemPrior(candSystemWeight, systemRank = candSystemRank)
-        val topPure = topSysPrior + if (topCount > 0) ln(1.0 + topCount.toDouble()) else 0.0
-        val candPure = candSysPrior + ln(1.0 + candCount.toDouble())
-        val margin = if (topCount > 0) INCOMPLETE_PREFIX_LEARNED_TOP_MARGIN else INCOMPLETE_PREFIX_UNLEARNED_TOP_MARGIN
-        return candPure > topPure + margin
+        CoreNative.ensureLoaded()
+        return CoreNative.nativeCanDominateIncompletePrefixTopSlot(
+            candSystemWeight = candSystemWeight,
+            candSystemRank = candSystemRank,
+            candCount = candCount,
+            topSystemWeight = topSystemWeight,
+            topCount = topCount,
+        )
     }
 
-    /**
-     * 个人先验与系统词典权重的平滑对数几率效用函数，用于统一度量个人词与系统候选的相对胜率。
-     *
-     * - `count == 1` 按置信度系数 `n / (n + 1) = 0.5` 衰减，避免盖过超高频系统词；
-     * - 近期热槽改为有界加分 [RECENT_UTILITY_BONUS]（不用于夺取第 1 位）；
-     * - 不完整前缀上的词典外 OOV 词不享有热槽与稳定词快车道，须按真实个人次数与系统词公平竞争。
-     */
+    /** 个人先验与系统词典权重的平滑对数几率效用函数（委托共享 C++20 `zg::combinedPersonalUtility`）。 */
     fun combinedUtility(
         systemWeight: Long,
         systemRank: Int,
@@ -153,33 +127,25 @@ object UserPriorityOrder {
         personalScore: Double = 0.0,
         incompletePrefix: Boolean = false,
     ): Double {
-        val sysPrior = systemPrior(systemWeight, systemRank)
-        val times = personalCount.coerceAtLeast(0)
-        if (times == 0 && recentAt <= 0L && personalScore <= 0.0) return sysPrior
-        val effScore = if (personalScore > 0.0) personalScore else ln(1.0 + times.toDouble())
-        val confidence = if (times > 0) times.toDouble() / (times + 1.0) else 0.5
-        val isOov = systemWeight <= 0L && systemRank < 0
-        val recencyBonus = if (recentAt > 0L && !(incompletePrefix && isOov)) RECENT_UTILITY_BONUS else 0.0
-        val establishedBonus = if (times >= ONE_OFF_GUARD_MIN_COUNT && !(incompletePrefix && isOov)) {
-            ESTABLISHED_UTILITY_BONUS
-        } else {
-            0.0
-        }
-        val personalUtility = effScore * 1.35 * confidence + recencyBonus + establishedBonus
-        return sysPrior + personalUtility
+        CoreNative.ensureLoaded()
+        return CoreNative.nativeCombinedPersonalUtility(
+            systemWeight = systemWeight,
+            systemRank = systemRank,
+            personalCount = personalCount,
+            recentAt = recentAt,
+            personalScore = personalScore,
+            incompletePrefix = incompletePrefix,
+        )
     }
 
-    /**
-     * 判断一条用户词是否参与候选栏的永久个人排序。
-     * 手动词走最优先强置顶；自动学习与导入的词和单字均优先于系统词典参与竞争。
-     */
+    /** 判断一条用户词是否参与候选栏的永久个人排序。 */
     fun shouldApplyPersonalBoost(entry: UserWordEntry, isManual: Boolean): Boolean =
         entry.word.isNotEmpty() && (isManual || entry.count > 0)
 
-    /** 按永久选中次数计算饱和加分，不随时间衰减。 */
+    /** 按永久选中次数计算饱和加分，不随时间衰减（委托共享 C++20 `zg::permanentLearnedBoost`）。 */
     fun permanentBoost(count: Int): Double {
-        val times = count.coerceAtLeast(1).toDouble()
-        return LEARNED_BOOST_MAX * times / (times + LEARNED_BOOST_PIVOT)
+        CoreNative.ensureLoaded()
+        return CoreNative.nativePermanentLearnedBoost(count)
     }
 
     /** 判断词条是否可以写入 Rime 的强权重层（单字与多字词统一规则）。 */
@@ -194,7 +160,11 @@ object UserPriorityOrder {
         return entry.count >= SYSTEM_WORD_PROMOTE_COUNT || recentBurst
     }
 
-    /** 窗口内有效近期时间戳；不在窗口内返回 0。 */
+    /** 构造按读音隔离的 30 分钟热槽键（`word\tpinyin`）。 */
+    fun recentKey(word: String, pinyin: String): String =
+        if (pinyin.isEmpty()) word else "$word\t$pinyin"
+
+    /** 窗口内有效近期时间戳（按 `word` 查）；不在窗口内返回 0。 */
     fun activeRecentAt(word: String, learnedAt: Map<String, Long>, now: Long): Long {
         if (learnedAt.isEmpty() || now <= 0L) return 0L
         val at = learnedAt[word] ?: return 0L
@@ -202,21 +172,44 @@ object UserPriorityOrder {
         return if (age in 0L..RECENT_WINDOW_MS) at else 0L
     }
 
-    /** 持久化余温加分：按 7 天半衰期平滑衰减，超出 90 天或无记录返回 0。 */
-    fun warmBonus(lastUsedSec: Long, nowSec: Long): Double {
-        if (lastUsedSec <= 0L || nowSec <= 0L) return 0.0
-        val age = nowSec - lastUsedSec
-        if (age < 0L || age > WARM_MAX_AGE_SEC) return 0.0
-        return WARM_BOOST_MAX * 0.5.pow(age.toDouble() / WARM_HALF_LIFE_SEC)
+    /**
+     * 窗口内有效近期时间戳（优先按 `word\tpinyin` 读音隔离键查找，防止 `na -> 哪` 污染 `ne -> 哪`；
+     * 若表中存的是旧 `word` 键则回退兼容）。
+     */
+    fun activeRecentAt(
+        word: String,
+        pinyin: String,
+        learnedAt: Map<String, Long>,
+        now: Long,
+    ): Long {
+        if (learnedAt.isEmpty() || now <= 0L) return 0L
+        val at = if (pinyin.isNotEmpty()) {
+            learnedAt["$word\t$pinyin"] ?: learnedAt[word]
+        } else {
+            learnedAt[word]
+        } ?: return 0L
+        val age = now - at
+        return if (age in 0L..RECENT_WINDOW_MS) at else 0L
     }
 
-    /** 对数词频 + 7 天半衰期余温的长期个人排序分。 */
-    fun personalScore(count: Int, lastUsedSec: Long = 0L, nowSec: Long = 0L): Double =
-        ln(1.0 + count.coerceAtLeast(0).toDouble()) + warmBonus(lastUsedSec, nowSec)
+    /** 持久化余温加分（委托共享 C++20 `zg::warmBonusScore`）。 */
+    fun warmBonus(lastUsedSec: Long, nowSec: Long): Double {
+        CoreNative.ensureLoaded()
+        return CoreNative.nativeWarmBonusScore(lastUsedSec, nowSec)
+    }
+
+    /** 对数词频 + 7 天半衰期余温的长期个人排序分（委托共享 C++20 `zg::personalPriorityScore`）。 */
+    fun personalScore(count: Int, lastUsedSec: Long = 0L, nowSec: Long = 0L): Double {
+        CoreNative.ensureLoaded()
+        return CoreNative.nativePersonalPriorityScore(count, lastUsedSec, nowSec)
+    }
 
     /**
      * 按「对数词频 + 7 天余温」降序排列用户词（严格保护第 1 位长期高频词），
      * 30 分钟内刚选中的词降级为第 2 位热槽（不压过更强的第 1 位），同分时按累计次数、精确读音与近期时间排序。
+     *
+     * [allowWarmBoost] 可选回调：对多音字罕见读音（如 `哪@ne`、`没@mo`）返回 false，
+     * 阻止 2 列 `learned_recent.tsv` 产生的跨读音余温加分污染罕见读法。
      */
     fun order(
         entries: List<UserWordEntry>,
@@ -225,19 +218,24 @@ object UserPriorityOrder {
         now: Long = 0L,
         lastUsedSec: Map<String, Long> = emptyMap(),
         nowSec: Long = 0L,
+        allowWarmBoost: ((UserWordEntry) -> Boolean)? = null,
     ): List<UserWordEntry> {
         if (entries.size < 2) return entries
+        fun entryWarmSec(entry: UserWordEntry): Long {
+            if (allowWarmBoost != null && !allowWarmBoost(entry)) return 0L
+            return lastUsedSec[entry.word] ?: 0L
+        }
         val sorted = entries.sortedWith(
             Comparator { a, b ->
-                val scoreA = personalScore(a.count, lastUsedSec[a.word] ?: 0L, nowSec)
-                val scoreB = personalScore(b.count, lastUsedSec[b.word] ?: 0L, nowSec)
+                val scoreA = personalScore(a.count, entryWarmSec(a), nowSec)
+                val scoreB = personalScore(b.count, entryWarmSec(b), nowSec)
                 if (abs(scoreA - scoreB) > SCORE_EPSILON) return@Comparator scoreB.compareTo(scoreA)
                 if (a.count != b.count) return@Comparator b.count.compareTo(a.count)
                 val exactA = a.word in exactWords
                 val exactB = b.word in exactWords
                 if (exactA != exactB) return@Comparator if (exactA) -1 else 1
-                val recA = activeRecentAt(a.word, learnedAt, now)
-                val recB = activeRecentAt(b.word, learnedAt, now)
+                val recA = activeRecentAt(a.word, a.pinyin, learnedAt, now)
+                val recB = activeRecentAt(b.word, b.pinyin, learnedAt, now)
                 if (recA != recB) return@Comparator recB.compareTo(recA)
                 0
             },
@@ -247,7 +245,7 @@ object UserPriorityOrder {
         val restTail = ArrayList<UserWordEntry>(sorted.size - 1)
         for (i in 1 until sorted.size) {
             val entry = sorted[i]
-            val rec = activeRecentAt(entry.word, learnedAt, now)
+            val rec = activeRecentAt(entry.word, entry.pinyin, learnedAt, now)
             if (rec > 0L) {
                 recentTail.add(entry to rec)
             } else {
@@ -263,10 +261,7 @@ object UserPriorityOrder {
         }
     }
 
-    /**
-     * 下拉候选面板「单字」模式的排序：严格按用户输入次数降序，
-     * 次数相同时精确读音优先，再相同时按最近一次选中时间降序（其余保持输入顺序）。
-     */
+    /** 下拉候选面板「单字」模式的排序：严格按用户输入次数降序，支持 `word\tpinyin` 近期键。 */
     fun orderSingleChars(
         entries: List<UserWordEntry>,
         learnedAt: Map<String, Long>,
@@ -274,6 +269,8 @@ object UserPriorityOrder {
     ): List<UserWordEntry> = entries.sortedWith(
         compareByDescending<UserWordEntry> { it.count }
             .thenByDescending { it.word in exactWords }
-            .thenByDescending { learnedAt[it.word] ?: Long.MIN_VALUE },
+            .thenByDescending {
+                learnedAt["${it.word}\t${it.pinyin}"] ?: learnedAt[it.word] ?: Long.MIN_VALUE
+            },
     )
 }

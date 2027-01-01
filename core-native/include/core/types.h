@@ -94,6 +94,12 @@ struct CandidateEvidence {
   bool userPinned = false;
   bool userLearned = false;
   bool completion = false;
+  int userLearnedCount = 0;
+  float editCost = 0.0f;
+  bool fuzzyMatched = false;
+  uint64_t readingWeight = 0;
+  uint64_t maxWordWeight = 0;
+  bool ctxCompoundReadingMatch = false;
 };
 
 using CandidateEvidenceList = std::vector<CandidateEvidence>;
@@ -173,6 +179,7 @@ struct Candidate {
   bool completion = false;
   /** 实际要上屏的完整文本（为空时等同于 text；快捷短语用它区分 24 字单行预览与多行/长文本原文）。 */
   std::string commitText;
+  int userLearnedCount = 0;
 
   const std::string &effectiveCommitText() const {
     return commitText.empty() ? text : commitText;

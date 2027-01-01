@@ -67,6 +67,10 @@ data class CandidateEvidence(
     val completion: Boolean = false,
     val editCost: Float = 0f,
     val fuzzyMatched: Boolean = false,
+    val userLearnedCount: Int = 0,
+    val readingWeight: Long = 0L,
+    val maxWordWeight: Long = 0L,
+    val ctxCompoundReadingMatch: Boolean = false,
 )
 
 /** 单次重排的结构化 trace（生产环境仅在诊断开关打开时格式化输出）。 */

@@ -95,6 +95,12 @@ class AppModeMemory {
   bool dirty_ = false;
 };
 
+/** AppWords 的应用标识归一化策略：桌面端归一进程名/Bundle ID，Android 端保留完整包名。 */
+enum class AppIdPolicy {
+  NormalizeDesktop,
+  PreserveRaw,
+};
+
 /**
  * 按应用编码索引的高区分度词表（app_words.tsv，仅本地存储，不跨端同步敏感上下文）。
  * 采用 PMI/Lift 门控（lift > 0.7 且衰减频次 >= 2）过滤跨应用高频通用词。
@@ -102,28 +108,67 @@ class AppModeMemory {
 class AppWords {
  public:
   static constexpr size_t kMaxWordsPerApp = 500;
-  static constexpr size_t kMaxApps = 64;
+  static constexpr size_t kMaxApps = 200;
   static constexpr double kHalfLifeDays = 30.0;
+  static constexpr int64_t kMaxAgeSec = 180LL * 24 * 3600;
   static constexpr double kMinLift = 0.7;
   static constexpr double kMinCount = 2.0;
 
-  AppWords() = default;
+  struct ScoredAppWord {
+    std::string word;
+    double effectiveCount = 0.0;
+    double lift = 0.0;
+    float boost = 0.0f;
+  };
+
+  explicit AppWords(AppIdPolicy policy = AppIdPolicy::NormalizeDesktop)
+      : policy_(policy) {}
 
   static AppWords &instance();
 
   void load(const std::string &path);
+  /** 从 TSV 文本解析（兼容桌面 5 列与 Android 3/4/5 列格式）。 */
+  void parseFromText(const std::string &text, int64_t nowSec = 0);
+  /** 序列化为 TSV 文本。 */
+  std::string toText(int64_t nowSec = 0) const;
   bool flush(bool force = true);
   void reset();
 
   void record(const std::string &appId,
               const std::string &word,
               const std::string &code = {},
-              int64_t nowSec = 0);
+              int64_t nowSec = 0,
+              const std::string &initialsCode = {});
+
+  /** 原子回滚指定应用下某个词的频次（退格误上屏撤销用）。 */
+  bool decrement(const std::string &appId,
+                 const std::string &word,
+                 double amount = 1.0,
+                 int64_t nowSec = 0);
+
+  /** 从所有应用中删除指定词（及其简体形式）；有删除返回 true。 */
+  bool removeWord(const std::string &word);
+
+  /** 返回指定应用下衰减频次最高的若干词（>= minCount）。 */
+  std::vector<std::string> top(const std::string &appId,
+                               size_t limit = 2,
+                               int minCount = 1,
+                               int64_t nowSec = 0) const;
+
+  /** 按编码（精确编码、简拼首字母或英文前缀）召回通过 PMI/Lift 门控的专属词及打分。 */
+  std::vector<ScoredAppWord> lookupByCode(const std::string &appId,
+                                          const std::string &code,
+                                          size_t limit = 6,
+                                          double minCount = kMinCount,
+                                          double minLift = kMinLift,
+                                          int64_t nowSec = 0) const;
 
   /** 计算某个词在指定应用下的 PMI/Lift 门控增益（[0, 2.2]）。 */
   float boostFor(const std::string &appId,
                  const std::string &word,
-                 int64_t nowSec = 0) const;
+                 int64_t nowSec = 0,
+                 double minCount = kMinCount,
+                 double minLift = kMinLift) const;
 
   /** 按编码返回该应用下通过 PMI/Lift 门控的专属词列表。 */
   std::vector<std::string> candidatesFor(const std::string &appId,
@@ -135,6 +180,7 @@ class AppWords {
   struct WordStat {
     double count = 0.0;
     std::string code;
+    std::string initialsCode;
     int64_t lastSec = 0;
   };
 
@@ -145,12 +191,15 @@ class AppWords {
 
   static int64_t resolveNowSec(int64_t nowSec);
   static double decayFactor(int64_t lastSec, int64_t nowSec);
+  std::string resolveAppKey(const std::string &appId) const;
   double computeLiftLocked(const std::string &appKey,
                            const std::string &word,
                            int64_t nowSec,
                            double *decayedAppCountOut = nullptr) const;
   void pruneAppLocked(AppBucket &bucket, int64_t nowSec);
+  void evictOldestAppLocked(int64_t nowSec);
 
+  AppIdPolicy policy_ = AppIdPolicy::NormalizeDesktop;
   mutable std::mutex mutex_;
   std::string path_;
   std::unordered_map<std::string, AppBucket> apps_;

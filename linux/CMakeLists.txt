@@ -26,6 +26,11 @@ pkg_check_modules(RIME REQUIRED IMPORTED_TARGET rime)
 
 include(tools/onnxruntime.cmake)
 
+set(ZG_CORE_NATIVE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../core-native")
+if(NOT TARGET zg_shared_core)
+  add_subdirectory("${ZG_CORE_NATIVE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/core-native")
+endif()
+
 # 引擎与智能输入逻辑：不依赖 fcitx5，命令行与插件共用
 file(GLOB ZG_CORE_SOURCES CONFIGURE_DEPENDS
   ${CMAKE_CURRENT_SOURCE_DIR}/src/core/*.cpp
@@ -36,7 +41,7 @@ target_include_directories(zg_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 if(ZG_ONNXRUNTIME_INCLUDE_DIR)
   target_include_directories(zg_core PRIVATE "${ZG_ONNXRUNTIME_INCLUDE_DIR}")
 endif()
-target_link_libraries(zg_core PUBLIC PkgConfig::RIME ZLIB::ZLIB Threads::Threads ${CMAKE_DL_LIBS})
+target_link_libraries(zg_core PUBLIC zg_shared_core PkgConfig::RIME ZLIB::ZLIB Threads::Threads ${CMAKE_DL_LIBS})
 
 add_executable(zheguang-cli src/app/cli_main.cpp)
 target_link_libraries(zheguang-cli PRIVATE zg_core PkgConfig::RIME)
@@ -55,7 +60,8 @@ if(ZG_BUILD_TESTS)
     add_executable(${test_name} ${test_source})
     target_link_libraries(${test_name} PRIVATE zg_core)
     target_include_directories(${test_name} PRIVATE
-      ${CMAKE_CURRENT_SOURCE_DIR}/src/core)
+      ${CMAKE_CURRENT_SOURCE_DIR}/src/core
+      ${ZG_CORE_NATIVE_DIR}/include/core)
     # 测试里的辅助函数不一定每个用例都用得上
     target_compile_options(${test_name} PRIVATE -Wno-unused-function -Wno-unused-variable -Wno-unused-but-set-variable)
     # 用例读的夹具与随包词库都在仓库里，用编译期宏把绝对路径带进去

@@ -453,7 +453,11 @@ void testHybridPromotionRules() {
     zg::AssembleOptions oovOpts;
     oovOpts.schema = "zheguang_pinyin";
     oovOpts.correction = false;
-    oovOpts.learnedCandidates = {{zheguangEntries[0].word, zheguangEntries[0].count}};
+    oovOpts.learnedCandidates = {{zheguangEntries[0].word,
+                                  zheguangEntries[0].count,
+                                  zheguangEntries[0].recentAt,
+                                  zheguangEntries[0].personalScore,
+                                  zheguangEntries[0].exactMatch}};
     zg::Candidates longRaw = {{"折光", "zhe guang", 0}, {"遮光", "zhe guang", 1}};
     for (int i = 2; i < 40; ++i) {
       longRaw.push_back({"这", "zhe", i});
@@ -621,6 +625,40 @@ void testRemovePersisted(const std::filesystem::path &root) {
   CHECK(words.contains("词库"));
 }
 
+void testLongFuzzyAndPerReadingHotSlot(const std::filesystem::path &root) {
+  zg::WordSet::instance().load(
+      std::string(ZG_TEST_DIR) +
+      "/../../engine-rime/src/main/assets/rime/zheguang_pinyin_26.dict.yaml");
+  zg::UserWords &words = zg::UserWords::instance();
+  words.reset();
+  words.load(zg::pathToUtf8(root));
+
+  // 1) kMaxFuzzySyllables >= 6：4 音节双拼模糊音 xkbnqmye (ing_in) 命中 新标签页 (xin biao qian ye)
+  words.upsert("新标签页", "xin biao qian ye", 5, /*persist=*/false,
+               /*manual=*/false);
+  const auto fuzzy4 = words.priorityEntriesFor("xkbnqmye", "zheguang_flypy",
+                                               {"ing_in"});
+  CHECK(!fuzzy4.empty() && fuzzy4.front().word == "新标签页");
+
+  // 2) 30 分钟热槽按「词\t拼音」隔离：刚打 na -> 哪 不得污染 ne -> 哪 的热槽与跨重启余温
+  words.upsert("呢", "ne", 50, /*persist=*/true, /*manual=*/false);
+  words.upsert("哪", "ne", 2, /*persist=*/true, /*manual=*/false);
+  CHECK(words.learnPinyin("哪", "na", /*wasFirstSlot=*/false, /*persist=*/true));
+  const auto neNow = words.priorityEntriesFor("ne", "zheguang_flypy");
+  CHECK(neNow.size() >= 2 && neNow[0].word == "呢");
+  bool naInNeHasRecent = false;
+  double naInNeScore = 0.0;
+  for (const auto &e : neNow) {
+    if (e.word == "哪") {
+      naInNeHasRecent = (e.recentAt > 0);
+      naInNeScore = e.personalScore;
+    }
+  }
+  CHECK(!naInNeHasRecent);
+  // 罕见多音字读法 哪@ne 不得继承 哪@na 写入 learned_recent.tsv 的跨重启余温（应仅等于 ln(1+2)）
+  CHECK(naInNeScore < 1.2);
+}
+
 }  // namespace
 
 int main() {
@@ -644,6 +682,7 @@ int main() {
   testHybridPromotionRules();
   testSentenceCorrection();
   testRemovePersisted(root);
+  testLongFuzzyAndPerReadingHotSlot(root);
 
   std::filesystem::remove_all(root);
   if (gFailures == 0) {

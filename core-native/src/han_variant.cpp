@@ -1,9 +1,10 @@
 // SPDX-FileCopyrightText: 2026 7yunluo
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-#include "han_variant.h"
+#include "core/han_variant.h"
 
 #include <algorithm>
+#include <string_view>
 
 #include "core/text.h"
 
@@ -30,6 +31,12 @@ HanVariant &HanVariant::instance() {
   return table;
 }
 
+void HanVariant::reset() {
+  t2s_ = Table{};
+  s2t_ = Table{};
+  loaded_ = false;
+}
+
 bool HanVariant::load(const std::string &t2sPath, const std::string &s2tPath) {
   if (loaded_) {
     return true;
@@ -37,6 +44,22 @@ bool HanVariant::load(const std::string &t2sPath, const std::string &s2tPath) {
   Table t2s;
   Table s2t;
   if (!loadTable(t2sPath, t2s) || !loadTable(s2tPath, s2t)) {
+    return false;
+  }
+  t2s_ = std::move(t2s);
+  s2t_ = std::move(s2t);
+  loaded_ = true;
+  return true;
+}
+
+bool HanVariant::loadFromBuffers(std::string_view t2sData,
+                                 std::string_view s2tData) {
+  if (loaded_) {
+    return true;
+  }
+  Table t2s;
+  Table s2t;
+  if (!loadTableFromText(t2sData, t2s) || !loadTableFromText(s2tData, s2t)) {
     return false;
   }
   t2s_ = std::move(t2s);
@@ -53,18 +76,17 @@ std::string HanVariant::toTraditional(const std::string &text) const {
   return convert(text, s2t_);
 }
 
-bool HanVariant::loadTable(const std::string &path, Table &table) {
-  const std::string data = readTextFile(path);
+bool HanVariant::loadTableFromText(std::string_view data, Table &table) {
   if (data.empty()) {
     return false;
   }
   size_t begin = 0;
   while (begin < data.size()) {
     size_t end = data.find('\n', begin);
-    if (end == std::string::npos) {
+    if (end == std::string_view::npos) {
       end = data.size();
     }
-    std::string line = data.substr(begin, end - begin);
+    std::string line(data.substr(begin, end - begin));
     begin = end + 1;
     stripCr(line);
     if (line.empty() || line[0] == '#') {
@@ -88,6 +110,11 @@ bool HanVariant::loadTable(const std::string &path, Table &table) {
     table.entries.emplace(key, value);
   }
   return !table.entries.empty();
+}
+
+bool HanVariant::loadTable(const std::string &path, Table &table) {
+  const std::string data = readTextFile(path);
+  return loadTableFromText(data, table);
 }
 
 std::string HanVariant::convert(const std::string &text, const Table &table) {
