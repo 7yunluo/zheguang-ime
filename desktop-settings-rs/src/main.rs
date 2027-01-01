@@ -70,13 +70,14 @@ use crate::paths::{
 };
 use crate::platform::{
     acquire_single_instance, apply_window_chrome, begin_window_drag, begin_window_resize,
-    flush_win10_maximize_frame, focus_window, install_pre_show_frameless_hook,
-    is_effective_autostart_enabled, is_fcitx5_running, is_hklm_autostart_registered,
-    is_macos_imk_installed, is_macos_imk_running, is_server_process_running, is_tsf_tip_registered,
-    is_window_maximized, is_zheguang_addon_installed, launch_installer, minimize_window,
-    notify_macos_config_changed, notify_macos_skin_changed, open_directory_in_file_manager,
-    open_fcitx5_configtool, open_macos_keyboard_settings, open_windows_language_settings,
-    open_windows_mic_privacy_settings, query_system_theme_state,
+    cleanup_window_on_exit, flush_win10_maximize_frame, focus_window,
+    install_pre_show_frameless_hook, is_effective_autostart_enabled, is_fcitx5_running,
+    is_hklm_autostart_registered, is_macos_imk_installed, is_macos_imk_running,
+    is_server_process_running, is_tsf_tip_registered, is_window_maximized,
+    is_zheguang_addon_installed, launch_installer, minimize_window, notify_macos_config_changed,
+    notify_macos_skin_changed, open_directory_in_file_manager, open_fcitx5_configtool,
+    open_macos_keyboard_settings, open_windows_language_settings,
+    open_windows_mic_privacy_settings, prepare_window_close, query_system_theme_state,
     register_single_instance_raise_handler, resolve_sibling_executable, restart_fcitx5,
     restart_macos_imk, restart_server_process, run_hidden_process_capture,
     set_user_autostart_enabled, signal_running_server_deploy, toggle_window_maximize,
@@ -5482,8 +5483,18 @@ fn main() -> Result<(), slint::PlatformError> {
         let weak = ui.as_weak();
         ui.on_close_window(move || {
             if let Some(win) = weak.upgrade() {
+                prepare_window_close(win.window());
                 let _ = win.hide();
             }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        ui.window().on_close_requested(move || {
+            if let Some(win) = weak.upgrade() {
+                prepare_window_close(win.window());
+            }
+            slint::CloseRequestResponse::HideWindow
         });
     }
     {
@@ -9789,5 +9800,6 @@ fn main() -> Result<(), slint::PlatformError> {
     // window is closed.
     #[cfg(windows)]
     shutdown_native_preview();
+    cleanup_window_on_exit();
     res
 }

@@ -486,9 +486,11 @@ mod imp {
     use crate::model::build_settings_mutex_name;
     use crate::skin_settings::abgr_to_opaque_argb;
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows_sys::core::{GUID, HRESULT};
     use windows_sys::Win32::Foundation::{
         CloseHandle, GetLastError, LocalFree, ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS,
-        ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
+        ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, S_FALSE,
+        S_OK, WPARAM,
     };
     use windows_sys::Win32::Graphics::Dwm::{DwmGetColorizationColor, DwmSetWindowAttribute};
     use windows_sys::Win32::Graphics::Gdi::{
@@ -497,6 +499,10 @@ mod imp {
     };
     use windows_sys::Win32::Security::Authorization::ConvertSidToStringSidW;
     use windows_sys::Win32::Security::{GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER};
+    use windows_sys::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
+        COINIT_APARTMENTTHREADED,
+    };
     use windows_sys::Win32::System::Registry::{
         RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW,
         RegSetValueExW, HKEY, HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE,
@@ -512,10 +518,11 @@ mod imp {
     };
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CallNextHookEx, CallWindowProcW, DefWindowProcW, EnumWindows, FindWindowW,
-        GetWindowLongPtrW, GetWindowRect, GetWindowTextW, IsIconic, IsWindowVisible, IsZoomed,
-        PostMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, SetWindowsHookExW,
-        ShowWindow, UnhookWindowsHookEx, CWPSTRUCT, GWLP_WNDPROC, GWL_STYLE, HHOOK, MINMAXINFO,
+        CallNextHookEx, CallWindowProcW, DefWindowProcW, DestroyWindow, DispatchMessageW,
+        EnumWindows, FindWindowW, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, IsIconic,
+        IsWindow, IsWindowVisible, IsZoomed, PeekMessageW, PostMessageW, SetForegroundWindow,
+        SetWindowLongPtrW, SetWindowPos, SetWindowsHookExW, ShowWindow, TranslateMessage,
+        UnhookWindowsHookEx, CWPSTRUCT, GWLP_WNDPROC, GWL_STYLE, HHOOK, MINMAXINFO, MSG, PM_REMOVE,
         SC_MAXIMIZE, SC_MINIMIZE, SC_MOVE, SC_RESTORE, SC_SIZE, SIZE_MAXIMIZED, SIZE_MINIMIZED,
         SIZE_RESTORED, STYLESTRUCT, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
         SWP_NOZORDER, SW_RESTORE, SW_SHOWNORMAL, WH_CALLWNDPROC, WMSZ_BOTTOM, WMSZ_BOTTOMLEFT,
@@ -671,11 +678,83 @@ mod imp {
 
     thread_local! {
         static LAST_CHROME: std::cell::Cell<Option<ChromeCache>> = const { std::cell::Cell::new(None) };
+        static MAIN_HWND: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
         static SUBCLASSED_HWND: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
         static ORIG_WNDPROC: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
         static PRE_SHOW_HOOK: std::cell::Cell<HHOOK> = const { std::cell::Cell::new(std::ptr::null_mut()) };
         static IN_RGN_SWP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         static WAS_MINIMIZED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    #[repr(C)]
+    #[allow(non_snake_case)]
+    struct ITaskbarListVtbl {
+        QueryInterface: unsafe extern "system" fn(
+            *mut std::ffi::c_void,
+            *const GUID,
+            *mut *mut std::ffi::c_void,
+        ) -> HRESULT,
+        AddRef: unsafe extern "system" fn(*mut std::ffi::c_void) -> u32,
+        Release: unsafe extern "system" fn(*mut std::ffi::c_void) -> u32,
+        HrInit: unsafe extern "system" fn(*mut ITaskbarList) -> HRESULT,
+        AddTab: unsafe extern "system" fn(*mut ITaskbarList, HWND) -> HRESULT,
+        DeleteTab: unsafe extern "system" fn(*mut ITaskbarList, HWND) -> HRESULT,
+        ActivateTab: unsafe extern "system" fn(*mut ITaskbarList, HWND) -> HRESULT,
+        SetActiveAlt: unsafe extern "system" fn(*mut ITaskbarList, HWND) -> HRESULT,
+    }
+
+    #[repr(C)]
+    #[allow(non_snake_case)]
+    struct ITaskbarList {
+        lpVtbl: *const ITaskbarListVtbl,
+    }
+
+    const CLSID_TASKBAR_LIST: GUID = GUID {
+        data1: 0x56fd_f344,
+        data2: 0xfd6d,
+        data3: 0x11d0,
+        data4: [0x95, 0x8a, 0x00, 0x60, 0x97, 0xc9, 0xa0, 0x90],
+    };
+
+    const IID_ITASKBAR_LIST: GUID = GUID {
+        data1: 0x56fd_f342,
+        data2: 0xfd6d,
+        data3: 0x11d0,
+        data4: [0x95, 0x8a, 0x00, 0x60, 0x97, 0xc9, 0xa0, 0x90],
+    };
+
+    /// Explicitly removes `hwnd` from Explorer's taskbar and Alt+Tab list via `ITaskbarList::DeleteTab`.
+    /// Prevents Windows 11 Explorer from keeping a stale no-thumbnail ghost entry in Alt+Tab when
+    /// Slint/winit hides the window and exits the event loop before async `DESTROY_MSG_ID` runs.
+    fn delete_taskbar_tab(hwnd: HWND) {
+        if hwnd.is_null() {
+            return;
+        }
+        unsafe {
+            let init_hr = CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32);
+            let should_uninit = init_hr == S_OK || init_hr == S_FALSE;
+            let mut raw: *mut std::ffi::c_void = std::ptr::null_mut();
+            let hr = CoCreateInstance(
+                &CLSID_TASKBAR_LIST,
+                std::ptr::null_mut(),
+                CLSCTX_INPROC_SERVER,
+                &IID_ITASKBAR_LIST,
+                &mut raw,
+            );
+            if hr >= 0 && !raw.is_null() {
+                let tbl = raw as *mut ITaskbarList;
+                let vtbl = (*tbl).lpVtbl;
+                if !vtbl.is_null() {
+                    if ((*vtbl).HrInit)(tbl) >= 0 {
+                        let _ = ((*vtbl).DeleteTab)(tbl, hwnd);
+                    }
+                    ((*vtbl).Release)(raw);
+                }
+            }
+            if should_uninit {
+                CoUninitialize();
+            }
+        }
     }
 
     unsafe extern "system" fn frameless_wndproc(
@@ -804,6 +883,9 @@ mod imp {
                 }
             }
             WM_NCDESTROY => {
+                if MAIN_HWND.with(|c| c.get()) == hwnd as usize {
+                    MAIN_HWND.with(|c| c.set(0));
+                }
                 if SUBCLASSED_HWND.with(|c| c.get()) == hwnd as usize {
                     if orig_raw != 0 {
                         unsafe { SetWindowLongPtrW(hwnd, GWLP_WNDPROC, orig_raw) };
@@ -921,6 +1003,7 @@ mod imp {
         if hwnd_key == 0 {
             return;
         }
+        MAIN_HWND.with(|c| c.set(hwnd_key));
         let hook = PRE_SHOW_HOOK.with(|c| c.replace(std::ptr::null_mut()));
         if !hook.is_null() {
             unsafe { UnhookWindowsHookEx(hook) };
@@ -1177,6 +1260,55 @@ mod imp {
             }
             ReleaseCapture();
             PostMessageW(hwnd, WM_SYSCOMMAND, sys_cmd as usize, 0);
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn track_main_hwnd_for_test(hwnd: HWND) {
+        MAIN_HWND.with(|c| c.set(hwnd as usize));
+    }
+
+    pub fn prepare_window_close(window: &slint::Window) {
+        if let Some(hwnd) = hwnd_from_slint(window) {
+            MAIN_HWND.with(|c| c.set(hwnd as usize));
+            delete_taskbar_tab(hwnd);
+        }
+    }
+
+    /// Synchronously destroys the main Win32 HWND after `ui.run()` returns and before `ExitProcess`.
+    /// `winit`'s `Window::drop` only posts an asynchronous `DESTROY_MSG_ID` right before
+    /// `event_loop.exit()`, so the HWND normally remains alive until kernel process teardown,
+    /// which can leave a stale ghost pill in Windows 11 Alt+Tab.
+    pub fn cleanup_window_on_exit() {
+        let hook = PRE_SHOW_HOOK.with(|c| c.replace(std::ptr::null_mut()));
+        if !hook.is_null() {
+            unsafe { UnhookWindowsHookEx(hook) };
+        }
+        let hwnd_raw = {
+            let main = MAIN_HWND.with(|c| c.replace(0));
+            if main != 0 {
+                main
+            } else {
+                SUBCLASSED_HWND.with(|c| c.get())
+            }
+        };
+        if hwnd_raw == 0 {
+            return;
+        }
+        let hwnd = hwnd_raw as HWND;
+        unsafe {
+            if IsWindow(hwnd) != 0 {
+                delete_taskbar_tab(hwnd);
+                DestroyWindow(hwnd);
+                let mut msg: MSG = std::mem::zeroed();
+                for _ in 0..32 {
+                    if PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) == 0 {
+                        break;
+                    }
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
         }
     }
 
@@ -1830,6 +1962,10 @@ mod imp {
 
     pub fn install_pre_show_frameless_hook() {}
 
+    pub fn prepare_window_close(_window: &slint::Window) {}
+
+    pub fn cleanup_window_on_exit() {}
+
     pub fn is_server_process_running() -> bool {
         #[cfg(target_os = "macos")]
         {
@@ -2308,6 +2444,46 @@ mod tests {
             );
             assert_eq!(timeout_res.exit_code, 124);
             assert!(t0.elapsed() < Duration::from_secs(3));
+        }
+    }
+
+    #[test]
+    fn cleanup_window_on_exit_destroys_tracked_hwnd_and_is_idempotent() {
+        // Safe when no window is tracked.
+        cleanup_window_on_exit();
+
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{
+                CreateWindowExW, IsWindow, WS_EX_TOOLWINDOW, WS_POPUP,
+            };
+            let cls: Vec<u16> = "STATIC\0".encode_utf16().collect();
+            let title: Vec<u16> = "\0".encode_utf16().collect();
+            let hwnd = unsafe {
+                CreateWindowExW(
+                    WS_EX_TOOLWINDOW,
+                    cls.as_ptr(),
+                    title.as_ptr(),
+                    WS_POPUP,
+                    0,
+                    0,
+                    0,
+                    0,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null(),
+                )
+            };
+            assert!(!hwnd.is_null());
+            assert_ne!(unsafe { IsWindow(hwnd) }, 0);
+
+            imp::track_main_hwnd_for_test(hwnd);
+            cleanup_window_on_exit();
+            assert_eq!(unsafe { IsWindow(hwnd) }, 0);
+
+            // Second call after destruction must be a safe no-op.
+            cleanup_window_on_exit();
         }
     }
 }
