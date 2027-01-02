@@ -1024,14 +1024,18 @@ static ENV_LOCK: Mutex<()> = Mutex::new(());
 
 struct EnvHomeGuard<'a> {
     _lock: MutexGuard<'a, ()>,
-    prev: Option<std::ffi::OsString>,
+    prev_zheguang_home: Option<std::ffi::OsString>,
+    prev_xdg_config_home: Option<std::ffi::OsString>,
+    prev_xdg_data_home: Option<std::ffi::OsString>,
     root: std::path::PathBuf,
 }
 
 impl<'a> EnvHomeGuard<'a> {
     fn new(tag: &str) -> Self {
         let lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let prev = std::env::var_os("ZHEGUANG_HOME");
+        let prev_zheguang_home = std::env::var_os("ZHEGUANG_HOME");
+        let prev_xdg_config_home = std::env::var_os("XDG_CONFIG_HOME");
+        let prev_xdg_data_home = std::env::var_os("XDG_DATA_HOME");
         let root = std::env::temp_dir().join(format!(
             "zg_wubi_sync_{}_{}_{}",
             tag,
@@ -1039,11 +1043,20 @@ impl<'a> EnvHomeGuard<'a> {
             sync_shards::now_millis()
         ));
         let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&root).unwrap();
+        let xdg_config_home = root.join("xdg_config");
+        let xdg_data_home = root.join("xdg_data");
+        fs::create_dir_all(&xdg_config_home).unwrap();
+        fs::create_dir_all(&xdg_data_home).unwrap();
+        // Linux 上 paths::config_dir() 读取 XDG_CONFIG_HOME 而不受 ZHEGUANG_HOME 影响，
+        // 必须同时隔离 XDG_CONFIG_HOME / XDG_DATA_HOME，避免测试污染真实用户目录。
         std::env::set_var("ZHEGUANG_HOME", &root);
+        std::env::set_var("XDG_CONFIG_HOME", &xdg_config_home);
+        std::env::set_var("XDG_DATA_HOME", &xdg_data_home);
         Self {
             _lock: lock,
-            prev,
+            prev_zheguang_home,
+            prev_xdg_config_home,
+            prev_xdg_data_home,
             root,
         }
     }
@@ -1051,12 +1064,47 @@ impl<'a> EnvHomeGuard<'a> {
 
 impl Drop for EnvHomeGuard<'_> {
     fn drop(&mut self) {
-        match &self.prev {
-            Some(v) => std::env::set_var("ZHEGUANG_HOME", v),
-            None => std::env::remove_var("ZHEGUANG_HOME"),
+        fn restore_env(key: &str, prev: &Option<std::ffi::OsString>) {
+            match prev {
+                Some(v) => std::env::set_var(key, v),
+                None => std::env::remove_var(key),
+            }
         }
+        restore_env("ZHEGUANG_HOME", &self.prev_zheguang_home);
+        restore_env("XDG_CONFIG_HOME", &self.prev_xdg_config_home);
+        restore_env("XDG_DATA_HOME", &self.prev_xdg_data_home);
         let _ = fs::remove_dir_all(&self.root);
     }
+}
+
+#[test]
+fn env_home_guard_isolates_config_and_quick_phrases_inside_temp_root() {
+    let guard = EnvHomeGuard::new("env_isolation");
+    assert!(
+        paths::home().starts_with(&guard.root),
+        "paths::home() escaped temp root: {:?}",
+        paths::home()
+    );
+    assert!(
+        paths::config_dir().starts_with(&guard.root),
+        "paths::config_dir() escaped temp root: {:?}",
+        paths::config_dir()
+    );
+    assert!(
+        paths::quick_phrases_file().starts_with(&guard.root),
+        "paths::quick_phrases_file() escaped temp root: {:?}",
+        paths::quick_phrases_file()
+    );
+    assert!(
+        paths::sync_config_file().starts_with(&guard.root),
+        "paths::sync_config_file() escaped temp root: {:?}",
+        paths::sync_config_file()
+    );
+    #[cfg(target_os = "linux")]
+    assert_eq!(
+        paths::config_dir(),
+        guard.root.join("xdg_config").join("zheguang")
+    );
 }
 
 fn push_varint(buf: &mut Vec<u8>, mut v: usize) {
