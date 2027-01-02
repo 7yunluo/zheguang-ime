@@ -10,6 +10,7 @@
 #include <functional>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -65,6 +66,15 @@ class ContextualRegret {
 
   /** 删除指定词（及其简体形式）在所有上下文与编码下的全部悔恨/增益记录；有删除返回 true。 */
   bool removeWord(const std::string &word);
+
+  /**
+   * 载入轻量级单字读音兜底表（`字\t音节1,音节2`），供未常驻完整 C++ `WordSet` 的端（如 Android JNI）
+   * 仍可执行 `isPlausibleCodeForWord` 脏条目拦截。
+   */
+  static bool loadFallbackCharReadings(std::string_view tsvData);
+
+  /** 是否已载入单字读音兜底表。 */
+  static bool hasFallbackCharReadings();
 
   /** 校验编码与词面是否合理匹配，拦截跨词改写产生的脏条目（如 anvl/上传、na/我、df/等我）。 */
   static bool isPlausibleCodeForWord(const std::string &code,

@@ -550,8 +550,15 @@ void AppWords::parseFromText(const std::string &text, int64_t nowSec) {
       // 与桌面格式 (app_id\tword\tcode\tcount\tlast_sec)
       double maybeWeight = 0.0;
       int64_t maybeSec = 0;
-      if (parsePositiveNumberExact(fields[2], &maybeWeight) &&
-          parseInt64Exact(fields[3], &maybeSec) && maybeSec >= 1000000000LL) {
+      int64_t col4Sec = 0;
+      const bool col4LooksUnixSec =
+          parseInt64Exact(fields[4], &col4Sec) && col4Sec >= 1000000000LL;
+      const bool looksAndroidLayout =
+          parsePositiveNumberExact(fields[2], &maybeWeight) &&
+          parseInt64Exact(fields[3], &maybeSec) && maybeSec > 0 &&
+          (fields.size() >= 6 || maybeSec >= 1000000000LL ||
+           (policy_ == AppIdPolicy::PreserveRaw && !col4LooksUnixSec));
+      if (looksAndroidLayout) {
         count = maybeWeight;
         lastSec = maybeSec;
         code = normalizeCode(fields[4]);

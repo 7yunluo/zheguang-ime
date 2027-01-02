@@ -143,11 +143,13 @@ bool WordSet::loadFromBuffer(std::string_view data) {
   if (data.empty()) {
     return false;
   }
-  // 粗估词条行数（平均约 16 字节/行），避免大词库反复 rehash
-  const size_t estRows = std::max<size_t>(1024, data.size() / 15);
+  // 按输入规模保守预估词条行数，避免 Android 侧极小正反问词典片段反复预分配 16K 哈希桶
+  const size_t estRows = std::max<size_t>(8, data.size() / 15);
   weights_.reserve(estRows);
-  charReadingWeights_.reserve(16384);
-  word2LastReadings_.reserve(estRows / 2);
+  if (data.size() >= 4096) {
+    charReadingWeights_.reserve(std::min<size_t>(16384, estRows));
+    word2LastReadings_.reserve(estRows / 2);
+  }
 
   size_t pos = 0;
   const size_t n = data.size();

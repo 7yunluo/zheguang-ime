@@ -3,7 +3,9 @@
 
 #include "core/text.h"
 
+#if defined(ZG_CORE_HAVE_ZLIB)
 #include <zlib.h>
+#endif
 
 #include <fstream>
 #include <sstream>
@@ -33,6 +35,7 @@ std::string readRaw(const std::string &path) {
   return buffer.str();
 }
 
+#if defined(ZG_CORE_HAVE_ZLIB)
 std::string gunzip(const std::string &data) {
   z_stream stream{};
   if (inflateInit2(&stream, 16 + MAX_WBITS) != Z_OK) {
@@ -62,6 +65,7 @@ bool hasSuffix(const std::string &text, const std::string &suffix) {
   return text.size() >= suffix.size() &&
          text.compare(text.size() - suffix.size(), suffix.size(), suffix) == 0;
 }
+#endif
 
 }  // namespace
 
@@ -294,9 +298,11 @@ bool startsWith(const std::string &text, const std::string &prefix) {
 
 std::string readTextFile(const std::string &path) {
   std::string data = readRaw(path);
+#if defined(ZG_CORE_HAVE_ZLIB)
   if (data.size() > 2 && hasSuffix(path, ".gz")) {
     return gunzip(data);
   }
+#endif
   return data;
 }
 

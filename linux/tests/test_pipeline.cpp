@@ -1380,6 +1380,20 @@ void testPolyphoneGuardAndAppWordsSlot2() {
           joinTexts(out));
     zg::AppWords::instance().reset();
   }
+
+  // 5) 桌面端 rankWithLearnedBoost 单字按当前读音取系统权重：哪@ne(cnt=2) 绝不借 哪@na(54439) 权重反超 呢@ne
+  {
+    zg::AssembleOptions opts;
+    opts.doublePinyin = true;
+    opts.schema = "zheguang_flypy";
+    opts.correction = false;
+    opts.enableSmartHelpers = false;
+    opts.learnedCandidates = {zg::LearnedCandidate{"哪", 2, 0, 0.0, true}};
+    zg::Candidates raw = {{"呢", "ne", 0}, {"哪", "ne", 1}};
+    const auto out = zg::assemble(raw, "ne", opts, {});
+    check("桌面端 rankWithLearnedBoost 单字分读音权保护 呢@ne 不被 哪@ne(cnt=2) 劫持首位",
+          !out.empty() && out.front().text == "呢", joinTexts(out));
+  }
 }
 
 }  // namespace

@@ -617,8 +617,8 @@ class ZheGuangImeService : InputMethodService(), KeyboardView.KeyListener, Keybo
     /** 重出候选的挑拣态：组字只用来取候选，气泡不露出来。 */
     private var recallPicking = false
 
-    /** 退格后临时把上次选过的首位候选词往后挪 1 位的会话状态机。 */
-    private val backspaceDemote = BackspaceDemoteTracker()
+    /** 退格后临时把上次选过的首位候选词往后挪 1 位的会话状态机（延迟初始化，避免服务构造期同步加载 JNI）。 */
+    private val backspaceDemote by lazy { BackspaceDemoteTracker() }
 
     /** 重出候选的挑拣态里刚刚退掉的那个字，只在挑拣态内顺带让它退后 1 位。 */
     private var recallDemoteWord: String? = null

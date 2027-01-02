@@ -4,6 +4,7 @@
 package dev.yunluo.zheguang.core
 
 import java.util.Locale
+import java.util.concurrent.locks.ReentrantReadWriteLock
 
 /**
  * 按应用记本机打过的词（支持中/英与技术词、30 天半衰期衰减、编码索引与 PMI/Lift 门控）：
@@ -15,6 +16,10 @@ class AppWords private constructor(
     private val handle: Long,
 ) : AutoCloseable {
 
+    private val handleLock = ReentrantReadWriteLock()
+
+    @Volatile
+    private var closed = false
     private val cleaner = CoreNative.registerCleaner(this, handle, CoreNative::nativeAppWordsDestroy)
 
     data class ScoredAppWord(
@@ -24,8 +29,27 @@ class AppWords private constructor(
         val boost: Float,
     )
 
+    private inline fun <R> withHandle(defaultValue: R, block: (Long) -> R): R {
+        val lock = handleLock.readLock()
+        lock.lock()
+        return try {
+            if (closed) defaultValue else block(handle)
+        } finally {
+            lock.unlock()
+            CoreNative.keepAlive(this)
+        }
+    }
+
     override fun close() {
-        cleaner()
+        val lock = handleLock.writeLock()
+        lock.lock()
+        try {
+            if (closed) return
+            closed = true
+            cleaner()
+        } finally {
+            lock.unlock()
+        }
     }
 
     /** 记一次上屏（向后兼容旧签名，自动推导编码）；支持纯汉字多字词与安全英文/技术词。 */
@@ -44,14 +68,16 @@ class AppWords private constructor(
         val normalized = normalizeWordForAndroid(word) ?: return
         val resolvedCode = normalizeCode(explicitCode) ?: deriveCode(normalized)
         val initials = if (isPureHan(normalized)) initialsOfPinyin(normalized) else ""
-        CoreNative.nativeAppWordsRecord(
-            handle = handle,
-            appId = packageName.trim(),
-            word = normalized,
-            code = resolvedCode,
-            nowSec = nowSec,
-            initialsCode = initials,
-        )
+        withHandle(Unit) { h ->
+            CoreNative.nativeAppWordsRecord(
+                handle = h,
+                appId = packageName.trim(),
+                word = normalized,
+                code = resolvedCode,
+                nowSec = nowSec,
+                initialsCode = initials,
+            )
+        }
     }
 
     /** 原子回滚误上屏词（配合 [BackspaceDemoteTracker] 防止误词污染应用词频）。 */
@@ -63,20 +89,22 @@ class AppWords private constructor(
     ): Boolean {
         if (packageName.isNullOrBlank() || amount <= 0.0) return false
         val normalized = normalizeWordForAndroid(word) ?: return false
-        return CoreNative.nativeAppWordsDecrement(
-            handle = handle,
-            appId = packageName.trim(),
-            word = normalized,
-            amount = amount,
-            nowSec = nowSec,
-        )
+        return withHandle(false) { h ->
+            CoreNative.nativeAppWordsDecrement(
+                handle = h,
+                appId = packageName.trim(),
+                word = normalized,
+                amount = amount,
+                nowSec = nowSec,
+            )
+        }
     }
 
     /** 从所有应用中清除指定词（长按删词/屏蔽词时调用，防止旧应用词残留复活）。 */
     fun removeWord(word: String): Boolean {
         val trimmed = word.trim()
         if (trimmed.isEmpty()) return false
-        return CoreNative.nativeAppWordsRemoveWord(handle, trimmed)
+        return withHandle(false) { h -> CoreNative.nativeAppWordsRemoveWord(h, trimmed) }
     }
 
     /** 这个应用里最常打的几个词，从多到少；[minCount] 用于过滤只偶然打过一两次的词。 */
@@ -87,13 +115,15 @@ class AppWords private constructor(
         nowSec: Long = currentUnixSec(),
     ): List<String> {
         if (packageName.isNullOrBlank() || limit <= 0) return emptyList()
-        return CoreNative.nativeAppWordsTop(
-            handle = handle,
-            appId = packageName.trim(),
-            limit = limit,
-            minCount = minCount.coerceAtLeast(1),
-            nowSec = nowSec,
-        ).asList()
+        return withHandle(emptyList()) { h ->
+            CoreNative.nativeAppWordsTop(
+                handle = h,
+                appId = packageName.trim(),
+                limit = limit,
+                minCount = minCount.coerceAtLeast(1),
+                nowSec = nowSec,
+            ).asList()
+        }
     }
 
     /**
@@ -113,18 +143,20 @@ class AppWords private constructor(
         val outCounts = DoubleArray(limit)
         val outLifts = DoubleArray(limit)
         val outBoosts = FloatArray(limit)
-        val words = CoreNative.nativeAppWordsLookupByCode(
-            handle = handle,
-            appId = packageName.trim(),
-            code = queryCode,
-            limit = limit,
-            minCount = minCount,
-            minLift = minLift,
-            nowSec = nowSec,
-            outCounts = outCounts,
-            outLifts = outLifts,
-            outBoosts = outBoosts,
-        )
+        val words = withHandle(emptyArray()) { h ->
+            CoreNative.nativeAppWordsLookupByCode(
+                handle = h,
+                appId = packageName.trim(),
+                code = queryCode,
+                limit = limit,
+                minCount = minCount,
+                minLift = minLift,
+                nowSec = nowSec,
+                outCounts = outCounts,
+                outLifts = outLifts,
+                outBoosts = outBoosts,
+            )
+        }
         if (words.isEmpty()) return emptyList()
         return List(words.size) { i ->
             ScoredAppWord(
@@ -146,19 +178,21 @@ class AppWords private constructor(
     ): Float {
         if (packageName.isNullOrBlank()) return 0f
         val norm = normalizeWordForAndroid(word) ?: return 0f
-        return CoreNative.nativeAppWordsBoostFor(
-            handle = handle,
-            appId = packageName.trim(),
-            word = norm,
-            nowSec = nowSec,
-            minCount = minCount,
-            minLift = minLift,
-        )
+        return withHandle(0f) { h ->
+            CoreNative.nativeAppWordsBoostFor(
+                handle = h,
+                appId = packageName.trim(),
+                word = norm,
+                nowSec = nowSec,
+                minCount = minCount,
+                minLift = minLift,
+            )
+        }
     }
 
     /** 落盘文本（保持前 3 列兼容旧格式，并附带时间戳与编码）。 */
     fun toText(nowSec: Long = currentUnixSec()): String =
-        CoreNative.nativeAppWordsToText(handle, nowSec)
+        withHandle("") { h -> CoreNative.nativeAppWordsToText(h, nowSec) }
 
     companion object {
         const val MAX_APPS = 200
@@ -203,7 +237,9 @@ class AppWords private constructor(
                     append('\n')
                 }
             }
-            CoreNative.nativeAppWordsParseFromText(instance.handle, enriched, nowSec)
+            instance.withHandle(Unit) { h ->
+                CoreNative.nativeAppWordsParseFromText(h, enriched, nowSec)
+            }
             return instance
         }
 

@@ -429,7 +429,7 @@ object CandidateReranker {
         evidences: List<CandidateEvidence>,
         dictionary: SentenceLexicon?,
     ): String {
-        if (dictionary == null) return ""
+        if (dictionary == null || evidences.none { it.text.length >= 4 }) return ""
         val sb = StringBuilder(128)
         // 至少写入一行占位让 C++ localWordSet.loaded() 为真，从而启用词典校验语义
         sb.append("__loaded__\ta\t1\n")

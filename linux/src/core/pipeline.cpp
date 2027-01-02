@@ -2559,6 +2559,49 @@ Candidates assemble(const Candidates &raw, const std::string &input,
   if (!mergedLearned.empty()) {
     LearnedRankOptions rankOpts;
     rankOpts.incompletePrefix = isIncompletePrefix;
+    // 单字候选按当前音节读音取系统权重，与 Android systemWeightForCandidate 及 rankHomophones 对齐，
+    // 防止多音字主读音词频（如 哪@na=54439）在 rankWithLearnedBoost 阶段污染罕见读音（哪@ne=3）
+    std::unordered_map<std::string, std::string> singleCharReading;
+    std::string fallbackSingleSyl;
+    if (WordSet::instance().loaded()) {
+      const auto &dict = WordSet::instance();
+      const auto &variants = HanVariant::instance();
+      singleCharReading.reserve(words.size() * 2);
+      for (const auto &item : words) {
+        const std::string simp =
+            variants.loaded() ? variants.toSimplified(item.text) : item.text;
+        if (utf8Length(simp) != 1 || item.comment.empty()) continue;
+        const std::string sp = normalizeCandidateSpelling(item.comment);
+        if (!sp.empty() && sp.find('\'') == std::string::npos) {
+          singleCharReading.emplace(item.text, sp);
+          if (fallbackSingleSyl.empty() && expected == 1) {
+            fallbackSingleSyl = sp;
+          }
+        }
+      }
+      if (fallbackSingleSyl.empty() && !options.doublePinyin && expected == 1 &&
+          !activeCode.empty()) {
+        const std::string letters = asciiLetters(activeCode);
+        if (strictSplits(letters)) {
+          fallbackSingleSyl = canonicalFullPinyin(letters);
+        }
+      }
+      rankOpts.systemWeightOf = [&dict, &variants, &singleCharReading,
+                                 &fallbackSingleSyl](const std::string &word) -> int64_t {
+        const std::string simp =
+            variants.loaded() ? variants.toSimplified(word) : word;
+        if (utf8Length(simp) == 1) {
+          const auto it = singleCharReading.find(word);
+          const std::string &syl =
+              (it != singleCharReading.end()) ? it->second : fallbackSingleSyl;
+          if (!syl.empty()) {
+            return static_cast<int64_t>(
+                std::max(0, dict.weightOfReading(simp, syl)));
+          }
+        }
+        return static_cast<int64_t>(std::max(0, dict.weightOf(simp)));
+      };
+    }
     words = rankWithLearnedBoost(std::move(words), mergedLearned, rankOpts);
   }
   // 应用专属词走第 2 位软前移（对齐 Android BarCandidates.kt promoteToSecondSlot），绝不伪装成学习词劫持第 1 位

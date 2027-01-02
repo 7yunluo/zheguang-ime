@@ -150,6 +150,14 @@ int main() {
   check("removeWord 清除指定词的全部悔恨/提权条目",
         guarded.removeWord("事实") && guarded.size() == 0);
 
+  // 8) 单字复合模糊音（声母 zh_z + 韵母 ang_an：zhang <-> zan / 小鹤 vh <-> zj）合法放行
+  check("单字复合模糊音全拼 zan -> 张 合法放行",
+        zg::ContextualRegret::isPlausibleCodeForWord("zan", "张", &dict));
+  check("单字复合模糊音双拼 zj -> 张 合法放行",
+        zg::ContextualRegret::isPlausibleCodeForWord("zj", "张", &dict));
+  check("单字无关编码 na -> 我 依然被拒绝",
+        !zg::ContextualRegret::isPlausibleCodeForWord("na", "我", &dict));
+
   std::filesystem::remove_all(root);
   std::printf("test_contextual_regret: %d checks, %d failures\n", checks,
               failures);

@@ -4,6 +4,7 @@
 package dev.yunluo.zheguang.core
 
 import java.util.Locale
+import java.util.concurrent.locks.ReentrantReadWriteLock
 import kotlin.math.abs
 
 /**
@@ -13,14 +14,41 @@ import kotlin.math.abs
  * `zg::ContextualRegret`，保证桌面端与 Android 行为完全一致。
  */
 class ContextualRegret private constructor(
-    val nativeHandle: Long,
+    private val handle: Long,
 ) : AutoCloseable {
 
+    private val handleLock = ReentrantReadWriteLock()
+
+    @Volatile
+    private var closed = false
     private val cleaner =
-        CoreNative.registerCleaner(this, nativeHandle, CoreNative::nativeRegretDestroy)
+        CoreNative.registerCleaner(this, handle, CoreNative::nativeRegretDestroy)
+
+    val nativeHandle: Long
+        get() = if (closed) 0L else handle
+
+    /** 在读锁与可达性栅栏保护下安全访问原生句柄，防止并发 close() 或 GC 提前释放。 */
+    fun <R> withNativeHandle(defaultValue: R, block: (Long) -> R): R {
+        val lock = handleLock.readLock()
+        lock.lock()
+        return try {
+            if (closed) defaultValue else block(handle)
+        } finally {
+            lock.unlock()
+            CoreNative.keepAlive(this)
+        }
+    }
 
     override fun close() {
-        cleaner()
+        val lock = handleLock.writeLock()
+        lock.lock()
+        try {
+            if (closed) return
+            closed = true
+            cleaner()
+        } finally {
+            lock.unlock()
+        }
     }
 
     /** 记录「退格替换」强反馈：在 [context] 与输入码 [code] 下把刚上屏的 [wrongWord] 删掉并改选了 [rightWord]。 */
@@ -31,14 +59,16 @@ class ContextualRegret private constructor(
         rightWord: String,
         nowSec: Long = currentUnixSec(),
     ) {
-        CoreNative.nativeRegretRecordBackspaceReplace(
-            handle = nativeHandle,
-            context = context,
-            code = code,
-            wrongWord = wrongWord,
-            rightWord = rightWord,
-            nowSec = nowSec,
-        )
+        withNativeHandle(Unit) { h ->
+            CoreNative.nativeRegretRecordBackspaceReplace(
+                handle = h,
+                context = context,
+                code = code,
+                wrongWord = wrongWord,
+                rightWord = rightWord,
+                nowSec = nowSec,
+            )
+        }
     }
 
     /** 记录「跳过首位」温和反馈：用户未采纳首位 [skippedTop1]，主动选中了同码候选 [chosenWord]。 */
@@ -49,14 +79,16 @@ class ContextualRegret private constructor(
         chosenWord: String,
         nowSec: Long = currentUnixSec(),
     ) {
-        CoreNative.nativeRegretRecordSkipTop1(
-            handle = nativeHandle,
-            context = context,
-            code = code,
-            skippedTop1 = skippedTop1,
-            chosenWord = chosenWord,
-            nowSec = nowSec,
-        )
+        withNativeHandle(Unit) { h ->
+            CoreNative.nativeRegretRecordSkipTop1(
+                handle = h,
+                context = context,
+                code = code,
+                skippedTop1 = skippedTop1,
+                chosenWord = chosenWord,
+                nowSec = nowSec,
+            )
+        }
     }
 
     /** 用户主动点选了某个词：立刻清除该词在当前上下文与全局编码下的悔恨值（宽容复位）。 */
@@ -66,20 +98,22 @@ class ContextualRegret private constructor(
         word: String,
         nowSec: Long = currentUnixSec(),
     ) {
-        CoreNative.nativeRegretRecordIntentionalPick(
-            handle = nativeHandle,
-            context = context,
-            code = code,
-            word = word,
-            nowSec = nowSec,
-        )
+        withNativeHandle(Unit) { h ->
+            CoreNative.nativeRegretRecordIntentionalPick(
+                handle = h,
+                context = context,
+                code = code,
+                word = word,
+                nowSec = nowSec,
+            )
+        }
     }
 
     /** 删除指定词在全部上下文与编码下的悔恨/增益记录（长按删词/屏蔽词时调用）。 */
     fun removeWord(word: String): Boolean {
         val trimmed = word.trim()
         if (trimmed.isEmpty()) return false
-        return CoreNative.nativeRegretRemoveWord(nativeHandle, trimmed)
+        return withNativeHandle(false) { h -> CoreNative.nativeRegretRemoveWord(h, trimmed) }
     }
 
     /** 计算某条候选在 `(context, code)` 下的净加减分（未涉及的编码与词严格返回 `0f`）。 */
@@ -88,7 +122,7 @@ class ContextualRegret private constructor(
         code: String,
         word: String,
         nowSec: Long = currentUnixSec(),
-    ): Float = CoreNative.nativeRegretNetDelta(nativeHandle, context, code, word, nowSec)
+    ): Float = withNativeHandle(0f) { h -> CoreNative.nativeRegretNetDelta(h, context, code, word, nowSec) }
 
     /** 批量构造候选表的 `extraBoosts` 映射（只含非零项）。 */
     fun buildExtraBoosts(
@@ -99,7 +133,10 @@ class ContextualRegret private constructor(
     ): Map<String, Float> {
         if (candidates.isEmpty() || code.isEmpty()) return emptyMap()
         val arr = candidates.toTypedArray()
-        val vals = CoreNative.nativeRegretBuildExtraBoosts(nativeHandle, context, code, arr, nowSec)
+        val vals = withNativeHandle(FloatArray(0)) { h ->
+            CoreNative.nativeRegretBuildExtraBoosts(h, context, code, arr, nowSec)
+        }
+        if (vals.size < arr.size) return emptyMap()
         var out: HashMap<String, Float>? = null
         for (i in arr.indices) {
             val v = vals[i]
@@ -128,26 +165,28 @@ class ContextualRegret private constructor(
         val swapCb = canSwapTop1?.let { fn ->
             CoreNative.RegretSwapCallback { top, challenger, spread -> fn(top, challenger, spread) }
         }
-        return CoreNative.nativeRegretRerank(
-            handle = nativeHandle,
-            context = context,
-            code = code,
-            candidates = arr,
-            nowSec = nowSec,
-            eligibleFlags = eligibleFlags,
-            swapCallback = swapCb,
-        ).asList()
+        return withNativeHandle(candidates) { h ->
+            CoreNative.nativeRegretRerank(
+                handle = h,
+                context = context,
+                code = code,
+                candidates = arr,
+                nowSec = nowSec,
+                eligibleFlags = eligibleFlags,
+                swapCallback = swapCb,
+            ).asList()
+        }
     }
 
-    fun size(): Int = CoreNative.nativeRegretSize(nativeHandle)
+    fun size(): Int = withNativeHandle(0) { h -> CoreNative.nativeRegretSize(h) }
 
     fun isEmpty(): Boolean = size() == 0
 
-    fun clear() = CoreNative.nativeRegretClear(nativeHandle)
+    fun clear() = withNativeHandle(Unit) { h -> CoreNative.nativeRegretClear(h) }
 
     /** TSV 落盘：`ctx2\tcode\tword\tregret\tboost\tlastSec`。 */
     fun toText(nowSec: Long = currentUnixSec()): String =
-        CoreNative.nativeRegretToText(nativeHandle, nowSec)
+        withNativeHandle("") { h -> CoreNative.nativeRegretToText(h, nowSec) }
 
     companion object {
         const val MAX_ENTRIES = 4_000
@@ -168,14 +207,16 @@ class ContextualRegret private constructor(
         const val EXPLICIT_BACKSPACE_SWAP_THRESHOLD = 1.5
 
         fun empty(): ContextualRegret {
-            CoreNative.ensureLoaded()
+            CoreNative.ensureCharReadingsLoaded()
             return ContextualRegret(CoreNative.nativeRegretCreate())
         }
 
         fun parse(text: String, nowSec: Long = currentUnixSec()): ContextualRegret {
             val instance = empty()
             if (text.isNotBlank()) {
-                CoreNative.nativeRegretParseFromText(instance.nativeHandle, text, nowSec)
+                instance.withNativeHandle(Unit) { h ->
+                    CoreNative.nativeRegretParseFromText(h, text, nowSec)
+                }
             }
             return instance
         }

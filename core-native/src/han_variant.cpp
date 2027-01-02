@@ -57,15 +57,21 @@ bool HanVariant::loadFromBuffers(std::string_view t2sData,
   if (loaded_) {
     return true;
   }
+  if (t2sData.empty() && s2tData.empty()) {
+    return false;
+  }
   Table t2s;
   Table s2t;
-  if (!loadTableFromText(t2sData, t2s) || !loadTableFromText(s2tData, s2t)) {
+  if (!t2sData.empty() && !loadTableFromText(t2sData, t2s)) {
+    return false;
+  }
+  if (!s2tData.empty() && !loadTableFromText(s2tData, s2t)) {
     return false;
   }
   t2s_ = std::move(t2s);
   s2t_ = std::move(s2t);
-  loaded_ = true;
-  return true;
+  loaded_ = !t2s_.entries.empty() || !s2t_.entries.empty();
+  return loaded_;
 }
 
 std::string HanVariant::toSimplified(const std::string &text) const {

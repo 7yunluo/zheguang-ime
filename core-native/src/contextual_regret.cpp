@@ -10,9 +10,11 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <set>
 #include <sstream>
 #include <vector>
 
+#include "core/fuzzy_rules.h"
 #include "core/han_variant.h"
 #include "core/syllable.h"
 #include "core/text.h"
@@ -72,6 +74,30 @@ bool isPureHanWord(const std::vector<std::string> &chars) {
     if (!isHan(utf8Codepoint(ch))) return false;
   }
   return true;
+}
+
+const std::set<std::string> &allFuzzyRuleIds() {
+  static const std::set<std::string> kIds = [] {
+    std::set<std::string> s;
+    for (const auto &g : fuzzyGroups()) {
+      s.insert(g.id);
+    }
+    s.insert("f_hu");
+    s.insert("v_u");
+    return s;
+  }();
+  return kIds;
+}
+
+struct FallbackCharReadingsStore {
+  mutable std::mutex mutex;
+  std::unordered_map<std::string, std::vector<std::string>> readings;
+  bool loaded = false;
+};
+
+FallbackCharReadingsStore &fallbackCharReadingsStore() {
+  static FallbackCharReadingsStore store;
+  return store;
 }
 
 }  // namespace
@@ -165,6 +191,54 @@ float ContextualRegret::decayFactor(int64_t lastSec, int64_t nowSec) {
   return static_cast<float>(std::pow(0.5, dtDays / kHalfLifeDays));
 }
 
+bool ContextualRegret::loadFallbackCharReadings(std::string_view tsvData) {
+  if (tsvData.empty()) return false;
+  std::unordered_map<std::string, std::vector<std::string>> parsed;
+  parsed.reserve(12000);
+  size_t pos = 0;
+  const size_t n = tsvData.size();
+  while (pos < n) {
+    size_t end = tsvData.find('\n', pos);
+    if (end == std::string_view::npos) end = n;
+    std::string_view line = tsvData.substr(pos, end - pos);
+    pos = end + 1;
+    if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+    const size_t tab = line.find('\t');
+    if (tab == std::string_view::npos || tab == 0 || tab + 1 >= line.size()) {
+      continue;
+    }
+    const std::string ch(line.substr(0, tab));
+    if (utf8Length(ch) != 1) continue;
+    const std::string_view rhs = line.substr(tab + 1);
+    auto &vec = parsed[ch];
+    size_t start = 0;
+    while (start < rhs.size()) {
+      size_t comma = rhs.find(',', start);
+      if (comma == std::string_view::npos) comma = rhs.size();
+      const std::string syl =
+          canonicalFullPinyin(asciiLetters(std::string(rhs.substr(start, comma - start))));
+      if (!syl.empty() &&
+          std::find(vec.begin(), vec.end(), syl) == vec.end()) {
+        vec.push_back(syl);
+      }
+      start = comma + 1;
+    }
+    if (vec.empty()) parsed.erase(ch);
+  }
+  if (parsed.empty()) return false;
+  auto &store = fallbackCharReadingsStore();
+  std::lock_guard<std::mutex> lock(store.mutex);
+  store.readings = std::move(parsed);
+  store.loaded = true;
+  return true;
+}
+
+bool ContextualRegret::hasFallbackCharReadings() {
+  const auto &store = fallbackCharReadingsStore();
+  std::lock_guard<std::mutex> lock(store.mutex);
+  return store.loaded;
+}
+
 bool ContextualRegret::isPlausibleCodeForWord(const std::string &code,
                                               const std::string &word,
                                               const WordSet *wordSet) {
@@ -188,16 +262,29 @@ bool ContextualRegret::isPlausibleCodeForWord(const std::string &code,
   }
 
   const WordSet *dict = (wordSet != nullptr) ? wordSet : &WordSet::instance();
-  if (dict == nullptr || !dict->loaded()) {
-    return true;
-  }
+  const bool useWordSet = (dict != nullptr && dict->loaded());
 
   std::vector<std::vector<std::string>> charReadings(len);
-  for (size_t i = 0; i < len; ++i) {
-    charReadings[i] = dict->readingsOf(chars[i]);
-    // 含生僻字/OOV 汉字时保守放行，避免误伤专名自造词（如「晢珖」）
-    if (charReadings[i].empty()) {
+  if (useWordSet) {
+    for (size_t i = 0; i < len; ++i) {
+      charReadings[i] = dict->readingsOf(chars[i]);
+      // 含生僻字/OOV 汉字时保守放行，避免误伤专名自造词（如「晢珖」）
+      if (charReadings[i].empty()) {
+        return true;
+      }
+    }
+  } else {
+    const auto &store = fallbackCharReadingsStore();
+    std::lock_guard<std::mutex> lock(store.mutex);
+    if (!store.loaded) {
       return true;
+    }
+    for (size_t i = 0; i < len; ++i) {
+      const auto it = store.readings.find(chars[i]);
+      if (it == store.readings.end() || it->second.empty()) {
+        return true;
+      }
+      charReadings[i] = it->second;
     }
   }
 
@@ -205,6 +292,7 @@ bool ContextualRegret::isPlausibleCodeForWord(const std::string &code,
       "zheguang_flypy", "zheguang_ziranma", "zheguang_microsoft"};
 
   if (len == 1) {
+    const auto &fuzzyIds = allFuzzyRuleIds();
     for (const auto &r : charReadings[0]) {
       if (r == normCode) return true;
       if (normCode.size() == 1 && !r.empty() && r[0] == normCode[0]) {
@@ -222,6 +310,14 @@ bool ContextualRegret::isPlausibleCodeForWord(const std::string &code,
         if (normCode.size() == 2 && dp.size() == 2 &&
             (dp[0] == normCode[0] || dp[1] == normCode[1])) {
           return true;
+        }
+      }
+      // 兼容声母 + 韵母复合模糊音（如 zh_z + ang_an 下 zhang <-> zan、vh <-> zj）
+      for (const auto &alt : fuzzyAlternativeReadings(r, fuzzyIds)) {
+        if (alt == normCode) return true;
+        for (const char *schema : kDoubleSchemas) {
+          const std::string dp = encodeDoublePinyin(alt, schema);
+          if (!dp.empty() && dp == normCode) return true;
         }
       }
     }

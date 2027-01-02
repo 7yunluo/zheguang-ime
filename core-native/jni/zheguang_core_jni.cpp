@@ -385,25 +385,47 @@ extern "C" {
 JNIEXPORT jboolean JNICALL
 Java_dev_yunluo_zheguang_core_CoreNative_nativeInitHanVariant(
     JNIEnv *env, jclass, jbyteArray t2sBytes, jbyteArray s2tBytes) {
-  if (t2sBytes == nullptr || s2tBytes == nullptr) return JNI_FALSE;
-  const jsize t2sLen = env->GetArrayLength(t2sBytes);
-  const jsize s2tLen = env->GetArrayLength(s2tBytes);
-  jbyte *t2sPtr = env->GetByteArrayElements(t2sBytes, nullptr);
-  jbyte *s2tPtr = env->GetByteArrayElements(s2tBytes, nullptr);
-  bool ok = false;
-  if (t2sPtr != nullptr && s2tPtr != nullptr) {
-    ok = zg::HanVariant::instance().loadFromBuffers(
-        std::string_view(reinterpret_cast<const char *>(t2sPtr),
-                         static_cast<size_t>(t2sLen)),
-        std::string_view(reinterpret_cast<const char *>(s2tPtr),
-                         static_cast<size_t>(s2tLen)));
-  }
+  const jsize t2sLen =
+      (t2sBytes != nullptr) ? env->GetArrayLength(t2sBytes) : 0;
+  const jsize s2tLen =
+      (s2tBytes != nullptr) ? env->GetArrayLength(s2tBytes) : 0;
+  if (t2sLen <= 0 && s2tLen <= 0) return JNI_FALSE;
+  jbyte *t2sPtr =
+      (t2sLen > 0) ? env->GetByteArrayElements(t2sBytes, nullptr) : nullptr;
+  jbyte *s2tPtr =
+      (s2tLen > 0) ? env->GetByteArrayElements(s2tBytes, nullptr) : nullptr;
+  const std::string_view t2sView =
+      (t2sPtr != nullptr && t2sLen > 0)
+          ? std::string_view(reinterpret_cast<const char *>(t2sPtr),
+                             static_cast<size_t>(t2sLen))
+          : std::string_view{};
+  const std::string_view s2tView =
+      (s2tPtr != nullptr && s2tLen > 0)
+          ? std::string_view(reinterpret_cast<const char *>(s2tPtr),
+                             static_cast<size_t>(s2tLen))
+          : std::string_view{};
+  const bool ok = zg::HanVariant::instance().loadFromBuffers(t2sView, s2tView);
   if (t2sPtr != nullptr) {
     env->ReleaseByteArrayElements(t2sBytes, t2sPtr, JNI_ABORT);
   }
   if (s2tPtr != nullptr) {
     env->ReleaseByteArrayElements(s2tBytes, s2tPtr, JNI_ABORT);
   }
+  return ok ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_dev_yunluo_zheguang_core_CoreNative_nativeInitRegretCharReadings(
+    JNIEnv *env, jclass, jbyteArray tsvBytes) {
+  if (tsvBytes == nullptr) return JNI_FALSE;
+  const jsize len = env->GetArrayLength(tsvBytes);
+  if (len <= 0) return JNI_FALSE;
+  jbyte *ptr = env->GetByteArrayElements(tsvBytes, nullptr);
+  if (ptr == nullptr) return JNI_FALSE;
+  const bool ok = zg::ContextualRegret::loadFallbackCharReadings(
+      std::string_view(reinterpret_cast<const char *>(ptr),
+                       static_cast<size_t>(len)));
+  env->ReleaseByteArrayElements(tsvBytes, ptr, JNI_ABORT);
   return ok ? JNI_TRUE : JNI_FALSE;
 }
 
@@ -836,10 +858,17 @@ Java_dev_yunluo_zheguang_core_CoreNative_nativeRegretRerank(
   std::function<bool(const std::string &, const std::string &, double)> swapFn;
   jmethodID swapMid = nullptr;
   if (swapCallbackObj != nullptr) {
-    jclass cbCls = env->GetObjectClass(swapCallbackObj);
-    swapMid = env->GetMethodID(cbCls, "canSwapTop1",
-                               "(Ljava/lang/String;Ljava/lang/String;D)Z");
-    env->DeleteLocalRef(cbCls);
+    jclass cbCls =
+        env->FindClass("dev/yunluo/zheguang/core/CoreNative$RegretSwapCallback");
+    if (cbCls == nullptr) {
+      env->ExceptionClear();
+      cbCls = env->GetObjectClass(swapCallbackObj);
+    }
+    if (cbCls != nullptr) {
+      swapMid = env->GetMethodID(cbCls, "canSwapTop1",
+                                 "(Ljava/lang/String;Ljava/lang/String;D)Z");
+      env->DeleteLocalRef(cbCls);
+    }
     if (swapMid != nullptr) {
       swapFn = [env, swapCallbackObj, swapMid](const std::string &top,
                                                const std::string &challenger,
@@ -967,9 +996,18 @@ Java_dev_yunluo_zheguang_core_CoreNative_nativeAppWordsLookupByCode(
   }
   const jsize n = static_cast<jsize>(hits.size());
   if (n > 0) {
-    if (outCounts != nullptr) env->SetDoubleArrayRegion(outCounts, 0, n, counts.data());
-    if (outLifts != nullptr) env->SetDoubleArrayRegion(outLifts, 0, n, lifts.data());
-    if (outBoosts != nullptr) env->SetFloatArrayRegion(outBoosts, 0, n, boosts.data());
+    if (outCounts != nullptr) {
+      const jsize cap = std::min(n, env->GetArrayLength(outCounts));
+      if (cap > 0) env->SetDoubleArrayRegion(outCounts, 0, cap, counts.data());
+    }
+    if (outLifts != nullptr) {
+      const jsize cap = std::min(n, env->GetArrayLength(outLifts));
+      if (cap > 0) env->SetDoubleArrayRegion(outLifts, 0, cap, lifts.data());
+    }
+    if (outBoosts != nullptr) {
+      const jsize cap = std::min(n, env->GetArrayLength(outBoosts));
+      if (cap > 0) env->SetFloatArrayRegion(outBoosts, 0, cap, boosts.data());
+    }
   }
   return toJStringArray(env, words);
 }
@@ -1278,10 +1316,18 @@ Java_dev_yunluo_zheguang_core_CoreNative_nativeRerankCandidatesWithGate(
   }
 
   if (completionCallbackObj != nullptr) {
-    jclass compCls = env->GetObjectClass(completionCallbackObj);
-    jmethodID compMid =
-        env->GetMethodID(compCls, "complete", "(IZ)[Ljava/lang/String;");
-    env->DeleteLocalRef(compCls);
+    jclass compCls =
+        env->FindClass("dev/yunluo/zheguang/core/CoreNative$CompletionCallback");
+    if (compCls == nullptr) {
+      env->ExceptionClear();
+      compCls = env->GetObjectClass(completionCallbackObj);
+    }
+    jmethodID compMid = nullptr;
+    if (compCls != nullptr) {
+      compMid =
+          env->GetMethodID(compCls, "complete", "(IZ)[Ljava/lang/String;");
+      env->DeleteLocalRef(compCls);
+    }
     if (compMid != nullptr) {
       opts.completionFn = [env, completionCallbackObj, compMid](
                               size_t maxCompletions,
@@ -1302,10 +1348,18 @@ Java_dev_yunluo_zheguang_core_CoreNative_nativeRerankCandidatesWithGate(
 
   zg::CandidateScoreFn scoreFn;
   if (scoreCallbackObj != nullptr) {
-    jclass scoreCls = env->GetObjectClass(scoreCallbackObj);
-    jmethodID scoreMid = env->GetMethodID(
-        scoreCls, "score", "(Ljava/lang/String;[Ljava/lang/String;)[F");
-    env->DeleteLocalRef(scoreCls);
+    jclass scoreCls =
+        env->FindClass("dev/yunluo/zheguang/core/CoreNative$ScoreCallback");
+    if (scoreCls == nullptr) {
+      env->ExceptionClear();
+      scoreCls = env->GetObjectClass(scoreCallbackObj);
+    }
+    jmethodID scoreMid = nullptr;
+    if (scoreCls != nullptr) {
+      scoreMid = env->GetMethodID(
+          scoreCls, "score", "(Ljava/lang/String;[Ljava/lang/String;)[F");
+      env->DeleteLocalRef(scoreCls);
+    }
     if (scoreMid != nullptr) {
       scoreFn = [env, scoreCallbackObj, scoreMid](
                     const std::string &ctx,

@@ -3,6 +3,8 @@
 
 package dev.yunluo.zheguang.core
 
+import java.util.concurrent.locks.ReentrantReadWriteLock
+
 /**
  * 退格后临时把上次选过的首位候选词往后挪 1 位。
  *
@@ -74,21 +76,44 @@ class BackspaceDemoteTracker : AutoCloseable {
         CoreNative.ensureLoaded()
         CoreNative.nativeTrackerCreate()
     }
+    private val handleLock = ReentrantReadWriteLock()
+
+    @Volatile
+    private var closed = false
     private val cleaner = CoreNative.registerCleaner(this, handle, CoreNative::nativeTrackerDestroy)
     private var pendingRollback: (() -> Unit)? = null
 
+    private inline fun <R> withHandle(defaultValue: R, block: (Long) -> R): R {
+        val lock = handleLock.readLock()
+        lock.lock()
+        return try {
+            if (closed) defaultValue else block(handle)
+        } finally {
+            lock.unlock()
+            CoreNative.keepAlive(this)
+        }
+    }
+
     override fun close() {
-        pendingRollback = null
-        cleaner()
+        val lock = handleLock.writeLock()
+        lock.lock()
+        try {
+            if (closed) return
+            closed = true
+            pendingRollback = null
+            cleaner()
+        } finally {
+            lock.unlock()
+        }
     }
 
     /** 当前生效中的临时后移词表；非空时只针对这一轮重打生效。 */
     val activeDemoted: List<String>
-        get() = CoreNative.nativeTrackerActiveDemoted(handle).asList()
+        get() = withHandle(emptyList()) { h -> CoreNative.nativeTrackerActiveDemoted(h).asList() }
 
     /** 上一次以首位上屏了一个候选词；[trailing] 是同一动作里紧跟在后面的标点或空格。 */
     fun onTopCommit(word: String, trailing: String = "") {
-        CoreNative.nativeTrackerOnTopCommit(handle, word, trailing)
+        withHandle(Unit) { h -> CoreNative.nativeTrackerOnTopCommit(h, word, trailing) }
     }
 
     /**
@@ -104,16 +129,18 @@ class BackspaceDemoteTracker : AutoCloseable {
         nowMs: Long = System.currentTimeMillis(),
         onRollback: (() -> Unit)? = null,
     ) {
-        pendingRollback = if (word.isNotEmpty()) onRollback else null
-        CoreNative.nativeTrackerOnCommitWithRollback(
-            handle = handle,
-            word = word,
-            code = code,
-            context = context,
-            wasTopCandidate = wasTopCandidate,
-            trailing = trailing,
-            nowMs = nowMs,
-        )
+        withHandle(Unit) { h ->
+            pendingRollback = if (word.isNotEmpty()) onRollback else null
+            CoreNative.nativeTrackerOnCommitWithRollback(
+                handle = h,
+                word = word,
+                code = code,
+                context = context,
+                wasTopCandidate = wasTopCandidate,
+                trailing = trailing,
+                nowMs = nowMs,
+            )
+        }
     }
 
     /** 消费挂起的「退格删错词 → 重选正确词」配对事件，可直接喂给 [ContextualRegret.recordBackspaceReplace]。 */
@@ -123,13 +150,15 @@ class BackspaceDemoteTracker : AutoCloseable {
         context: String = "",
         nowMs: Long = System.currentTimeMillis(),
     ): ReplaceEvent? {
-        val raw = CoreNative.nativeTrackerConsumeReplaceEvent(
-            handle = handle,
-            chosenWord = chosenWord,
-            code = code,
-            context = context,
-            nowMs = nowMs,
-        ) ?: return null
+        val raw = withHandle<Array<String>?>(null) { h ->
+            CoreNative.nativeTrackerConsumeReplaceEvent(
+                handle = h,
+                chosenWord = chosenWord,
+                code = code,
+                context = context,
+                nowMs = nowMs,
+            )
+        } ?: return null
         if (raw.size < 4) return null
         return ReplaceEvent(
             context = raw[0],
@@ -142,59 +171,77 @@ class BackspaceDemoteTracker : AutoCloseable {
     /** 同一动作里紧跟在首位词后面自动补上的尾巴（如英文补空格、标点顺带落屏）。 */
     fun appendTrailing(text: String) {
         if (text.isEmpty()) return
-        CoreNative.nativeTrackerAppendTrailing(handle, text)
+        withHandle(Unit) { h -> CoreNative.nativeTrackerAppendTrailing(h, text) }
     }
 
     /** 非首位候选上屏、直接插字、联想/短语上屏：本轮重打已结束，清空全部临时状态。 */
     fun onNonTopCommit() {
-        pendingRollback = null
-        CoreNative.nativeTrackerOnNonTopCommit(handle)
+        withHandle(Unit) { h ->
+            pendingRollback = null
+            CoreNative.nativeTrackerOnNonTopCommit(h)
+        }
     }
 
     /** 开始或继续新的组字输入：不再等退格刚上屏的词，但保留已经触发的临时后移与待配对纠错记录。 */
     fun onComposingInput() {
-        pendingRollback = null
-        CoreNative.nativeTrackerOnComposingInput(handle)
+        withHandle(Unit) { h ->
+            pendingRollback = null
+            CoreNative.nativeTrackerOnComposingInput(h)
+        }
     }
 
     /** 只放下对刚上屏词的退格监听，不动已经触发的临时后移。 */
     fun clearPending() {
-        pendingRollback = null
-        CoreNative.nativeTrackerClearPending(handle)
+        withHandle(Unit) { h ->
+            pendingRollback = null
+            CoreNative.nativeTrackerClearPending(h)
+        }
     }
 
     /** 编辑器里刚删掉了一段确切文字（单次退格、重出候选删字、左滑连删都走这里）。 */
     fun onBackspaceDeleted(deletedText: String, nowMs: Long = System.currentTimeMillis()): Boolean {
         if (deletedText.isEmpty()) return false
-        val bits = CoreNative.nativeTrackerOnBackspaceDeleted(handle, deletedText, nowMs)
-        if ((bits and 2) != 0) {
-            val cb = pendingRollback
-            pendingRollback = null
-            cb?.invoke()
+        var cbToInvoke: (() -> Unit)? = null
+        val bits = withHandle(0) { h ->
+            val b = CoreNative.nativeTrackerOnBackspaceDeleted(h, deletedText, nowMs)
+            if ((b and 2) != 0) {
+                cbToInvoke = pendingRollback
+                pendingRollback = null
+            }
+            b
         }
+        cbToInvoke?.invoke()
         return (bits and 1) != 0
     }
 
     /** 编辑器不给周围文本时的退格兜底：按码点个数从末尾往回扣。 */
     fun onBackspaceChars(count: Int = 1, nowMs: Long = System.currentTimeMillis()): Boolean {
         if (count <= 0) return false
-        val bits = CoreNative.nativeTrackerOnBackspaceChars(handle, count, nowMs)
-        if ((bits and 2) != 0) {
-            val cb = pendingRollback
-            pendingRollback = null
-            cb?.invoke()
+        var cbToInvoke: (() -> Unit)? = null
+        val bits = withHandle(0) { h ->
+            val b = CoreNative.nativeTrackerOnBackspaceChars(h, count, nowMs)
+            if ((b and 2) != 0) {
+                cbToInvoke = pendingRollback
+                pendingRollback = null
+            }
+            b
         }
+        cbToInvoke?.invoke()
         return (bits and 1) != 0
     }
 
     /** 整词删除（如桌面端 Ctrl+Backspace）：直接把刚上屏的首位词整条视作已退掉。 */
     fun onBackspaceWholeWord(nowMs: Long = System.currentTimeMillis()): Boolean {
-        val bits = CoreNative.nativeTrackerOnBackspaceWholeWord(handle, nowMs)
-        if ((bits and 2) != 0) {
-            val cb = pendingRollback
-            pendingRollback = null
-            cb?.invoke()
+        var cbToInvoke: (() -> Unit)? = null
+        val bits = withHandle(0) { h ->
+            val b = CoreNative.nativeTrackerOnBackspaceWholeWord(h, nowMs)
+            if ((b and 2) != 0) {
+                cbToInvoke = pendingRollback
+                pendingRollback = null
+            }
+            b
         }
+        cbToInvoke?.invoke()
         return (bits and 1) != 0
     }
 
@@ -206,7 +253,7 @@ class BackspaceDemoteTracker : AutoCloseable {
         extraDemoted: String? = null,
     ): List<String> {
         val primary = BackspaceDemote.demote(candidates, activeDemoted, isAttached, pinnedSecond)
-        CoreNative.nativeTrackerSetApplied(handle, primary.applied)
+        withHandle(Unit) { h -> CoreNative.nativeTrackerSetApplied(h, primary.applied) }
         if (primary.applied || extraDemoted.isNullOrEmpty()) return primary.items
         return BackspaceDemote.demote(candidates, listOf(extraDemoted), isAttached, pinnedSecond).items
     }
@@ -225,8 +272,10 @@ class BackspaceDemoteTracker : AutoCloseable {
 
     /** 清空全部状态（切输入法、换输入框、收键盘、手动挪光标时调）。 */
     fun reset() {
-        pendingRollback = null
-        CoreNative.nativeTrackerReset(handle)
+        withHandle(Unit) { h ->
+            pendingRollback = null
+            CoreNative.nativeTrackerReset(h)
+        }
     }
 
     companion object {

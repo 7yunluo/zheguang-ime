@@ -133,6 +133,17 @@ int main() {
   check("Android TSV 往返保留数据",
         restoredAndroid.top("com.tencent.mm", 2, 1, t0 + 10).size() == 1);
 
+  // 6) PreserveRaw 小时间戳往返解析不误判为桌面列序
+  const int64_t tSmall = 1000;
+  AppWords smallTsWords(zg::AppIdPolicy::PreserveRaw);
+  for (int i = 0; i < 3; ++i) {
+    smallTsWords.record("com.example.chat", "星澜", "xinglan", tSmall);
+  }
+  AppWords restoredSmall(zg::AppIdPolicy::PreserveRaw);
+  restoredSmall.parseFromText(smallTsWords.toText(tSmall), tSmall);
+  check("PreserveRaw 小时间戳往返保留原词与编码",
+        restoredSmall.lookupByCode("com.example.chat", "xinglan", 4, 2.0, 0.7, tSmall).size() == 1);
+
   std::filesystem::remove_all(root);
   std::printf("test_app_scene: %d checks, %d failures\n", checks, failures);
   return failures == 0 ? 0 : 1;

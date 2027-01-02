@@ -136,12 +136,14 @@ val buildHostCoreJni = tasks.register("buildHostCoreJni") {
     doLast {
         val buildDir = hostJniBuildDir.get().asFile
         buildDir.mkdirs()
-        val javaHome = System.getProperty("java.home")
+        // Windows 路径里的反斜杠（如 C:\Users）会触发 CMake FindJNI.cmake 的转义解析错误，统一转为正斜杠
+        val javaHome = System.getProperty("java.home").replace('\\', '/')
         val configureProc = ProcessBuilder(
             "cmake",
             "-S", jniSourceDir.absolutePath,
             "-B", buildDir.absolutePath,
             "-DCMAKE_BUILD_TYPE=Release",
+            "-DZG_CORE_ENABLE_ZLIB=OFF",
             "-DJAVA_HOME=$javaHome",
         ).apply {
             environment()["JAVA_HOME"] = javaHome
@@ -154,6 +156,7 @@ val buildHostCoreJni = tasks.register("buildHostCoreJni") {
         val buildProc = ProcessBuilder(
             "cmake",
             "--build", buildDir.absolutePath,
+            "--config", "Release",
             "--target", "zheguang_core_jni",
             "--parallel",
         ).apply {

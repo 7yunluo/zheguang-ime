@@ -93,4 +93,64 @@ class UnifiedCoreMemoryRegressionTest {
         )
         assertEquals(listOf("呢", "哪"), ordered.map { it.word })
     }
+
+    @Test
+    fun `Android 端 ContextualRegret 拦截与清洗码词错配脏条目并放行单字复合模糊音`() {
+        val t0 = 1_800_000_000L
+        val regret = ContextualRegret.empty()
+        // 明显码词错配写入被拦截
+        regret.recordBackspaceReplace("正在", "anvl", wrongWord = "安装", rightWord = "上传", nowSec = t0)
+        regret.recordBackspaceReplace("好的", "na", wrongWord = "那", rightWord = "我", nowSec = t0)
+        regret.recordBackspaceReplace("把", "df", wrongWord = "灯", rightWord = "等我", nowSec = t0)
+        assertEquals(0, regret.size())
+
+        // 加载历史脏 TSV 时自动清洗错配行并保留合法行
+        val dirtyTsv = """
+            正在	anvl	上传	0.0	2.2	$t0
+            好的	na	我	0.0	2.2	$t0
+            把	df	等我	0.0	2.2	$t0
+            尊重	shishi	事实	0.0	2.2	$t0
+        """.trimIndent()
+        val parsed = ContextualRegret.parse(dirtyTsv, nowSec = t0 + 1L)
+        assertEquals(1, parsed.size())
+        assertTrue(parsed.netDelta("尊重", "shishi", "事实", nowSec = t0 + 1L) > 2.0f)
+        assertEquals(0f, parsed.netDelta("正在", "anvl", "上传", nowSec = t0 + 1L))
+
+        // 单字复合模糊音（如 zh_z + ang_an：zhang <-> zan、小鹤 vh <-> zj）合法放行
+        regret.recordBackspaceReplace("老", "zan", wrongWord = "赞", rightWord = "张", nowSec = t0)
+        assertTrue(regret.netDelta("老", "zan", "张", nowSec = t0) > 2.0f)
+        regret.recordBackspaceReplace("老", "zj", wrongWord = "赞", rightWord = "张", nowSec = t0)
+        assertTrue(regret.netDelta("老", "zj", "张", nowSec = t0) > 2.0f)
+    }
+
+    @Test
+    fun `AppWords 小时间戳往返与原生句柄 close 后安全防护`() {
+        val smallTs = 1_000L
+        val appWords = AppWords.empty()
+        repeat(3) { appWords.recordWithCode("com.example.chat", "星澜", "xinglan", nowSec = smallTs) }
+        val roundTrip = AppWords.parse(appWords.toText(nowSec = smallTs), nowSec = smallTs)
+        assertEquals(listOf("星澜"), roundTrip.top("com.example.chat", limit = 4, nowSec = smallTs))
+        assertEquals(1, roundTrip.lookupByCode("com.example.chat", "xinglan", nowSec = smallTs).size)
+
+        // 显式 close() 后再次访问不得崩溃，应安全降级为空/假
+        appWords.close()
+        appWords.close()
+        appWords.recordWithCode("com.example.chat", "不会崩", "buhuibeng", nowSec = smallTs)
+        assertTrue(appWords.top("com.example.chat", limit = 4, nowSec = smallTs).isEmpty())
+        assertEquals("", appWords.toText(nowSec = smallTs))
+
+        val regret = ContextualRegret.empty()
+        regret.recordBackspaceReplace("测试", "ceshi", "侧室", "测试", nowSec = 1_800_000_000L)
+        regret.close()
+        regret.close()
+        assertEquals(0, regret.size())
+        assertEquals(0f, regret.netDelta("测试", "ceshi", "测试", nowSec = 1_800_000_000L))
+
+        val tracker = BackspaceDemoteTracker()
+        tracker.onTopCommit("测试")
+        tracker.close()
+        tracker.close()
+        assertTrue(tracker.activeDemoted.isEmpty())
+        assertFalse(tracker.onBackspaceDeleted("测试"))
+    }
 }

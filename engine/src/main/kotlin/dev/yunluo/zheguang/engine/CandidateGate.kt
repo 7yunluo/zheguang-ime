@@ -520,23 +520,25 @@ object CandidateGate {
         if (!completeInput || evidences.size < 2) return evidences
         CoreNative.ensureLoaded()
         val packed = packEvidences(evidences)
-        val order = CoreNative.nativeRerankWithRegret(
-            regretHandle = regret.nativeHandle,
-            texts = packed.texts,
-            spellings = packed.spellings,
-            origIndices = packed.origIndices,
-            sourceOrdinals = packed.sourceOrdinals,
-            flags = packed.flags,
-            dictWeights = packed.dictWeights,
-            learnedCounts = packed.learnedCounts,
-            editCosts = packed.editCosts,
-            readingWeights = packed.readingWeights,
-            maxWordWeights = packed.maxWordWeights,
-            context = context,
-            code = code,
-            completeInput = completeInput,
-            nowSec = nowSec,
-        ) ?: return evidences
+        val order = regret.withNativeHandle(null) { handle ->
+            CoreNative.nativeRerankWithRegret(
+                regretHandle = handle,
+                texts = packed.texts,
+                spellings = packed.spellings,
+                origIndices = packed.origIndices,
+                sourceOrdinals = packed.sourceOrdinals,
+                flags = packed.flags,
+                dictWeights = packed.dictWeights,
+                learnedCounts = packed.learnedCounts,
+                editCosts = packed.editCosts,
+                readingWeights = packed.readingWeights,
+                maxWordWeights = packed.maxWordWeights,
+                context = context,
+                code = code,
+                completeInput = completeInput,
+                nowSec = nowSec,
+            )
+        } ?: return evidences
         return buildList(order.size) {
             for (idx in order) {
                 evidences.getOrNull(idx)?.let(::add)

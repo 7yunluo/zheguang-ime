@@ -20,9 +20,21 @@ import java.util.zip.GZIPInputStream
 object CoreNative {
 
     private val loaded = AtomicBoolean(false)
+    private val charReadingsLoaded = AtomicBoolean(false)
     private val refQueue = ReferenceQueue<Any>()
     private val activeRefs: MutableSet<NativeCleanerRef> =
         Collections.newSetFromMap(ConcurrentHashMap<NativeCleanerRef, Boolean>())
+
+    @Volatile
+    private var keepAliveSink: Int = 0
+
+    /**
+     * 兼容 Android API 26+（minSdk 26，低于 API 28 的 Reference.reachabilityFence）与 JVM 21 的可达性栅栏：
+     * 在 JNI 调用返回后的 finally 块中强制保持宿主对象可达，防止并发 GC 提前回收底层 C++ 句柄。
+     */
+    fun keepAlive(ref: Any) {
+        keepAliveSink = System.identityHashCode(ref)
+    }
 
     /** 兼容 Android API 26+ 与 JVM 21 的原生句柄回收引用（不依赖 API 33 才提供的 Cleaner）。 */
     private class NativeCleanerRef(
@@ -71,13 +83,72 @@ object CoreNative {
             } else {
                 System.loadLibrary("zheguang_core_jni")
             }
+            // Android JNI 侧仅需要繁→简（toSimplified）归一化，跳过 422KB 的 han_s2t.tsv.gz 解压与常驻内存
             val t2s = readGzipResource("/han_t2s.tsv.gz")
-            val s2t = readGzipResource("/han_s2t.tsv.gz")
-            if (t2s.isNotEmpty() || s2t.isNotEmpty()) {
-                nativeInitHanVariant(t2s, s2t)
+            if (t2s.isNotEmpty()) {
+                nativeInitHanVariant(t2s, ByteArray(0))
             }
             loaded.set(true)
         }
+    }
+
+    /**
+     * 按需加载轻量级单字读音表给 C++ `ContextualRegret::isPlausibleCodeForWord`，
+     * 使 Android 端在不常驻完整大词表的情况下也能拦截和清洗码词错配脏条目。
+     */
+    fun ensureCharReadingsLoaded() {
+        ensureLoaded()
+        if (charReadingsLoaded.get()) return
+        synchronized(this) {
+            if (charReadingsLoaded.get()) return
+            val raw = readGzipResource("/hanzi_readings.tsv.gz")
+            if (raw.isNotEmpty()) {
+                val stripped = stripTonesToPlainTsv(raw.toString(Charsets.UTF_8))
+                if (stripped.isNotEmpty()) {
+                    nativeInitRegretCharReadings(stripped.toByteArray(Charsets.UTF_8))
+                }
+            }
+            charReadingsLoaded.set(true)
+        }
+    }
+
+    private fun stripTonesToPlainTsv(raw: String): String {
+        val sb = StringBuilder(raw.length)
+        for (line in raw.lineSequence()) {
+            val tab = line.indexOf('\t')
+            if (tab != 1 || tab + 1 >= line.length) continue
+            val ch = line[0]
+            if (ch !in '\u4E00'..'\u9FFF') continue
+            val rhsStart = sb.length
+            sb.append(ch).append('\t')
+            var wroteAny = false
+            for (i in tab + 1 until line.length) {
+                val mapped = when (val c = line[i]) {
+                    'ā', 'á', 'ǎ', 'à' -> 'a'
+                    'ē', 'é', 'ě', 'è' -> 'e'
+                    'ī', 'í', 'ǐ', 'ì' -> 'i'
+                    'ō', 'ó', 'ǒ', 'ò' -> 'o'
+                    'ū', 'ú', 'ǔ', 'ù' -> 'u'
+                    'ǖ', 'ǘ', 'ǚ', 'ǜ', 'ü' -> 'v'
+                    'ń', 'ň', 'ǹ' -> 'n'
+                    'ḿ' -> 'm'
+                    ',' -> ','
+                    in 'a'..'z' -> c
+                    in 'A'..'Z' -> c.lowercaseChar()
+                    else -> '\u0000'
+                }
+                if (mapped != '\u0000') {
+                    sb.append(mapped)
+                    if (mapped != ',') wroteAny = true
+                }
+            }
+            if (wroteAny) {
+                sb.append('\n')
+            } else {
+                sb.setLength(rhsStart)
+            }
+        }
+        return sb.toString()
     }
 
     private fun readGzipResource(path: String): ByteArray {
@@ -148,9 +219,12 @@ object CoreNative {
     const val EV_FLAG_FUZZY_MATCHED = 1 shl 6
     const val EV_FLAG_CTX_COMPOUND_READING_MATCH = 1 shl 7
 
-    // ---------- HanVariant ----------
+    // ---------- HanVariant / ContextualRegret 读音表 ----------
     @JvmStatic
     external fun nativeInitHanVariant(t2sBytes: ByteArray, s2tBytes: ByteArray): Boolean
+
+    @JvmStatic
+    external fun nativeInitRegretCharReadings(tsvBytes: ByteArray): Boolean
 
     // ---------- UserPriorityOrder / shape 数学 ----------
     @JvmStatic
