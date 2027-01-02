@@ -824,6 +824,16 @@ class ZheGuangEngine : public InputMethodEngineV2 {
       syncClassicUiTheme(ClassicUiVariant::Primary);
     }
     joinDeployThread();
+    const int64_t strayWarmed = warmedProbeSession_.exchange(0);
+    if (strayWarmed != 0) {
+      engine().destroySession(strayWarmed);
+    }
+    if (probeSession_ != 0) {
+      engine().destroySession(probeSession_);
+      probeSession_ = 0;
+      probeDeployGen_ = 0;
+      probeSchema_.clear();
+    }
     clipboardPopupTimer_.reset();
     if (clipboardPopupPid_ > 0) {
       ::kill(clipboardPopupPid_, SIGTERM);
@@ -920,7 +930,7 @@ class ZheGuangEngine : public InputMethodEngineV2 {
              InputContextEvent &event) override {
     tapModSym_ = 0;
     auto *state = event.inputContext()->propertyFor(stateFactory_.get());
-    if (state->session) {
+    if (state->session && !deployRunning_.load()) {
       engine().clearCommitHistory(state->session);
     }
     state->assembled.clear();
@@ -960,17 +970,20 @@ class ZheGuangEngine : public InputMethodEngineV2 {
         }
       }
       auto *state = ic->propertyFor(stateFactory_.get());
-      const bool hasInput =
-          state->session != 0 && !engine().input(state->session).empty();
-      const bool composing =
-          !state->englishWord.empty() || hasInput || !state->literals.empty();
-      if (shouldCommit && composing) {
-        if (settings_.switchBehavior == "commit_raw") {
-          commitRaw(ic, state);
-        } else if (settings_.switchBehavior == "commit_composing") {
-          commitComposing(ic, state);
-        } else if (settings_.switchBehavior == "commit_preview") {
-          commitPreview(ic, state);
+      const bool deployBusy = deployRunning_.load();
+      if (!deployBusy) {
+        const bool hasInput =
+            state->session != 0 && !engine().input(state->session).empty();
+        const bool composing =
+            !state->englishWord.empty() || hasInput || !state->literals.empty();
+        if (shouldCommit && composing) {
+          if (settings_.switchBehavior == "commit_raw") {
+            commitRaw(ic, state);
+          } else if (settings_.switchBehavior == "commit_composing") {
+            commitComposing(ic, state);
+          } else if (settings_.switchBehavior == "commit_preview") {
+            commitPreview(ic, state);
+          }
         }
       }
       if (shouldCommit) {
@@ -991,6 +1004,12 @@ class ZheGuangEngine : public InputMethodEngineV2 {
     if (!state->session) {
       return {};
     }
+    if (deployRunning_.load()) {
+      if (asciiMode_) {
+        return "英文";
+      }
+      return settings_.traditional ? "繁体中文" : "简体中文";
+    }
     if (engine().getOption(state->session, "ascii_mode")) {
       return "英文";
     }
@@ -1006,6 +1025,12 @@ class ZheGuangEngine : public InputMethodEngineV2 {
     auto *state = inputContext.propertyFor(stateFactory_.get());
     if (!state->session) {
       return {};
+    }
+    if (deployRunning_.load()) {
+      if (asciiMode_) {
+        return "英";
+      }
+      return settings_.traditional ? "繁" : "中";
     }
     if (engine().getOption(state->session, "ascii_mode")) {
       return "英";
@@ -1032,6 +1057,29 @@ class ZheGuangEngine : public InputMethodEngineV2 {
     zg::preparePipeline(zg::dataDir(), zg::sharedDir());
     zg::UserWords::instance().prepareIndex(settings_.schema);
     SchemaDoublePinyin();
+    // 预热一个探测会话，让 table/prism/stabledb/opencc 在启动阶段完成首次加载
+    if (probeSession_ == 0) {
+      probeSession_ = engine().createSession();
+      if (probeSession_ != 0) {
+        const std::string cur = engine().currentSchema(probeSession_);
+        if (cur != settings_.schema) {
+          if (!engine().selectSchema(probeSession_, settings_.schema) &&
+              !isKnownSchema(settings_.schema)) {
+            engine().selectSchema(probeSession_, "zheguang_pinyin");
+          }
+        } else if (engine().externalGrammarActive()) {
+          engine().optimizeGrammarMapping();
+        }
+        engine().setOption(probeSession_, "ascii_mode", false);
+        engine().setOption(probeSession_, "traditional", settings_.traditional);
+        engine().setOption(probeSession_, "emoji", settings_.emoji);
+        engine().applyCorrectionProperties(probeSession_, settings_,
+                                           doublePinyinSchema_, /*probe=*/true);
+        warmRimeSession(probeSession_);
+        probeSchema_ = settings_.schema;
+        probeDeployGen_ = deployGeneration_.load();
+      }
+    }
     return true;
   }
 
@@ -1363,6 +1411,57 @@ class ZheGuangEngine : public InputMethodEngineV2 {
     }
   }
 
+  /** 预热 Rime 会话，使 librime 保持 table/prism/stabledb/opencc 在热态，避免首键卡顿。 */
+  void warmRimeSession(int64_t session) {
+    if (session == 0) {
+      return;
+    }
+    engine().clearComposition(session);
+    engine().processKey(session, 'a', 0);
+    (void)engine().snapshot(session, 10);
+    engine().clearComposition(session);
+    engine().processKey(session, 'n', 0);
+    engine().processKey(session, 'i', 0);
+    (void)engine().snapshot(session, 10);
+    (void)engine().commit(session);
+    engine().clearComposition(session);
+  }
+
+  /** 在主线程接管后台部署预热好的会话，并安全刷新快捷短语与用户词索引。 */
+  void adoptWarmedProbeSession() {
+    if (deployRunning_.load()) {
+      return;
+    }
+    joinDeployThread();
+    const int64_t warmed = warmedProbeSession_.exchange(0);
+    if (warmed != 0) {
+      if (probeSession_ != 0) {
+        engine().destroySession(probeSession_);
+        probeSession_ = 0;
+        probeDeployGen_ = 0;
+        probeSchema_.clear();
+      }
+      if (engine().currentSchema(warmed) == settings_.schema) {
+        probeSession_ = warmed;
+        probeDeployGen_ = deployGeneration_.load();
+        probeSchema_ = settings_.schema;
+        probeCacheKey_.clear();
+        probeCacheValue_.clear();
+        engine().setOption(probeSession_, "ascii_mode", false);
+        engine().setOption(probeSession_, "traditional", settings_.traditional);
+        engine().setOption(probeSession_, "emoji", settings_.emoji);
+        engine().applyCorrectionProperties(probeSession_, settings_,
+                                           doublePinyinSchema_, /*probe=*/true);
+      } else {
+        engine().destroySession(warmed);
+      }
+    }
+    if (postDeployRefreshPending_.exchange(false)) {
+      zg::QuickPhraseLookup::instance().reset();
+      zg::UserWords::instance().prepareIndex(settings_.schema);
+    }
+  }
+
   /** 销毁全部活会话与探测会话，为重置 librime 运行时做好准备。 */
   void destroyAllSessionsForReset() {
     instance_->inputContextManager().foreach([this](InputContext *ic) {
@@ -1381,17 +1480,27 @@ class ZheGuangEngine : public InputMethodEngineV2 {
       }
       return true;
     });
+    const int64_t strayWarmed = warmedProbeSession_.exchange(0);
+    if (strayWarmed != 0) {
+      engine().destroySession(strayWarmed);
+    }
     if (probeSession_ != 0) {
       engine().destroySession(probeSession_);
       probeSession_ = 0;
     }
+    probeDeployGen_ = 0;
+    probeSchema_.clear();
     probeCacheKey_.clear();
     probeCacheValue_.clear();
   }
 
-  /** 真去部署：只在没人打字的时候跑，跑完递增部署代次，每个窗口各自重选方案。 */
+  /** 真去部署：只在没人打字的时候跑，跑完在后台预热会话并递增部署代次，每个窗口各自重选方案。 */
   void deployNow(bool fullCheck = false, bool resetRuntime = false) {
     joinDeployThread();
+    const int64_t strayWarmed = warmedProbeSession_.exchange(0);
+    if (strayWarmed != 0) {
+      engine().destroySession(strayWarmed);
+    }
     if (resetRuntime) {
       destroyAllSessionsForReset();
     }
@@ -1399,8 +1508,11 @@ class ZheGuangEngine : public InputMethodEngineV2 {
     const std::string schemaSnap = settings_.schema;
     const std::string sharedSnap = zg::sharedDir();
     const std::string userSnap = zg::userDir();
+    const zg::Settings settingsSnap = settings_;
+    const bool doublePinyinSnap = doublePinyinSchema_;
     deployThread_ = std::thread([this, schemaSnap, sharedSnap, userSnap,
-                                 fullCheck, resetRuntime]() {
+                                 settingsSnap, doublePinyinSnap, fullCheck,
+                                 resetRuntime]() {
       bool ok = true;
       if (resetRuntime) {
         engine().finalize();
@@ -1412,8 +1524,34 @@ class ZheGuangEngine : public InputMethodEngineV2 {
       if (!ok) {
         FCITX_WARN() << "晢珖：重新部署没成功";
       }
+      // 在后台线程预热新会话，避免恢复打字的首键在主线程重新加载 stabledb/prism/opencc
+      int64_t warmed = 0;
+      if (ok) {
+        warmed = engine().createSession();
+        if (warmed != 0) {
+          const std::string cur = engine().currentSchema(warmed);
+          if (cur != schemaSnap) {
+            if (!engine().selectSchema(warmed, schemaSnap) &&
+                !isKnownSchema(schemaSnap)) {
+              engine().selectSchema(warmed, "zheguang_pinyin");
+            }
+          } else if (engine().externalGrammarActive()) {
+            engine().optimizeGrammarMapping();
+          }
+          engine().setOption(warmed, "ascii_mode", false);
+          engine().setOption(warmed, "traditional", settingsSnap.traditional);
+          engine().setOption(warmed, "emoji", settingsSnap.emoji);
+          engine().applyCorrectionProperties(warmed, settingsSnap,
+                                             doublePinyinSnap, /*probe=*/true);
+          warmRimeSession(warmed);
+        }
+      }
+      const int64_t prev = warmedProbeSession_.exchange(warmed);
+      if (prev != 0) {
+        engine().destroySession(prev);
+      }
       const uint64_t nextGen = deployGeneration_.fetch_add(1) + 1;
-      zg::QuickPhraseLookup::instance().reset();
+      postDeployRefreshPending_.store(true);
       logDiag("deployNow done ok=" + std::string(ok ? "1" : "0") +
               " full=" + (fullCheck ? "1" : "0") +
               " reset=" + (resetRuntime ? "1" : "0") +
@@ -1445,6 +1583,8 @@ class ZheGuangEngine : public InputMethodEngineV2 {
     if (state == nullptr || state->session == 0) {
       return false;
     }
+    // 后台部署刚结束时先接管热态探测会话，避免下方 selectSchema 重新冷加载词表
+    adoptWarmedProbeSession();
     const uint64_t curDeployGen = deployGeneration_.load();
     const bool deployStale = (state->appliedDeployGen != curDeployGen);
     const bool configStale = (state->appliedConfigGen != configGeneration_);
@@ -1478,10 +1618,14 @@ class ZheGuangEngine : public InputMethodEngineV2 {
         logDiag(std::string("selectSchema (") + reason + "): " + current +
                 " -> " + settings_.schema);
       }
-      // 探测会话跟着方案换，否则纠错还用旧方案解释编码
-      if (probeSession_ != 0) {
+      // 探测会话仅在方案或部署代次确实过期时才销毁，避免误毁刚接管的后台热态会话
+      if (probeSession_ != 0 &&
+          (probeSchema_ != settings_.schema ||
+           probeDeployGen_ != deployGeneration_.load())) {
         engine().destroySession(probeSession_);
         probeSession_ = 0;
+        probeDeployGen_ = 0;
+        probeSchema_.clear();
       }
       probeCacheKey_.clear();
       probeCacheValue_.clear();
@@ -1538,6 +1682,9 @@ class ZheGuangEngine : public InputMethodEngineV2 {
   }
 
   bool effectiveAsciiFor(InputContext *ic) {
+    if (deployRunning_.load()) {
+      return asciiMode_;
+    }
     InputContext *target = resolveIc(ic);
     if (target != nullptr) {
       if (auto *state = target->propertyFor(stateFactory_.get());
@@ -2236,6 +2383,8 @@ class ZheGuangEngine : public InputMethodEngineV2 {
   std::atomic<bool> deployFullCheck_{false};
   std::atomic<bool> deployResetRuntime_{false};
   std::atomic<bool> deployRunning_{false};
+  std::atomic<int64_t> warmedProbeSession_{0};
+  std::atomic<bool> postDeployRefreshPending_{false};
   std::thread deployThread_;
   int commitsSinceGrammarTrim_ = 0;
   bool idleGrammarTrimmed_ = false;
@@ -2269,6 +2418,8 @@ class ZheGuangEngine : public InputMethodEngineV2 {
   bool wubiSchema_ = false;
   uint32_t tapModSym_ = 0;
   int64_t probeSession_ = 0;
+  uint64_t probeDeployGen_ = 0;
+  std::string probeSchema_;
   std::string probeCacheKey_;
   zg::Candidates probeCacheValue_;
   std::unique_ptr<Menu> modeMenu_;
@@ -2343,6 +2494,8 @@ zg::Candidates ZheGuangEngine::probeCandidates(const std::string &code) {
       engine().setOption(probeSession_, "emoji", settings_.emoji);
       engine().applyCorrectionProperties(probeSession_, settings_,
                                          doublePinyinSchema_, /*probe=*/true);
+      probeSchema_ = settings_.schema;
+      probeDeployGen_ = deployGeneration_.load();
     }
   }
   if (probeSession_ != 0) {
@@ -2489,10 +2642,16 @@ void ZheGuangEngine::noteActivity() {
 
 bool ZheGuangEngine::composingAnywhere() {
   bool composing = false;
+  const bool deployBusy = deployRunning_.load();
   instance_->inputContextManager().foreachFocused(
-      [this, &composing](InputContext *ic) {
+      [this, &composing, deployBusy](InputContext *ic) {
         auto *state = ic->propertyFor(stateFactory_.get());
-        if (state->session != 0 && !engine().input(state->session).empty()) {
+        if (!state->englishWord.empty() || !state->literals.empty()) {
+          composing = true;
+          return false;
+        }
+        if (!deployBusy && state->session != 0 &&
+            !engine().input(state->session).empty()) {
           composing = true;
           return false;
         }
@@ -2503,6 +2662,11 @@ bool ZheGuangEngine::composingAnywhere() {
 
 bool ZheGuangEngine::autoSyncTick() {
   FCITX_DEBUG() << "晢珖：自动同步心跳";
+  if (!deployRunning_.load() && !composingAnywhere() &&
+      (deployThread_.joinable() || warmedProbeSession_.load() != 0 ||
+       postDeployRefreshPending_.load())) {
+    adoptWarmedProbeSession();
+  }
   if (autoSyncRunning_) {
     if (!autoSyncFinished()) {
       if (zg::monotonicMs() - autoSyncStartedMs_ < kAutoSyncMaxRunMs) {
@@ -2798,6 +2962,11 @@ void ZheGuangEngine::startClipboardTimer() {
 }
 
 bool ZheGuangEngine::clipboardTick() {
+  if (!deployRunning_.load() && !composingAnywhere() &&
+      (deployThread_.joinable() || warmedProbeSession_.load() != 0 ||
+       postDeployRefreshPending_.load())) {
+    adoptWarmedProbeSession();
+  }
   // 每 ~1 秒静默检查一次 settings.conf 变更，让设置窗口切换语言模型/配置无需切窗即可热重载
   if ((++settingsPollTick_ % 2) == 0 && !composingAnywhere()) {
     maybeReloadSettings();

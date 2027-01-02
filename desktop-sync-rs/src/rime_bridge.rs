@@ -171,9 +171,10 @@ fn collect_db_files(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 /// 过滤导出到 Rime 表的词条：
-/// - `custom_phrase_*`（`initial_quality: 5.0`）：不导出任何单字，避免导入/学习词库里的生僻单字压过主词库首选；
-/// - `zheguang_synced_*`（`initial_quality: 6.0`）：对齐「自动学习单字锁首」策略，仅显式手动添加的单字保留，
-///   自动学习单字与批量导入词库单字一律不导出抢位。
+/// - `phrase_entries`：保留多字词（供 `filter_export_entries` 兼容调用方与五笔过滤复用）；
+/// - `zheguang_synced_*`（`initial_quality: 6.0`）：承载全部多字用户词与显式手动添加的单字，
+///   自动学习单字与批量导入词库单字一律不导出抢位；
+/// - `custom_phrase_*`（`initial_quality: 5.0`）：`export()` 中仅写入快捷短语行，不再重复导出用户词。
 pub fn filter_export_entries(
     entries: &[user_words::UserWordEntry],
     manual_entries: &[user_words::UserWordEntry],
@@ -201,7 +202,6 @@ pub fn export(repo: &UserDictRepository, out: &mut dyn FnMut(&str)) -> Result<us
     let entries = repo.user_entries();
     let manual = repo.base_entries();
     let (phrase_entries, user_entries) = filter_export_entries(&entries, &manual);
-    let phrase_resolved = rime_tables::resolve(&phrase_entries);
     let user_resolved = rime_tables::resolve(&user_entries);
     let has_any_quick = rime_tables::TABLE_TARGETS
         .iter()
@@ -219,9 +219,8 @@ pub fn export(repo: &UserDictRepository, out: &mut dyn FnMut(&str)) -> Result<us
     paths::ensure_dir(&paths::user_dir())?;
     let mut total_rows = 0usize;
     for target in rime_tables::TABLE_TARGETS {
+        // 用户词统一由 zheguang_synced_* 承载；custom_phrase_* 仅保留快捷短语兼容槽位，避免双份 stabledb 翻倍占内存
         let quick_rows = quick_phrase_rows(target.suffix);
-        let mut phrase_rows = rime_tables::rows_for_target(&phrase_resolved.words, target.scheme);
-        phrase_rows.extend(quick_rows.iter().cloned());
         let user_rows = rime_tables::rows_for_target(&user_resolved.words, target.scheme);
 
         let phrase_db = table_db_name(PHRASE_PREFIX, target.suffix);
@@ -231,7 +230,7 @@ pub fn export(repo: &UserDictRepository, out: &mut dyn FnMut(&str)) -> Result<us
             paths::user_dir().join(table_file_name(USER_WORDS_PREFIX, target.suffix));
         paths::write_text(
             &phrase_path,
-            &rime_tables::format_table(&phrase_db, &phrase_rows),
+            &rime_tables::format_table(&phrase_db, &quick_rows),
             false,
         )?;
         paths::write_text(
@@ -239,14 +238,12 @@ pub fn export(repo: &UserDictRepository, out: &mut dyn FnMut(&str)) -> Result<us
             &rime_tables::format_table(&user_db, &user_rows),
             false,
         )?;
-        total_rows += phrase_rows.len() + user_rows.len();
+        total_rows += quick_rows.len() + user_rows.len();
     }
 
     // Export shared multi-char Han phrases to Wubi86 tables (never single-char entries).
     let wubi_quick_rows = quick_phrase_rows(rime_tables::WUBI86_SUFFIX);
     let wubi_user_rows = rime_tables::rows_for_wubi86(&phrase_entries);
-    let mut wubi_phrase_rows = wubi_user_rows.clone();
-    wubi_phrase_rows.extend(wubi_quick_rows);
 
     let wubi_phrase_db = table_db_name(PHRASE_PREFIX, rime_tables::WUBI86_SUFFIX);
     let wubi_user_db = table_db_name(USER_WORDS_PREFIX, rime_tables::WUBI86_SUFFIX);
@@ -256,7 +253,7 @@ pub fn export(repo: &UserDictRepository, out: &mut dyn FnMut(&str)) -> Result<us
         paths::user_dir().join(table_file_name(USER_WORDS_PREFIX, rime_tables::WUBI86_SUFFIX));
     paths::write_text(
         &wubi_phrase_path,
-        &rime_tables::format_table(&wubi_phrase_db, &wubi_phrase_rows),
+        &rime_tables::format_table(&wubi_phrase_db, &wubi_quick_rows),
         false,
     )?;
     paths::write_text(
@@ -264,7 +261,7 @@ pub fn export(repo: &UserDictRepository, out: &mut dyn FnMut(&str)) -> Result<us
         &rime_tables::format_table(&wubi_user_db, &wubi_user_rows),
         false,
     )?;
-    total_rows += wubi_phrase_rows.len() + wubi_user_rows.len();
+    total_rows += wubi_quick_rows.len() + wubi_user_rows.len();
 
     out(&format!(
         "已按方案写入 {}_* 与 {}_*（共 {} 个方案，{} 行）",

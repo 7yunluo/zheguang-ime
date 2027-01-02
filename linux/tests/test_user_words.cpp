@@ -659,6 +659,24 @@ void testLongFuzzyAndPerReadingHotSlot(const std::filesystem::path &root) {
   CHECK(naInNeScore < 1.2);
 }
 
+void testPrepareIndexReloadsImmediately(const std::filesystem::path &root) {
+  zg::UserWords &words = zg::UserWords::instance();
+  words.reset();
+  words.load(zg::pathToUtf8(root));
+  words.prepareIndex("zheguang_pinyin");
+  CHECK(!words.contains("预热词"));
+
+  // 立即追加 learned.txt（间隔远小于 1.5s），prepareIndex 必须强制检测到磁盘变化并刷新索引
+  {
+    std::ofstream out(root / "learned.txt", std::ios::binary | std::ios::app);
+    out << "预热词\tyu re ci\t7\n";
+  }
+  words.prepareIndex("zheguang_pinyin");
+  CHECK(words.contains("预热词"));
+  CHECK(words.priorityFor("yureci", "zheguang_pinyin") ==
+        (std::vector<std::string>{"预热词"}));
+}
+
 }  // namespace
 
 int main() {
@@ -683,6 +701,7 @@ int main() {
   testSentenceCorrection();
   testRemovePersisted(root);
   testLongFuzzyAndPerReadingHotSlot(root);
+  testPrepareIndexReloadsImmediately(root);
 
   std::filesystem::remove_all(root);
   if (gFailures == 0) {

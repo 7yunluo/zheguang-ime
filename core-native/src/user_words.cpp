@@ -561,6 +561,8 @@ void UserWords::prepareIndex(const std::string &schemaId) {
   if (!loaded_ || schemaId.empty() || isWubiSchema(schemaId)) {
     return;
   }
+  // 空闲预热时强制检测同步/外部写入导致的词库变动，避免首次按键同步重读大词表
+  reloadIfChanged(/*force=*/true);
   if (!indexReady_ || indexedSchema_ != schemaId) {
     buildIndex(schemaId);
   }

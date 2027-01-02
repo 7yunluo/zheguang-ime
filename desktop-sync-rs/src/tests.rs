@@ -1220,21 +1220,28 @@ fn rime_bridge_export_and_quick_phrase_wubi86_without_single_chars() {
         fs::read_to_string(paths::user_dir().join("custom_phrase_wubi86.txt")).unwrap();
     let synced_wubi =
         fs::read_to_string(paths::user_dir().join("zheguang_synced_wubi86.txt")).unwrap();
+    let custom_pinyin =
+        fs::read_to_string(paths::user_dir().join("custom_phrase_pinyin.txt")).unwrap();
     let synced_pinyin =
         fs::read_to_string(paths::user_dir().join("zheguang_synced_pinyin.txt")).unwrap();
 
     assert!(custom_wubi.contains("#@db_name\tcustom_phrase_wubi86\n"));
     assert!(synced_wubi.contains("#@db_name\tzheguang_synced_wubi86\n"));
 
-    // Multi-char phrases present with Wubi86 codes in BOTH Wubi tables
+    // Multi-char phrases present with Wubi86 codes in zheguang_synced_wubi86.txt,
+    // and NOT duplicated into custom_phrase_wubi86.txt.
     for expected in [
         "中国\tkhlg\t8\n",
         "计算机\tytsm\t4\n",
         "人工智能\twatc\t6\n",
         "中华人民共和国\tkwwl\t3\n",
     ] {
-        assert!(custom_wubi.contains(expected), "missing {} in custom_phrase_wubi86", expected);
         assert!(synced_wubi.contains(expected), "missing {} in zheguang_synced_wubi86", expected);
+        assert!(
+            !custom_wubi.contains(expected),
+            "unexpected duplicate {} in custom_phrase_wubi86",
+            expected
+        );
     }
 
     // Quick phrases merged into custom_phrase_wubi86.txt (just like pinyin)
@@ -1266,9 +1273,11 @@ fn rime_bridge_export_and_quick_phrase_wubi86_without_single_chars() {
         }
     }
 
-    // Existing pinyin behavior intact: manual single char "我" still exported to zheguang_synced_pinyin.txt
+    // Existing pinyin behavior intact: manual single char "我" still exported to zheguang_synced_pinyin.txt,
+    // and multi-char user words are NOT duplicated into custom_phrase_pinyin.txt.
     assert!(synced_pinyin.contains("我\two\t10\n"));
     assert!(synced_pinyin.contains("中国\tzhongguo\t8\n"));
+    assert!(!custom_pinyin.contains("中国\tzhongguo\t8\n"));
 }
 
 #[test]
